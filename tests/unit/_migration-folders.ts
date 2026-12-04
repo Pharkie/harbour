@@ -4,7 +4,7 @@ import { join } from "node:path";
 // The migration folders the guards read. The private repo Harbour is cut from
 // holds the applied history in src/db/migrations/ and the one baseline in src/db/baseline/;
 // the public tree has only src/db/migrations/, which starts at that baseline
-// (scripts/lib/public-cut.ts writes it there). Each guard runs over every
+// (the first public commit started it there). Each guard runs over every
 // folder present, so the rules a new migration must keep are held in both.
 
 export interface MigrationFolder {
