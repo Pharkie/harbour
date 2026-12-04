@@ -3,12 +3,12 @@
  * not (docs/open-source-split.md, phase 1).
  *
  *   bun run public:check                 the tree: a summary by category
- *   bun run public:check --full          ...and every finding and outside file
+ *   bun run public:check --full          ...and every finding
  *   bun run public:check --diff A..B     only lines a range's commits add, and their messages
  *                 ... --not-on origin    leaving out commits a branch of that remote holds (`any`: of any remote)
  *   bun run public:check --json          machine-readable
  *   bun run public:check --strict        exit 1 on any finding (phase 7 on)
- *   bun run public:check --tree <dir>    every tracked file of a committed public cut
+ *   bun run public:check --tree <dir>    every tracked file of another checkout
  *
  * Report mode (the default) always exits 0.
  *
@@ -16,13 +16,13 @@
  * text it lets through, the paths it applies to and why. Never a whole
  * category or folder; the same text anywhere else is still reported.
  */
-import { globToRegex, groupOutside, parseManifest, summarise, type Finding } from "../lib/public-guard";
-import { allDetectors, loadDenylist, readManifest, repoRoot, scanRange, scanTree } from "../lib/public-guard-io";
+import { globToRegex, summarise, type Finding } from "../lib/public-guard";
+import { allDetectors, loadDenylist, repoRoot, scanRange, scanTree } from "../lib/public-guard-io";
 
 export interface AllowEntry {
   /** The exact matched text (or texts) this lets through. */
   match: string | readonly string[];
-  /** Manifest-style globs the entry applies to; `**` is anywhere. */
+  /** Gitignore-style globs the entry applies to; `**` is anywhere. */
   paths: readonly string[];
   /** Why this match is not a leak. */
   reason: string;
@@ -345,35 +345,30 @@ function main(): void {
   const treeAt = args.indexOf("--tree");
   const treeDir = treeAt >= 0 ? args[treeAt + 1] : undefined;
   if (treeAt >= 0 && !treeDir) {
-    console.error("public:check: --tree needs a directory (a committed public cut)");
+    console.error("public:check: --tree needs a directory (a public checkout)");
     process.exit(2);
   }
 
   const root = repoRoot();
-  // --tree scans a cut tree (scripts/dev/public-cut.ts): every tracked file in
-  // it, no manifest, with the denylist read from this repo.
-  const rules = treeDir ? parseManifest("*\n**") : readManifest(root);
+  // Every tracked file of a public checkout is public; --tree names another one.
   const denylist = loadDenylist(root);
   const detectors = allDetectors(denylist);
 
   let findings: Finding[];
-  let outside: string[] = [];
   let header: string;
   if (range) {
-    findings = scanRange(root, range, rules, detectors, notOn === "any" ? true : notOn).filter((f) => !allowed(f));
-    header = `range ${range}${notOn ? `, less what ${notOn === "any" ? "any remote" : notOn} holds` : ""}: lines its commits add inside the manifest, and their messages`;
+    findings = scanRange(root, range, detectors, notOn === "any" ? true : notOn).filter((f) => !allowed(f));
+    header = `range ${range}${notOn ? `, less what ${notOn === "any" ? "any remote" : notOn} holds` : ""}: lines its commits add, and their messages`;
   } else {
-    const scan = scanTree(treeDir ?? root, rules, detectors);
+    const scan = scanTree(treeDir ?? root, detectors);
     findings = scan.findings.filter((f) => !allowed(f));
-    outside = scan.outside;
     header =
-      `tree: ${scan.inside.length + scan.outside.length} tracked files, ${scan.inside.length} inside the manifest ` +
-      `(${scan.binary.length} binary, not scanned), ${scan.outside.length} outside`;
+      `tree: ${scan.files.length} tracked files (${scan.binary.length} binary, not scanned)`;
   }
   const summary = summarise(findings);
 
   if (json) {
-    console.log(JSON.stringify({ header, denylist: denylist.status, summary, outside: groupOutside(outside), findings: full ? findings : undefined }, null, 2));
+    console.log(JSON.stringify({ header, denylist: denylist.status, summary, findings: full ? findings : undefined }, null, 2));
   } else {
     console.log(`public:check (${strict ? "strict" : "report only"})`);
     console.log(`  ${header}`);
@@ -381,11 +376,7 @@ function main(): void {
     if (denylist.missing) {
       console.log(`  WARNING: the denylist is missing, so the denylist layer did not run and "0 findings" proves nothing${strict ? " (strict: failing)" : ""}`);
     }
-    if (!range) {
-      console.log("\nOutside the manifest (stays private), by folder:");
-      for (const g of groupOutside(outside).slice(0, full ? undefined : 15)) console.log(`  ${String(g.files).padStart(5)}  ${g.group}`);
-    }
-    console.log(`\nFindings inside the manifest: ${findings.length} in ${new Set(findings.map((f) => f.file)).size} file(s)`);
+    console.log(`\nFindings: ${findings.length} in ${new Set(findings.map((f) => f.file)).size} file(s)`);
     for (const s of summary) {
       console.log(`  ${s.category} (${s.layer}): ${s.hits} hit(s) in ${s.files} file(s)`);
       for (const p of s.topPaths) console.log(`      ${String(p.hits).padStart(5)}  ${p.path}`);
@@ -393,10 +384,6 @@ function main(): void {
     if (full) {
       console.log("\nEvery finding:");
       for (const f of findings) console.log(`  ${f.file}:${f.line}  ${f.category}  ${f.match}`);
-      if (outside.length) {
-        console.log("\nEvery file outside the manifest:");
-        for (const f of outside) console.log(`  ${f}`);
-      }
     }
   }
 

@@ -1,6 +1,5 @@
 /**
- * The public guard's I/O: the manifest, the decrypted denylist, the tree and
- * a pushed range. The rules themselves are in public-guard.ts.
+ * The public guard's I/O: the decrypted denylist, the tree and a pushed range. The rules themselves are in public-guard.ts.
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -8,25 +7,17 @@ import { join } from "node:path";
 
 import {
   GENERIC_DETECTORS,
-  inManifest,
   looksBinary,
   parseDenylist,
-  parseManifest,
   scanText,
   type Detector,
   type Finding,
-  type ManifestRule,
 } from "./public-guard";
 
-export const MANIFEST_PATH = "public-manifest.txt";
 export const DENYLIST_PATH = "private/public-denylist.txt";
 
 export function repoRoot(): string {
   return execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
-}
-
-export function readManifest(root: string): ManifestRule[] {
-  return parseManifest(readFileSync(join(root, MANIFEST_PATH), "utf8"));
 }
 
 export interface DenylistLoad {
@@ -75,20 +66,16 @@ export function trackedFiles(root: string): string[] {
 }
 
 export interface TreeScan {
-  inside: string[];
-  outside: string[];
+  files: string[];
   binary: string[];
   findings: Finding[];
 }
 
-export function scanTree(root: string, rules: ManifestRule[], detectors: Detector[]): TreeScan {
-  const scan: TreeScan = { inside: [], outside: [], binary: [], findings: [] };
+/** Every file `root` tracks: in a public checkout, all of it is public. */
+export function scanTree(root: string, detectors: Detector[]): TreeScan {
+  const scan: TreeScan = { files: [], binary: [], findings: [] };
   for (const file of trackedFiles(root)) {
-    if (!inManifest(rules, file)) {
-      scan.outside.push(file);
-      continue;
-    }
-    scan.inside.push(file);
+    scan.files.push(file);
     let buf: Buffer;
     try {
       buf = readFileSync(join(root, file));
@@ -106,7 +93,7 @@ export function scanTree(root: string, rules: ManifestRule[], detectors: Detecto
 
 /**
  * What a range's own commits add: for each commit, the lines it adds to files
- * inside the manifest and its message (reported as file `commit <sha>`). Read
+ * and its message (reported as file `commit <sha>`). Read
  * commit by commit, never as one diff of the two ends, so a merge of `main`
  * into a branch brings in nothing of `main`'s: a merge shows only what its
  * own resolution adds (`--diff-merges=remerge`).
@@ -115,7 +102,7 @@ export function scanTree(root: string, rules: ManifestRule[], detectors: Detecto
  * out, so a push is checked for its new commits only. `true` leaves out what
  * any remote holds.
  */
-export function scanRange(root: string, range: string, rules: ManifestRule[], detectors: Detector[], notOn?: string | true): Finding[] {
+export function scanRange(root: string, range: string, detectors: Detector[], notOn?: string | true): Finding[] {
   const findings: Finding[] = [];
   const held = notOn === undefined ? [] : ["--not", notOn === true ? "--remotes" : `--remotes=${notOn}`];
   const log = execFileSync(
@@ -131,7 +118,7 @@ export function scanRange(root: string, range: string, rules: ManifestRule[], de
     for (const line of (patch ?? "").split("\n")) {
       if (line.startsWith("+++ ")) {
         const path = line.slice(4).replace(/^b\//, "");
-        file = path === "/dev/null" || !inManifest(rules, path) ? null : path;
+        file = path === "/dev/null" ? null : path;
         continue;
       }
       const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(line);
