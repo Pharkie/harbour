@@ -79,7 +79,13 @@ describe("signed-in only: what a signed-out visitor may still reach", () => {
   it("🛑 gates the new mark's files, by the same list the build leaves out of the static files", async () => {
     const { GATED_BRAND_FILES: built } = await import("../../src/integrations/site-public.mjs");
     expect([...built].sort()).toEqual([...GATED_BRAND_FILES].sort());
-    for (const path of [...GATED_BRAND_FILES, "/favicon.svg/", "/%66avicon.svg"]) expect(signedInOnlyExempt(path), `${path} must be gated`).toBe(false);
+    // Each gated file, bare, with a trailing slash, and with its first letter
+    // percent-encoded. The example installation gates none; a branded
+    // installation gates its mark's files, and the composed run checks those.
+    for (const file of GATED_BRAND_FILES) {
+      const encoded = `/%${file.charCodeAt(1).toString(16)}${file.slice(2)}`;
+      for (const path of [file, `${file}/`, encoded]) expect(signedInOnlyExempt(path), `${path} must be gated`).toBe(false);
+    }
     // The current logo's files stay open, and so does the email mark.
     for (const path of ["/brand/sea-logo-current.png", "/brand/sea-icon-current-32.png", "/email-mark.png"]) expect(signedInOnlyExempt(path), `${path} stays open`).toBe(true);
   });

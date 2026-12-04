@@ -19,7 +19,7 @@ export const prerender = false;
 // Code pages only. Editable pages are appended from the database below, so a
 // page the Society creates is crawlable the day it is published, and a page that
 // leaves code for the database must leave this list too, or it appears twice.
-const STATIC = ["/", "/membership", "/find-a-therapist", "/events", "/events/past", "/journal", "/journal/issues", "/committee", "/contact"];
+const STATIC = ["/", "/membership", "/find-a-therapist", "/events", "/events/past", "/journal", "/journal/issues", "/committee"];
 
 export const GET: APIRoute = async ({ url }) => {
   const origin = url.origin;

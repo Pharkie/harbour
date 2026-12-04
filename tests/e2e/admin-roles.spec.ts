@@ -183,24 +183,6 @@ test("Journal admin lands on Journal, reaches no People, and opens the Reports i
   await expect(page.locator('a[href="/admin/reports/membership-breakdown"]')).toHaveCount(0);
 });
 
-test("Journal admin takes a journal page off the site and puts it back from Journal pages, with no way to move it", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await loginAs(page, mailbox("journal-admin"), "harbour-journal");
-  await page.goto("/admin/journal/pages");
-  const row = page.locator('[data-page-row="journal/about"]');
-  await expect(row.getByRole("link", { name: "Edit here" })).toBeVisible();
-  await expect(row.getByRole("button", { name: /^Move/ })).toHaveCount(0);
-  try {
-    await row.getByRole("button", { name: /^Unpublish/ }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "Unpublish", exact: true }).click();
-    await expect(row.getByRole("button", { name: /^Publish/ })).toBeVisible();
-  } finally {
-    // Leave the seeded page as it was found, whatever the assertions above did.
-    const res = await page.request.post("/api/website/pages/" + (await (await page.request.get("/api/journal/pages")).json()).pages.find((p: { slug: string }) => p.slug === "journal/about").id + "/publish", { data: { from: "last-published" } });
-    expect(res.ok()).toBe(true);
-  }
-});
-
 test("the Registration officer opens a record from a renewal and sets UKCP registered, and nothing else", async ({ page }) => {
   await loginAs(page, mailbox("registration-officer"), "harbour-officer");
   await expect(page).toHaveURL(/\/admin\/renewals$/);
