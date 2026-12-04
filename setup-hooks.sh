@@ -90,7 +90,7 @@ echo "  Installed dispatcher: $HOOKS_DIR/pre-commit -> <this worktree>/scripts/p
 # anywhere but the private repo is refused unless `bun run public:publish`
 # made it. A private checkout builds it here into ONE file under
 # ~/.config/harbour/, so what runs never depends on the branch being pushed.
-# The backstop, and the manifest and the encrypted denylist beside it, serve
+# The backstop, and the encrypted denylist beside it, serve
 # every checkout on this Mac: only a clone of the private repo installs them,
 # from its origin/main, never from this branch, and never an older one (the
 # MACHINE-WIDE FILES block below).
@@ -104,12 +104,12 @@ if [[ -f "$SCRIPT_DIR/scripts/dev/public-backstop.ts" ]]; then
     chmod 700 "$CFG"
     PUBLISH_LIB="$SCRIPT_DIR/scripts/lib/public-publish.ts"
     BACKSTOP_SRC="$SCRIPT_DIR/scripts/dev/public-backstop.ts"
-    # MACHINE-WIDE FILES: the backstop, and the manifest and the denylist it
-    # reads, serve every checkout on this Mac, so only a clone whose origin is
+    # MACHINE-WIDE FILES: the backstop, and the denylist it reads, serve
+    # every checkout on this Mac, so only a clone whose origin is
     # the private repo installs them, from its origin/main and only forwards.
     ORIGIN_URL="$(git -C "$SCRIPT_DIR" remote get-url origin 2>/dev/null || true)"
     if ! ORIGIN_URL="$ORIGIN_URL" PUBLISH_LIB="$PUBLISH_LIB" bun --no-env-file -e 'const { isPrivateRemote } = await import(process.env.PUBLISH_LIB); process.exit(isPrivateRemote(process.env.ORIGIN_URL ?? "") ? 0 : 1);'; then
-        echo "  REFUSED: the public backstop, manifest and denylist in $CFG were not installed, because this clone's origin (${ORIGIN_URL:-none}) is not the private repo (PRIVATE_REMOTES in scripts/lib/public-publish.ts); run ./setup-hooks.sh in a clone of that repo." >&2
+        echo "  REFUSED: the public backstop and denylist in $CFG were not installed, because this clone's origin (${ORIGIN_URL:-none}) is not the private repo (PRIVATE_REMOTES in scripts/lib/public-publish.ts); run ./setup-hooks.sh in a clone of that repo." >&2
     else
         MAIN="$(git -C "$SCRIPT_DIR" rev-parse --verify -q 'origin/main^{commit}' || true)"
         # The backstop is bundled from origin/main's scripts/ (with those of the
@@ -141,10 +141,10 @@ if [[ -f "$SCRIPT_DIR/scripts/dev/public-backstop.ts" ]]; then
             echo "  Installed the public backstop v$(bun "$CFG/pre-push-guard.js" --version) in $CFG from this checkout (origin/main has none that builds here)"
         fi
         rm -rf "$BUILD"
-        # The manifest and the denylist: the origin/main commit each came from
-        # is kept beside it (<file>.commit), and a file is replaced only from a
-        # descendant of that commit.
-        for pair in "public-manifest.txt:public-manifest.txt" "private/public-denylist.txt:public-denylist.txt"; do
+        # The denylist: the origin/main commit it came from is kept beside it
+        # (<file>.commit), and it is replaced only from a descendant of that
+        # commit.
+        for pair in "private/public-denylist.txt:public-denylist.txt"; do
             from="${pair%%:*}"
             to="$CFG/${pair##*:}"
             if [[ -n "$MAIN" ]] && git -C "$SCRIPT_DIR" cat-file -e "$MAIN:$from" 2>/dev/null; then
