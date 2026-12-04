@@ -1,0 +1,243 @@
+---
+import { ORG_SHORT_NAME } from "../../../lib/org.js";
+import { MEMBER_FILM, MEMBER_FILM_POSTER, MEMBER_FILM_SECONDS } from "../../../services/member-film.js";
+import type { WizardMode } from "../../../lib/onboarding-steps.js";
+import type { WizardGap } from "../../../services/member-wizard.js";
+import { destinationName } from "../../../services/destination-name.js";
+import EqualitySurvey from "./EqualitySurvey.astro";
+import StepError from "./StepError.astro";
+/**
+ * The last step: Submit, and then, only then, the confirmation.
+ *
+ * It is named for the press, not the check: `wizardCompleteness`
+ * (services/member-wizard.ts) runs on the press, and a member with nothing
+ * outstanding sees a heading, a sentence and a button. There is no summary of
+ * the answers: each is one click away in the rail, and a read-only restatement
+ * is a second place for a value to be wrong.
+ *
+ * 🛑 This step is where the journey is checked. The rail navigates freely, so
+ * no screen holds a member and nothing enforces an order; what is left is one
+ * question asked once, at the end, about the whole journey.
+ *
+ * 🛑 The button is always drawn. A button that says why it cannot succeed is a
+ * page you can act on; an absent one is a page to reverse-engineer, and looks
+ * the same as a journey already finished. So every gap, named by the step that
+ * fixes it and linked to it, is drawn beside the submit. The route re-checks
+ * on the press and records nothing while a gap is open.
+ *
+ * 🛑 One press records it, and nothing leaves. "Submit" records the
+ * confirmation and comes back here, so the heading and the rail's tick change
+ * where the member can see them.
+ *
+ * 🛑 The membership survey is on the far side of that press. Its answers carry
+ * no member id, so there is no row to come back to, and it cannot be one of the
+ * editable steps. See `EqualitySurvey.astro`.
+ *
+ * Three pages at one URL, in order, and only one says "complete", because a
+ * page cannot announce that a journey is over and then ask for something:
+ *
+ *  1. **Not submitted.** The gaps, the sentence, and Submit. `completed` false.
+ *  2. **Submitted, survey not settled this cycle.** The membership survey,
+ *     under its own heading and rail entry, with no tick and nothing claiming
+ *     the round is finished, even though it is recorded. `askEquality` true.
+ *     The two ways out are "Send my answers" and "Skip this", and skipping
+ *     records "skipped" for the cycle as answering records "responded", so a
+ *     decision to pass is as durable as an answer.
+ *  3. **Submitted, survey settled.** "Renewal complete" / "Setup complete", the
+ *     tick, and the onward journey: the Explore button and the film. A member who settled the survey in a previous cycle
+ *     goes straight here from the Submit.
+ *
+ * State three keeps two things: the "Explore the website" button and, on the
+ * welcome, the short tour film. A finished setup must lead somewhere, and
+ * nothing else belongs here, so the page asks for no decisions.
+ *
+ * Everything that is not the Submit waits until after it.
+ */
+interface Props {
+  completed: Date | null;
+  /**
+   * Whether this render is state two: the survey's page.
+   *
+   * 🛑 The resolver answers it, not this component: the answer picks the page's
+   * heading and whether the frame may draw the tick, and a component cannot
+   * choose the title of the page it is inside. See `askEquality` in
+   * services/member-wizard.ts.
+   */
+  askEquality: boolean;
+  /** Everything still standing between this member and a finished journey, from
+   *  `wizardCompleteness`. Empty means the submit will succeed. */
+  gaps?: WizardGap[];
+  /** `incomplete` from a press that the route refused — see below. */
+  error?: string | null;
+  /** Which mode's forms these are: the hidden field every wizard POST carries
+   *  so the route knows where to send the member next. Defaults to the cut-over
+   *  in `wizardModeFrom`. */
+  mode?: WizardMode;
+  /**
+   * Where the member was going when the funnel intercepted them, if it did.
+   * Already through `safeNextPath`: the page reads the cookie, this only
+   * renders it.
+   *
+   * 🛑 It is a named link, not a button: `destinationName` reads the stored
+   * title of the article, issue, event or page through the same published gate
+   * the page itself reads, so the member is handed back what they asked for.
+   *
+   * A destination that cannot be named draws no link: a guessed name is worse
+   * than none, and the Explore button below still leads on.
+   */
+  returnTo?: string | null;
+}
+const { completed, askEquality, gaps = [], error = null, mode = "welcome", returnTo = null } = Astro.props;
+const outstanding = completed ? [] : gaps;
+
+/** The heading names the film (its own title card says Welcome), and its words,
+ *  in its order, exactly as the film sets them (docs/member-intro/copy.md), are
+ *  its text alternative. */
+const FILM_TITLE = `A short tour of the new ${ORG_SHORT_NAME} website`;
+const FILM_SHOWS: readonly string[] = [
+  "Welcome",
+  "Browse the website",
+  "Book a ticket",
+  "Read the journal",
+  "Search for therapists, colleagues or supervisors",
+  "Edit your Find a therapist listing",
+  "Update your payment details",
+  "Keep your address up to date",
+  "Update your email preferences",
+  "Change your password",
+  "Download a CPD certificate",
+  "The Society, connected",
+];
+/** "1 minute 2 seconds", from the film's length. */
+const FILM_LENGTH = (() => {
+  const m = Math.floor(MEMBER_FILM_SECONDS / 60), s = MEMBER_FILM_SECONDS % 60;
+  const unit = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  return [m ? unit(m, "minute") : "", s ? unit(s, "second") : ""].filter(Boolean).join(" ");
+})();
+
+const returnPath = completed && !askEquality ? returnTo : null;
+const returnName = returnPath ? await destinationName(returnPath) : null;
+---
+
+<StepError error={error} mode={mode} />
+
+{
+  outstanding.length > 0 && (
+    <section class="mt-8 rounded border border-border bg-surface p-5" data-wizard-gaps>
+      {/* The heading is the whole explanation. No paragraph under it saying that
+          these must be done first — the list is links to the things, and a
+          sentence telling somebody to click a link they are looking at is the
+          helper text this codebase keeps deleting. */}
+      <h2 class="kicker">Before you can submit</h2>
+      <ul class="mt-3 flex flex-col gap-3">
+        {outstanding.map((gap) => (
+          <li>
+            <a href={gap.href} class="text-body text-primary underline underline-offset-2">
+              {gap.label} →
+            </a>
+            <span class="mt-0.5 block text-small text-foreground-muted">{gap.detail}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+{/* ── STATE ONE ──────────────────────────────────────────────────────────────
+    Not submitted: the sentence to affirm, and the button. */}
+{
+  !completed && (
+    <form method="POST" action="/api/welcome/complete" class="mt-8 flex flex-col gap-4">
+      <input type="hidden" name="mode" value={mode} />
+      {/* 🛑 The one sentence on this step. It survives copy-style.md's ban on prose
+          beside a control because it does not describe the button: it is what the
+          member is being asked to affirm, which the button alone cannot say. */}
+      {/* 🛑 And it is mode-aware, like the heading. "…for the year" names the
+          cycle a renewal confirms; the cut-over confirms no year, which is why its
+          heading is "Setup complete" rather than "Renewal complete". */}
+      <p class="max-w-[56ch] text-small text-foreground-muted">
+        {mode === "renew" ? "Confirm your details are right and we’ll save them for the year." : "Confirm your details are right and we’ll save them to your account."}
+      </p>
+      {/* 🛑 ALWAYS DRAWN. While a gap is open the press comes straight back with
+          the list above redrawn — one round trip and a page that has told the
+          member something, rather than a control that was never there. */}
+      <div>
+        <button type="submit" class="btn btn-primary">Submit</button>
+      </div>
+    </form>
+  )
+}
+
+{/* ── STATE TWO ──────────────────────────────────────────────────────────────
+    The survey's own page. The heading is "Membership survey" and the one
+    sentence under it is the frame's `lede`, both set by the resolver, because
+    both are the page's identity rather than this step's body. The rail carries
+    the same string beside its own entry for this page (`surveyRailNumber` in
+    lib/onboarding-steps.ts), so the rail and the heading agree. Nothing else
+    sits above the questions, and the only two ways off are answering and
+    actively skipping, which makes skipping a decision rather than a scroll. */}
+{completed && askEquality && <EqualitySurvey mode={mode} />}
+
+{
+  /* ── STATE THREE ──────────────────────────────────────────────────────────
+     Submitted, and the survey answered or skipped: the confirmation heading, the
+     tick in the rail, and the onward journey: "Explore the website" first.
+
+     🛑 No Back either, which is why `resolveWizardStep` sends a null `backHref`
+     to the shell once the round is recorded. There is nothing behind this page
+     to go back for: every step is still one click away in the rail, and a Back
+     link here would make a finished journey look unfinished. */
+  completed && !askEquality && (
+    <>
+      {returnName && (
+        /* 🛑 THE FIRST THING ON THE PAGE WHEN THERE IS ONE, because it is the
+           member's own errand and everything below it is ours. A plain link, not
+           a button: the funnel took them off this route and this hands it back,
+           which is a return rather than a recommendation. */
+        <p class="mt-8">
+          <a href={returnPath!} class="btn-link text-body no-underline" data-wizard-return>
+            Continue to {returnName}
+          </a>
+        </p>
+      )}
+
+      {/* 🛑 THE ONE PRIMARY ACTION ON THE FINISHED PAGE (UAT, 27 Nov: "I couldn't
+          find anything else", "a great big button of like, now go explore the
+          website"). It replaces the earlier rule of no button here: the committee
+          reached the end of setup and did not know the site was theirs to use. */}
+      <div class="mt-8 flex flex-col items-start gap-3" data-wizard-explore>
+        <a href="/" class="btn btn-primary no-underline">Explore the website</a>
+      </div>
+
+      {/* 🛑 PROTOTYPE (draft PR, not to land before the maintainer's yes): the member film,
+          after the Explore button, on the welcome only (a renewing member has seen
+          the site). A video the member starts, never one that starts itself:
+          no autoplay, so nothing moves or sounds unasked and reduced motion
+          needs nothing more. preload="none": the poster is all that loads until
+          they press play. The film has no speech, only music and its own
+          on-screen words, so its text alternative is those words, in the
+          disclosure beneath it. Served signed in only (services/member-film.ts). */}
+      {mode === "welcome" && (
+        <section class="mt-8" data-wizard-film>
+          <h2 class="font-serif text-subhead">{FILM_TITLE}</h2>
+          <video
+            class="mt-3 aspect-video w-full rounded border border-border bg-surface"
+            controls
+            playsinline
+            preload="none"
+            poster={`/media/${MEMBER_FILM_POSTER}`}
+            aria-label={`${FILM_TITLE}, ${FILM_LENGTH}`}
+          >
+            <source src={`/media/${MEMBER_FILM}`} type="video/mp4" />
+          </video>
+          <details class="mt-2 text-small">
+            <summary class="cursor-pointer text-foreground-muted">What the film shows</summary>
+            <ol class="mt-2 flex list-decimal flex-col gap-1 pl-5 text-foreground-muted">
+              {FILM_SHOWS.map((line) => <li>{line}</li>)}
+            </ol>
+          </details>
+        </section>
+      )}
+    </>
+  )
+}

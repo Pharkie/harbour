@@ -1,0 +1,208 @@
+---
+import { EQUALITY_PAGE_TITLE } from "../../lib/equality-monitoring.js";
+import {
+  onboardingStepIndex,
+  onboardingStepLabel,
+  onboardingStepRailLabel,
+  onboardingStepsFor,
+  surveyRailNumber,
+  wizardStepHref,
+  type OnboardingStepKey,
+  type WizardShape,
+} from "../../lib/onboarding-steps.js";
+import StepBack from "./onboarding/StepBack.astro";
+
+/**
+ * The frame every wizard step sits in, in both modes: a numbered rail on the
+ * left (wrapped above the step on a phone), the step on the right.
+ *
+ * 🛑 The rail is full navigation, always: every step, in both modes, at every
+ * width, so a member can fill the screens in any order. A rail that locked the
+ * steps ahead would be a trap for a member stepping back to correct one answer.
+ * Checking that everything is answered is the last step's job (`StepDone`,
+ * `wizardCompleteness`), not the rail's.
+ *
+ * 🛑 And it is one list, not a desktop one and a phone one. Two renderings
+ * would be two sets of links with the same accessible names, which breaks every
+ * `getByRole("link")` in the specs and gives a screen reader the journey twice.
+ * So the same `<ol>` lays out vertically at `md` and wraps below it. It never
+ * scrolls sideways (ds/components.html: a strip never truncates or scrolls):
+ * a scrolled strip clips a label at the edge with nothing to say there is more.
+ *
+ * 🛑 Every link is built from the mode (`wizardStepHref`), never from a
+ * literal: the two flows share this component, and a literal `/welcome/step/…`
+ * would walk a renewing member back into the cut-over journey.
+ */
+interface Props {
+  step: OnboardingStepKey;
+  /** Who walks which steps — the mode and every conditional fact about this
+   *  member, in one object. See `WizardShape` for what each default means. */
+  shape: WizardShape;
+  title: string;
+  /** The one line under the title, where the step needs one. Most do not. */
+  lede?: string;
+  /**
+   * Whether this journey's confirmation is recorded.
+   *
+   * 🛑 The rail has to say so, not just the page. The rail is the one thing on
+   * screen from every step, so a member who submits and then wanders back into
+   * step 2 to change an answer needs it to still be saying the round is done,
+   * or walking away from step 2 feels like abandoning something. The last step's
+   * own label changes with it (`onboardingStepRailLabel`); this adds the tick.
+   */
+  completed?: boolean;
+  /**
+   * Whether this page stands between the recorded round and its confirmation:
+   * the membership survey, and nothing else so far.
+   *
+   * 🛑 The frame may not say "complete" on a page that asks for something. The
+   * round is recorded by then (`completed` is true, and stays true so that a
+   * member who wanders back into step 2 from here still sees the tick), so the
+   * tick is suppressed on this page specifically rather than by lying about the
+   * record.
+   *
+   * 🛑 And it moves `aria-current` off the Submit. The survey renders at the
+   * finish step's address, so `step` is `done` on it; the survey's own entry
+   * takes `aria-current` instead.
+   */
+  interstitial?: boolean;
+  /**
+   * The previous step in THIS member's journey, or null where there is none.
+   *
+   * The frame draws Back, not the step bodies: it sits above the heading, and
+   * the heading belongs to this component.
+   */
+  backHref?: string | null;
+}
+const { step, shape, title, lede, completed = false, interstitial = false, backHref = null } = Astro.props;
+const mode = shape.mode ?? "welcome";
+const steps = onboardingStepsFor(shape);
+const index = onboardingStepIndex(step, shape);
+const last = steps.at(-1)?.key;
+---
+
+<div class="mx-auto grid max-w-[980px] gap-6 px-6 py-12 md:grid-cols-[190px_minmax(0,1fr)] md:gap-10 md:py-16">
+  {/* The name is `Your progress`: it reports where the member is
+      (`aria-current="step"` says so), and it is also how they move. Specs find
+      the rail by this name. */}
+  <nav aria-label="Your progress" class="min-w-0">
+    {/* 🛑 `min-w-0` on both the grid child above and this container: a grid
+        item's default `min-width: auto` refuses to shrink below its content, so
+        without them the longest label pushes the whole page wider and the body
+        scrolls horizontally at 390px. */}
+    <ol class="flex flex-wrap gap-0.5 md:flex-col md:flex-nowrap" data-wizard-rail>
+      {
+        steps.map((s, i) => {
+          // 🛑 Not the current entry on the survey's page. That page renders at the
+          // finish step's address, so `index` points at Submit while the member is
+          // one page past it. `interstitial` hands `aria-current` to the survey's own
+          // entry below.
+          const here = i === index && !interstitial;
+          // Only the last step carries the tick, and only once the confirmation is
+          // recorded. A tick against every step behind the member would be a claim
+          // about answers they may have passed over: most steps are `skippable`.
+          //
+          // 🛑 And never on the page that stands before the confirmation. See
+          // `interstitial`: the round is recorded there, but the screen is the
+          // equality survey, and "✓ Renewal complete" beside a page of unanswered
+          // questions contradicts it.
+          const ticked = completed && !interstitial && s.key === last;
+          return (
+            <li class="min-w-0">
+              {/* 🛑 A LINK WHETHER IT IS BEHIND, HERE OR AHEAD. The current step
+                  links to itself, which is what keeps the rail one kind of thing
+                  rather than a list with a hole where the member is standing —
+                  and `aria-current="step"` is what says where that is, to
+                  everybody, rather than the absence of a link saying it to
+                  people who can see the styling. */}
+              <a
+                href={wizardStepHref(mode, s.key)}
+                aria-current={here ? "step" : undefined}
+                data-rail-step={s.key}
+                class:list={[
+                  // 🛑 `relative` is load-bearing. The tick's status text below is `sr-only`,
+                  // which is `position: absolute`, and with no positioned ancestor it is laid
+                  // out against the document rather than inside the rail: the whole page
+                  // then scrolls sideways on a phone. renew-annual.spec.ts's 390px assertion
+                  // measures the document.
+                  //
+                  // `min-h-11` unless the pointer is a mouse
+                  // (ds/principles.html). The link centres its one inner span, which
+                  // keeps the number and the label on one baseline.
+                  "relative flex items-center rounded px-2.5 py-2 text-caption hover:bg-surface min-h-11 pointer-fine:min-h-auto",
+                  here ? "bg-surface font-medium text-foreground" : i < index || (interstitial && i === index) ? "text-foreground-muted" : "text-foreground-subtle",
+                ]}
+              >
+                {/* The tick REPLACES the number on the finished step rather than
+                    sitting beside it: the number is how far along the step is,
+                    and once the round is recorded that is no longer the useful
+                    fact about it. `aria-hidden` on the glyph, with the state in
+                    the label, so a screen reader hears a step and its status
+                    rather than a bare mark. */}
+                <span class="flex items-baseline gap-2.5">
+                  <span class="kicker tabular-nums" aria-hidden={ticked ? "true" : undefined}>{ticked ? "✓" : onboardingStepLabel(s.key, shape)}</span>
+                  <span>{onboardingStepRailLabel(s, mode, ticked)}</span>
+                </span>
+                {/* 🛑 Not when the label already says it. The ticked label is "Renewal
+                    complete" / "Setup complete", and appending the status text would
+                    announce "complete" twice. Matched on the rendered label rather than on
+                    the mode, so a future done-title cannot reintroduce it. */}
+                {ticked && !/\bcomplete\b/i.test(onboardingStepRailLabel(s, mode, ticked)) && <span class="sr-only">, complete</span>}
+              </a>
+            </li>
+          );
+        })
+      }
+      {/* 🛑 The membership survey's own entry, so the rail label and the heading
+          say the same thing on that page too. It reads `EQUALITY_PAGE_TITLE`, which
+          is also the `<h1>` and the browser title, so the three cannot drift apart.
+
+          🛑 It is drawn here rather than in the list because it is not a step.
+          `ONBOARDING_STEPS` is a list of addresses; the survey shares the finish
+          step's, as the second of the three pages that address renders. So it gets
+          a number from `surveyRailNumber` (one past the last step) and a link to
+          the page it lives on, which is where a member who clicks it before
+          submitting should land anyway.
+
+          🛑 And it goes when it is settled. `surveyDue` is false for a member who
+          answered or skipped earlier in the cycle, so their rail ends at Submit,
+          the same rule every conditional step obeys.
+
+          🛑 It carries `data-rail-survey`, not `data-rail-step`. Specs read every
+          `data-rail-step` in the rail and walk `/renew/step/<value>` for each,
+          because that attribute means "a step with this address". The survey has no
+          address of its own, so its own attribute keeps those loops meaning steps. */}
+      {
+        shape.surveyDue && (
+          <li class="min-w-0">
+            <a
+              href={wizardStepHref(mode, "done")}
+              aria-current={interstitial ? "step" : undefined}
+              data-rail-survey
+              class:list={[
+                "relative flex items-center rounded px-2.5 py-2 text-caption hover:bg-surface min-h-11 pointer-fine:min-h-auto",
+                interstitial ? "bg-surface font-medium text-foreground" : "text-foreground-subtle",
+              ]}
+            >
+              <span class="flex items-baseline gap-2.5">
+                <span class="kicker tabular-nums">{surveyRailNumber(shape)}</span>
+                <span>{EQUALITY_PAGE_TITLE}</span>
+              </span>
+            </a>
+          </li>
+        )
+      }
+    </ol>
+  </nav>
+
+  <div class="min-w-0">
+    <StepBack href={backHref} />
+    {/* 🛑 No "Step N of M" line on a phone. The rail wraps above the step with
+        the current entry marked, as on a desktop, so it already says where the
+        member is. A count would also have to leave the membership survey out
+        (it is not a step), and sat under a rail that numbers it. */}
+    <h1 class="text-heading">{title}</h1>
+    {lede && <p class="mt-2 max-w-[56ch] text-small text-foreground-muted">{lede}</p>}
+    <slot />
+  </div>
+</div>

@@ -1,0 +1,49 @@
+/* The renewal wizard, with JavaScript off.
+ *
+ * A REAL STYLESHEET, not a <noscript><style> block, because an inline one is
+ * refused in production: Astro's `style-src` carries per-build hashes for the
+ * scoped <style> blocks it processes plus 'self', and no 'unsafe-inline'. A raw
+ * <style> inside <noscript> is passed through unhashed, so the browser drops it
+ * — silently, and only in the built site, which is why `astro dev` showed this
+ * working. Same shape as the inline-handler trap in `docs/…` F17: dev applies no
+ * policy, and CI tests the built server.
+ *
+ * `style-src 'self'` allows this file, and <noscript><link> means it is fetched
+ * only when scripting is off — so nothing here can affect the JS path.
+ *
+ * Loaded from src/pages/account/accreditation.astro.
+ */
+
+/* No rail without JS — the tabs can't switch anything, so drop the grid. */
+[data-wizard] { display: block !important; }
+[role="tablist"] { display: none !important; }
+
+/* Every step, as one scroll. `.wizard-step-hidden` is how the wizard hides the
+ * inactive ones; with no wizard, nothing is inactive. */
+[data-tab-panel] { display: block !important; margin-top: 1.5rem; }
+[data-tab-panel]:first-of-type { margin-top: 0; }
+
+/* No JS to drive the disclosure — show the add-supervisor form, hide its toggle. */
+[data-add-supervisor] { display: block !important; }
+[data-add-supervisor-toggle] { display: none !important; }
+
+/* The delete-draft dialog. A <dialog> without `open` is display:none in the UA
+ * stylesheet, and the script that would call showModal() isn't running — so
+ * without this the only way to remove a draft disappears entirely. Rendered
+ * inline instead, as a plain bordered block, and the trigger that would have
+ * opened it is hidden because there is nothing left for it to do.
+ *
+ * The confirm button is enabled in the HTML precisely so this path still works;
+ * the typed word is checked by the route, which is where it always mattered. */
+dialog[data-delete-dialog] {
+  display: block;
+  position: static;
+  max-width: 32rem;
+  margin: 0;
+}
+/* The surface is the form inside it — see the note in the page. */
+dialog[data-delete-dialog] > form {
+  box-shadow: none;
+  border: 1px solid var(--border-default);
+}
+[data-open-delete] { display: none !important; }

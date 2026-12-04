@@ -1,0 +1,262 @@
+---
+import SiteLayout from "../layouts/SiteLayout.astro";
+import { readApplication } from "../services/free-year.js";
+import { isFirstTimeMember, listJoinableTiers, ownMembership } from "../services/membership.js";
+import { MIN_PASSWORD_LENGTH } from "../services/account.js";
+import { longDayKey, tierPrice } from "../lib/format.js";
+import { decodeJoinDraft, JOIN_DRAFT_COOKIE } from "../lib/join-draft.js";
+import { lastDayPaidKey } from "../lib/member-admin.js";
+import { introductoryFollowOnLine } from "../lib/membership-tiers.js";
+import { PAYMENT_COULD_NOT_START } from "../lib/payment-refusal.js";
+import { TITLE_SUFFIX } from "../lib/site-blocks.js";
+import { ORG_SHORT_NAME } from "../lib/org.js";
+
+// Join — collect account details for a tier and start the subscription. Posts to
+// /api/membership/join (form POST, works without JS). Signed-in members skip the
+// account fields. Unknown/invalid tier → back to /membership.
+export const prerender = false;
+
+const slug = Astro.url.searchParams.get("tier") ?? "";
+const tiers = await listJoinableTiers();
+const tier = tiers.find((t) => t.slug === slug);
+if (!tier) return Astro.redirect("/membership");
+
+// Whether this reader's first year is free, which decides the price shown.
+// For a SIGNED-IN reader the answer is exact — we know who they are, so we can
+// ask the register. For a signed-out one it cannot be: the offer depends on
+// their never having been a member, and this page has no idea who they are yet.
+// Showing "Free" is the right side to err on; `startJoin` charges a returning
+// member. The alternative — asking for an email first — would make this page
+// answer "has this address been a member?", which is precisely what the rejoin
+// flow is built not to do.
+const offersFreePeriod = (tier.introductoryFreeMonths ?? 0) > 0;
+const signedInMemberId = Astro.locals.member?.id ?? null;
+const couldJoinFree = offersFreePeriod && (signedInMemberId == null || (await isFirstTimeMember(signedInMemberId)));
+
+// 🛑 A MEMBER IS NOT OFFERED WHAT THEY ALREADY HAVE. A student on a free year is
+// not shown "Free · for your first year … [Join]" a second time:
+// `startJoin` refuses it, and this is the screen saying so before they press
+// anything.
+//
+// Their own application, too: somebody who applied an hour ago and came back
+// needs to know the office has it, not a second form.
+const own = signedInMemberId ? await readApplication(signedInMemberId) : null;
+const alreadyOn = own?.stage === "granted" && own.freeUntil != null && own.freeUntil.getTime() > Date.now() ? own : null;
+// A DECLINED application is not a wait, so it does not hold the form back: they
+// are welcome to apply again, and `startJoin` clears the old refusal.
+const applied = own && (own.stage === "awaiting_verification" || own.stage === "awaiting_approval") ? own : null;
+
+// 🛑 AND A PAID-UP MEMBER IS NOT SHOWN A PRICE EITHER, nor a button offering to
+// take it. `startJoin` refuses them; this is the screen saying so before they
+// press anything, in the shape of the free-year refusal above.
+//
+// The OVERDUE member is deliberately not caught: their year is over, "Renew now"
+// is what /account offers them, and this form is where that renewal is taken.
+const current = signedInMemberId ? await ownMembership(signedInMemberId) : null;
+const alreadyMember = current && !current.overdue && !alreadyOn ? current : null;
+
+// Nothing refuses them here, so the price and the form are offered.
+const offersJoin = !alreadyOn && !applied && !alreadyMember;
+
+// What a refused POST handed back, so the form is not blank. One-shot: read
+// once and deleted, so a later visit is a clean form rather than yesterday's
+// attempt. The password is never in it — see src/lib/join-draft.ts.
+const draft = decodeJoinDraft(Astro.cookies.get(JOIN_DRAFT_COOKIE)?.value);
+if (draft) Astro.cookies.delete(JOIN_DRAFT_COOKIE, { path: "/join" });
+// The FOLLOW-ON half only: the headline above it already says "Free · for your
+// first year", so the whole sentence would repeat both words.
+const freeOffer = introductoryFollowOnLine(tier);
+const signedIn = Boolean(Astro.locals.member);
+const error = Astro.url.searchParams.get("error");
+const MESSAGES: Record<string, string> = {
+  missing_fields: "Please fill in your name, a valid email, and a password.",
+  weak_password: `Please choose a password of at least ${MIN_PASSWORD_LENGTH} characters.`,
+  email_taken: "An account with that email already exists. Please sign in to renew or change your membership.",
+  rate: "Too many attempts from this connection. Please wait an hour and try again.",
+  missing_course: "Please give your course, where you’re studying it, and the registry’s email address.",
+  bad_registry_email: "Please give the registry a valid email address.",
+  // Reached by a stale tab or a hand-made POST: the page below already refuses a
+  // current member without one. Deliberately the plain fact rather than the
+  // dated sentence, which the block below states properly.
+  already_member: "You’re already a member.",
+  // The one message here that is not about something the reader typed. Stripe
+  // was asked to open a Checkout Session and would not, and `startJoin` writes
+  // nothing at all in that case — so the form below is still theirs to press,
+  // with the same email.
+  payment_unavailable: PAYMENT_COULD_NOT_START,
+};
+
+// "Runs to" names the last day paid for (`lastDayPaidKey`), the record's Paid to.
+const lastDay = (periodEnd: Date): string => longDayKey(lastDayPaidKey(periodEnd));
+// Suppressed under either refusal block below, which say the same thing with the
+// date on it. Two sentences meaning one fact is the defect, not the fix.
+const message = error && !alreadyOn && !alreadyMember ? (MESSAGES[error] ?? "Something went wrong. Please try again.") : null;
+---
+
+<SiteLayout noindex title={`Join: ${tier.name}${TITLE_SUFFIX}`} active="">
+  <section class="mx-auto flex max-w-[480px] flex-col px-5 py-16 md:px-0">
+    {/* A standalone link, so `pm-control` makes it a 44px target
+        (ds/principles.html). `-my-3` hands the extra height back, so the
+        kicker stays where it was; `self-start` keeps it to its text:
+        stretched, the whole row went back to Membership options. */}
+    <a href="/membership" class="pm-control -my-3 self-start text-caption text-foreground-subtle no-underline hover:text-primary pointer-fine:my-0">← Membership options</a>
+    <p class="kicker mt-4">Join the {ORG_SHORT_NAME}</p>
+    <h1 class="mt-2 text-[2rem] leading-[1.12] lg:text-[2.5rem]">{tier.name}</h1>
+    {/* 🛑 NO PRICE ON A PAGE THAT IS REFUSING. Over "You're already a member",
+        a price in the largest type on the screen answers a question the page
+        below it has just declined to take, and it is the one thing on it a
+        reader will remember. Same for an applicant waiting on the office. */}
+    {offersJoin && (
+      <div class="mt-5 border-y border-section py-4">
+        <div class="flex items-baseline gap-2">
+          <span class="font-serif text-title font-semibold">{couldJoinFree ? "Free" : tierPrice(tier.pricePennies)}</span>
+          {/* "renews automatically" is a claim about a card, and a free first year
+              takes none. What happens instead is on the line below. */}
+          <span class="kicker">{couldJoinFree ? "for your first year" : "per year · renews automatically"}</span>
+        </div>
+        {couldJoinFree && freeOffer && <p class="mt-1.5 text-caption font-semibold text-foreground">{freeOffer}</p>}
+      </div>
+    )}
+
+    {
+      message && (
+        <p class="notice notice-danger mt-5 text-caption">
+          {message}
+          {error === "email_taken" && (
+            <>
+              {" "}
+              <a href="/sign-in?next=/account">Sign in →</a>
+            </>
+          )}
+        </p>
+      )
+    }
+
+    {alreadyOn && (
+      <p class="notice notice-info mt-8 text-small">
+        You’re already a member. Your free year runs to {lastDay(alreadyOn.freeUntil!)}.
+        <a href="/account" class="ml-1">Your account →</a>
+      </p>
+    )}
+
+    {/* The same shape, for the membership somebody is PAYING for. A run-to date
+        rather than a free-year one, and dropped entirely when the row has no end
+        date (a life member), because "runs to null" is not a sentence. */}
+    {alreadyMember && (
+      <p class="notice notice-info mt-8 text-small">
+        {alreadyMember.runsTo ? `You’re already a member. Your membership runs to ${lastDay(alreadyMember.runsTo)}.` : "You’re already a member."}
+        <a href="/account" class="ml-1">Your account →</a>
+      </p>
+    )}
+
+    {applied && (
+      <p class="notice notice-info mt-8 text-small">
+        {applied.stage === "awaiting_verification"
+          ? "You’ve applied. Open the link in your email to confirm your address."
+          : "You’ve applied. The office emails you when your membership starts."}
+      </p>
+    )}
+
+    {offersJoin && (
+    <form method="POST" action="/api/membership/join" class="mt-8 flex flex-col gap-4">
+      <input type="hidden" name="tierSlug" value={tier.slug} />
+      {
+        !signedIn && (
+          <>
+            {/* 🛑 REFILLED FROM THE REFUSED POST. Every field here except the
+                password carries what they typed, so a Stripe outage or a short
+                password does not take the four things they got right with the
+                one they got wrong. The password is left empty on purpose — see
+                src/lib/join-draft.ts. */}
+            <div class="grid grid-cols-2 gap-3">
+              <label class="flex flex-col gap-1.5">
+                <span class="field-label">First name</span>
+                <input class="field" type="text" name="firstName" autocomplete="given-name" value={draft?.firstName ?? ""} required />
+              </label>
+              <label class="flex flex-col gap-1.5">
+                <span class="field-label">Last name</span>
+                <input class="field" type="text" name="lastName" autocomplete="family-name" value={draft?.lastName ?? ""} required />
+              </label>
+            </div>
+            <label class="flex flex-col gap-1.5">
+              <span class="field-label">Email</span>
+              <input class="field" type="email" name="email" autocomplete="email" value={draft?.email ?? ""} required />
+            </label>
+            <label class="flex flex-col gap-1.5">
+              <span class="field-label">Password</span>
+              <input class="field" type="password" name="password" autocomplete="new-password" minlength={MIN_PASSWORD_LENGTH} required />
+            </label>
+            {/* Marketing consent — explicit opt-in (unticked), the specific informed
+                consent PECR requires. Honoured by every campaign send; members can
+                turn it off from their account or any email's unsubscribe link. */}
+            <label class="flex items-start gap-2.5 text-small text-foreground">
+              <input
+                class="mt-0.5 size-4 accent-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                type="checkbox"
+                name="marketingOptIn"
+                value="yes"
+                checked={draft?.marketingOptIn ?? false}
+              />
+              <span>Email me occasional {ORG_SHORT_NAME} news and events. Unsubscribe anytime.</span>
+            </label>
+          </>
+        )
+      }
+      {
+        /* 🛑 WHAT THE OFFICE IS BEING ASKED TO JUDGE — THREE ANSWERS, NOT ONE:
+           the course, the institution, and the registry's email, so the claim
+           is one the office could check and the student can see it might be.
+           One free-text line records a claim nobody can check: nothing says
+           which half is the institution, and there is no address to write to.
+
+           Each LABEL carries its whole question, and the registry one carries
+           what the address is FOR: a control that needs a sentence under it is
+           the wrong control (docs/copy-style.md), and the same page's decline
+           field already sets the pattern ("Why, in your own words: they receive
+           this"). */
+        couldJoinFree && (
+          <>
+            <label class="flex flex-col gap-1.5">
+              <span class="field-label">Course</span>
+              <input class="field" type="text" name="course" maxlength={200} value={draft?.course ?? ""} required />
+            </label>
+            <label class="flex flex-col gap-1.5">
+              <span class="field-label">Institution</span>
+              <input class="field" type="text" name="institution" maxlength={200} value={draft?.institution ?? ""} required />
+            </label>
+            <label class="flex flex-col gap-1.5">
+              <span class="field-label">Registry email (we may write to confirm)</span>
+              <input class="field" type="email" name="registryEmail" maxlength={200} value={draft?.registryEmail ?? ""} required />
+            </label>
+          </>
+        )
+      }
+      {
+        signedIn && (
+          <p class="text-small text-foreground">
+            {/* ONE VERB, AND IT IS THE BUTTON'S. A second verb here ("set up
+                your subscription") would be two names for one press, and one a
+                member reads as something other than paying. The button carries
+                the act; this line carries the identity, which is the only thing
+                it knows that the button does not. */}
+            You’re signed in as {Astro.locals.member!.email}.
+          </p>
+        )
+      }
+      {/* No reassurance under the button ("Card payment is secure. You can
+          cancel any time from your account." is in copy-style.md's banned
+          table): Stripe's own checkout is the next screen, and cancelling is a
+          control on /account.
+
+          The LABEL carries the difference instead, because it is the label's
+          job: a free first year has no payment to continue to, and a button
+          promising one would be the last thing a student read before a screen
+          that never asked for a card. */}
+      {/* "Apply", not "Join". The free year is applied for and the office
+          approves it, so a button saying "Join" would
+          be the last thing somebody read before a page telling them to wait. */}
+      <button type="submit" class="btn btn-primary mt-1 w-full">{couldJoinFree ? "Apply for a free first year" : "Continue to payment →"}</button>
+    </form>
+    )}
+  </section>
+</SiteLayout>

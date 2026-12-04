@@ -1,0 +1,76 @@
+---
+// Member avatar: the real headshot when one exists (pass photoUrl), otherwise
+// the monogram (see src/lib/avatar.ts). Call sites opt in per member with
+// photoUrl={hasPhoto ? `/api/members/${id}/photo` : undefined}.
+//
+// 🛑 The broken-image glyph must never be reachable. A bare <img> shows it the
+// moment the request fails, and it can fail with the file present (a middleware
+// refusal, a network error). So the monogram is rendered underneath the photo
+// and revealed if the photo does not arrive: a face or initials, never a broken
+// icon. The swap is a hoisted module script, not an inline onerror, because
+// Astro's CSP hashes scripts and does not allow script-src-attr 'unsafe-inline':
+// an inline handler is silently blocked.
+import { avatarColors, initialsOf } from "../../lib/avatar";
+
+interface Props {
+  first: string;
+  last: string;
+  seed?: string; // stable colour key — pass the member id
+  size?: number; // px
+  class?: string;
+  /** Headshot URL (e.g. /api/members/<id>/photo); falls back to the monogram when absent. */
+  photoUrl?: string;
+  /** The letters to show, where the name is not a first and last pair (a billed name). */
+  initials?: string;
+  /** Alt text for the photo, where nothing beside it names the member. Absent: decorative. */
+  alt?: string;
+}
+const { first, last, seed, size = 32, class: cls = "", photoUrl, alt, initials } = Astro.props;
+const letters = initials ?? initialsOf(first, last);
+const { bg, fg } = avatarColors(seed ?? `${first} ${last}`);
+const fontSize = Math.round(size * 0.4);
+const monogramStyle = `width:${size}px;height:${size}px;background:${bg};color:${fg};font-size:${fontSize}px`;
+---
+
+{
+  photoUrl ? (
+    <span class={`relative inline-flex shrink-0 ${cls}`} style={`width:${size}px;height:${size}px`} data-avatar>
+      <span
+        class="inline-flex h-full w-full select-none items-center justify-center rounded-full font-serif font-semibold"
+        style={monogramStyle}
+        aria-hidden="true"
+      >
+        {letters}
+      </span>
+      <img
+        src={photoUrl}
+        alt={alt ?? ""}
+        width={size}
+        height={size}
+        loading="lazy"
+        class="absolute inset-0 h-full w-full select-none rounded-full object-cover"
+        aria-hidden={alt ? undefined : "true"}
+        data-avatar-photo
+      />
+    </span>
+  ) : (
+    <span
+      class={`inline-flex shrink-0 select-none items-center justify-center rounded-full font-serif font-semibold ${cls}`}
+      style={monogramStyle}
+      aria-hidden="true"
+    >
+      {letters}
+    </span>
+  )
+}
+
+<script>
+  // Reveal the monogram if the headshot never arrives. `complete && !naturalWidth`
+  // catches an image that already failed before this ran (cache, bfcache) — an
+  // error listener alone misses those, which is most of them on a warm page.
+  const drop = (img: Element) => img.remove();
+  for (const img of document.querySelectorAll<HTMLImageElement>("img[data-avatar-photo]")) {
+    if (img.complete && img.naturalWidth === 0) drop(img);
+    else img.addEventListener("error", () => drop(img), { once: true });
+  }
+</script>

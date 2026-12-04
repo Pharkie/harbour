@@ -1,0 +1,191 @@
+---
+// THE FILTER SHEET (design Rev B, §10). On a phone the facet rail becomes a
+// sheet over the page; from `lg` up it is the rail, and the same markup serves
+// both.
+//
+// Harbour's version of this is an instrument — dense, and it applies as you
+// tick. A publication asks once and then gets out of the way: full labels, live
+// counts, ONE primary that says what it will show, and Clear only when something
+// is on.
+//
+// It stays a <details>, so with no JavaScript the panel still opens in flow and
+// the submit button still submits. The script below only makes it behave like a
+// sheet — closing on ✕, on Escape, and after Show.
+//
+// 🛑 THE RAIL SHOWS ITS CONTENT WITHOUT `open`. The script opens the details
+// from `lg` up, and the summary that would open it by hand is `lg:hidden`, so
+// with no JavaScript a desktop had a rail it could not open. `::details-content`
+// is the box a closed <details> hides; from `lg` it is shown whatever `open` says.
+//
+// Shared rather than copied: the design's instruction for the Journal index was
+// that it "takes the filter-sheet pattern rather than inventing one", and two
+// hand-rolled copies is how a pattern becomes two patterns. Put the FacetGroups
+// in the default slot; the component owns the chrome around them.
+
+interface Props {
+  /** Stable id, so a page's own script can still reach its sheet. */
+  id: string;
+  /** Facets currently on — the count beside "Filters" on the closed summary. */
+  activeCount: number;
+  /** Where "Clear N" goes. Rendered only when `clearCount` is above zero. */
+  clearHref?: string;
+  clearCount?: number;
+  /** The clear link's words, when "Clear N" is not them ("Clear all filters"). */
+  clearLabel?: string;
+  /** Hide the clear link on the desktop rail, where the page offers its own
+   *  (Find a therapist's empty result). The phone sheet keeps it. */
+  clearOffRail?: boolean;
+  /** The primary, which says what pressing it will show: "Show 141 therapists". */
+  submitLabel: string;
+  /** Grid/order placement from the page, which owns the layout around this. */
+  class?: string;
+  /** No group to show: no rail, and no "Filters" on a phone. The element
+   *  stays, so a page that swaps its rail in place can bring it back. */
+  hidden?: boolean;
+}
+
+const { id, activeCount, clearHref, clearCount = 0, clearLabel, clearOffRail = false, submitLabel, class: className = "", hidden = false } = Astro.props;
+---
+
+<details class:list={["facets group lg:details-content:block lg:details-content:[content-visibility:visible]", className]} id={id} data-filter-sheet hidden={hidden}>
+  <summary class="mb-4 flex min-h-11 cursor-pointer items-center justify-between border border-border px-4 py-2.5 text-caption font-medium lg:hidden">
+    <span>Filters{activeCount > 0 ? ` · ${activeCount}` : ""}</span>
+    <span class="chev text-foreground-subtle transition-transform" aria-hidden="true">▾</span>
+  </summary>
+  {/* z-[1100], not z-50: Leaflet's map container makes its own stacking context
+      and its panes and controls run to 1000, so a sheet at 50 would open UNDER
+      the map on the directory. */}
+  {/* A BOTTOM SHEET below lg: the page shows dimmed above it, and the sheet is
+      only as tall as its filters (up to 90% of the screen, then the body
+      scrolls). The outer element is the scrim; a press on it closes. */}
+  <div data-sheet-scrim class="mt-4 max-lg:fixed max-lg:inset-0 max-lg:z-[1100] max-lg:mt-0 max-lg:flex max-lg:flex-col max-lg:justify-end max-lg:bg-[rgb(22_18_15/0.42)] lg:mt-0">
+   <div data-sheet-surface class="max-lg:flex max-lg:max-h-[90dvh] max-lg:flex-col max-lg:overflow-hidden max-lg:rounded-t-lg max-lg:bg-background">
+    {/* Sheet header — phone only; on the rail the groups speak for themselves. */}
+    <div class="border-b border-border bg-background lg:hidden">
+      {/* The rule and the background span the screen; what sits ON them lines up
+          with the body's column. Capping the body alone would leave "Filters" and
+          the ✕ at the screen's edges with the options inset under them, which reads
+          as a layout fault rather than a decision. */}
+      <div class="mx-auto flex w-full max-w-md items-center justify-between gap-3 px-6 py-3.5">
+        <span class="font-serif text-subhead font-semibold">Filters</span>
+        <button
+          type="button"
+          data-close-filters
+          class="flex h-11 w-11 items-center justify-center text-heading leading-none text-foreground-muted"
+          aria-label="Close filters"
+        >
+          ✕
+        </button>
+      </div>
+    </div>
+
+    {/* 🛑 THE BODY IS CAPPED BELOW lg, and the sticky bars above and below are
+        not — they are chrome and belong to the edges of the screen. Uncapped at
+        tablet widths, `justify-between` throws each count ~640px from its own
+        label and the number stops reading as that option's number. `max-w-md`
+        keeps the tablet gap in the same order as the phone's; the rail above lg
+        is untouched, and at 240px it reads correctly. */}
+    <div data-sheet-body class="max-lg:mx-auto max-lg:w-full max-lg:max-w-md max-lg:overflow-y-auto max-lg:px-6 max-lg:py-2">
+      <slot />
+    </div>
+
+    {/* The action bar. Pinned on a phone so the primary is under the thumb
+        rather than at the end of a scroll; an ordinary button on the rail.
+        Explicit submit either way — it works without JS, and it lets a keyboard
+        user toggle several facets before applying, which the pointer-only
+        auto-submit deliberately doesn't do. */}
+    <div class="max-lg:border-t max-lg:border-border max-lg:bg-background">
+      {/* Same split as the header: the bar's rule and background reach the edges,
+          its buttons line up with the body. Above lg this is an ordinary row in
+          the rail, so the cap and the padding are `max-lg:` only. */}
+      {/* 🛑 STACKED ON THE RAIL. "Clear 2" beside "Show 397 therapists" is
+          wider than the 240px rail, and the rail's own overflow clipped the
+          button mid-word. One above the other, and the label may wrap, so a
+          longer count still fits. On the rail "Clear" is a word on the rail's
+          own left edge, where the options start, not a padded button whose
+          label floats in from it. */}
+      <div data-sheet-actions class="flex gap-2.5 max-lg:mx-auto max-lg:w-full max-lg:max-w-md max-lg:px-6 max-lg:py-3 lg:flex-col lg:items-start">
+        {clearHref && clearCount > 0 && (
+          <a href={clearHref} data-clear-filters class:list={["btn btn-tertiary pm-control shrink-0 no-underline lg:px-0 lg:hover:bg-transparent lg:hover:underline", clearOffRail && "lg:hidden"]}>{clearLabel ?? `Clear ${clearCount}`}</a>
+        )}
+        <button type="submit" data-filter-submit class="btn btn-primary pm-control w-full lg:btn-ghost lg:whitespace-normal">{submitLabel}</button>
+      </div>
+    </div>
+   </div>
+  </div>
+</details>
+
+<script>
+  // One listener set for every sheet on the page. Astro hoists and bundles this
+  // once however many times the component is used.
+  const sheets = Array.from(document.querySelectorAll<HTMLDetailsElement>("details[data-filter-sheet]"));
+  if (sheets.length > 0) {
+    // Open by default on the rail, shut by default as a sheet. Set here rather
+    // than in the markup because `open` is one attribute and this is two states.
+    const railQuery = window.matchMedia("(min-width: 1024px)");
+    const syncFilterState = () => {
+      for (const sheet of sheets) sheet.open = railQuery.matches;
+    };
+    syncFilterState();
+    railQuery.addEventListener("change", syncFilterState);
+
+    const focusable = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+    for (const sheet of sheets) {
+      const summary = sheet.querySelector<HTMLElement>("summary");
+      const closeBtn = sheet.querySelector<HTMLElement>("[data-close-filters]");
+      closeBtn?.addEventListener("click", () => {
+        sheet.open = false;
+      });
+      // Pressing the dimmed page above the sheet closes it.
+      sheet.querySelector("[data-sheet-scrim]")?.addEventListener("click", (e) => {
+        if (e.target === e.currentTarget && !railQuery.matches) sheet.open = false;
+      });
+      // As a sheet it is modal: focus moves in, the page behind stops
+      // scrolling, and on the way out (✕, Escape, the scrim, Show) focus goes
+      // back to the Filters control that opened it.
+      let wasOpen = false;
+      sheet.addEventListener("toggle", () => {
+        if (railQuery.matches) {
+          document.body.style.overflow = "";
+          wasOpen = false;
+          return;
+        }
+        if (sheet.open && !wasOpen) {
+          wasOpen = true;
+          document.body.style.overflow = "hidden";
+          closeBtn?.focus({ preventScroll: true });
+        } else if (!sheet.open && wasOpen) {
+          wasOpen = false;
+          document.body.style.overflow = "";
+          summary?.focus();
+        }
+      });
+    }
+    // Tab stays inside the open sheet.
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Tab" || railQuery.matches) return;
+      const sheet = sheets.find((s) => s.open);
+      if (!sheet) return;
+      const items = [...sheet.querySelectorAll<HTMLElement>(focusable)].filter((el) => el.offsetParent !== null && el.tagName !== "SUMMARY");
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!first || !last) return;
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !sheet.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !sheet.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    });
+
+    // Escape is the one people reach for on a sheet, and a sheet you can only
+    // leave by scrolling to a button is a trap. Only when it IS a sheet — on the
+    // desktop rail the panel is always open and Escape means nothing.
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !window.matchMedia("(max-width: 1023px)").matches) return;
+      for (const sheet of sheets) if (sheet.open) sheet.open = false;
+    });
+  }
+</script>

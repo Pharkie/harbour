@@ -1,0 +1,73 @@
+---
+import BrandShape from "./BrandShape.astro";
+import { longDayKey } from "../../lib/format.js";
+import { SECTION_CHROME } from "../../lib/site-nav.js";
+import { publicSections, sectionOfPage } from "../../services/site-nav.js";
+
+// The head of a public page (design source ds/patterns.html, "A section with a
+// side menu" and "The pages she did not draw"). The heading, the lead under
+// it, then the rule that runs across the page to the column's edge.
+//
+// IN A SECTION (About's pages and the Journal's, the designer's pages 2 and 3) the
+// heading is in her red and sits in the page column beside the side menu;
+// About's pages open with one icon above it. The Journal's front page and
+// issues pass their own heading, the journal's name, in the `heading` slot.
+//
+// ANYWHERE ELSE the head is the same with the heading in ink, since red
+// belongs to those two sections' frame. It sits in the bands' column, or, with
+// `column`, in a page column that has another column beside it (an event's
+// booking, a listing's details), which supplies its own frame.
+//
+// Anything after the lead (an issue's action, a filter row) goes in the default
+// slot, above the rule. A `picture` (a listing's portrait, the account's
+// avatar) sits beside the kicker and heading. The `kicker` slot takes the place
+// of the kicker for a head that opens with tags (an event's); `meta` sits
+// under the heading, beside the picture (a listing's registration).
+interface Props {
+  /** The h1's words; or the `heading` slot, which carries its own h1. */
+  heading?: string;
+  lead?: string;
+  kicker?: string;
+  /** "2026-03-27", for a dated page (a News item): printed under the heading. */
+  date?: string;
+  /** Outside a section: drawn inside a page column that has a column beside it. */
+  column?: boolean;
+  /** No space under the slot, so tabs in it sit on the rule (Events). */
+  flush?: boolean;
+}
+const { heading, lead, kicker, date, column = false, flush = false } = Astro.props;
+// The section and its icon (SECTION_CHROME), read from the same cached tree
+// SiteLayout draws the frame from, so a page the office moves takes its new
+// section's head with it.
+const placed = sectionOfPage(await publicSections(), Astro.url.pathname.replace(/\/$/, "") || "/");
+const inSection = !!placed;
+const icon = placed ? !!SECTION_CHROME[placed.section.href]?.icon : false;
+const picture = Astro.slots.has("picture");
+// No rule under the head: the heading and the space below it part the head
+// from the body (ds/patterns.html, "Rule: a line earns its place").
+const outer = inSection ? "px-5 md:px-6 lg:px-11" : column ? "px-5 md:px-8 lg:pl-12 lg:pr-11" : "mx-auto w-full max-w-[1326px] px-5 md:px-8 lg:px-12";
+const inner = "pt-8 lg:pt-14";
+---
+
+<header class={outer || undefined}>
+  <div class:list={[inner, flush ? "pb-0" : "pb-9 lg:pb-11"]}>
+    {icon && <BrandShape of="about" id="page-icon" class="mb-5 block w-16 lg:mb-7 lg:w-[5.5rem]" />}
+    <div class:list={[picture && "flex items-center gap-5 lg:gap-7"]}>
+      {picture && <slot name="picture" />}
+      <div class:list={[picture && "min-w-0"]}>
+        {Astro.slots.has("kicker") ? <div class="mb-4"><slot name="kicker" /></div> : kicker && <p class="kicker mb-3">{kicker}</p>}
+        {
+          Astro.slots.has("heading") ? (
+            <slot name="heading" />
+          ) : (
+            <h1 class:list={["max-w-[26ch] text-[2rem] leading-[1.12] lg:text-[2.5rem]", inSection ? "text-brand-text" : "text-foreground"]}>{heading}</h1>
+          )
+        }
+        {date && <p class="kicker mt-4"><time datetime={date}>{longDayKey(date)}</time></p>}
+        <slot name="meta" />
+      </div>
+    </div>
+    {lead && <p class:list={["mt-5 text-body leading-[1.6] text-foreground lg:mt-6 lg:text-[1.125rem]", !inSection && "max-w-[60rem]"]}>{lead}</p>}
+    <slot />
+  </div>
+</header>

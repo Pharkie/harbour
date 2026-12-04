@@ -1,0 +1,10 @@
+---
+import DirectoryPage from "../components/site/DirectoryPage.astro";
+
+// Public members directory ("Find a therapist"), the search itself. The page is
+// components/site/DirectoryPage.astro, shared with the place pages
+// (find-a-therapist/in/[place].astro) and Online (find-a-therapist/online.astro).
+export const prerender = false;
+---
+
+<DirectoryPage />

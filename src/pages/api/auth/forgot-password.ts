@@ -1,0 +1,20 @@
+import type { APIRoute } from "astro";
+
+import { enqueueAddressRequest } from "../../../services/jobs.js";
+import { clientIp, consume } from "../../../services/rate-limit.js";
+
+// Request a password-reset link. Form POST. Always redirects to the same
+// "if it exists, we've sent a link" state — no account enumeration. Limited to
+// 5 requests / 15 min per IP; over the limit we still redirect identically but
+// silently skip the send (no enumeration signal, no reset-email spam). The
+// lookup and the send run on the job queue, so a known address is answered as
+// fast as an unknown one; `requestPasswordReset` adds a per-person limit.
+export const prerender = false;
+
+export const POST: APIRoute = async ({ request, url, redirect, clientAddress }) => {
+  const form = await request.formData();
+  if (await consume(`forgot:${clientIp(request, clientAddress)}`, 5, 15 * 60)) {
+    await enqueueAddressRequest({ kind: "password-reset", email: String(form.get("email") ?? ""), baseUrl: url.origin });
+  }
+  return redirect("/forgot-password?sent=1", 303);
+};

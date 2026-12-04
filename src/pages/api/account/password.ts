@@ -1,0 +1,46 @@
+import type { APIRoute } from "astro";
+
+import { changeOwnPassword, MIN_PASSWORD_LENGTH, type PasswordChangeResult } from "../../../services/account.js";
+import { invalidateOtherSessions, SESSION_COOKIE } from "../../../services/auth.js";
+
+// Member self-service password change. Form POST (works without JS): verify the
+// current password → replace the hash → redirect back with a status. Gated on a
+// signed-in actor; Astro's checkOrigin guards the form POST against CSRF.
+export const prerender = false;
+
+// Result code → the ?error slug the page renders. "ok" redirects to ?changed=1.
+const ERROR_SLUG: Record<Exclude<PasswordChangeResult, "ok">, string> = {
+  unauthenticated: "auth",
+  weak: "weak",
+  no_credential: "nocred",
+  wrong_current: "current",
+};
+
+export const POST: APIRoute = async ({ cookies, request, locals, redirect }) => {
+  if (!locals.actor?.id) return redirect("/sign-in?next=/account/password", 303);
+  const form = await request.formData();
+  const current = String(form.get("current") ?? "");
+  const next = String(form.get("next") ?? "");
+  const confirm = String(form.get("confirm") ?? "");
+  // The embedded form on /account/details sends returnTo; it reads pwok/pwerror
+  // (the standalone /account/password page keeps changed/error). Whitelist the
+  // path so it can't be turned into an open redirect.
+  const toDetails = form.get("returnTo") === "/account/details";
+  const ok = toDetails ? "/account/details?pwok=1" : "/account/password?changed=1";
+  const err = (slug: string) => (toDetails ? `/account/details?pwerror=${slug}` : `/account/password?error=${slug}`);
+
+  if (next !== confirm) return redirect(err("match"), 303);
+  if (next.length < MIN_PASSWORD_LENGTH) return redirect(err("weak"), 303);
+
+  const result = await changeOwnPassword(locals.actor, current, next);
+  if (result !== "ok") return redirect(err(ERROR_SLUG[result]), 303);
+
+  // 🛑 A password change ends every other session, as a reset does: somebody who
+  // changes it because another person is in their account must not leave that
+  // person signed in. Their own session is kept, as signing them out of the tab
+  // they are using gains nothing. The count travels back so the page can say
+  // what happened.
+  const ended = await invalidateOtherSessions(locals.actor.id!, cookies.get(SESSION_COOKIE)?.value ?? null);
+  const suffix = ended > 0 ? `&signedout=${ended}` : "";
+  return redirect(`${ok}${suffix}`, 303);
+};

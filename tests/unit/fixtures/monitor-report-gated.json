@@ -1,0 +1,294 @@
+{
+  "stats": {
+    "expected": 1,
+    "skipped": 9,
+    "unexpected": 0,
+    "flaky": 0
+  },
+  "suites": [
+    {
+      "title": "live-readonly.spec.ts",
+      "file": "live-readonly.spec.ts",
+      "specs": [
+        {
+          "title": "the health endpoint reports the database up",
+          "file": "live-readonly.spec.ts",
+          "line": 121,
+          "tests": [
+            {
+              "expectedStatus": "passed",
+              "status": "expected",
+              "annotations": [],
+              "results": [
+                {
+                  "status": "passed",
+                  "annotations": []
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "suites": [
+        {
+          "title": "pages behind the beta's basic-auth gate",
+          "file": "live-readonly.spec.ts",
+          "specs": [
+            {
+              "title": "journal index renders and lists articles",
+              "file": "live-readonly.spec.ts",
+              "line": 137,
+              "tests": [
+                {
+                  "expectedStatus": "skipped",
+                  "status": "skipped",
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                    }
+                  ],
+                  "results": [
+                    {
+                      "status": "skipped",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "an article page renders its title and body",
+              "file": "live-readonly.spec.ts",
+              "line": 150,
+              "tests": [
+                {
+                  "expectedStatus": "skipped",
+                  "status": "skipped",
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                    }
+                  ],
+                  "results": [
+                    {
+                      "status": "skipped",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "issues index renders and lists issues",
+              "file": "live-readonly.spec.ts",
+              "line": 189,
+              "tests": [
+                {
+                  "expectedStatus": "skipped",
+                  "status": "skipped",
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                    }
+                  ],
+                  "results": [
+                    {
+                      "status": "skipped",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "the home page renders with a clean console",
+              "file": "live-readonly.spec.ts",
+              "line": 233,
+              "tests": [
+                {
+                  "expectedStatus": "skipped",
+                  "status": "skipped",
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                    }
+                  ],
+                  "results": [
+                    {
+                      "status": "skipped",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "Find a therapist renders with a clean console",
+              "file": "live-readonly.spec.ts",
+              "line": 233,
+              "tests": [
+                {
+                  "expectedStatus": "skipped",
+                  "status": "skipped",
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                    }
+                  ],
+                  "results": [
+                    {
+                      "status": "skipped",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "the events list renders with a clean console",
+              "file": "live-readonly.spec.ts",
+              "line": 233,
+              "tests": [
+                {
+                  "expectedStatus": "skipped",
+                  "status": "skipped",
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                    }
+                  ],
+                  "results": [
+                    {
+                      "status": "skipped",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "the membership page renders with a clean console",
+              "file": "live-readonly.spec.ts",
+              "line": 233,
+              "tests": [
+                {
+                  "expectedStatus": "skipped",
+                  "status": "skipped",
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                    }
+                  ],
+                  "results": [
+                    {
+                      "status": "skipped",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "every page in the sitemap renders an h1 with a clean console",
+              "file": "live-readonly.spec.ts",
+              "line": 249,
+              "tests": [
+                {
+                  "expectedStatus": "skipped",
+                  "status": "skipped",
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                    }
+                  ],
+                  "results": [
+                    {
+                      "status": "skipped",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "a PDF galley downloads",
+              "file": "live-readonly.spec.ts",
+              "line": 374,
+              "tests": [
+                {
+                  "expectedStatus": "skipped",
+                  "status": "skipped",
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                    }
+                  ],
+                  "results": [
+                    {
+                      "status": "skipped",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "MONITOR_BASIC_AUTH is not set and the site answered 401: it is behind the beta's Caddy basic-auth gate, so every page would be a 401. See docs/monitoring.md."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

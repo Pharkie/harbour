@@ -1,0 +1,243 @@
+---
+import { longDayKey, penniesToPounds, tierPrice, tierRate } from "../../../lib/format.js";
+import { paidToKey } from "../../../lib/member-admin.js";
+import { ONBOARDING_STEPS, type WizardMode } from "../../../lib/onboarding-steps.js";
+import type { StudentAnswer, StudentCheck } from "../../../services/membership.js";
+import { getOfficeEmail } from "../../../services/settings.js";
+
+/**
+ * "Are you still in training?", asked where it is due, in both modes.
+ *
+ * 🛑 It comes before the payment step because its answer decides the price. A
+ * member who says they have finished is moved onto the tier they choose by
+ * `applyStudentTierMove` the moment this posts, so the next screen, which reads
+ * the tier off the membership row, quotes the new rate rather than the old one.
+ *
+ * `/account/student-status` mounts this same step (with `returnTo`), and is
+ * where a member changes their answer between renewals. Both post to
+ * `/api/welcome/training`, which validates the answer and applies the move.
+ *
+ * 🛑 And it has to be revisitable after the move. The step stays in the rail for
+ * the rest of the cycle (`wizardShapeFor`): a step that disappears renumbers
+ * every step after it, which is the defect `onboardingStepLabel`'s comment
+ * exists to prevent. But by then the member is on a tier that does not ask the
+ * question, so `getStudentCheck` is empty by design and `answer` is what there
+ * is to show.
+ *
+ * 🛑 The fact, not the essay about it: which rate they are on, and what the
+ * other answer moves them to. The tier list carries every price, so no option
+ * needs a sentence of its own.
+ */
+interface Props {
+  check: StudentCheck;
+  /** What they already told us — see the note above. */
+  answer: StudentAnswer | null;
+  error: string | null;
+  /** This member's next step — the "Continue" link this screen offers when it
+   *  has somewhere to go and nothing left to save. */
+  nextHref: string;
+  mode: WizardMode;
+  /**
+   * Where to send the member after they answer, when that is NOT the next step
+   * of the round.
+   *
+   * 🛑 It exists for the account-page mount. The form posts to
+   * `/api/welcome/training`, which otherwise redirects to `nextWizardHref`, so a
+   * member who opened one page to change one answer would land on the payment
+   * step of the annual round. Left unset, the route goes on to the next step,
+   * which is right inside the wizard.
+   *
+   * Passed through `safeNextPath` on the way out (`training.ts`), so it can only
+   * ever be a path on this site.
+   */
+  returnTo?: string | null;
+}
+const { check, answer, error, nextHref, mode, returnTo = null } = Astro.props;
+// The fieldset's legend is the step's own title, so it asks what the heading asks.
+const question = ONBOARDING_STEPS.find((s) => s.key === "training")!.title;
+
+const renewsOn = check.renewsOn ? longDayKey(check.renewsOn) : null;
+// "Free until" the last free day (`paidToKey`), the day before the year ends.
+const freeUntil = check.freeUntil ? longDayKey(paidToKey(check.freeUntil)!) : null;
+const followOn = check.pricePennies != null ? tierPrice(check.pricePennies) : null;
+// Asked only where the step is about to say "write to the office", the same
+// shape StepCard uses for its own priceless-tier sentence, so neither screen
+// pays for a settings read it will not print.
+const officeEmail = check.applicable && check.options.length === 0 ? await getOfficeEmail() : null;
+// 🛑 "Renews" is a claim about a card, and a member ending a granted free year
+// has none: her year ends and she is asked for one. So `renewsOn` is null for
+// her and the free-year date takes its place, the same pairing the account
+// page makes.
+const rateFact = freeUntil
+  ? `You’re on the ${check.currentTier} rate, free until ${freeUntil}${followOn ? `, then ${followOn} a year` : ""}.`
+  : `You’re on the ${check.currentTier} rate${followOn ? `, ${followOn} a year` : ""}${renewsOn ? `, which renews on ${renewsOn}${check.awaitingCard ? " once you add a payment card" : ""}` : ""}.`;
+---
+
+<div class="mt-8 max-w-[560px]">
+  {
+    !check.applicable ? (
+      <>
+        <p class="text-small leading-normal">
+          {answer == null
+            ? // The reason, not just the fact: a member who reached this step
+              // deliberately is told it is empty because their membership is
+              // not one that asks.
+              "There’s nothing to answer here. Your membership doesn’t ask this."
+            : answer.waitingMove
+              ? `You stay on the ${answer.currentTier} rate until your renewal, then renew as ${answer.waitingMove.tierName}, ${tierRate(answer.waitingMove.price, answer.waitingMove.interval)}.`
+              : answer.stillTraining
+              ? `You told us you’re still in training, so you stay on the ${answer.currentTier} rate.`
+              : `You told us you’ve finished training, so you’re now on the ${answer.currentTier} rate.`}
+        </p>
+        <div class="mt-5 flex flex-wrap items-center gap-3">
+          <a href={nextHref} class="btn btn-primary no-underline">
+            Continue
+          </a>
+
+        </div>
+      </>
+    ) : (
+      <>
+        <p class="text-small leading-normal text-foreground-muted">{rateFact}</p>
+
+        {error === "pick-tier" && (
+          <p role="alert" class="notice notice-danger mt-5 text-small">
+            Please choose which membership you’ll be moving to.
+          </p>
+        )}
+        {/* 🛑 THE SAME REFUSAL WITH NOTHING TO CHOOSE FROM. `check.options` can
+            be empty — every follow-on tier archived, or none configured — and
+            "please choose which membership" then points at a set of nothing and
+            makes the step a wall. The route sends its own code for that case so
+            the member is told the truth and given somebody to ask. */}
+        {/* 🛑 Reachable only from a stale tab. "No, I've finished" is not offered
+            while there is nothing to move on to (see the fieldset below), so this
+            stays for a page opened before the office archived the follow-on tiers,
+            whose radio is still on screen. The rail is how a member moves on without
+            answering. */}
+        {error === "no-tier" && (
+          <p role="alert" class="notice notice-danger mt-5 text-small">
+            There’s no membership set up for you to move on to yet, so that can’t be recorded here. Tell the office you’ve finished training.
+          </p>
+        )}
+        {/* The two answers are the whole of what this step asks. */}
+        {error === "no-answer" && (
+          <p role="alert" class="notice notice-danger mt-5 text-small">
+            Choose one of the two answers.
+          </p>
+        )}
+        {error === "error" && (
+          <p role="alert" class="notice notice-danger mt-5 text-small">
+            That couldn’t be saved. Please try again, or contact the office.
+          </p>
+        )}
+
+        <form method="POST" action="/api/welcome/training" class="mt-7 flex flex-col gap-5">
+          <input type="hidden" name="mode" value={mode} />
+          {returnTo && <input type="hidden" name="return_to" value={returnTo} />}
+          <fieldset class="flex flex-col gap-3">
+            <legend class="sr-only">{question}</legend>
+            <label class="flex items-center gap-3 rounded border border-border bg-surface px-4 py-3.5">
+              <input type="radio" name="still_training" value="yes" checked={check.stillTraining === true} required />
+              <span class="text-small">Yes, I’m still in training</span>
+            </label>
+            {/* 🛑 Not offered when there is nowhere to go. `answerStudentCheck` refuses
+                "finished" without a destination, and the destination list can be empty
+                (every follow-on tier archived, or none configured), so the radio would be
+                a control whose only outcome is a red banner.
+
+                In its place is the answer to a question the page cannot take, with the
+                address to take it to, so the step is not a dead end. */}
+            {check.options.length > 0 ? (
+              <label class="flex items-center gap-3 rounded border border-border bg-surface px-4 py-3.5">
+                <input type="radio" name="still_training" value="no" checked={check.stillTraining === false} />
+                <span class="text-small">No, I’ve finished</span>
+              </label>
+            ) : (
+              <p class="text-small leading-normal text-foreground-muted">
+                Finished training? There’s no membership set up to move you on to yet, so write to{" "}
+                <a href={`mailto:${officeEmail}`} class="underline">{officeEmail}</a>.
+              </p>
+            )}
+          </fieldset>
+
+          {/* The destination is its own fieldset, not nested inside the label above:
+              nested, the outer radio's accessible name swallows every option. */}
+          {/* 🛑 ABSENT WHEN THERE IS NOTHING IN IT. An empty list under a legend
+              asking which membership they will move to is a question about
+              nothing, and it is the state that produces the "no-tier" refusal
+              above. */}
+          {/* 🛑 It belongs to "No, I've finished" and appears only there.
+              `answerStudentCheck` reads `next_tier` only when the answer is "finished"
+              and writes no destination otherwise, so a tier picked beside
+              "Yes" would be silently discarded, and on a return visit a ticked tier
+              could sit beside a "Yes" whose record holds none. The legend can be the
+              plain question, because the only way to see it is to have said the thing
+              it follows from.
+
+              🛑 And it is open, not absent, with scripting off. `hidden` is
+              server-rendered only for a member whose stored answer is already "still
+              training", for whom the route ignores it anyway. Anybody who has not
+              answered gets it visible, indented under the option it belongs to. Hiding
+              it on an unanswered form would leave a no-JS member choosing "No, I've
+              finished" with nowhere to say where to, and the server refusing them. */}
+          {check.options.length > 0 && (
+            <fieldset class="-mt-1 ml-10 flex flex-col gap-2 border-l border-border pl-4" data-next-tier hidden={check.stillTraining === true}>
+              <legend class="text-caption text-foreground-muted">Which membership will you move to?</legend>
+              {check.options.map((o) => (
+                <label class="flex items-center gap-2.5 text-small">
+                  <input type="radio" name="next_tier" value={o.slug} checked={check.nextTierSlug === o.slug} />
+                  <span>
+                    {o.name} · £{penniesToPounds(o.pricePennies)} a year
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+
+          {/* One primary, as on every step. Moving on without answering is what the
+              rail is for. */}
+          <div class="flex flex-wrap items-center gap-3">
+            <button type="submit" class="btn btn-primary">
+              Confirm and continue
+            </button>
+
+          </div>
+        </form>
+      </>
+    )
+  }
+</div>
+
+<script>
+  // The destination question follows from "No, I've finished" and is shown only
+  // once that is the answer. Progressive enhancement: the server renders it open
+  // for anybody who has not answered, so a member with scripting off loses
+  // nothing — see the comment on the fieldset. `hidden` rather than a class,
+  // because a hidden fieldset's radios are also out of the tab order, which is
+  // the other half of "not a decision you are being asked to make".
+  const group = document.querySelector<HTMLFieldSetElement>("[data-next-tier]");
+  if (group) {
+    const radios = document.querySelectorAll<HTMLInputElement>('input[name="still_training"]');
+    const destinations = group.querySelectorAll<HTMLInputElement>('input[name="next_tier"]');
+    const sync = (): void => {
+      const finished = document.querySelector<HTMLInputElement>('input[name="still_training"][value="no"]')?.checked ?? false;
+      const unanswered = ![...radios].some((r) => r.checked);
+      group.hidden = !(finished || unanswered);
+      // 🛑 `required` moves with `hidden`, in the same function. With "No, I've
+      // finished" chosen and no tier picked, the browser says so before the server
+      // refuses with `?error=pick-tier`.
+      //
+      // 🛑 And only while "finished" is actually chosen: not on the server and not
+      // in the unanswered state, because each breaks a form on its own. A
+      // `required` control inside a `hidden` fieldset makes Chrome refuse to submit
+      // the whole form while it hunts for something it cannot focus, so answering
+      // "Yes" would do nothing; and a static `required` would block "Yes" for
+      // anybody with scripting off, who has no sync to clear it. With scripting off
+      // the server's own refusal still stands.
+      for (const d of destinations) d.required = finished;
+    };
+    radios.forEach((r) => r.addEventListener("change", sync));
+    sync();
+  }
+</script>

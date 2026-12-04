@@ -1,0 +1,81 @@
+---
+import { upcomingEventCards } from "../../../services/events.js";
+import { eventCategoryLabel, eventDateParts, eventDays, timeRange } from "../../../lib/format.js";
+
+/**
+ * The next few events as CARDS, with their promotional pictures.
+ *
+ * The other events embed is a vertical list of titles and dates, which is right
+ * beside a page of prose and wrong when the events are the point of the page.
+ * Events carry a promo image (events.image_id), so a card can show one.
+ *
+ * 🛑 A CARD WITHOUT A PICTURE IS NOT A HOLE. Most events have no image yet, and
+ * a grid of grey rectangles would look broken rather than plain — so the date
+ * takes the picture's place, set large. The row reads the same either way.
+ */
+interface Props {
+  count: number;
+}
+const { count } = Astro.props;
+const cards = await upcomingEventCards(count);
+---
+
+{
+  cards.length > 0 && (
+    <div class="not-prose my-8">
+      {/* One column on a phone, two at sm, and only then the row of three —
+          three 33%-wide cards on a phone is three unreadable columns. `count`
+          decides how many there ARE, never how they sit: the grid is the
+          design's and adapts to the screen. */}
+      <div class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        {cards.map((event) => {
+          const when = eventDateParts(event.startsAt);
+          return (
+            <a
+              href={`/events/${event.slug}`}
+              class="group flex flex-col border border-border bg-surface no-underline transition-colors hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              {event.image ? (
+                <img
+                  src={event.image.url}
+                  alt={event.image.alt ?? ""}
+                  loading="lazy"
+                  width={event.image.width ?? undefined}
+                  height={event.image.height ?? undefined}
+                  class="aspect-[3/2] w-full bg-accent object-cover"
+                />
+              ) : (
+                <div class="flex aspect-[3/2] w-full flex-col items-center justify-center bg-accent">
+                  <span class="font-serif text-title font-semibold leading-none text-foreground">{when.day}</span>
+                  <span class="mono mt-1 text-kicker uppercase tracking-[0.14em] text-foreground-muted">
+                    {when.mon} {when.year}
+                  </span>
+                </div>
+              )}
+              <div class="flex flex-1 flex-col gap-2 p-4">
+                <span class="mono text-kicker uppercase tracking-[0.14em] text-accent-events">{eventCategoryLabel(event.category)}</span>
+                <span class="font-serif text-small font-semibold leading-snug text-foreground group-hover:text-primary">{event.title}</span>
+                {event.people.length > 0 && (
+                  /* 🛑 NAMES, NOT LINKS. The whole card is already an anchor to
+                     the event, and an anchor inside an anchor is not a thing a
+                     browser can render — one of the two stops working. The
+                     profile links are on the event page, one click away. */
+                  <span class="text-ui-sm text-foreground-muted">{event.people.map((p) => p.name).join(", ")}</span>
+                )}
+                <span class="kicker mt-auto">
+                  {eventDays(event.startsAt, event.endsAt, { short: true })} · {timeRange(event.startsAt, event.endsAt)}
+                </span>
+              </div>
+            </a>
+          );
+        })}
+      </div>
+      {/* A 44px tap target the width of its words; the margins hand the extra
+          height back, so the text sits where it did under the cards. With a
+          mouse (`pointer-fine:`) it is its drawn line, 16px under them. */}
+      <a href="/events" class="pm-control mt-1.5 flex w-fit -mb-3 text-small text-primary no-underline hover:underline pointer-fine:mt-4 pointer-fine:mb-0">
+        All events →
+      </a>
+    </div>
+  )
+}

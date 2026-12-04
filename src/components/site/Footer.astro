@@ -1,0 +1,203 @@
+---
+import { offlineSections } from "../../services/settings.js";
+import { livePagePaths } from "../../services/site-pages.js";
+import { pathIsOffline } from "../../lib/site-sections.js";
+import { chromeLinkIsLive } from "../../lib/site-routes.js";
+import { publicFooter } from "../../services/site-nav-read.js";
+import OrgMark from "./OrgMark.astro";
+import { isRequiredFooterPage } from "../../lib/site-nav.js";
+import { FOOTER_ABOUT_LINE, ORG_CHARITY_NUMBER, ORG_FOUNDED_YEAR, ORG_NAME } from "../../lib/org";
+
+interface Props {
+  /**
+   * Draw the wizard's footer instead of the website's: the charity line, and
+   * Privacy and Terms. No columns, no phone grid. See `SiteLayout`'s `chrome`.
+   *
+   * 🛑 THE LEGAL PAIR SURVIVES THE CUT AND NOTHING ELSE DOES. Every other
+   * footer link is an exit from a journey the member is held inside, but a
+   * screen collecting an age band, a disability and an ethnicity has to carry the
+   * privacy notice for it.
+   */
+  tunnel?: boolean;
+}
+const { tunnel = false } = Astro.props;
+
+// The charity line and the copyright years. The charity number and founding
+// year are optional (lib/org.ts): an organisation running Harbour that isn't a
+// registered charity omits that part rather than printing an empty one.
+const charityLine = [
+  FOOTER_ABOUT_LINE,
+  ORG_FOUNDED_YEAR ? `Founded ${ORG_FOUNDED_YEAR}.` : null,
+  ORG_CHARITY_NUMBER ? `Registered charity ${ORG_CHARITY_NUMBER}.` : null,
+]
+  .filter(Boolean)
+  .join(" ");
+
+// The end year is computed, so the range never goes stale.
+const copyrightYears = ORG_FOUNDED_YEAR ? `${ORG_FOUNDED_YEAR}–${new Date().getFullYear()}` : `${new Date().getFullYear()}`;
+
+// the designer's footer (ds/patterns.html, "The footer"): off-white, four columns at
+// desktop (the logo and the copyright line; Contact us; Links; Legal), a teal
+// strip with the charity line under it. ONE footer on every page: her About
+// and Journal pages key it to the page's red, which the system does not do.
+//
+// A PHONE DROPS THE COLUMNS, NOT THE LINKS: the same links as the desktop, in
+// the office's order (Links, then Legal), in TWO COLUMNS OF 44px ROWS,
+// hairline separated, the touch standard the rest of the phone work is held to
+// (Rev B §12). Both live here, so they change in one place.
+
+// 🛑 THE FOOTER IS DATA — the second root of `site_nav_entries`. Which pages
+// it carries and in what order is the office's choice; Privacy and Terms are
+// footer-only and required.
+//
+// 🛑 AND IT IS ONE LIST, LAID OUT HERE. Links is that list less the two
+// required pages, which are Legal; a phone draws both, in that order. How it
+// is presented on a phone or a desktop is this component's arithmetic, never a
+// second list.
+const { links: footerLinks } = await publicFooter();
+
+// 🛑 CONTACT US LINKS TO THE CONTACT PAGE AND PRINTS NO ADDRESS. the designer's draft
+// printed a mailbox; an address on a public page is harvested within days, and
+// the office could not change it without a release (contact-topics.ts says the
+// same of the contact form). The page routes each message to the right mailbox
+// on the server. Contact is therefore drawn here, and the list's own Contact
+// entry, if the office keeps one, is not drawn twice.
+const CONTACT_HREF = "/contact";
+const sameAddress = (a: string | null, b: string): boolean => (a ?? "").replace(/\/+$/, "") === b;
+
+
+// 🛑 THE TUNNEL'S TWO LINKS COME OUT OF THE SAME TREE, NOT OUT OF A LITERAL PAIR
+// BESIDE IT.
+//
+// `isRequiredFooterPage` names them: Privacy and Terms, which the office may
+// reorder and reword but not move out of the footer or delete from its last
+// footer placement (lib/site-nav.ts). Reading the tree through that predicate
+// keeps the wording and order the Society chose, and this list cannot come back
+// empty, because the acts that would empty it are refused where they are
+// attempted. A literal pair would go stale the first time somebody renamed
+// Privacy.
+//
+// Deduplicated by address: a footer the Society can arrange is not a place to
+// assume neither page is placed twice.
+const legal: [string, string][] = tunnel
+  ? [
+      ...new Map(
+        footerLinks
+          .filter((item): item is [string, string] => !!item[1] && isRequiredFooterPage(item[1]))
+          .map(([label, href]): [string, [string, string]] => [href, [label, href]]),
+      ).values(),
+    ]
+  : [];
+
+// 🛑 A SECTION TAKEN OFFLINE DROPS OUT OF THE FOOTER TOO, AND SO DOES A PAGE
+// TAKEN OFF THE SITE: a footer link into a 503 or a 404 is a dead end. Every
+// surface that links to a section asks the same function. The reasoning for
+// filtering rather than refusing the hide is on `chromeLinkIsLive`.
+const offlineNow = await offlineSections();
+const livePaths = await livePagePaths();
+const live = (items: [string, string][]): [string, string][] =>
+  // An href is null for a page not built yet — rendered as muted text below, so
+  // it is not a link that can break and not one to filter out.
+  items.filter(([, href]) => !pathIsOffline(href, offlineNow) && (!href || chromeLinkIsLive(href, livePaths)));
+
+const contactLive = !pathIsOffline(CONTACT_HREF, offlineNow);
+const listed = live(footerLinks as [string, string][]);
+const linkColumn = listed.filter(([, href]) => !isRequiredFooterPage(href) && !sameAddress(href, CONTACT_HREF));
+const legalColumn = listed.filter(([, href]) => isRequiredFooterPage(href));
+---
+
+{/* 🛑 TEXT HERE IS NEVER FAINTER THAN `text-foreground-muted`: the footer is
+    small type on a light ground, where the subtle grey sits at 5:1 and no
+    lower. */}
+<footer class="site-footer mt-auto bg-page font-sans text-foreground">
+  {
+    tunnel ? (
+      /* One row: the mark, and the two links the page's own subject matter puts
+         there. The 44px rows are the design system's touch standard (Rev B
+         §12), and the reduced footer is not exempt from it. */
+      <div class="site-wrap flex flex-col gap-2 py-5 md:flex-row md:items-center md:justify-between md:gap-8">
+        <OrgMark width={72} name={false} />
+        <ul class="flex list-none items-center gap-6 p-0 text-caption">
+          {live(legal).map(([label, href]) => (
+            <li>
+              <a href={href} class="flex min-h-[44px] items-center text-foreground no-underline hover:text-action pointer-fine:min-h-0">
+                {label}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ) : (
+      <div class="site-wrap py-8 md:py-12">
+        {/* Phone: the logo, Contact us, then the footer's links in two columns
+            of 44px rows. */}
+        <div class="md:hidden">
+          <OrgMark width={100} />
+          {contactLive && (
+            <div class="mt-6">
+              <h2 class="font-serif text-[1.125rem] font-semibold text-action">Contact us</h2>
+              <a href={CONTACT_HREF} class="flex min-h-[44px] items-center text-caption text-foreground no-underline">Send us a message</a>
+            </div>
+          )}
+          {/* Two COLUMNS, read down the first and then the second, so the
+              list keeps the office's order as the desktop's column does. */}
+          <ul class="mt-4 list-none columns-2 gap-x-5 p-0 text-caption">
+            {[...linkColumn, ...legalColumn].map(([label, href]) => (
+              <li class="break-inside-avoid">
+                {href ? (
+                  <a href={href} class="flex min-h-[44px] items-center text-foreground no-underline hover:text-action">
+                    {label}
+                  </a>
+                ) : (
+                  <span class="flex min-h-[44px] items-center text-foreground-muted">{label}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          <p class="mt-6 text-caption text-foreground-muted">© {copyrightYears} {ORG_NAME}. All rights reserved.</p>
+        </div>
+
+        {/* Desktop: the designer's four columns. The heads sit level with the foot of
+            the logo and everything under them starts on one line, so the grid
+            is two rows: the logo and the three heads, then what each holds.
+            Each link is `.pm-control`: with a mouse it keeps its drawn line,
+            spaced as the design drew it; with a finger (a tablet) it is a 44px row,
+            the rows touching, and each column rises by half of what the row
+            adds to its line, so the first line still starts level with the ©. */}
+        <div class="hidden md:grid md:grid-cols-[1.3fr_1.3fr_1fr_1fr] md:items-end md:gap-x-8 md:gap-y-3">
+          <OrgMark width={112} />
+          {contactLive ? <h2 class="font-serif text-[1.25rem] font-semibold text-action">Contact us</h2> : <div />}
+          <h2 class="font-serif text-[1.25rem] font-semibold text-action">Links</h2>
+          <h2 class="font-serif text-[1.25rem] font-semibold text-action">Legal</h2>
+          <p class="self-start text-caption text-foreground-muted">© {copyrightYears} {ORG_NAME}. All rights reserved.</p>
+          <div class="-mt-[calc((44px_-_1lh)/2)] self-start text-caption pointer-fine:mt-0">
+            {contactLive && <a href={CONTACT_HREF} class="pm-control text-foreground no-underline hover:text-action">Send us a message</a>}
+          </div>
+          <ul class="-mt-[calc((44px_-_1lh)/2)] flex list-none flex-col gap-0 self-start p-0 text-caption pointer-fine:mt-0 pointer-fine:gap-1.5">
+            {linkColumn.map(([label, href]) => (
+              <li>
+                {href ? (
+                  <a href={href} class="pm-control text-foreground no-underline hover:text-action">{label}</a>
+                ) : (
+                  <span class="text-foreground-muted">{label}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          <ul class="-mt-[calc((44px_-_1lh)/2)] flex list-none flex-col gap-0 self-start p-0 text-caption pointer-fine:mt-0 pointer-fine:gap-1.5">
+            {legalColumn.map(([label, href]) => (
+              <li>
+                <a href={href} class="pm-control text-foreground no-underline hover:text-action">{label}</a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    )
+  }
+
+  {/* The strip: the charity line, in white on teal. */}
+  <div class="band-teal">
+    <p class="site-wrap py-4 text-center text-caption text-white">{charityLine}</p>
+  </div>
+</footer>

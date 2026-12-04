@@ -1,0 +1,206 @@
+---
+import type { WizardMode } from "../../../lib/onboarding-steps.js";
+import FieldLabel from "../FieldLabel.astro";
+import StepError from "./StepError.astro";
+import PostcodeCombobox from "../PostcodeCombobox.astro";
+import CountryCombobox from "../CountryCombobox.astro";
+import { COUNTRIES, canonicalCountry } from "../../../lib/countries.js";
+import { postcodeRequiredFor } from "../../../lib/required-details.js";
+import { ACCESS_NEEDS_PLACEHOLDER } from "../../../lib/member-options.js";
+import { getOwnProfile } from "../../../services/account.js";
+import type { DetailsDraft } from "../../../lib/details-draft.js";
+import type { Actor } from "../../../services/authz.js";
+
+/**
+ * The details step. Everything the Society writes to a member with, on one
+ * screen, because this is the single moment the whole membership passes
+ * through a form.
+ *
+ * 🛑 What rides along here rather than becoming its own step:
+ *
+ *  · Pronouns. WordPress had no field, so migrated members start blank, and §77
+ *    says a field only staff can see is half the job. Whether to publish them
+ *    is a listing question and is asked on the listing steps.
+ *  · `legalName`, behind one checkbox: a distinction that applies to a minority
+ *    is a disclosure, not a field (§82), so most members never see the second box.
+ *
+ * Email consent has its own step, and the UKCP registration number is asked on
+ * the listing step (StepListingAbout), beside the accrediting body it qualifies.
+ */
+interface Props {
+  saved: boolean;
+  actor: Actor;
+  error: string | null;
+  /** Which required fields were blank, when the refusal is `details_required`. */
+  errorFields?: string[];
+  /** Which mode's forms these are: the hidden field every wizard POST carries
+   *  so the route knows where to send the member next. Defaults to the cut-over
+   *  in `wizardModeFrom`. */
+  mode?: WizardMode;
+  /** What a refused save typed: shown instead of the saved record. */
+  draft?: DetailsDraft | null;
+}
+const { saved, actor, error, errorFields = [], mode = "welcome", draft = null } = Astro.props;
+
+const saved_ = await getOwnProfile(actor);
+// 🛑 A refused save shows what was typed, not the stored record.
+const profile = draft ? { ...saved_, ...draft, legalName: draft.hasLegalName ? draft.legalName : "" } : saved_;
+const bad = (f: string): "true" | undefined => (errorFields.includes(f) ? "true" : undefined);
+const countryValue = canonicalCountry(profile?.country ?? "");
+const countryInList = countryValue !== "" && COUNTRIES.includes(countryValue);
+const hasLegalName = draft ? draft.hasLegalName : Boolean(profile?.legalName);
+// 🛑 RENDERED FROM THE STORED COUNTRY, THEN KEPT IN STEP BY THE SCRIPT BELOW.
+// Server-rendering it is what makes the UK rule work with scripting off for the
+// members it already applies to — the great majority of the register — rather
+// than being an enhancement they never receive. `lib/required-details.ts` owns
+// the rule; this reads it.
+const postcodeRequired = postcodeRequiredFor(countryValue);
+---
+
+{saved && <p class="notice notice-success mt-6 text-caption">Saved.</p>}
+<StepError error={error} mode={mode} fields={errorFields} />
+
+{/* No line about privacy and no per-field visibility tags: an account is
+    private by convention, and a later step asks the publish question
+    outright. */}
+
+<form method="POST" action="/api/welcome/details" class="mt-8 flex flex-col gap-8">
+  <input type="hidden" name="mode" value={mode} />
+  <section class="flex flex-col gap-4">
+    <label class="flex flex-col gap-1.5">
+      <FieldLabel label="Name" required />
+      <input class="field" type="text" name="name" aria-invalid={bad("name")} value={profile?.name ?? ""} autocomplete="name" required />
+    </label>
+    <label class="flex items-start gap-2.5 text-caption">
+      <input type="checkbox" name="hasLegalName" checked={hasLegalName} class="mt-0.5" data-toggle="legalName" />
+      <span>My legal name is different</span>
+    </label>
+    <label class="flex flex-col gap-1.5" data-when="legalName" hidden={!hasLegalName}>
+      <FieldLabel label="Legal name" />
+      <input class="field" type="text" name="legalName" value={profile?.legalName ?? ""} />
+    </label>
+    {/* 🛑 OPTIONAL, AND IT HAS TO LOOK IT. Blank is the normal answer and an
+        empty one is never rendered anywhere (§67) — so leaving it alone IS the
+        opt-out, and the field must say so rather than reading as one more thing
+        the Society is requiring of everybody. Same control and placeholder as
+        /account/details, which is where a member changes it afterwards.
+        (The tick-box for whether pronouns appear on a public listing is a
+        LISTING choice and lives on the listing step, as it does on
+        /account/profile.) */}
+    <label class="flex flex-col gap-1.5">
+      <FieldLabel label="Pronouns" />
+      <input class="field max-w-[220px]" type="text" name="pronouns" value={profile?.pronouns ?? ""} placeholder="e.g. she / her" />
+    </label>
+  </section>
+
+  <section class="flex flex-col gap-4">
+    <label class="flex flex-col gap-1.5">
+      <FieldLabel label="Email" required />
+      <input class="field" type="email" name="email" aria-invalid={bad("email")} value={profile?.email ?? ""} autocomplete="email" required />
+    </label>
+    <label class="flex flex-col gap-1.5">
+      <FieldLabel label="Phone" />
+      <input class="field" type="tel" name="phone" value={profile?.phone ?? ""} autocomplete="tel" />
+    </label>
+  </section>
+
+  <section class="flex flex-col gap-4">
+    <label class="flex flex-col gap-1.5">
+      <FieldLabel label="Address" required />
+      <input class="field" type="text" name="address" aria-invalid={bad("address")} value={profile?.address ?? ""} autocomplete="address-line1" required />
+    </label>
+    {/* 🛑 The same treatment and words as /account/details: line two is the same
+        field continued, so it gets an sr-only name and an example placeholder,
+        not a second heading. The accessible name is the fuller phrase, on both. */}
+    <label class="flex flex-col gap-1.5">
+      <span class="sr-only">Flat, building or care of</span>
+      <input class="field" type="text" name="addressLine2" value={profile?.addressLine2 ?? ""} autocomplete="address-line2" placeholder="Flat, suite, building" />
+    </label>
+    <label class="flex flex-col gap-1.5">
+      <FieldLabel label="Town or city" required />
+      <input class="field" type="text" name="town" aria-invalid={bad("town")} id="town" value={profile?.town ?? ""} autocomplete="address-level2" required />
+    </label>
+    {/* 🛑 REQUIRED IN THE UK, OPTIONAL EVERYWHERE ELSE, and both halves are the
+        same decision. A UK address without a postcode is an incomplete UK
+        address; a postcode is not a thing an address in Athens or Toronto has,
+        and demanding one is how the platform tells a third of the register it
+        was not built for them. The town carries them instead — which is exactly
+        what `isPlaceable` already allows, so this adds no second address rule.
+        `postcodeRequiredFor` in lib/required-details.ts is the one place that
+        decides it; the label mark, the attribute and the server all read it. */}
+    <label class="flex flex-col gap-1.5" data-postcode-field>
+      <FieldLabel label="Postcode" required={postcodeRequired} />
+      <PostcodeCombobox name="postcode" value={profile?.postcode ?? ""} autocomplete="postal-code" townTarget="town" required={postcodeRequired} />
+    </label>
+    <div class="flex flex-col gap-1.5">
+        <FieldLabel label="Country" required />
+        <CountryCombobox name="country" value={countryValue} inList={countryInList} required invalid={errorFields.includes("country")} />
+      </div>
+  </section>
+
+  <section class="flex flex-col gap-4">
+    {/* 🛑 "e.g." and examples somebody can act on, so it reads as a prompt
+        rather than a saved answer. Both name a real thing the Society does (it
+        runs events and it writes to people), and are the same words on
+        /account/details, where the member comes back to change this. */}
+    <label class="flex flex-col gap-1.5">
+      <FieldLabel label="Access and communication needs" />
+      <textarea class="field" name="accessNeeds" rows="3" placeholder={ACCESS_NEEDS_PLACEHOLDER}>{profile?.accessNeeds ?? ""}</textarea>
+    </label>
+  </section>
+
+  <div class="flex flex-wrap items-center gap-3">
+    <button type="submit" class="btn btn-primary">Confirm and continue</button>
+  </div>
+</form>
+
+<script>
+  import { postcodeRequiredFor } from "../../../lib/required-details.js";
+
+  // Progressive enhancement only: with JS off the legal-name field is simply
+  // visible, which is a longer form and not a broken one.
+  const box = document.querySelector<HTMLInputElement>('[data-toggle="legalName"]');
+  const field = document.querySelector<HTMLElement>('[data-when="legalName"]');
+  if (box && field) {
+    field.hidden = !box.checked;
+    box.addEventListener("change", () => {
+      field.hidden = !box.checked;
+    });
+  }
+
+  // 🛑 THE POSTCODE RULE FOLLOWS THE COUNTRY BOX, AND IT IMPORTS THE RULE
+  // RATHER THAN RE-TESTING FOR "UK". `postcodeRequiredFor` is the same function
+  // the server refuses on and the same one that rendered the mark on the way in,
+  // so a member who switches to Ireland cannot be held on a field the server
+  // would not have asked them for — and one who switches TO the UK is asked
+  // before they press anything rather than after.
+  //
+  // The page arrives already correct for the stored country (the component
+  // renders `required` server-side), so this is enhancement, not the mechanism:
+  // with scripting off the rule still holds for everybody who does not change
+  // their country, and the server holds it for everybody who does.
+  const country = document.querySelector<HTMLSelectElement>("[data-country-select]");
+  const postcodeField = document.querySelector<HTMLElement>("[data-postcode-field]");
+  const postcode = postcodeField?.querySelector<HTMLInputElement>("input[name='postcode']");
+  const labelText = postcodeField?.querySelector<HTMLElement>("[data-label-text]");
+  if (country && postcode && labelText) {
+    const MARK = "required-mark";
+    const syncPostcode = (): void => {
+      const need = postcodeRequiredFor(country.value);
+      postcode.required = need;
+      const existing = labelText.querySelector(`[data-${MARK}]`);
+      if (need && !existing) {
+        const mark = document.createElement("span");
+        mark.className = "tag tag-req ml-2";
+        mark.setAttribute(`data-${MARK}`, "");
+        mark.setAttribute("aria-hidden", "true");
+        mark.textContent = "Required";
+        labelText.appendChild(mark);
+      } else if (!need && existing) {
+        existing.remove();
+      }
+    };
+    country.addEventListener("change", syncPostcode);
+    syncPostcode();
+  }
+</script>

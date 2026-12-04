@@ -1,0 +1,49 @@
+---
+/** A registrant with no renewal for the year yet: what to have to hand, and Start. */
+import { CPD_MIN_ANNUAL } from "../../../lib/cpd.js";
+import { FIVE_YEAR_EVIDENCE, REFLECTION_WORDS } from "../../../lib/reaccreditation.js";
+import { periodLabel, roundYearOpens, type UkcpRound } from "../../../lib/registration-cycle.js";
+
+interface Props {
+  year: number;
+  /** The member's UKCP round, which sets the year's dates. */
+  round: UkcpRound;
+  isFiveYear: boolean;
+  noun: string;
+  /** Has the year finished? Until it has, Submit is not open. */
+  cycleFinished: boolean;
+}
+const { year, round, isFiveYear, noun, cycleFinished } = Astro.props;
+const yearRound = round;
+const periodOf = (y: number) => periodLabel(y, round);
+---
+
+<div class="rounded border border-border bg-background p-7">
+  <h2 class="font-serif text-subhead">Start your {periodOf(year)} {noun}</h2>
+  {/* What to have to hand: one sentence, the list its end. A five-year
+      re-accreditation asks for three more, and its year's CPD needs
+      evidence throughout. */}
+  <p class="mt-3 text-small leading-[1.6] text-foreground-muted">Please make sure you have to hand copies or proof of:</p>
+  <ul class="mt-1 flex list-disc flex-col gap-1 pl-5 text-small leading-[1.6] text-foreground-muted">
+    <li>professional indemnity insurance{isFiveYear && ", including cover to work online"}</li>
+    <li>client and supervision hours</li>
+    <li>supervision arrangements</li>
+    <li>CPD activities for the year, at least {CPD_MIN_ANNUAL} hours</li>
+    {isFiveYear && <li>CPD for each of the four years before</li>}
+    {isFiveYear && <li>a personal reflection of about {REFLECTION_WORDS.toLocaleString("en-GB")} words</li>}
+  </ul>
+  {isFiveYear && <p class="mt-3 text-small leading-[1.6] text-foreground-muted">{FIVE_YEAR_EVIDENCE}</p>}
+  {/* 🛑 Say when the cycle still being lived in can be submitted, in the
+      words the gate and the refused-submit banner use: the day it opens,
+      never the day it ends, which reads as a day to submit on. */}
+  {!cycleFinished && (
+    <p class="mt-2 text-small leading-[1.6] text-foreground-muted">
+      Submit opens on {roundYearOpens(year, yearRound)}.
+    </p>
+  )}
+  <form method="POST" action="/api/account/accreditation" class="mt-5">
+    <input type="hidden" name="action" value="start" />
+    <input type="hidden" name="year" value={year} />
+    <button type="submit" class="btn btn-primary">{isFiveYear ? "Start re-accreditation" : "Start renewal"}</button>
+  </form>
+</div>

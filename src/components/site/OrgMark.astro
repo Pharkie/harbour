@@ -1,0 +1,41 @@
+---
+import { ORG_NAME } from "../../lib/org.js";
+import { BRAND } from "../../lib/brand.js";
+import { showsCurrentLogo } from "../../services/settings.js";
+
+// The organisation's logo on the website, from the overlay's files named in
+// `src/site/brand.json`: the mark alone, and the mark with the organisation's
+// name under it.
+//
+// THE NAME ONLY SITS UNDER THE MARK, AND ONLY AT 100px WIDE OR MORE (the logo
+// page's size rule, read as width). Below that the mark goes alone, which is
+// why the phone header draws it without the name.
+//
+// Drawn on light grounds only: every place the website draws a logo is the
+// off-white page ground. Harbour's dark chrome keeps its own file
+// (`marks.adminLight` in the site configuration, Shell.tsx).
+//
+// The one exception is below: a signed-out visitor while the site is
+// Signed-in only.
+interface Props {
+  /** Rendered width in px. Height follows from the artwork's own ratio. */
+  width?: number;
+  /** Draw the name under the mark. Refused below 100px wide. */
+  name?: boolean;
+  class?: string;
+}
+const { width = 112, name = true, class: cls = "" } = Astro.props;
+
+// 🛑 SIGNED-IN ONLY, SIGNED OUT: the logo the brand holds back (`heldBack` in
+// brand.json) in place of the brand's own (services/settings.ts
+// `showsCurrentLogo`). It carries no name line, so `name` does not apply to it.
+const current = BRAND.heldBack !== null && (await showsCurrentLogo(!!Astro.locals.member));
+const withName = !current && name && width >= 100;
+// Taken from each file's own viewBox, so a re-export at other proportions
+// cannot stretch the logo.
+const image = current ? BRAND.heldBack!.logo : withName ? BRAND.logoWithName : BRAND.logo;
+const src = image.path;
+const height = Math.round(width * (image.height / image.width));
+---
+
+<img src={src} alt={ORG_NAME} width={width} height={height} class:list={["org-logo block", cls]} style={`width:${width}px;height:${height}px`} />

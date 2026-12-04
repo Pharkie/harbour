@@ -1,0 +1,36 @@
+---
+// Upcoming | Past | Recordings tabs for the public events area — MPA tabs
+// (pages sharing one bar), mirroring the journal's Articles | Issues split.
+// Upcoming is the default landing; past is the archive.
+//
+// The Recordings count is PER READER (services/event-recordings.ts filters on
+// role and membership), so the tab appears only when this reader has
+// something to watch — a "Recordings 0" tab for a signed-out visitor is a door
+// to an empty room.
+interface Props {
+  active: "upcoming" | "past" | "recordings";
+  upcomingCount: number;
+  pastCount: number;
+  recordingCount?: number;
+}
+const { active, upcomingCount, pastCount, recordingCount = 0 } = Astro.props;
+---
+
+{/* The website's tab (`.site-tab`, global.css): the live one lifted onto the
+    rule the head ends on. 🛑 The space before each count is load-bearing: it
+    keeps "Upcoming 3" two words in the accessible name. */}
+<nav aria-label="Events" class="mt-6 flex gap-0.5 lg:mt-8">
+  <a href="/events" class="site-tab" aria-current={active === "upcoming" ? "page" : undefined}>
+    Upcoming{" "}<span class="mono text-caption font-normal text-foreground-subtle">{upcomingCount}</span>
+  </a>
+  <a href="/events/past" class="site-tab" aria-current={active === "past" ? "page" : undefined}>
+    Past{" "}<span class="mono text-caption font-normal text-foreground-subtle">{pastCount}</span>
+  </a>
+  {
+    (recordingCount > 0 || active === "recordings") && (
+      <a href="/events/recordings" class="site-tab" aria-current={active === "recordings" ? "page" : undefined}>
+        Recordings{" "}<span class="mono text-caption font-normal text-foreground-subtle">{recordingCount}</span>
+      </a>
+    )
+  }
+</nav>

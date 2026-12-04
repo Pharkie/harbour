@@ -1,0 +1,69 @@
+---
+import Avatar from "../Avatar.astro";
+
+/**
+ * The photograph control for the welcome flow.
+ *
+ * 🛑 A bare `<input type="file">` is not a control: it renders as "Choose file /
+ * no file chosen" with nothing that looks pressable. So the member's current
+ * photo or monogram is shown at listing size and the file input is styled as a
+ * button. A listing without a photograph shows the initials the avatar is
+ * already showing, which is a good listing and not a gap.
+ */
+interface Props {
+  memberId: string;
+  name: string;
+  hasPhoto: boolean;
+}
+const { memberId, name, hasPhoto } = Astro.props;
+const [first = "", ...rest] = name.trim().split(/\s+/);
+const last = rest.at(-1) ?? "";
+---
+
+{/* The photograph and its button are the drop box (src/lib/file-drop.ts). */}
+<div data-photo-picker data-member-id={memberId} data-file-drop class="file-drop-quiet flex items-center gap-5">
+  {/* The photograph as it will appear: the saved one, then the one just cropped
+      drawn over it the moment it is chosen (src/lib/photo-crop.ts). */}
+  <span class="relative inline-flex shrink-0">
+    <Avatar
+      first={first}
+      last={last}
+      seed={memberId}
+      size={72}
+      photoUrl={hasPhoto ? `/api/members/${memberId}/photo` : undefined}
+    />
+    <img data-photo-live alt="" hidden class="absolute inset-0 h-full w-full rounded-full object-cover" />
+  </span>
+  {/* 🛑 `min-w-0`, or this column pushes the page sideways on a phone: a flex
+      item's default `min-width: auto` will not shrink below its content, and the
+      content is a `.btn`, which is `white-space: nowrap`. */}
+  <div class="flex min-w-0 flex-col gap-1.5">
+    {/* 🛑 The limit is in the label, never under it: the formats and the 5 MB
+        are a hard limit the field enforces, which copy-style.md keeps. No caption
+        explains the initials; the avatar beside it already shows them.
+
+        The status line stays empty on purpose: the script below writes "Saving"
+        and "Photo saved" into it. Deleting it makes choosing a file look
+        like nothing happened, which is what the committee reported. */}
+    {/* 🛑 AND IT WRAPS RATHER THAN OVERFLOWING. `.btn` is `white-space: nowrap`
+        with a fixed `height`, which is right for a two-word control and wrong
+        for one carrying a limit as well — so this label takes the same shape
+        `.btn-sm` already takes below `lg` (auto height, its own vertical
+        padding, the 44px floor kept) and folds onto a second line on a phone.
+        The words are not the thing to cut: the formats and the 5 MB are a hard
+        limit the field enforces, which copy-style.md keeps IN the label. */}
+    <label class="btn btn-secondary h-auto min-h-[var(--control-h)] cursor-pointer whitespace-normal py-2 text-left text-caption">
+      {hasPhoto ? "Choose a different photo" : "Choose a photo"} · JPEG, PNG or WebP, up to 5 MB
+      <input type="file" name="photo" accept="image/jpeg,image/png,image/webp" class="sr-only" />
+    </label>
+    <span data-photo-status role="status" aria-live="polite" class="text-caption text-foreground-subtle"></span>
+  </div>
+</div>
+
+<script>
+  import { enableFileDrops } from "../../../lib/file-drop";
+  import { enablePhotoPickers } from "../../../lib/photo-crop";
+
+  enableFileDrops();
+  enablePhotoPickers();
+</script>

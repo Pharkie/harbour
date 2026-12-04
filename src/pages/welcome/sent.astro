@@ -1,0 +1,24 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+
+/**
+ * After "send me a new link".
+ *
+ * It names no address, deliberately. The member knows their own; anybody else
+ * holding a forwarded link learns nothing from this page. It is also the same
+ * page whether or not the resend limit stopped the send.
+ */
+export const prerender = false;
+---
+
+<SiteLayout chrome="tunnel" noindex title={`A new link is on its way${TITLE_SUFFIX}`} active="">
+  <section class="mx-auto flex max-w-[460px] flex-col px-6 py-16">
+    <h1 class="text-heading">A new link is on its way</h1>
+    <p class="mt-2 text-small text-foreground-muted">
+      It goes to the address we hold for you. If nothing arrives in a few minutes, check the spam folder.
+    </p>
+    {/* A standalone link (ds/components.html): no underline, `.btn-link` draws the arrow. */}
+    <a href="/contact" class="btn-link pm-control mt-8 self-start text-caption no-underline">Send us a message</a>
+  </section>
+</SiteLayout>

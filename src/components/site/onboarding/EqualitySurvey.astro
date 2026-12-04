@@ -1,0 +1,149 @@
+---
+import { EQUALITY_CONSENT_FACTS, EQUALITY_QUESTIONS } from "../../../lib/equality-monitoring.js";
+import type { WizardMode } from "../../../lib/onboarding-steps.js";
+
+/**
+ * Design §79's questions, on their own page between Submit and the
+ * confirmation, headed "Membership survey".
+ *
+ * 🛑 Between, not after: never under a heading that says the journey is
+ * complete. The confirmation is what Send or Skip lands on.
+ *
+ * 🛑 A member never reads the words "equality monitoring". The heading, rail
+ * entry, browser title and the sentence under the heading all say "Membership
+ * survey" (one string, `EQUALITY_PAGE_TITLE`), and nothing on this component
+ * names the return. The tables, service, route and report keep the technical
+ * name. See `StepDone.astro` for the three states of that one URL.
+ *
+ * 🛑 It is not a wizard step, because it cannot be edited: `equality_responses`
+ * carries no member id, so there is no row to come back to. Every step stays
+ * revisitable until Submit; this is a separate survey on the far side of it,
+ * where "Send" is the honest verb.
+ *
+ * 🛑 It does not ask whether to draw itself: `resolveWizardStep` owns
+ * `shouldAskEquality`, because the answer decides the page's heading and
+ * whether the rail may show a tick.
+ *
+ * 🛑 The three facts above the first question are not a standfirst and must not
+ * be cut: they are on copy-style.md's exceptions list, and each is a mechanism
+ * the member is entitled to know before answering, above all the third, which
+ * states a price (the answers cannot be withdrawn).
+ *
+ * Radios, never a select: the list of options IS the ask, and a menu hides it.
+ * "Prefer not to say" is a real option in every set rather than the absence of
+ * an answer. Blank every year, deliberately (`services/equality-monitoring.ts`,
+ * rule 07).
+ */
+interface Props {
+  /** Which journey this was reached from — the hidden field the route reads to
+   *  send the member back to the right completion page. */
+  mode: WizardMode;
+}
+const { mode } = Astro.props;
+---
+
+{
+  (
+    <section class="mt-8" data-equality-survey>
+      {/* No heading of its own: the page's heading is `EQUALITY_PAGE_TITLE`, and
+      an h2 here would print it twice. No rule above it either: nothing sits above
+      but the page's heading and its sentence.
+
+      The panel below is not decoration: it is the consent wording, on
+      copy-style.md's exceptions list, telling a member the mechanism before
+      they answer. */}
+      <div class="border border-border border-t-[3px] border-t-primary bg-surface px-5 py-5">
+        <p class="kicker">Good to know</p>
+        <ul class="mt-3 flex list-disc flex-col gap-2 pl-5 text-caption leading-relaxed text-foreground-muted">
+          {EQUALITY_CONSENT_FACTS.map((f) => (
+            <li>
+              <b class="text-foreground">{f.lead}</b> {f.rest}
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <form method="POST" action="/api/welcome/equality" class="mt-6">
+        <input type="hidden" name="mode" value={mode} />
+        <div class="border border-border">
+          {EQUALITY_QUESTIONS.map((q, i) => (
+            <fieldset class:list={["border-0 px-5 py-5", i < EQUALITY_QUESTIONS.length - 1 && "border-b border-border"]}>
+              <legend class="flex items-baseline gap-2.5 px-0">
+                <span class="kicker tabular-nums">{q.number}</span>
+                <span class="text-body">{q.question}</span>
+              </legend>
+              <div class:list={["mt-3 grid gap-x-5 gap-y-2.5", q.columns === 3 ? "sm:grid-cols-3" : q.columns === 2 ? "sm:grid-cols-2" : "grid-cols-1"]}>
+                {q.options.map((o) => (
+                  <label class="flex items-start gap-2.5 text-caption leading-snug">
+                    <input type="radio" name={q.key} value={o.value} class="mt-0.5" />
+                    <span>{o.label}</span>
+                  </label>
+                ))}
+              </div>
+              {/* 🛑 The box belongs to one option (`shownFor`) and appears only under it,
+              with a visible label: an unexplained empty box under a question looks like
+              a question and is not one.
+
+              🛑 Server-rendered open, hidden by the script on load, like the training
+              step's destination fieldset: nothing is pre-answered here, so rendering it
+              closed would leave a member with scripting off choosing "I describe it
+              another way" with nowhere to describe it. */}
+              {q.describe && (
+                <div class="mt-3 max-w-[360px]" data-describe-for={q.key} data-describe-when={q.describe.shownFor}>
+                  <label class="flex flex-col gap-1.5">
+                    <span class="field-label">{q.describe.label}</span>
+                    <input class="field" name={q.describe.key} />
+                  </label>
+                </div>
+              )}
+            </fieldset>
+          ))}
+        </div>
+
+        {/* 🛑 "SEND", NOT "SAVE". The verb is true of a survey and false of a step:
+        nothing here is saved to the member's record.
+
+        🛑 The second control is a link called "Skip this". Passing over the survey
+        is the only way past this page, so it must be findable, but it must not
+        compete with sending: one thing to press, one thing to click past. "Skip
+        this" names what it does to the thing in front of it, where "No thank you"
+        reads as declining the Society. Declining is still RECORDED (see the
+        route): a decision the member makes once a year. */}
+        <div class="mt-6 flex flex-wrap items-center gap-5">
+          <button type="submit" name="action" value="send" class="btn btn-primary">
+            Send my answers
+          </button>
+          <button type="submit" name="action" value="skip" class="btn-link text-small">
+            Skip this
+          </button>
+        </div>
+      </form>
+    </section>
+  )
+}
+
+<script>
+  // Each "describe it" box follows the option `shownFor` names, read off the
+  // markup rather than from a second copy of the vocabulary here. The box is
+  // server-rendered open — see the comment on it — so this is the enhancement,
+  // never the mechanism.
+  document.querySelectorAll<HTMLElement>("[data-describe-for]").forEach((box) => {
+    const key = box.dataset.describeFor;
+    const when = box.dataset.describeWhen;
+    if (!key || !when) return;
+    const radios = document.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${key}"]`);
+    if (radios.length === 0) return;
+    const field = box.querySelector<HTMLInputElement>("input[type='text'], input:not([type])");
+    const sync = (): void => {
+      const show = [...radios].some((r) => r.checked && r.value === when);
+      // 🛑 CLEARED WHEN IT GOES. An answer typed under "I describe it another
+      // way" and then abandoned for "White" would otherwise still be posted —
+      // a free-text description of an ethnicity the member is no longer
+      // claiming, in the one table nobody can go back and correct.
+      if (!show && field) field.value = "";
+      box.hidden = !show;
+    };
+    radios.forEach((r) => r.addEventListener("change", sync));
+    sync();
+  });
+</script>

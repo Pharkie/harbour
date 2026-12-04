@@ -1,0 +1,73 @@
+---
+import SiteLayout from "../../../layouts/SiteLayout.astro";
+import WizardBody from "../../../components/site/onboarding/WizardBody.astro";
+import { isOnboardingStep, stepInMode, RETIRED_ONBOARDING_STEPS } from "../../../lib/onboarding-steps.js";
+import { renewalNoticeCopy } from "../../../lib/renewal-notice.js";
+import { REQUIRED_ACTION_NEXT_COOKIE } from "../../../lib/required-actions.js";
+import { safeNextPath } from "../../../lib/safe-redirect.js";
+import { resolveWizardStep, wizardEntryStep, wizardShapeFor } from "../../../services/member-wizard.js";
+import { DETAILS_DRAFT_COOKIE, decodeDetailsDraft } from "../../../lib/details-draft.js";
+import { TITLE_SUFFIX } from "../../../lib/site-blocks.js";
+
+/**
+ * The annual round — the same wizard, the other mode.
+ *
+ * Entered from `/renew` behind an ordinary sign-in rather than from a one-time
+ * token, because a member walks this every year and has a password by then.
+ * Everything else is the cut-over's machinery: the same steps, the same rail,
+ * the same forms, the same service. See lib/onboarding-steps.ts for the matrix
+ * of which steps belong to which mode, and why email preferences and equality
+ * monitoring are both in this one.
+ *
+ * 🛑 THE STEP MUST BELONG TO THIS MODE. `welcome` does not: a member arriving at
+ * their fourth renewal has seen the platform introduced three times. Sending
+ * them to the first step of THEIR mode rather than 404ing keeps a stale
+ * bookmark useful.
+ */
+export const prerender = false;
+
+const { step } = Astro.params;
+if (!Astro.locals.member) return Astro.redirect(`/sign-in?next=/renew/step/${step ?? ""}`);
+// A retired step key goes where its content went — see
+// RETIRED_ONBOARDING_STEPS. Before the mode check, because a retired key belongs
+// to no mode and would otherwise fall through to the first step.
+if (step && RETIRED_ONBOARDING_STEPS[step]) return Astro.redirect(`/renew/step/${RETIRED_ONBOARDING_STEPS[step]}`, 307);
+if (!isOnboardingStep(step) || !stepInMode(step, "renew")) {
+  // 🛑 THIS MEMBER'S FIRST STEP, NOT THE MODE'S. `firstOnboardingStep({ mode:
+  // "renew" })` is a bare shape, which answers "details" for everybody, but the
+  // payment step leads the round for some members. A stale bookmark or a
+  // hand-typed URL must obey the ordering every other door into the wizard
+  // obeys, or it puts exactly the member who most needs the payment screen on
+  // the details screen instead. `wizardEntryStep` asks the shape, as `/renew`
+  // and the funnel do.
+  const shape = await wizardShapeFor(Astro.locals.actor, "renew");
+  return Astro.redirect(`/renew/step/${wizardEntryStep(shape)}`, 307);
+}
+
+const view = await resolveWizardStep({ actor: Astro.locals.actor, mode: "renew", step, url: Astro.url });
+if (view.kind === "redirect") return Astro.redirect(view.to, view.status);
+
+// Where the funnel was taking them, if it intercepted. The middleware writes it;
+// the Done step's button reads it. See lib/required-actions.ts.
+// What a refused details step typed, shown once. See lib/details-draft.ts.
+const draft = step === "details" ? decodeDetailsDraft(Astro.cookies.get(DETAILS_DRAFT_COOKIE)?.value) : null;
+if (draft) Astro.cookies.delete(DETAILS_DRAFT_COOKIE, { path: "/" });
+const returnTo = safeNextPath(Astro.cookies.get(REQUIRED_ACTION_NEXT_COOKIE)?.value ?? null);
+
+// The journey's first screen opens with what this is and when: the banner's own
+// line, from the same branch of `renewalIsDue`, and why to act. The middleware
+// has already asked (lib/renewal-notice.ts).
+const notice = Astro.locals.renewalNotice ?? null;
+const intro = notice && step === wizardEntryStep(view.shape) ? renewalNoticeCopy(notice) : null;
+---
+
+{/* 🛑 THE RESOLVER'S TITLE — same reason as the cut-over page. The last step is
+    three pages at one URL: "Submit", "Membership survey", "Renewal complete". */}
+<SiteLayout
+  chrome="tunnel"
+  noindex
+  title={`${view.title}${TITLE_SUFFIX}`}
+  active=""
+>
+  <WizardBody view={view} actor={Astro.locals.actor} memberId={Astro.locals.member.id} returnTo={returnTo} draft={draft} intro={intro ? `${intro.line} ${intro.why}` : undefined} />
+</SiteLayout>

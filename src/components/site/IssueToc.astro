@@ -1,0 +1,46 @@
+---
+// An issue's contents, as the designer's Journal page draws them (design source
+// ds/patterns.html, "a contents list reads as a contents page"): each group's
+// label under the section rule (one line between sections), then a row per
+// piece, its title the link, its authors under it, its access in words at the
+// right, the rows parted by space (`.list-row`). Rendered by the journal's
+// front page (the current issue) and by every issue's page, so it lives here
+// once. Feed it the output of groupTocBySection().
+import { accessLabel } from "../../lib/membership-access.js";
+
+type TocEntry = { slug: string; title: string; byline: string; access: string };
+interface Props {
+  groups: { section: string | null; entries: { entry: TocEntry; n: number }[] }[];
+  /** The rank of the group labels: h3 under the front page's "Current
+   *  issue", h2 on an issue's own page. */
+  level?: 2 | 3;
+  /** A current member reads "Included in your membership" for "Paid content". */
+  member?: boolean;
+}
+const { groups, level = 2, member = false } = Astro.props;
+const Label = level === 2 ? "h2" : "h3";
+---
+
+<div data-toc>
+  {
+    groups.map((g) => (
+      <>
+        {g.section && <Label class="kicker mx-5 mt-8 border-t border-section pb-1 pt-6 md:mx-6 lg:mx-11">{g.section}</Label>}
+        <ul class="m-0 list-none p-0">
+          {g.entries.map(({ entry: a }) => (
+            <li class="list-row flex items-start justify-between gap-4 mx-5 py-3 md:mx-6 lg:mx-11 lg:py-4">
+              <div class="min-w-0">
+                {/* A block, so the title's line is a 44px target on a phone. */}
+                <a href={`/journal/${a.slug}`} class="block min-h-11 py-2.5 font-serif text-[1.0625rem] font-semibold leading-[1.35] text-foreground no-underline hover:underline lg:text-[1.125rem]">
+                  {a.title}
+                </a>
+                {a.byline && <p class="-mt-1 mb-2 font-sans text-[0.9375rem] leading-[1.4] text-foreground-muted">{a.byline}</p>}
+              </div>
+              <span class:list={["tag mt-3 shrink-0 whitespace-nowrap", a.access === "open" && "tag-primary"]}>{accessLabel(a.access !== "open", member)}</span>
+            </li>
+          ))}
+        </ul>
+      </>
+    ))
+  }
+</div>

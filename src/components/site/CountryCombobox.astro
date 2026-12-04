@@ -1,0 +1,240 @@
+---
+import { COUNTRIES } from "../../lib/countries.js";
+
+// Country-of-residence picker. Progressive enhancement: a native <select> (the
+// no-JS fallback AND the source of the submitted value) is enhanced into a
+// keyboard-accessible type-ahead — type "brit" → United Kingdom, "america" →
+// United States (alias matching via lib/countries). The chosen value is written
+// back to the select, so the form always submits `name` regardless of JS.
+interface Props {
+  name: string;
+  /** Current (canonical) value. */
+  value: string;
+  /** Whether the value is one of COUNTRIES (else it's shown as a selected extra). */
+  inList: boolean;
+  id?: string;
+  /** Accessible name for the combobox input (no associated <label>). */
+  label?: string;
+  /**
+   * 🛑 IT GOES ON THE `<select>`, WHICH IS THE THING THAT POSTS. The enhanced
+   * combobox input carries no `name` and writes its choice back to the select,
+   * so a `required` on the text box would police a control the form never reads
+   * — and would police nothing at all with scripting off, which is the case this
+   * component exists to serve.
+   */
+  required?: boolean;
+  /** Marks the control as the field a refusal is about. */
+  invalid?: boolean;
+}
+const { name, value, inList, id = "country", label = "Country", required = false, invalid = false } = Astro.props;
+const listId = `${id}-list`;
+const inputId = `${id}-input`;
+---
+
+<div class="relative" data-country-combo>
+  <select class="field" name={name} id={id} data-country-select required={required}>
+    {/* 🛑 A PROMPT, NOT AN EM DASH, ON A FIELD THAT IS REQUIRED. The empty option
+        read "—", which a screen reader announces as nothing useful or as
+        "minus", and which on a required field is not an option at all: it is the
+        state the member has to leave. "Select a country" says what the control
+        wants; it is the select's own placeholder rather than a note beside it,
+        so copy-style.md's ban on prose under a control does not reach it.
+        Empty `value`, so `required` still refuses it. */}
+    <option value="">Select a country</option>
+    {!inList && value && <option value={value} selected>{value}</option>}
+    {COUNTRIES.map((c) => <option value={c} selected={inList && value === c}>{c}</option>)}
+  </select>
+
+  {/* Enhanced combobox — hidden until JS reveals it (and hides the select). */}
+  <div class="hidden" data-country-ui>
+    <input
+      type="text"
+      id={inputId}
+      class="field"
+      role="combobox"
+      aria-label={label}
+      aria-expanded="false"
+      aria-controls={listId}
+      aria-autocomplete="list"
+      autocomplete="off"
+      placeholder="e.g. Ireland"
+      data-country-input
+      aria-invalid={invalid ? "true" : undefined}
+    />
+    <ul
+      id={listId}
+      role="listbox"
+      aria-label="Countries"
+      class="absolute left-0 right-0 z-20 mt-1 max-h-64 overflow-auto rounded-(--radius-lg) border border-border bg-background py-1 shadow-(--shadow-e2)"
+      data-country-listbox
+      hidden
+    >
+    </ul>
+  </div>
+</div>
+
+<script>
+  import { searchCountries, canonicalCountry } from "../../lib/countries.js";
+
+  document.querySelectorAll<HTMLElement>("[data-country-combo]").forEach((combo) => {
+    const select = combo.querySelector<HTMLSelectElement>("[data-country-select]");
+    const ui = combo.querySelector<HTMLElement>("[data-country-ui]");
+    const input = combo.querySelector<HTMLInputElement>("[data-country-input]");
+    const listbox = combo.querySelector<HTMLUListElement>("[data-country-listbox]");
+    if (!select || !ui || !input || !listbox) return;
+
+    // Enhance: hide the native select, reveal the combobox seeded with its value.
+    select.classList.add("hidden");
+    select.setAttribute("tabindex", "-1");
+    select.setAttribute("aria-hidden", "true");
+    ui.classList.remove("hidden");
+    input.value = select.value;
+
+    // 🛑 THE REQUIREMENT MOVES TO THE VISIBLE BOX, AND IT MUST. A `required`
+    // control that is `display: none` is still validated, and the browser then
+    // refuses to submit the form because it cannot focus the thing to complain
+    // about — Chrome logs "An invalid form control with name='country' is not
+    // focusable" to a console no member has open, and the page simply does
+    // nothing when the button is pressed. Measured on the details step against a
+    // seeded member with no country: `checkValidity()` answered true, the press
+    // was swallowed, and nothing on screen changed.
+    //
+    // That is worse than the state it was meant to prevent: a member typing
+    // their address, pressing Save and continue, and being given no error, no
+    // save and no reason. So the attribute lives on whichever control is
+    // actually on screen — the select when this script has not run (where it
+    // works exactly as authored), the combobox input when it has. The input
+    // carries no `name`, so it submits nothing; `commit` writes both, so a
+    // chosen country satisfies it and the select still supplies the value.
+    if (select.required) {
+      select.required = false;
+      input.required = true;
+    }
+
+    let options: string[] = [];
+    let active = -1;
+
+    const close = () => {
+      listbox.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+      active = -1;
+    };
+
+    /**
+     * 🛑 WRITING `select.value` FIRES NOTHING, AND SOMETHING IS LISTENING.
+     *
+     * A programmatic assignment to a `<select>` does not raise `change` — only a
+     * human picking an option does. This component is the only way a member with
+     * scripting on ever sets their country, so without this every `change`
+     * listener on the underlying select would be dead code for the whole
+     * membership.
+     *
+     * One is load-bearing: the details step and `/account/details` both follow
+     * the country box to decide whether a postcode is required
+     * (`postcodeRequiredFor`, lib/required-details.ts). Without the event, a
+     * member who switched from the United Kingdom to Italy would keep `required`
+     * on an empty postcode, and pressing Save would do nothing at all — no error,
+     * no save, no reason, which is the exact failure the block above this
+     * describes. A check against the NATIVE select cannot see it: the listener
+     * works there, and nobody sees the native select.
+     */
+    const publish = () => select.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const commit = (country: string) => {
+      // Only values present in the select can be submitted; all COUNTRIES are
+      // options, so a search result is always selectable.
+      const canon = canonicalCountry(country);
+      const match = Array.from(select.options).find((o) => o.value === canon);
+      if (match) select.value = canon;
+      input.value = canon;
+      close();
+      publish();
+    };
+
+    const render = (q: string) => {
+      options = searchCountries(q, 8);
+      listbox.innerHTML = "";
+      options.forEach((country, i) => {
+        const li = document.createElement("li");
+        li.id = `${listbox.id}-opt-${i}`;
+        li.setAttribute("role", "option");
+        li.setAttribute("aria-selected", "false");
+        li.className = "flex cursor-pointer items-center px-3 py-2 text-small hover:bg-surface aria-selected:bg-accent aria-selected:text-primary min-h-11 pointer-fine:min-h-auto";
+        li.textContent = country;
+        li.addEventListener("mousedown", (e) => {
+          e.preventDefault(); // keep focus; fire before blur
+          commit(country);
+        });
+        listbox.appendChild(li);
+      });
+      listbox.hidden = options.length === 0;
+      input.setAttribute("aria-expanded", String(options.length > 0));
+      active = -1;
+    };
+
+    const setActive = (i: number) => {
+      const items = Array.from(listbox.querySelectorAll<HTMLLIElement>('[role="option"]'));
+      items.forEach((li) => li.setAttribute("aria-selected", "false"));
+      active = ((i % items.length) + items.length) % items.length;
+      const li = items[active];
+      if (li) {
+        li.setAttribute("aria-selected", "true");
+        input.setAttribute("aria-activedescendant", li.id);
+        li.scrollIntoView({ block: "nearest" });
+      }
+    };
+
+    input.addEventListener("input", () => render(input.value));
+    input.addEventListener("focus", () => {
+      if (listbox.hidden) render(input.value);
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (listbox.hidden) render(input.value);
+        setActive(active + 1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActive(active - 1);
+      } else if (e.key === "Enter") {
+        const chosen = options[active];
+        if (!listbox.hidden && active >= 0 && chosen) {
+          e.preventDefault();
+          commit(chosen);
+          return;
+        }
+        // 🛑 ENTER NEVER SUBMITS A COUNTRY THAT WAS NOT CHOSEN. Typed text passes
+        // `required` on the visible box, so without this Enter posted an empty
+        // select. Text that names exactly one country picks it; anything else
+        // keeps the list open. Only an empty, optional box may submit.
+        const typed = input.value.trim();
+        if (typed === "" && !input.required) return;
+        e.preventDefault();
+        const canon = canonicalCountry(typed);
+        const exact = Array.from(select.options).some((o) => o.value !== "" && o.value === canon);
+        const found = exact ? [canon] : typed === "" ? [] : searchCountries(typed, 2);
+        const only = found.length === 1 ? found[0] : undefined;
+        if (only) commit(only);
+        else render(typed);
+      } else if (e.key === "Escape") {
+        close();
+      }
+    });
+    // Leaving the field: accept an exact/alias match, else revert to the select's
+    // value so a half-typed query never becomes the stored country.
+    input.addEventListener("blur", () => {
+      const typed = input.value.trim();
+      if (typed === "") {
+        select.value = "";
+      } else {
+        const canon = canonicalCountry(typed);
+        const ok = Array.from(select.options).some((o) => o.value === canon);
+        if (ok) select.value = canon;
+        input.value = select.value;
+      }
+      close();
+      publish();
+    });
+  });
+</script>

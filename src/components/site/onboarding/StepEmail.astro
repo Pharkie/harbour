@@ -1,0 +1,99 @@
+---
+import type { WizardMode } from "../../../lib/onboarding-steps.js";
+import { MEMBER_EMAIL_CATEGORIES, WIZARD_ESSENTIAL_EMAILS_NOTE } from "../../../lib/email-prefs.js";
+import NoticeboardMirror from "../NoticeboardMirror.astro";
+import { getFollowing, getOwnMarketing } from "../../../services/email-prefs.js";
+import type { Actor } from "../../../services/authz.js";
+
+/**
+ * Step 3. The whole of what the Society may email a member, asked once.
+ *
+ * 🛑 IT IS THE FOUR CONSENTS, NOT ONE. The Society holds four separate category
+ * consents under a master switch, and collapsing them into one yes/no records a
+ * decision the member did not make about the other three.
+ *
+ * 🛑 AND IT IS A REAL CONSENT MOMENT, which is the whole reason it is worth a
+ * step. Most members' recorded consent is either absent or a Mailchimp
+ * last-sync timestamp rather than a decision — see the consent-provenance notes
+ * in docs/next.md for the counts, which belong there and not typed in here. This
+ * is the one occasion the entire membership passes through a form that names
+ * what it is asking about, so what they choose is stamped with a date and a
+ * source.
+ *
+ * The categories are the same vocabulary the account page and the unsubscribe
+ * page read — `lib/email-prefs.ts`, never a second list. The master switch is
+ * not asked here; see the note beside the controls.
+ */
+interface Props {
+  actor: Actor;
+  /** Which mode's forms these are — the hidden field every wizard POST carries
+   *  so the route knows where to send the member next. Defaults to the cut-over
+   *  in `wizardModeFrom`, so a form without it behaves exactly as it always did. */
+  mode?: WizardMode;
+}
+const { actor, mode = "welcome" } = Astro.props;
+const marketing = await getOwnMarketing(actor);
+const following = actor?.id ? await getFollowing(actor.id) : [];
+// A member who has never been asked starts with nothing ticked rather than
+// everything: this is a consent moment, and pre-ticking it would record a
+// decision they did not make.
+const optIn = marketing?.optIn ?? false;
+---
+
+<form method="POST" action="/api/welcome/email-prefs" class="mt-8 flex flex-col gap-8">
+  <input type="hidden" name="mode" value={mode} />
+
+  <fieldset class="flex flex-col gap-3 border-0 p-0">
+    <legend class="kicker p-0">What we send</legend>
+    {
+      MEMBER_EMAIL_CATEGORIES.map((c) => (
+        <label class="flex items-start gap-2.5 rounded border border-border px-4 py-3">
+          {/* 🛑 `optIn &&` IS DELIBERATE AND STAYS. A member whose master switch
+              is off is receiving none of these whatever their per-category rows
+              hold, and that pairing is a real state — "Unsubscribe from
+              everything" in an email footer flips the master alone. Ticking the
+              boxes from storage would put ticks in four consent boxes for
+              somebody who has just unsubscribed, and one press of Confirm and
+              continue would put them back on the list.
+
+              What was wrong was the OTHER end: pressing Confirm over those four
+              empty boxes wrote four explicit falses over answers the member had
+              given and this screen had never shown them. Fixed where it
+              happened, in api/welcome/email-prefs.ts, which now leaves an
+              existing refusal's categories alone. */}
+          <input type="checkbox" name={`cat:${c.key}`} value="1" checked={optIn && (marketing?.categories[c.key] ?? false)} data-follows={following.includes(c.key) ? "1" : undefined} class="mt-1" />
+          <span>
+            <span class="block text-body">{c.label}</span>
+            {c.description && <span class="block text-caption text-foreground-muted">{c.description}</span>}
+          </span>
+        </label>
+      ))
+    }
+  </fieldset>
+
+  <NoticeboardMirror />
+
+  {/* The marker field is what makes a REFUSAL recordable: an unticked box posts
+      nothing, so without it the handler cannot tell "no thank you" from "this
+      form never asked". A large group of members is in exactly the state that
+      ambiguity created — opted out on a WordPress record that does not exist. */}
+  <input type="hidden" name="prefsSubmitted" value="1" />
+
+  {/* 🛑 THERE IS NO "SEND ME THESE" MASTER SWITCH HERE, and its absence is the
+      design. Asked after the four categories, it would be a question the member
+      had just answered. Ticking nothing is a perfectly clear "none", so the
+      master switch is DERIVED in api/welcome/email-prefs.ts. It still exists
+      on /account/details, where it is
+      a standing control rather than a step in a sequence. */}
+
+  {/* 🛑 UNDER THE BOXES, NOT OVER THEM. Opening the step, it would be a
+      paragraph about emails a member cannot choose, on a page about choosing
+      emails. Underneath, it is a reassurance: they have just unticked
+      everything and this says what still reaches them. The wizard's own
+      wording: see WIZARD_ESSENTIAL_EMAILS_NOTE for why the two are separate. */}
+  <p class="max-w-[58ch] text-small leading-relaxed text-foreground-muted">{WIZARD_ESSENTIAL_EMAILS_NOTE}</p>
+
+  <div class="flex flex-wrap items-center gap-3">
+    <button type="submit" class="btn btn-primary">Confirm and continue</button>
+  </div>
+</form>

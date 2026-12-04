@@ -1,0 +1,70 @@
+---
+/** Wizard step 2: the four declarations, each yes or no, with details on a yes. */
+import StepNext from "../StepNext.astro";
+import type { AccreditationView } from "../../../services/accreditation-view.js";
+import { DECL_FIELDS } from "../../../lib/accreditation-display.js";
+
+interface Props {
+  view: AccreditationView;
+  nextLabel: string;
+}
+const { view, nextLabel } = Astro.props;
+---
+
+<form method="POST" action="/api/account/accreditation" data-autosave role="tabpanel" id="tab-panel-2" aria-labelledby="tab-btn-2" data-tab-panel="2" class="wizard-step-hidden">
+  <input type="hidden" name="action" value="save-declarations" />
+  <input type="hidden" name="submissionId" value={view.id} />
+  <input type="hidden" name="year" value={view.year} />
+  <h2 class="font-serif text-lede">Declarations</h2>
+  <div class="mt-4 flex flex-col gap-4">
+    {DECL_FIELDS.map((d, i) => (
+      <div class="border-t border-border pt-4 first:border-t-0 first:pt-0" data-decl>
+        <p class="text-small" id={`decl-q-${i}`}>{d.label}</p>
+        {/* THE VISIBLE PROXY CARRIES THE FOCUS RING. The input is
+            sr-only (1×1, clip-path inset(50%)), so nothing of it can
+            be painted — without peer-focus-visible on the span there
+            is no way to see which of these eight buttons you are on,
+            and these are the questions the member signs for. Same
+            class list as the listing switch on /account. */}
+        <div class="mt-2 flex gap-2" role="radiogroup" aria-label={d.label}>
+          <label class="cursor-pointer">
+            <input type="radio" name={d.key} value="yes" checked={view.declarations[i]?.answer === true} class="peer sr-only" />
+            <span class="inline-block rounded border border-[var(--border-control)] px-5 py-1.5 text-caption hover:border-primary peer-checked:border-primary peer-checked:bg-accent peer-checked:text-primary peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary">Yes</span>
+          </label>
+          <label class="cursor-pointer">
+            <input type="radio" name={d.key} value="no" checked={view.declarations[i]?.answer === false} class="peer sr-only" />
+            <span class="inline-block rounded border border-[var(--border-control)] px-5 py-1.5 text-caption hover:border-primary peer-checked:border-primary peer-checked:bg-accent peer-checked:text-primary peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary">No</span>
+          </label>
+        </div>
+        {/* 🛑 A real label, not a placeholder: a screen reader may not announce
+            a placeholder and it vanishes on typing, on a box where somebody
+            writes out a complaint, a caution or a restriction. With four on one
+            form, the accessible name carries the question too.
+            `aria-labelledby` rather than `aria-label` so the visible word stays
+            part of the name and voice control can still reach it. */}
+        <label class="mt-2 flex flex-col gap-1.5" data-decl-detail>
+          <span class="field-label" id={`decl-d-${i}`}>Details</span>
+          <input
+            class="field"
+            name={d.detailKey}
+            aria-labelledby={`decl-d-${i} decl-q-${i}`}
+            value={view.declarations[i]?.detail ?? ""}
+          />
+        </label>
+      </div>
+    ))}
+  </div>
+  <button type="submit" class="btn btn-secondary mt-4">Save declarations</button>
+
+  <StepNext to={3} label={nextLabel} />
+</form>
+
+<style>
+  /* Reveal the details box only when "Yes" is chosen. Pure CSS (:has) so it
+     works without JS; the box is hidden until then.
+     🛑 `flex`, not `block`: the revealed element is the field's label, and this
+     rule outweighs the utility class stacking the label over its input, so
+     `block` would put "Details" beside the box rather than above it. */
+  [data-decl] [data-decl-detail] { display: none; }
+  [data-decl]:has(input[value="yes"]:checked) [data-decl-detail] { display: flex; }
+</style>

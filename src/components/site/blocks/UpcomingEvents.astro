@@ -1,0 +1,33 @@
+---
+import { nextEvents } from "../../../services/events.js";
+import { eventDays, timeRange } from "../../../lib/format.js";
+
+// The next few events, for a page that wants them beside its own words. The
+// events themselves are edited in Harbour → Events; this only decides where the
+// list appears.
+const { next, then } = await nextEvents();
+const events = [next, ...then].filter((e) => e != null);
+---
+
+{
+  events.length > 0 && (
+    <div class="not-prose my-6 flex flex-col">
+      {events.map((event) => {
+        return (
+          <a href={`/events/${event.slug}`} class="list-row group flex items-baseline justify-between gap-4 py-3.5 no-underline">
+            <span class="font-serif text-small font-semibold text-foreground group-hover:text-primary">{event.title}</span>
+            <span class="kicker shrink-0">
+              {eventDays(event.startsAt, event.endsAt, { short: true })} · {timeRange(event.startsAt, event.endsAt)}
+            </span>
+          </a>
+        );
+      })}
+      {/* 44px tall and the width of its words (`self-start`): stretched, the
+          whole width of the list went to /events. With a mouse
+          (`pointer-fine:`) its drawn row, 12px above and below its line. */}
+      <a href="/events" class="pm-control mt-0.5 self-start text-small text-primary no-underline hover:underline pointer-fine:mt-0 pointer-fine:py-3">
+        All events →
+      </a>
+    </div>
+  )
+}

@@ -1,0 +1,60 @@
+---
+import SiteLayout from "../../../layouts/SiteLayout.astro";
+import WizardBody from "../../../components/site/onboarding/WizardBody.astro";
+import { isOnboardingStep, RETIRED_ONBOARDING_STEPS, WELCOME_TWO_FACTOR_PATH } from "../../../lib/onboarding-steps.js";
+import { mustSetUpTwoFactor } from "../../../services/two-factor.js";
+import { REQUIRED_ACTION_NEXT_COOKIE } from "../../../lib/required-actions.js";
+import { safeNextPath } from "../../../lib/safe-redirect.js";
+import { resolveWizardStep } from "../../../services/member-wizard.js";
+import { DETAILS_DRAFT_COOKIE, decodeDetailsDraft } from "../../../lib/details-draft.js";
+import { TITLE_SUFFIX } from "../../../lib/site-blocks.js";
+
+/**
+ * The welcome wizard: the one journey a member inherited from WordPress makes,
+ * once, after setting their password.
+ *
+ * Every step is a plain form POST and works with no JavaScript, because some
+ * members read the email on a phone on a train.
+ *
+ * 🛑 It must degrade for somebody who ignores the email for a month, which is
+ * why the step is in the URL and in `member_onboarding.step`. Abandoning halfway
+ * and coming back resumes, and every step but the first and last can be passed
+ * over.
+ *
+ * 🛑 The frontmatter is thin on purpose: the logic is `resolveWizardStep`, and
+ * `/renew/step/[step].astro` is the same few lines with one word changed. That
+ * is what makes the annual round a mode rather than a second wizard (see
+ * lib/onboarding-steps.ts).
+ */
+export const prerender = false;
+
+const { step } = Astro.params;
+// A retired step goes where its content went, not back to the start: see
+// RETIRED_ONBOARDING_STEPS.
+if (step && RETIRED_ONBOARDING_STEPS[step]) return Astro.redirect(`/welcome/step/${RETIRED_ONBOARDING_STEPS[step]}`, 307);
+if (!isOnboardingStep(step)) return Astro.redirect("/welcome/step/welcome", 307);
+if (!Astro.locals.member) return Astro.redirect(`/sign-in?next=/welcome/step/${step}`);
+// Staff set two-factor up before the numbered steps, with no way round it.
+if (await mustSetUpTwoFactor(Astro.locals.member.id, Astro.locals.actor)) return Astro.redirect(WELCOME_TWO_FACTOR_PATH);
+
+const view = await resolveWizardStep({ actor: Astro.locals.actor, mode: "welcome", step, url: Astro.url });
+if (view.kind === "redirect") return Astro.redirect(view.to, view.status);
+
+// Where the funnel was taking them, if it intercepted. See lib/required-actions.ts.
+// What a refused details step typed, shown once. See lib/details-draft.ts.
+const draft = step === "details" ? decodeDetailsDraft(Astro.cookies.get(DETAILS_DRAFT_COOKIE)?.value) : null;
+if (draft) Astro.cookies.delete(DETAILS_DRAFT_COOKIE, { path: "/" });
+const returnTo = safeNextPath(Astro.cookies.get(REQUIRED_ACTION_NEXT_COOKIE)?.value ?? null);
+---
+
+{/* 🛑 The resolver's title, not the step definition's. They differ on the last
+    step, which is three pages at one URL: "Submit", then "Membership survey",
+    then "Setup complete". */}
+<SiteLayout
+  chrome="tunnel"
+  noindex
+  title={`${view.title}${TITLE_SUFFIX}`}
+  active=""
+>
+  <WizardBody view={view} actor={Astro.locals.actor} memberId={Astro.locals.member.id} returnTo={returnTo} draft={draft} />
+</SiteLayout>

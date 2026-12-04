@@ -1,0 +1,13 @@
+{
+  // scripts/ write to prod databases and the deploy pipeline, so they get the
+  // same strictness as src/ — a stale-arity call in a migrate script rode
+  // invisibly until 2026-08-24 because nothing typechecked this tree.
+  // Run via `bun run typecheck`; a separate project because the app tsconfig
+  // is consumed by astro check, which has no business walking scripts/.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["bun"]
+  },
+  "include": ["scripts/**/*.ts"]
+}

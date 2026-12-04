@@ -1,0 +1,287 @@
+---
+import SiteLayout from "../layouts/SiteLayout.astro";
+import PageHead from "../components/site/PageHead.astro";
+import { listMembershipPageTiers, ownMembership } from "../services/membership.js";
+import { getOfficeEmail, ukcpRegistrationFeeOrNull } from "../services/settings.js";
+import { pounds, tierPrice } from "../lib/format.js";
+import { introductoryOfferLine } from "../lib/membership-tiers.js";
+import { memberGateMessage } from "../lib/member-gate.js";
+import { MEMBERS_ONLY_REASON } from "../lib/members-only.js";
+import { TITLE_SUFFIX } from "../lib/site-blocks.js";
+import { BURSARY_NAME, JOURNAL_TITLE, ORG_NAME, ORG_SHORT_NAME } from "../lib/org.js";
+import { moduleOn, NEWSLETTER } from "../lib/modules.js";
+
+// SSR so the displayed prices come from the DB (admin-editable), not a frozen build.
+export const prerender = false;
+
+// Membership — a shared "every membership includes" list, then one equal card
+// per tier the office has chosen to feature, showing only what differs. No
+// "most popular" upsell, per the design.
+//
+// The shared list is the one thing here written by hand, and it is the right
+// thing to write by hand: it is what every membership includes, so it belongs
+// to no tier and no tier row could hold it.
+//
+// The journal's line and the newsletter's only where their module runs
+// (lib/modules.ts).
+const sharedBenefits = [
+  ...(moduleOn("journal") ? [`Full online access to ${JOURNAL_TITLE}`] : []),
+  "Listed in Find a therapist (qualified practitioners)",
+  ...(moduleOn("circular") ? [`The ${NEWSLETTER.name}, our magazine`] : []),
+  `Discounted tickets to ${ORG_SHORT_NAME} events`,
+  "Voting rights at the AGM",
+];
+
+// A reader sent here by something members-only they could not open. Without this
+// the page is a sales pitch that arrives from nowhere: they clicked "October
+// 2017" and got "Join the Society." The line says what happened; the tiers below
+// are already the answer to it, so nothing else is added.
+//
+// 🛑 THE LINE COMES FROM `member-gate`, which is also what decided to send them
+// here, and it names no kind of thing: an archive PDF, an event and a journal
+// article all reach this page.
+const membersOnly = Astro.url.searchParams.get("reason") === MEMBERS_ONLY_REASON;
+// 🛑 THIS PAGE IS WHERE A FAILED JOIN LANDS. `startJoin` returns
+// `/membership?error=payments_not_live` for a rejoin, a resumed join and a
+// first-time one, so without reading `error` here somebody who pressed
+// "Continue to payment →" comes back to the sales page with the same Join
+// buttons and no account of what happened.
+const joinFailed = Astro.url.searchParams.get("error") === "payments_not_live";
+// Everything that routes through `memberGateHref` sends a SIGNED-IN reader here
+// and a signed-out one to sign in, so this is `true` on every real arrival; it
+// is read rather than assumed because a shared link is not a real arrival.
+const signedIn = Boolean(Astro.locals.actor?.id);
+const officeEmail = await getOfficeEmail();
+
+// 🛑 THE CARDS ARE THE TIER ROWS, so archiving a tier takes its card away, a
+// new tier gets one, and no price or line of copy here is a second copy of
+// something the office edits on People → Membership tiers. The rule is
+// `tierIsOnMembershipPage`: featured, and joinable. Order is `sort_order`, which
+// the arrows on that screen write. docs/membership-tiers.md build step 7.
+const cards = await listMembershipPageTiers();
+
+// 🛑 NOBODY IS OFFERED THE MEMBERSHIP THEY ARE ON. A member arriving from
+// their own account card's "What it includes →" would otherwise read "Join the
+// Society." over a Join button on their own tier. `startJoin` refuses them, and
+// /join says so, but a button that exists to be refused is still a button
+// somebody presses.
+//
+// Only the tier they HOLD loses its button. The others keep theirs and are
+// answered on /join with the date their membership runs to — one screen carrying
+// that sentence rather than a rule about tier changes typed onto every card.
+// An OVERDUE member keeps every button: renewing is what they are here for.
+const current = Astro.locals.member?.id ? await ownMembership(Astro.locals.member.id) : null;
+const ownTierSlug = current && !current.overdue ? current.tierSlug : null;
+
+// Three across at most, and one across on a phone whatever the count. Four sit
+// as a square rather than a row of three and an orphan; five or more wrap.
+const cardGrid =
+  cards.length <= 1
+    ? "grid-cols-1"
+    : cards.length === 2
+      ? "grid-cols-1 md:grid-cols-2"
+      : cards.length === 4
+        ? "grid-cols-1 sm:grid-cols-2"
+        : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3";
+
+// The UKCP registration fee is a SETTING (People → Membership tiers), read
+// rather than typed for the same reason the tier prices are: a figure in prose
+// goes on quoting the old one after the office changes it. Null → the sentence
+// says there is a fee without naming it, which is true whatever the number is.
+const ukcpFee = await ukcpRegistrationFeeOrNull();
+
+/** An FAQ, and optionally the page that answers it properly. */
+type Faq = [question: string, answer: string, more?: [label: string, href: string]];
+
+const faqs: Faq[] = [
+  [
+    "Do I need to be a qualified therapist?",
+    // "On whichever rate fits", not "at any rate", which reads as the idiom.
+    "No. Anyone seriously interested in the field is welcome to join, on whichever rate fits. The Find a therapist listing is reserved for qualified practitioners.",
+  ],
+  // UKCP's question and the journal's only where their module runs.
+  ...((moduleOn("ukcp") ? [[
+    "Does membership include UKCP registration?",
+    "No, though membership is a prerequisite for it. Registering with UKCP through us is renewed separately each year: a submission recording your insurance, client and supervision hours and CPD, plus " +
+      `${ukcpFee != null ? `a ${pounds(ukcpFee)} fee` : "a separate annual fee"}. So you need to be a member, but being one doesn’t register you.`,
+    // /ukcp-registration is where it is set out in full.
+    ["How UKCP registration works", "/ukcp-registration"],
+  ]] : []) as Faq[]),
+  [
+    "Can I change my membership later?",
+    "Yes. A change of tier applies straight away, and its fee from your next renewal. Your renewal date stays the same.",
+  ],
+  ...((moduleOn("journal") ? [[
+    // First person, matching §27 and every other question on this page. No "buy
+    // it from Amazon" sentence (§40): digital only, and the newsletter is the
+    // one thing posted.
+    "Do I get a print copy of the journal?",
+    `Membership includes full online access to ${JOURNAL_TITLE}; no tier includes print copies of the journal.${moduleOn("circular") ? ` The ${NEWSLETTER.name}, our magazine, is printed and posted to members.` : ""}`,
+  ]] : []) as Faq[]),
+  [
+    "Bursaries for students?",
+    `The ${BURSARY_NAME} Fund supports students through doctoral research and conference attendance.`,
+  ],
+];
+---
+
+<SiteLayout
+  title={`Membership${TITLE_SUFFIX}`}
+  active=""
+  description={`Join the ${ORG_NAME}: annual membership with full journal access, a listing in Find a therapist and discounted event tickets.`}
+>
+  {/* ── Head (ds/patterns.html, "The pages she did not draw") ── */}
+  {/* 🛑 ONE SENTENCE AT BOTH WIDTHS, short enough for a phone. A condensed
+      phone version makes one claim read two ways depending on the width of the
+      glass, and naming the payment processor means nothing to somebody
+      deciding whether to join a learned society.
+      🛑 NO "Cancel any time from your account." It is in the banned table in
+      copy-style.md by name, as reassurance, here as under a button. What a
+      reader could not have known is the term; that it can be stopped is not a
+      fact they need before deciding to start. */}
+  <PageHead kicker="Membership" heading="Join the Society." lead="Twelve months from the day you join, renewing automatically.">
+    {
+      /* Width-capped: a six-word line ruled across 1280px reads as an empty
+         banner rather than as a note about what just happened. */
+      membersOnly && (
+        <p class="notice notice-info mt-6 max-w-[420px] text-caption">{memberGateMessage(signedIn)}</p>
+      )
+    }
+    {
+      joinFailed && (
+        <p class="notice notice-danger mt-6 max-w-[420px] text-caption">
+          Sorry, that payment couldn’t be started. Please try again, or write to{" "}
+          <a href={`mailto:${officeEmail}`}>{officeEmail}</a>.
+        </p>
+      )
+    }
+  </PageHead>
+
+  {/* ── Tiers ──────────────────────────────────────────────── */}
+  <section class="mx-auto w-full max-w-[1326px] px-5 py-9 md:px-8 lg:px-12 lg:py-12">
+    {/* Every membership includes — the shared benefits, listed once, in the
+        body: a list, not a box. */}
+    <h2 class="kicker">Every membership includes</h2>
+    <ul class="mt-4 grid max-w-[60rem] list-disc grid-cols-1 gap-x-10 gap-y-1.5 pl-5 text-body leading-[1.6] text-foreground sm:grid-cols-2">
+      {
+        sharedBenefits.map((b) => (
+          <li>{b}</li>
+        ))
+      }
+    </ul>
+
+    {/* One card per featured tier — its own name, its own price, its own line.
+        `data-tier-card` carries the NAME, the same handle the admin's rows use:
+        a card is what an assertion about which tiers are offered is about, and
+        the name is what a reader sees. */}
+    {/* A choice of three, drawn as the door cards are: sand, unbordered, one
+        Large Join each, level across the row and one width (ds/patterns.html). */}
+    <div class={`mt-9 grid gap-6 ${cardGrid}`}>
+      {
+        cards.map((t) => (
+          <article data-tier-card={t.name} class="ground-sand flex flex-col p-6 lg:p-8">
+            <h3 class="text-subhead lg:text-[1.75rem]">{t.name}</h3>
+            <div class="mt-4 flex items-baseline gap-2">
+              <span class="font-serif text-title font-semibold">{tierPrice(t.pricePennies)}</span>
+              <span class="kicker">per {t.billingInterval}</span>
+            </div>
+            {/* 🛑 THE OFFER SITS WITH THE PRICE, not in the blurb. A tier's
+                blurb is the office's own line about what the tier is; the free
+                year is a fact about what this reader will be charged, and it
+                changes the number directly above it. Putting it in the blurb
+                would also mean the office had to remember to edit two fields in
+                step whenever the offer changed. */}
+            {introductoryOfferLine(t) && (
+              <p class="mt-1.5 text-caption font-semibold text-foreground">{introductoryOfferLine(t)}</p>
+            )}
+            {/* Empty when the tier has nothing of its own to say. The spacer
+                stays, so cards in a row still line their buttons up. */}
+            <p class="mt-4 flex-1 text-body leading-[1.6] text-foreground">{t.blurb}</p>
+            {/* Their own tier keeps a control and loses the offer: a link to the
+                membership they already have, not a disabled button, which is a
+                dead end on the one card that has somewhere to go. */}
+            {t.slug === ownTierSlug ? (
+              <a href="/account" class="btn btn-ghost btn-lg mt-6 w-full no-underline">
+                <span>Your account <span aria-hidden="true">→</span></span>
+              </a>
+            ) : (
+              <a href={`/join?tier=${t.slug}`} aria-label={`Join: ${t.name}`} class="btn btn-primary btn-lg mt-6 w-full no-underline">
+                Join
+              </a>
+            )}
+          </article>
+        ))
+      }
+    </div>
+
+    {/* Nothing on sale, and the address that works today. Every featured tier
+        has come off sale, or, with Stripe live, none carries a Stripe Price yet:
+        `listMembershipPageTiers` drops a tier with no `stripe_price_id` once
+        Stripe is live, so a database that has not run `stripe:setup` has no
+        cards at all. Without this the page is a wall of benefits with no rates,
+        no buttons and no address. */}
+    {cards.length === 0 && (
+      <p class="notice notice-info mt-5 text-small">
+        Memberships aren’t on sale online just now. To join, write to{" "}
+        <a href={`mailto:${officeEmail}`}>{officeEmail}</a>.
+      </p>
+    )}
+  </section>
+
+  {/* ── UKCP registration ──────────────────────────────────── */}
+  {/* UKCP registration has this panel and a section of its own on /about, not
+      a place in the top menu. It is one of the main things the Society does, so it
+      is not left to an FAQ answer only somebody who thought to ask would find.
+
+      Placed after the prices and before the FAQ, because that is where somebody
+      who has just read "£50 a year" asks what it does and does not cover. The
+      FAQ keeps its own answer and its own link: that answer exists to stop
+      anyone reading the tier prices as covering registration, which is a
+      different job from this panel's, and the two are a screen apart at
+      different weights. */}
+  {moduleOn("ukcp") && (
+  <section class="mx-auto w-full max-w-[1326px] px-5 md:px-8 lg:px-12">
+    <div class="grid grid-cols-1 items-center gap-6 border-t border-section py-9 sm:grid-cols-[1fr_auto] sm:gap-10 lg:py-12">
+      <div class="max-w-[60rem]">
+        <div class="kicker">UKCP registration</div>
+        <h2 class="mt-2 text-subhead leading-snug">Registering as an existential psychotherapist</h2>
+        {/* The fee is read from the same setting the FAQ uses, never typed: the
+            office changes it on People → Membership tiers, and a number in
+            prose here would go on quoting the old one. Null → the sentence says
+            there is a separate fee without naming it, which is true whatever it is. */}
+        <p class="mt-3 text-body leading-[1.6] text-foreground">
+          We register graduates of the trainings we accredit with the UK Council for Psychotherapy, in the modality
+          Existential Psychotherapist. Registration renews each year through us, with its own submission and
+          {ukcpFee != null ? ` a ${pounds(ukcpFee)} fee` : " its own fee"}.
+        </p>
+      </div>
+      <a href="/ukcp-registration" class="btn btn-secondary whitespace-nowrap no-underline max-md:w-full">How registration works</a>
+    </div>
+  </section>
+  )}
+
+  {/* ── FAQ ────────────────────────────────────────────────── */}
+  <section class="mx-auto w-full max-w-[1326px] px-5 md:px-8 lg:px-12">
+    <div class="border-t border-section py-9 lg:py-12">
+    <div class="border-b border-section pb-4">
+      <div class="kicker mb-2">Frequently asked</div>
+      <h2 class="text-subhead">On joining the {ORG_SHORT_NAME}</h2>
+    </div>
+    <div class="mt-7 grid grid-cols-1 gap-x-16 gap-y-7 md:grid-cols-2">
+      {
+        faqs.map(([q, a, more]) => (
+          <div>
+            <h3 class="text-body font-semibold">{q}</h3>
+            <p class="mt-2 text-body leading-[1.6] text-foreground">{a}</p>
+            {more && (
+              <p class="mt-1.5 text-small">
+                <a href={more[1]} class="pm-control text-primary underline">{more[0]}</a>
+              </p>
+            )}
+          </div>
+        ))
+      }
+    </div>
+    </div>
+  </section>
+</SiteLayout>

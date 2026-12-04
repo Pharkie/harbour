@@ -1,0 +1,498 @@
+---
+import { memberUnplacedLine } from "../../lib/placed-country.js";
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import Avatar from "../../components/site/Avatar.astro";
+import BackLink from "../../components/account/BackLink.astro";
+import FieldLabel from "../../components/site/FieldLabel.astro";
+import PostcodeCombobox from "../../components/site/PostcodeCombobox.astro";
+import CountryCombobox from "../../components/site/CountryCombobox.astro";
+import { COUNTRIES, canonicalCountry } from "../../lib/countries.js";
+import { ALL_REQUIRED_DETAIL_FIELDS, missingDetailsMessage, postcodeRequiredFor, type RequiredDetailField } from "../../lib/required-details.js";
+import { ACCESS_NEEDS_PLACEHOLDER, ukcpRegistrationLabel } from "../../lib/member-options.js";
+import { TwoFactorSetup } from "../../components/TwoFactorSetup";
+import { getOwnProfile, MIN_PASSWORD_LENGTH } from "../../services/account.js";
+import { photoRefusal } from "../../services/members.js";
+import { ownCommitteePhoto } from "../../services/committee.js";
+import { pendingEmailChange } from "../../services/email-change.js";
+import NoticeboardMirror from "../../components/site/NoticeboardMirror.astro";
+import { getFollowing, getOwnMarketing } from "../../services/email-prefs.js";
+import { MEMBER_EMAIL_CATEGORIES, ESSENTIAL_EMAILS_ALWAYS_SEND } from "../../lib/email-prefs.js";
+import { STAFF_NOTIFICATIONS } from "../../lib/staff-notifications.js";
+import { offeredTo, ownStaffNotifications } from "../../services/staff-notifications.js";
+import { adminHome, ROLE_LABELS, rolesOf } from "../../lib/capabilities.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+import { ORG_SHORT_NAME } from "../../lib/org.js";
+import { moduleOn } from "../../lib/modules.js";
+
+// Member self-service: account details — the PRIVATE side (sign-in email, contact
+// details, photo, password). The public directory listing is edited separately at
+// /account/profile. Form POSTs (work without JS); gated on a signed-in member.
+export const prerender = false;
+if (!Astro.locals.member) return Astro.redirect("/sign-in?next=/account/details");
+const profile = await getOwnProfile(Astro.locals.actor);
+if (!profile) return Astro.redirect("/sign-in?next=/account/details");
+const countryValue = canonicalCountry(profile.country);
+const countryInList = countryValue !== "" && COUNTRIES.includes(countryValue);
+const memberId = Astro.locals.member.id;
+// A new sign-in email waiting for its link (services/email-change.ts). Read from
+// the record rather than carried on the redirect, so it is still said on the
+// next visit, and gone once the link is opened or runs out.
+const pendingEmail = await pendingEmailChange(memberId);
+// "Show my photo on the committee page": offered only while they hold a
+// committee post, and theirs alone to set.
+const committeePhoto = await ownCommitteePhoto(memberId);
+
+// Work-queue emails a member of staff has asked for: their own choice, on their
+// own account page, beside their marketing preferences. An administrator cannot
+// subscribe somebody else, and the card is absent for a member with no staff role.
+const staffNotifications = offeredTo(Astro.locals.actor);
+const staffNotificationsOn = staffNotifications.length ? await ownStaffNotifications(Astro.locals.actor) : {};
+const notificationsSaved = Astro.url.searchParams.get("notifications") === "1";
+
+const saved = Astro.url.searchParams.get("saved");
+const error = Astro.url.searchParams.get("error");
+const photoFlash = Astro.url.searchParams.get("photo");
+const pwOk = Astro.url.searchParams.get("pwok");
+// Other sessions ended by the change — see /api/account/password.
+const pwSignedOut = Number(Astro.url.searchParams.get("signedout")) || 0;
+const pwError = Astro.url.searchParams.get("pwerror");
+
+const ERROR_MSG: Record<string, string> = {
+  email_taken: "That email is already used by another member. Please choose a different one.",
+  email_invalid: "Please enter a valid email address.",
+  email_too_many: "Too many tries. Please try again later.",
+  invalid_postcode: "That postcode doesn’t look right. Check it and try again.",
+  name_required: "Your name can’t be blank.",
+};
+// 🛑 The required set is the wizard's, asked the wizard's way: `lib/required-
+// details.ts` is the rule, this page marks the same fields with the same
+// "Required" tag and conditional postcode, and /api/account/details refuses
+// the same set. A member edits their address here for the rest of their
+// membership, so this screen must not let them empty it.
+//
+// Narrowed against the real field names before anything is rendered: the
+// refusal arrives as `?missing=town,postcode` and a hand-edited query string
+// must not be able to put arbitrary text on the page in the Society's voice.
+const missingFields = (Astro.url.searchParams.get("missing") ?? "")
+  .split(",")
+  .filter((f): f is RequiredDetailField => (ALL_REQUIRED_DETAIL_FIELDS as readonly string[]).includes(f));
+const postcodeRequired = postcodeRequiredFor(countryValue);
+const errorMessage = error
+  ? error === "details_required"
+    ? missingDetailsMessage(missingFields) || "We need a few more of your details."
+    : (ERROR_MSG[error] ?? "Something went wrong. Please try again.")
+  : null;
+const PW_MSG: Record<string, string> = {
+  match: "The new password and its confirmation didn’t match.",
+  weak: `Please choose a password of at least ${MIN_PASSWORD_LENGTH} characters.`,
+  current: "Your current password wasn’t correct.",
+  nocred: "This account has no password set. Please use a sign-in link instead.",
+  auth: "Please sign in again to change your password.",
+};
+const pwMessage = pwError ? (PW_MSG[pwError] ?? "Something went wrong. Please try again.") : null;
+
+// Staff access, stated where the security settings are: two-factor is compulsory
+// for staff accounts (services/two-factor.ts) and this is the line that says why
+// the member is being asked for it.
+const staffRoles = rolesOf(Astro.locals.actor);
+
+const marketing = await getOwnMarketing(Astro.locals.actor);
+const following = Astro.locals.actor?.id ? await getFollowing(Astro.locals.actor.id) : [];
+const prefsSaved = Astro.url.searchParams.get("prefs");
+---
+
+<SiteLayout noindex title={`Account details${TITLE_SUFFIX}`} active="">
+  <section class="mx-auto flex max-w-[1040px] flex-col px-6 py-16">
+    <BackLink />
+    <h1 class="mt-4 text-heading">Account details</h1>
+    {/* 🛑 Nothing between the heading and the form, and no per-field visibility
+        tags: what reaches Find a therapist is chosen in the listing, through
+        switches not on this page, and /account carries "Edit public profile". */}
+
+    {saved && <p class="notice notice-success mt-5 text-caption">Your details have been saved.</p>}
+    {pendingEmail && (
+      <p class="notice notice-info mt-5 text-caption" data-email-pending>
+        {`We’ve sent a link to ${pendingEmail}. Your sign-in email changes when you open it.`}
+      </p>
+    )}
+    {errorMessage && <p class="notice notice-danger mt-5 text-caption">{errorMessage}</p>}
+
+    {/* Photo. The card is the drop box: a photograph dropped on it uploads, as
+        one chosen with its button does. */}
+    <div data-photo-picker data-member-id={memberId} data-reload-to="/account/details?photo=ok" data-file-drop class="mt-8 flex items-start gap-5 rounded border border-border bg-surface p-4">
+      {/* Initials only — Avatar takes the dying pair because that is what it
+          needs; it is not a name being displayed (§75). */}
+      <span class="relative inline-flex shrink-0">
+        <Avatar first={profile.firstName} last={profile.lastName} seed={memberId} size={72} photoUrl={profile.hasPhoto ? `/api/members/${memberId}/photo?v=${Date.now()}` : undefined} />
+        <img data-photo-live alt="" hidden class="absolute inset-0 h-full w-full rounded-full object-cover" />
+      </span>
+      <div class="flex-1">
+        <span class="kicker">Profile photo</span>
+        <p data-photo-status role="status" aria-live="polite" class="mt-2 text-caption empty:hidden"></p>
+        {photoFlash === "ok" && <p class="mt-2 text-caption text-good">Photo saved.</p>}
+        {photoFlash && photoFlash !== "ok" && <p class="mt-2 text-caption text-primary">{photoRefusal(photoFlash)}</p>}
+        <div class="mt-2.5 flex flex-wrap items-center gap-2">
+          <form method="POST" action={`/api/members/${memberId}/photo`} enctype="multipart/form-data" data-photo-form>
+            <input type="hidden" name="next" value="/account/details" />
+            <label class="btn btn-secondary inline-flex cursor-pointer px-3 py-1 text-caption focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary">
+              {profile.hasPhoto ? "Replace photo" : "Upload photo"}
+              <input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required class="sr-only" data-photo-input />
+            </label>
+          </form>
+          {profile.hasPhoto && (
+            <form method="POST" action={`/api/members/${memberId}/photo`}>
+              <input type="hidden" name="next" value="/account/details" />
+              <input type="hidden" name="action" value="remove" />
+              <button type="submit" class="btn-link text-caption">Remove photo</button>
+            </form>
+          )}
+        </div>
+        {committeePhoto.offered && (
+          <form method="POST" action="/api/account/committee-photo" class="mt-2 flex flex-wrap items-center gap-2.5">
+            {/* The listing switch's anatomy (/account): a 36 × 20 track inside a
+                label that is the 44px target, the words part of the label. */}
+            <label class="flex min-h-11 cursor-pointer items-center gap-3">
+              <input type="checkbox" data-committee-photo-switch name="showCommitteePhoto" class="peer sr-only" checked={committeePhoto.on} />
+              <span class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-(--border-control) transition-colors peer-checked:bg-primary peer-checked:[&>span]:translate-x-4 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary">
+                <span class="ml-0.5 h-4 w-4 rounded-full bg-white transition-transform"></span>
+              </span>
+              <span class="text-small text-foreground">Show my photo on the committee page</span>
+            </label>
+            <noscript><button type="submit" class="btn btn-ghost px-3 py-1 text-caption">Save</button></noscript>
+          </form>
+        )}
+      </div>
+    </div>
+
+    {/* Two columns on desktop, so two-factor sits above the fold for a staff
+        member sent here to enrol. Left: who you are and how you sign in; right:
+        the standing settings. Stacks on narrow screens. */}
+    <div class="mt-5 grid items-start gap-5 lg:grid-cols-[1.35fr_1fr]">
+      <div class="flex flex-col gap-5">
+
+    {/* Your name (§75), the first block on the page. One field, written however
+        the name works: first and last name fail mononyms, family-name-first
+        orders, and anyone whose everyday name is not their legal one.
+
+        🛑 The legal name is a disclosure, not a field (§82): most members' two
+        names are the same. The checkbox label is the whole explanation, and
+        neither name carries a hint (§83). The reveal is CSS only (`:has()` on
+        the checked box, in the style block), so it works with scripting off;
+        an inline handler would be killed by the production CSP. */}
+    <form method="POST" action="/api/account/details" class="flex flex-col gap-4 rounded border border-border bg-surface p-4">
+      <span class="kicker">Your name</span>
+      <label class="flex flex-col gap-1.5">
+        {/* "Name", not "Display name": it is the one name the Society writes to,
+            the disclosure below makes the legal distinction, and the wizard's
+            label is "Name" too. */}
+        <FieldLabel label="Name" required />
+        <input class="field" type="text" name="name" value={profile.name} autocomplete="name" required />
+      </label>
+      <div class="legal-name-disclosure">
+        <label class="flex items-start gap-2.5 text-caption">
+          <input type="checkbox" name="hasLegalName" class="mt-0.5 size-4 shrink-0" checked={profile.legalName !== ""} />
+          <span>My legal name is different</span>
+        </label>
+        <label class="legal-name-field mt-3 flex-col gap-1.5">
+          <FieldLabel label="Legal name" />
+          <input class="field" type="text" name="legalName" value={profile.legalName} />
+        </label>
+      </div>
+      <label class="flex flex-col gap-1.5">
+        <FieldLabel label="Pronouns" />
+        <input class="field max-w-[220px]" type="text" name="pronouns" value={profile.pronouns} placeholder="e.g. she / her" />
+      </label>
+      <div>
+        {/* 🛑 Three independent card saves, one weight between them: name, details
+            and preferences are three forms with three endpoints, and none is the
+            page's primary action, so each save is its region's `.btn-secondary`
+            (global.css, design §57). Change one, change all three. */}
+        <button type="submit" class="btn btn-secondary">Save your name</button>
+      </div>
+    </form>
+
+    {/* Contact + sign-in details */}
+    <form method="POST" action="/api/account/details" class="flex flex-col gap-4 rounded border border-border bg-surface p-4">
+      <span class="kicker">Contact &amp; sign-in</span>
+      <label class="flex flex-col gap-1.5"><FieldLabel label="Email" required /><input class="field" type="email" name="email" value={profile.email} autocomplete="email" required /></label>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="flex flex-col gap-1.5"><FieldLabel label="Phone" /><input class="field" type="tel" name="phone" value={profile.phone} autocomplete="tel" /></label>
+        <label class="flex flex-col gap-1.5"><FieldLabel label="Practice email" /><input class="field" type="email" name="workEmail" value={profile.workEmail} autocomplete="work email" /></label>
+      </div>
+      {/* §82 — attached to the PERSON, and acted on when they book an event or
+          when the office writes to them. This is the field that makes an access
+          need actionable: an anonymous monitoring answer gets nobody a hearing
+          loop (§79). The placeholder carries the examples, so there is no
+          explanatory paragraph under it. */}
+      <label class="flex flex-col gap-1.5">
+        <FieldLabel label="Access and communication needs" />
+        <textarea class="field min-h-20" name="accessNeeds" placeholder={ACCESS_NEEDS_PLACEHOLDER}>{profile.accessNeeds}</textarea>
+      </label>
+      {/* One address, in its parts, in the order you would write them: first
+          line, town, postcode, country, the same four fields as the admin
+          (admin/PrivateContactFields.tsx). No free-text address beside them:
+          nothing can parse, geocode or publish one.
+
+          Country is not decoration: with no UK postcode it is what places the
+          member at all, because the town is geocoded as "<town>, <country>".
+          See isPlaceable in lib/work-locations.ts: a UK postcode or a town. */}
+      <label class="flex flex-col gap-1.5">
+        <FieldLabel label="Address" required />
+        <input class="field" type="text" name="address" value={profile.address} autocomplete="address-line1" placeholder="e.g. 12 Bedford Square" required />
+      </label>
+      {/* Line two has no label of its own: it is the same field continued. For
+          some members (a flat, a building) it is the difference between a
+          deliverable address and not. */}
+      <label class="flex flex-col gap-1.5">
+        {/* The same words the onboarding step's own hidden label uses — one
+            field, one name, however you meet it. */}
+        <span class="sr-only">Flat, building or care of</span>
+        <input class="field" type="text" name="addressLine2" value={profile.addressLine2} autocomplete="address-line2" placeholder="Flat, suite, building" />
+      </label>
+      {/* "Postcode", as on the onboarding step, with no note under it: what the
+          directory publishes is decided in the listing editor. A member abroad is
+          placed by town and country (isPlaceable in lib/work-locations.ts), so a
+          blank postcode there is a real answer, not an error. */}
+      <div class="grid gap-4 sm:grid-cols-2">
+        <label class="flex flex-col gap-1.5">
+          <FieldLabel label="Town or city" required />
+          <input class="field" type="text" name="town" id="town" value={profile.town} autocomplete="address-level2" placeholder="e.g. London" required />
+        </label>
+        {/* 🛑 REQUIRED IN THE UK, OPTIONAL EVERYWHERE ELSE — the same rule, from
+            the same function, as the wizard's own details step. A UK address
+            with no postcode is an incomplete UK address; a postcode is not a
+            thing an address in Athens or Toronto has. The mark, the attribute
+            and the server all read `postcodeRequiredFor`. */}
+        <label class="flex flex-col gap-1.5" data-postcode-field>
+          <FieldLabel label="Postcode" required={postcodeRequired} />
+          <PostcodeCombobox name="postcode" value={profile.postcode} autocomplete="postal-code" townTarget="town" required={postcodeRequired} />
+        </label>
+      </div>
+      <div class="flex flex-col gap-1.5 sm:max-w-[calc(50%-0.5rem)]">
+        <FieldLabel label="Country" required />
+        <CountryCombobox name="country" value={countryValue} inList={countryInList} required />
+      </div>
+      {/* 🛑 Tell the member when the geocoder could not place their address, or
+          they read "saved" and opt into a listing that never appears on the map.
+          A caveat on the four fields above, rendered only when it is true.
+          `unplacedReason` is the record's exact wording, via lib/placed-country.ts,
+          so the member and the office never get two reasons for one address. */}
+      {memberUnplacedLine(profile.unplacedReason) && (
+        <p class="notice notice-info text-caption sm:max-w-[calc(50%-0.5rem)]">
+          {memberUnplacedLine(profile.unplacedReason)}.
+        </p>
+      )}
+      {moduleOn("ukcp") && (
+        <div class="flex flex-col gap-1.5">
+          <FieldLabel label="UKCP registration" />
+          <div class="flex items-center gap-2 text-small">
+            <span class:list={["tag", profile.ukcpRegistered ? "tag-good" : ""]}>{ukcpRegistrationLabel(profile.ukcpRegistered, profile.registeredWith)}</span>
+            {/* A link to the route, not a sentence explaining the missing control.
+                44px tall; `-my-3` hands the extra back, so the row stays the
+                height of its tag. */}
+            <a href="/contact" class="pm-control -my-3 text-caption text-primary underline-offset-2 hover:underline pointer-fine:my-0">Contact the registration officer</a>
+          </div>
+        </div>
+      )}
+      {/* Secondary — one of the three card saves; see "Save your name" above. */}
+      <div><button type="submit" class="btn btn-secondary">Save details</button></div>
+    </form>
+
+  
+      </div>
+
+      {/* The standing settings. Security first and as one box: a password and a
+          second factor are one subject, how you get in, and it is what a staff
+          member is sent here for.
+
+          Changing a password is behind a button, as one form in the dialog, not
+          a sequence: password managers expect current and new together, and
+          checking the current one first would tell somebody who has taken over a
+          session which half of the pair they already hold. */}
+      <div class="flex flex-col gap-5">
+
+    <div id="security" class="flex flex-col gap-4 rounded border border-border bg-surface p-4">
+      <span class="kicker">Security</span>
+
+      {staffRoles.length > 0 && (
+        <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-border pb-4">
+          <div class="flex flex-wrap items-baseline gap-2.5">
+            <span class="text-small font-medium text-foreground">Harbour staff access</span>
+            {staffRoles.map((r) => <span class="tag tag-primary">{ROLE_LABELS[r]}</span>)}
+          </div>
+          <a href={adminHome(Astro.locals.actor)} class="btn btn-secondary px-3 py-1.5 text-caption no-underline">Open the admin</a>
+        </div>
+      )}
+
+      <div>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <span class="text-small font-medium text-foreground">Password</span>
+          </div>
+          <button type="button" class="btn btn-secondary px-3 py-1.5 text-caption" data-open-password>Change password…</button>
+        </div>
+        {pwOk && <p class="notice notice-success mt-3 text-caption">Your password has been changed.{pwSignedOut > 0 && ` You’ve been signed out on ${pwSignedOut === 1 ? "one other device" : `${pwSignedOut} other devices`}.`}</p>}
+        {pwMessage && <p class="notice notice-danger mt-3 text-caption">{pwMessage}</p>}
+      </div>
+
+      <div class="border-t border-border pt-4" id="two-factor">
+        <span class="text-small font-medium text-foreground">Two-factor authentication</span>
+        <div class="mt-3"><TwoFactorSetup client:only="react" staff={rolesOf(Astro.locals.actor).length > 0} /></div>
+      </div>
+    </div>
+
+    {/* Email preferences */}
+    <div id="email-prefs" class="rounded border border-border bg-surface p-4">
+      <span class="kicker">Email preferences</span>
+      {prefsSaved && <p class="mt-2 text-caption text-good">Your email preferences have been saved.</p>}
+      {/* What the consent does not cover: a member turning everything off is
+          entitled to know that receipts and password resets still arrive. 🛑 The
+          sentence is the shared one from lib/email-prefs.ts (also on
+          /email-preferences), so the fact has one wording. */}
+      <p class="mt-1 text-caption text-foreground-muted">{ESSENTIAL_EMAILS_ALWAYS_SEND}</p>
+      {marketing && (
+        <form method="POST" action="/api/account/email-prefs" class="mt-4 flex flex-col gap-3">
+          <label class="flex items-start gap-2.5">
+            <input type="checkbox" name="marketing" value="1" checked={marketing.optIn} class="mt-1" />
+            <span>
+              <span class="text-small text-foreground">Receive news and updates from the Society</span>
+            </span>
+          </label>
+          <fieldset class="mt-1 flex flex-col gap-2.5 border-t border-border pt-3">
+            <legend class="sr-only">Email categories</legend>
+            {MEMBER_EMAIL_CATEGORIES.map((c) => (
+              <label class="flex items-start gap-2.5">
+                <input type="checkbox" name={`cat:${c.key}`} value="1" checked={marketing.categories[c.key]} data-follows={following.includes(c.key) ? "1" : undefined} class="mt-1" />
+                <span>
+                  <span class="text-small text-foreground">{c.label}</span>
+                  {c.description && <span class="block text-caption text-foreground-subtle">{c.description}</span>}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          <NoticeboardMirror />
+          {/* Secondary: the third card save; see "Save your name" above. */}
+          <div><button type="submit" class="btn btn-secondary">Save preferences</button></div>
+        </form>
+      )}
+    </div>
+
+    {/* Staff notifications — only for a role that could act on one. */}
+    {staffNotifications.length > 0 && (
+      <div id="staff-notifications" class="mt-5 rounded border border-border bg-surface p-4">
+        <span class="kicker">Staff notifications</span>
+        {notificationsSaved && <p class="mt-2 text-caption text-good">Your staff notifications have been saved.</p>}
+        <form method="POST" action="/api/account/staff-notifications" class="mt-4 flex flex-col gap-3">
+          <fieldset class="flex flex-col gap-2.5">
+            <legend class="sr-only">Work waiting for you</legend>
+            {STAFF_NOTIFICATIONS.filter((n) => staffNotifications.some((o) => o.key === n.key)).map((n) => (
+              <label class="flex items-start gap-2.5">
+                <input type="checkbox" name={`notify:${n.key}`} value="1" checked={staffNotificationsOn[n.key] === true} class="mt-1" />
+                <span class="text-small text-foreground">{n.label}</span>
+              </label>
+            ))}
+          </fieldset>
+          <div><button type="submit" class="btn btn-secondary">Save notifications</button></div>
+        </form>
+      </div>
+    )}
+
+
+      </div>
+    </div>
+
+    {/* m-auto because Tailwind's preflight zeroes the UA stylesheet's `margin:auto`
+        on <dialog>, which is what centres a modal — without it the dialog pins to
+        the top-left corner. */}
+    <dialog data-password-dialog class="m-auto w-[min(28rem,calc(100vw-2rem))] rounded border border-border bg-surface p-0 backdrop:bg-[rgb(0_0_0/0.4)]">
+      <form method="POST" action="/api/account/password" class="flex flex-col gap-3 p-5">
+        <h2 class="text-section">Change password</h2>
+        <input type="hidden" name="returnTo" value="/account/details" />
+        <label class="flex flex-col gap-1.5"><span class="field-label">Current password</span><input class="field" type="password" name="current" autocomplete="current-password" required /></label>
+        <label class="flex flex-col gap-1.5"><span class="field-label">New password</span><input class="field" type="password" name="next" autocomplete="new-password" minlength={MIN_PASSWORD_LENGTH} required /></label>
+        <label class="flex flex-col gap-1.5"><span class="field-label">Confirm new password</span><input class="field" type="password" name="confirm" autocomplete="new-password" minlength={MIN_PASSWORD_LENGTH} required /></label>
+        <div class="mt-1 flex flex-wrap justify-end gap-2">
+          <button type="submit" class="btn btn-primary">Change password</button>
+          <button type="button" class="btn btn-ghost px-3 py-1.5 text-caption" data-close-password>Keep my password</button>
+        </div>
+      </form>
+    </dialog>
+  </section>
+
+  <script>
+    // 🛑 THE SCRIPT'S OWN IMPORT. An Astro script is bundled separately from
+    // the frontmatter, so the module imported above is not in scope here — the
+    // same import the wizard's details step makes for the same rule.
+    import { postcodeRequiredFor } from "../../lib/required-details.js";
+    import { enableFileDrops } from "../../lib/file-drop";
+    import { enablePhotoPickers } from "../../lib/photo-crop";
+
+    // AI agent access and its approvals moved to /account: an older link to
+    // them here goes on there.
+    if (location.hash === "#api-keys" || location.hash === "#approvals") location.replace(`/account${location.hash}`);
+
+    // Native <dialog>: Esc and the backdrop come free, focus is trapped for us,
+    // and it needs no library. showModal() rather than show() so the page behind
+    // is inert while a password is on screen.
+    const pwDialog = document.querySelector<HTMLDialogElement>("[data-password-dialog]");
+    document.querySelector("[data-open-password]")?.addEventListener("click", () => pwDialog?.showModal());
+    document.querySelector("[data-close-password]")?.addEventListener("click", () => pwDialog?.close());
+    // A failed attempt comes back as a page load with ?pwerror=<reason> (the name
+    // the API actually redirects with — see the frontmatter), so reopen the dialog
+    // on the error the member needs to see; otherwise the message lands behind a
+    // closed door and the form looks like it did nothing.
+    if (new URLSearchParams(location.search).has("pwerror")) pwDialog?.showModal();
+
+    // Not an inline onchange: the production CSP blocks handler attributes.
+    document.querySelector<HTMLInputElement>("[data-committee-photo-switch]")?.addEventListener("change", (e) => (e.currentTarget as HTMLInputElement).form?.requestSubmit());
+
+    enableFileDrops();
+    enablePhotoPickers();
+
+    // 🛑 THE POSTCODE RULE FOLLOWS THE COUNTRY BOX, IMPORTING THE RULE RATHER
+    // THAN RE-TESTING FOR "UK" — the same enhancement, from the same function,
+    // as onboarding/StepDetails.astro. The page arrives already correct for the
+    // stored country (the mark and the attribute are server-rendered), so this
+    // is enhancement and not the mechanism: with scripting off the rule holds
+    // for everybody who does not change their country, and the server holds it
+    // for everybody who does.
+    const country = document.querySelector<HTMLSelectElement>("[data-country-select]");
+    const postcodeField = document.querySelector<HTMLElement>("[data-postcode-field]");
+    const postcode = postcodeField?.querySelector<HTMLInputElement>("input[name='postcode']");
+    const postcodeLabel = postcodeField?.querySelector<HTMLElement>("[data-label-text]");
+    if (country && postcode && postcodeLabel) {
+      const syncPostcode = (): void => {
+        const need = postcodeRequiredFor(country.value);
+        postcode.required = need;
+        const existing = postcodeLabel.querySelector("[data-required-mark]");
+        if (need && !existing) {
+          const mark = document.createElement("span");
+          mark.className = "tag tag-req ml-2";
+          mark.setAttribute("data-required-mark", "");
+          mark.setAttribute("aria-hidden", "true");
+          mark.textContent = "Required";
+          postcodeLabel.appendChild(mark);
+        } else if (!need && existing) {
+          existing.remove();
+        }
+      };
+      country.addEventListener("change", syncPostcode);
+      syncPostcode();
+    }
+  </script>
+</SiteLayout>
+
+<style>
+  /* The legal-name disclosure (§82): a minority distinction is a disclosure, not
+     a field. CSS only — no inline handler (the production CSP kills those) and
+     no script at all, so it works with JS off, which is the standard the rest of
+     this form holds to. The field is hidden by default and revealed by the
+     checkbox that precedes it; a member who already has a legal name gets the
+     box rendered checked, so their own value is never hidden from them. */
+  .legal-name-field {
+    display: none;
+  }
+  .legal-name-disclosure:has(input[type="checkbox"]:checked) .legal-name-field {
+    display: flex;
+  }
+</style>

@@ -1,0 +1,1576 @@
+---
+import DirectoryExplore from "../DirectoryExplore.tsx";
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import Avatar from "./Avatar.astro";
+import { avatarColors } from "../../lib/avatar.js";
+import { facetDirectory, loadDirectoryPopulation, textOf, type DirectorySort } from "../../services/directory.js";
+import { readSearch, type SearchReading } from "../../services/directory-reading.js";
+import { isStaff } from "../../services/authz.js";
+import { clientIp } from "../../services/rate-limit.js";
+import {
+  PLACE_CAP_MILES,
+  SHORT_LIST,
+  THERAPIST_SEARCH_PLACEHOLDER,
+  THERAPIST_SEARCH_ARIA,
+  clearSearchQuery,
+  directoryCountLine,
+  matchesListing,
+  postcodeInQuery,
+  widenLabel,
+  type DirectorySearchKind,
+} from "../../lib/directory-search.js";
+import FacetGroup from "./FacetGroup.astro";
+import { facetGroupRenders } from "../../lib/facets.js";
+import { DIRECTORY_DISCLAIMER, accessInEffect, cardFee } from "../../lib/directory-fields.js";
+import { bodyLabel, bodyWordsOf, IN_PERSON, registersShort } from "../../lib/member-options.js";
+import FilterSheet from "./FilterSheet.astro";
+import PageHead from "./PageHead.astro";
+import DirectoryExplainer from "./DirectoryExplainer.astro";
+import { basemap } from "../../lib/env.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+import { ORG_NAME, ORG_SHORT_NAME } from "../../lib/org.js";
+import PlacesNav from "./PlacesNav.astro";
+import { ONLINE_PAGE, placePageHeading, placePagePath, type PlacePageDef } from "../../lib/directory-place-pages.js";
+import { pageStands, placeCounts, placeRows } from "../../services/directory-place-pages.js";
+
+// Public members directory ("Find a therapist" — covers supervisors too, via the
+// "Supervision" option under Works with). Data + facet counts come from the
+// directory service IN-PROCESS during SSR (the layered API-first pattern, no
+// HTTP self-call). Search, facets, sort and paging are all driven by the query
+// string so every view is a shareable URL and works without JavaScript; the
+// script only swaps each tick's answer in place, as progressive enhancement.
+//
+// ONE COMPONENT, THREE ADDRESSES (spec 14): the list page, a place's page
+// (`/find-a-therapist/in/<place>`) and Online (`/find-a-therapist/online`).
+// A place's page is the search for that place: the same reading, the same
+// answer, the same rows and map as typing the place's name; Online is the
+// Setting tick as an address. The three pages in src/pages are one line each.
+interface Props {
+  /** A place's page, or "online"; absent on the list page. */
+  place?: PlacePageDef | "online";
+}
+const { place } = Astro.props;
+const placeDef = place && place !== "online" ? place : null;
+const online = place === "online";
+const onPlacePage = place != null;
+/** Where a tick stays: the page's own address. */
+const pagePath = placeDef ? placePagePath(placeDef) : online ? ONLINE_PAGE.path : "/find-a-therapist";
+
+// The opted-in directory is small (low hundreds), so the list view renders the
+// whole matching set in one page and a client script filters it instantly as you
+// type — no per-keystroke reload. Pagination only kicks in past this cap.
+const PER_PAGE = 500;
+const sp = Astro.url.searchParams;
+// Default browse order is a seeded RANDOM shuffle — fair exposure, nobody is
+// permanently top-of-list by surname. The seed rides the query string so
+// pagination/facet refinement keep one order; a fresh visit reshuffles.
+// ?sort=name|location opts into deterministic orders.
+const sortParam = sp.get("sort");
+const sort = (
+  sortParam === "location" ? "location" : sortParam === "name" ? "name" : sortParam === "updated" ? "updated" : undefined
+) as DirectorySort | undefined;
+const seed = sp.get("seed") || Math.random().toString(36).slice(2, 10);
+const sel = {
+  country: sp.getAll("country"),
+  setting: sp.getAll("setting"),
+  clientTypes: sp.getAll("client"),
+  workTypes: sp.getAll("work"),
+  registeredWith: sp.getAll("reg"),
+  memberOf: sp.getAll("member"),
+  languages: sp.getAll("lang"),
+  // §78's three. Short param names, like the six above, because they ride in
+  // every shared directory URL.
+  areasOfExperience: sp.getAll("area"),
+  alsoTrainedIn: sp.getAll("trained"),
+  specialistTrainings: sp.getAll("training"),
+  fees: sp.getAll("fees"),
+  // Dropped without an In person tick, so "Clear N" counts what filters.
+  access: accessInEffect(sp.getAll("setting"), sp.getAll("access")),
+};
+const page = Math.max(1, Number(sp.get("page") ?? "1") || 1);
+
+// ── ONE ANSWER PER QUERY, FROM THE SERVER ────────────────────────────────────
+//
+// The box submits (Enter, or the form with no JS) and the server answers; the
+// list, the map and the count line all show that one answer. What a typed
+// search is taken to mean is docs/find-a-therapist-spec.md, 1.2, read by
+// services/directory-reading.ts: a UK postcode anywhere, a listed person's full
+// name, a place (UK or abroad, one ranking), a place plus topic words, a single
+// first or last name, text that matches somebody, a minor UK place, nothing.
+// "Use my location" (`lat`/`lng`) searches around the device.
+//
+// A point or a place is an AREA, resolved from the place alone (2.3,
+// services/directory.ts `facetDirectory`): everyone inside its boundary when
+// that is 10 or more, else everyone inside and out to the 10th-nearest listed
+// therapist, capped at 150 miles. The text and the ticks narrow inside it and
+// never move it.
+//
+// `bounds=s,w,n,e` ("Search this area" on the map) searches that box instead
+// and KEEPS the search: a topic still filters, a place keeps
+// its pin where it is. `areaFor`, when given, is the search the box was drawn
+// for, so a newly typed search drops the box even without the script.
+const nearField = onPlacePage ? "" : (sp.get("near") ?? "").trim();
+// A place's page searches its place whatever the address says (a different
+// typed search is sent to the list page before this renders, lib/directory-place-pages.ts).
+const typedQ = placeDef ? placeDef.words : onPlacePage ? "" : (sp.get("q") ?? "").trim() || nearField;
+let socket: string | undefined;
+try {
+  socket = Astro.clientAddress;
+} catch {
+  socket = undefined;
+}
+const population = await loadDirectoryPopulation();
+const latRaw = onPlacePage ? null : sp.get("lat");
+const lngRaw = onPlacePage ? null : sp.get("lng");
+const latP = Number(latRaw);
+const lngP = Number(lngRaw);
+// Guard on the raw params: Number(null)/Number("") are 0, not NaN, so absent
+// coords must be rejected before the finite/range checks.
+const coords =
+  !typedQ && latRaw && lngRaw && Number.isFinite(latP) && Number.isFinite(lngP) && Math.abs(latP) <= 90 && Math.abs(lngP) <= 180 ? { lat: latP, lng: lngP } : null;
+const reading: SearchReading = coords
+  ? { kind: "point", label: "your location", place: { centre: coords }, pin: { ...coords, label: "Your location" } }
+  : await readSearch(typedQ, population, {
+      ip: clientIp(Astro.request, socket),
+      staff: isStaff(Astro.locals.actor),
+      choosePlace: onPlacePage ? null : sp.get("place"),
+      named: !onPlacePage && sp.get("named") === "1",
+    });
+// The box keeps what was typed; a postcode is shown tidied ("ec1a1bb" is "EC1A 1BB").
+const q = reading.postcode && postcodeInQuery(typedQ)?.rest.length === 0 ? reading.postcode : typedQ;
+
+// The map area: south,west,north,east, as the map's button writes it.
+const areaBox = (() => {
+  const areaFor = sp.get("areaFor");
+  if (areaFor != null && areaFor.trim() !== typedQ) return null;
+  const parts = (sp.get("bounds") ?? "").split(",").map(Number);
+  if (parts.length !== 4 || !parts.every(Number.isFinite)) return null;
+  const [south, west, north, east] = parts as [number, number, number, number];
+  if (Math.abs(south) > 90 || Math.abs(north) > 90 || Math.abs(west) > 180 || Math.abs(east) > 180 || south >= north || west >= east) return null;
+  return { south, west, north, east };
+})();
+
+// The place a widened distance belongs to (2.6): what was typed, else the
+// device's location. 🛑 A NEW PLACE STARTS FROM ITS OWN AREA: the radius rides
+// the form with `radiusFor`, so a tick keeps it, and a radius chosen for
+// another place is dropped here.
+const placeKey = typedQ || (coords ? `${latRaw},${lngRaw}` : "");
+const radiusOverride = Number(sp.get("radius"));
+const radiusFor = sp.get("radiusFor");
+const explicitRadius = Number.isFinite(radiusOverride) && radiusOverride > 0 && (radiusFor == null || radiusFor === placeKey) ? radiusOverride : null;
+
+const kind: DirectorySearchKind = areaBox ? "area" : reading.kind;
+const center = reading.place?.centre ?? null;
+// The search's pin, named as the line names it ("EC1A 1BB", "Denton, Greater
+// Manchester", "Your location"). It stays where it is when the map's area is
+// searched.
+const origin = reading.pin ?? null;
+
+const baseFilters = {
+  q: reading.textQ ?? "",
+  ...(reading.nameQ ? { name: reading.nameQ } : {}),
+  sort,
+  shuffleSeed: sort ? undefined : seed,
+  ...sel,
+  // The Online page is `?setting=Online` as an address: the tick is the page's, not the visitor's.
+  ...(online ? { setting: [...new Set([...sel.setting, ONLINE_PAGE.setting])] } : {}),
+  ...(areaBox
+    ? { box: areaBox, ...(origin ? { areaFrom: { lat: origin.lat, lng: origin.lng } } : {}) }
+    : reading.place
+      ? { place: reading.place, ...(explicitRadius ? { radiusMiles: explicitRadius } : {}) }
+      : {}),
+};
+
+// The list and the map are the same result set, so fetch it once at the map
+// limit. Paging is a fallback for a directory that outgrows one page.
+const answer = facetDirectory(population, { ...baseFilters, limit: PER_PAGE, offset: (page - 1) * PER_PAGE });
+const { facets, register } = answer;
+const placeOutcome = areaBox ? null : answer.place;
+// An unknown postcode lists nobody (spec 6).
+const entries = reading.noList ? [] : answer.entries;
+const total = reading.noList ? 0 : answer.total;
+const anyTicks = Object.values(sel).some((v) => v.length > 0);
+const countLine = directoryCountLine({
+  kind,
+  total,
+  label: reading.label,
+  boundary: reading.place?.boundary,
+  inside: placeOutcome?.inside,
+  reachMiles: placeOutcome?.reachMiles,
+  nearestMiles: placeOutcome?.nearestMiles,
+  capped: placeOutcome?.capped,
+  beyondCap: placeOutcome?.beyondCap,
+  capMiles: PLACE_CAP_MILES,
+  // Where the nearest are, by the town each listing shows, without repeats.
+  nearestPlaces: [...new Set(entries.map((e) => (e.town.split(",")[0] ?? "").trim() || e.country).filter(Boolean))],
+  topic: areaBox ? undefined : reading.topic,
+  filtered: anyTicks,
+  unfilteredTotal: placeOutcome?.areaTotal,
+  unfilteredInside: placeOutcome?.areaInside,
+});
+
+// Beside the line, as links (1.4, 1.6, 2.4): "Other places called Denton",
+// "1 therapist named Hayes", "Did you mean Alan Knowles?", and with nobody in
+// the place, how many match the topic anywhere. Each a page load.
+const searchHref = (set: Record<string, string>, drop: string[] = []) => {
+  const p = new URLSearchParams(sp);
+  for (const k of ["page", "bounds", "areaFor", "radius", "radiusFor", "place", "named", "others", "lat", "lng", "near", ...drop]) p.delete(k);
+  for (const [k, v] of Object.entries(set)) p.set(k, v);
+  return `/find-a-therapist?${p.toString()}`;
+};
+const nTherapists = (n: number) => `${n} ${n === 1 ? "therapist" : "therapists"}`;
+const lineLinks: { label: string; href: string; prefix?: string; suffix?: string }[] = [];
+if (!areaBox && reading.others) lineLinks.push({ label: `Other places called ${reading.others.called}`, href: searchHref({ q: typedQ, others: "1" }) });
+if (!areaBox && reading.named) lineLinks.push({ label: `${nTherapists(reading.named.count)} named ${reading.named.word}`, href: searchHref({ q: reading.named.word, named: "1" }) });
+if (reading.didYouMean && total === 0) lineLinks.push({ prefix: "Did you mean ", label: reading.didYouMean, suffix: "?", href: searchHref({ q: reading.didYouMean }) });
+if (!areaBox && reading.topic && total === 0) {
+  const anywhere = population.filter((m) => matchesListing(textOf(m), reading.topic!)).length;
+  if (anywhere > 0) lineLinks.push({ label: `${nTherapists(anywhere)} ${anywhere === 1 ? "matches" : "match"} “${reading.topic}” anywhere`, href: searchHref({ q: reading.topic }) });
+}
+// "Other places called Denton", opened: each one a page load whose address names it.
+const otherPlaceLinks =
+  !areaBox && sp.get("others") === "1" && reading.others ? reading.others.places.map((o) => ({ label: o.label, href: searchHref({ q: typedQ, place: o.key }) })) : [];
+
+// A location search is ordered by distance, so there is no order to pick.
+const locationSearch = kind === "point" || kind === "place" || kind === "area";
+
+// Only the geocoded members can be pinned. The rest still appear in the list
+// beside the map, which is the reason the list is not generated from this array.
+//
+// 🛑 NO MEMBER IDS IN THE PAGE. A row and its pins are tied by `rowKey`, the
+// slug (or the row's place on this page when there is none); the photo URL is
+// the one place an id still appears. The initials' colours are worked out here
+// from the id, so the page carries the colour and not the key.
+const rowKey = (e: { slug: string }, i: number) => e.slug || `row-${i}`;
+const exploreMembers = entries
+  .map((e, i) => ({ e, key: rowKey(e, i) }))
+  .filter(({ e }) => e.lat != null && e.lng != null)
+  .map(({ e, key }) => ({
+    id: key,
+    colors: avatarColors(e.id),
+    slug: e.slug,
+    name: e.name,
+    first: e.first,
+    last: e.last,
+    registers: registersShort(e.registeredWith),
+    town: e.town,
+    lat: e.lat as number,
+    lng: e.lng as number,
+    distanceMiles: e.distanceMiles ?? null,
+    // The map's phone sheet draws the list's own rows (ds/patterns.html,
+    // "Directory cards"): the portrait and the fee, as here.
+    photoUrl: e.hasPhoto ? `/api/members/${e.id}/photo` : undefined,
+    fee: cardFee({ fee: e.feePerSession }) || undefined,
+    // Every address they publish, so a therapist with a home listing and two
+    // practices is three pins on the map rather than one. `lat`/`lng` above stay
+    // the primary (or matched) point, which is what a search ranks by.
+    places: (e.places ?? []).map((p) => ({ lat: p.lat, lng: p.lng, label: p.label })),
+  }));
+
+// The island's props for these results, for a tick that swaps them in place.
+// `<` escaped so nothing in a name can close the script element.
+const mapData = JSON.stringify({ members: exploreMembers, center, fitBox: areaBox, origin }).replace(/</g, "\\u003c");
+
+const pageCount = Math.max(1, Math.ceil(total / PER_PAGE));
+// 🛑 THE SEARCH IS NOT A FILTER. A typed postcode sets BOTH `q` and `near`, so
+// counting the search would count one search as two and show "Clear 2" with no
+// facet ticked. The search box has its own ✕; this count is for "Clear" and the
+// mobile "Filters · N" summary, and it counts (and clears) facets only, as
+// `clearFacetsHref` does in journal/index.astro.
+const activeFacetCount = sel.country.length + sel.setting.length + sel.clientTypes.length + sel.workTypes.length + sel.registeredWith.length + sel.memberOf.length + sel.languages.length +
+  sel.areasOfExperience.length + sel.alsoTrainedIn.length + sel.specialistTrainings.length + sel.fees.length + sel.access.length;
+
+
+
+// "Clear all filters" drops the FACETS and keeps the search and the area, so a
+// reader who searched a place or the map keeps it. Same shape as
+// journal/index.astro.
+const FACET_PARAMS = ["country", "setting", "client", "work", "reg", "member", "trained", "training", "lang", "area", "fees", "access"];
+const clearFacetsParams = new URLSearchParams(sp);
+for (const k of [...FACET_PARAMS, "page"]) clearFacetsParams.delete(k);
+const clearFacetsHref = `${pagePath}${clearFacetsParams.size ? `?${clearFacetsParams.toString()}` : ""}`;
+
+// The phone's chips (spec 7): one per tick, each the address without it.
+const chips = FACET_PARAMS.flatMap((k) =>
+  sp.getAll(k).filter((v) => k !== "access" || sel.access.includes(v)).map((v) => {
+    const p = new URLSearchParams(sp);
+    p.delete(k);
+    for (const other of sp.getAll(k)) if (other !== v) p.append(k, other);
+    p.delete("page");
+    return { label: k === "reg" || k === "member" ? bodyLabel(v) : v, href: `${pagePath}?${p.toString()}` };
+  }),
+);
+
+// Under a short list, the next step out (2.6): "Search within 10 miles".
+// Offered only at a step that finds more than the list has now
+// (services/directory.ts), so the link never leads to the same list.
+const widenHref = (() => {
+  const miles = placeOutcome?.widenMiles;
+  if (!miles || areaBox || (kind !== "point" && kind !== "place") || total >= SHORT_LIST) return null;
+  const p = new URLSearchParams(sp);
+  p.set("radius", String(miles));
+  p.set("radiusFor", placeKey);
+  p.delete("page");
+  // Widening is a search of the place, so it is the list page's, with the place typed.
+  if (placeDef) p.set("q", typedQ);
+  return { label: widenLabel(miles), href: `/find-a-therapist?${p.toString()}` };
+})();
+
+// Page links preserve every active param; only the page number changes.
+const pageHref = (n: number) => {
+  const p = new URLSearchParams(sp);
+  p.set("page", String(n));
+  if (!sort) p.set("seed", seed); // keep the shuffle stable across pages
+  return `${pagePath}?${p.toString()}`;
+};
+
+// Clear just the search (the box + postcode ranking), keeping facets: distinct
+// from "Clear all filters", since search isn't a filter.
+const clearSearchHref = `/find-a-therapist${clearSearchQuery(sp.toString())}`;
+
+// The Places list, counted as the pages are (services/directory-place-pages.ts),
+// and whether this page stands: indexed, listed and in the sitemap from 5.
+const counts = await placeCounts(population);
+const placeRowsNow = placeRows(counts);
+// A place's own page counts with its own search, so it never disagrees with its line,
+// even before its boundary is stored for the list.
+const holds = placeDef ? placeOutcome?.areaInside : online ? counts.online : undefined;
+const stands = !onPlacePage || pageStands(holds);
+const heading = placeDef ? placePageHeading(placeDef) : online ? ONLINE_PAGE.heading : "Find an existential therapist";
+const pageDescription = onPlacePage
+  ? `${countLine.replace(/\.?$/, ".")} On the ${ORG_NAME} register of existential therapists: every listed member holds current membership.`
+  : `Search the ${ORG_SHORT_NAME} register of existential therapists by name, location or postcode. Every listed member holds current ${ORG_SHORT_NAME} membership.`;
+
+// Facet groups. The render below DYNAMICALLY drops zero-count options AND any
+// group too sparse to be a useful filter — a group only shows once at least one
+// of its options reaches MIN_FACET_COVERAGE members across the register (or one
+// is selected). So
+// "works with" stays hidden while only a handful of members have filled it, and
+// reappears on its own as members self-service their profiles. No manual edits.
+const MIN_FACET_COVERAGE = 5;
+
+/**
+ * 🛑 THREE VISIBLE OPTIONS PER GROUP, not the house `FACET_LIMIT` of ten.
+ *
+ * At ten the rail runs roughly three times the height of its own results column
+ * — a page of therapists ending halfway down a page of filters. Ten is still the
+ * standard everywhere else; this is the one rail whose neighbour is short enough
+ * for the cap to be visible. (The drawn spec says ten; the divergence is logged
+ * in design-source/FEEDBACK-from-claude-code.md.)
+ */
+const DIR_VISIBLE = 3;
+/** Four, not three, for the two groups whose whole option list is nearly that
+ *  short anyway: cutting "Works with" (four options) or "Services offered"
+ *  at three would hide one item behind an expander. */
+const DIR_VISIBLE_WIDE = 4;
+/** The expander must hide at least this many to earn the row it costs — see the
+ *  `minHidden` note in lib/facets.ts. The Country group's "More (1)" is what this
+ *  is here to prevent. */
+const DIR_MIN_HIDDEN = 3;
+
+// Each group carries its own min-coverage to show: most stay hidden until an
+// option clears MIN_FACET_COVERAGE, but Languages surfaces every option down to a
+// single member (a client looking for a specific language wants to see it even if
+// only one therapist offers it).
+type Group = {
+  legend: string;
+  name: string;
+  /** Its key in the facets and the register's reach. */
+  key: keyof typeof register;
+  items: typeof facets.country;
+  min: number;
+  visible: number;
+  /** A dependent group drawn beneath one of this group's options. */
+  nested?: { under: string; group: Group };
+};
+const groups: Group[] = [
+  // Both "both" groups (spec 4.2). A typed register or body is never an
+  // option: it is on the profile and found by the search box.
+  { legend: "Registered with", name: "reg", key: "registeredWith", items: facets.registeredWith, min: MIN_FACET_COVERAGE, visible: DIR_VISIBLE },
+  { legend: "Member of", name: "member", key: "memberOf", items: facets.memberOf, min: 1, visible: DIR_VISIBLE },
+  // Beside existential, never instead of it (lib/directory-fields.ts). The
+  // rare-and-decisive threshold of 1, like Member of's: somebody looking for
+  // EMDR needs the one therapist who has it.
+  { legend: "Also trained in", name: "trained", key: "alsoTrainedIn", items: facets.alsoTrainedIn, min: 1, visible: DIR_VISIBLE },
+  { legend: "Specialist trainings", name: "training", key: "specialistTrainings", items: facets.specialistTrainings, min: 1, visible: DIR_VISIBLE },
+  { legend: "Country", name: "country", key: "country", items: facets.country, min: MIN_FACET_COVERAGE, visible: DIR_VISIBLE },
+  // 🛑 ACCESS LIVES UNDER "IN PERSON", NOT AT THE FOOT OF THE RAIL. Every
+  // access option describes a building, so it is the in-person half of this
+  // question, asked where the member forms ask it: only of somebody who sees
+  // people in person. Its threshold is 1, with Languages and the two §78
+  // groups below: a client who needs a hearing loop needs the ONE member who
+  // has one. Setting keeps its own order (In person, then Online) so the
+  // dependent group does not move with the counts.
+  {
+    legend: "Setting",
+    name: "setting",
+    key: "setting",
+    items: facets.setting,
+    min: MIN_FACET_COVERAGE,
+    visible: DIR_VISIBLE,
+    nested: { under: IN_PERSON, group: { legend: "Access", name: "access", key: "access", items: facets.access, min: 1, visible: DIR_VISIBLE } },
+  },
+  // "Works with", the visitor's word and the public profile's: the member
+  // forms' "Who you work with" is said to the member, and here "you" would be
+  // the visitor.
+  { legend: "Works with", name: "client", key: "clientTypes", items: facets.clientTypes, min: MIN_FACET_COVERAGE, visible: DIR_VISIBLE_WIDE },
+  { legend: "Services offered", name: "work", key: "workTypes", items: facets.workTypes, min: MIN_FACET_COVERAGE, visible: DIR_VISIBLE_WIDE },
+  { legend: "Languages", name: "lang", key: "languages", items: facets.languages, min: 1, visible: DIR_VISIBLE },
+  // Two of §78's three (Access is under Setting), and their threshold is 1
+  // rather than MIN_FACET_COVERAGE for the same reason Languages' is: these are
+  // the rare-and-decisive filters. A client who needs a low-cost place, or a
+  // therapist with refugee experience, needs to find the ONE member who offers
+  // it — hiding the option until five do is hiding the answer from the person it
+  // was built for.
+  { legend: "Areas of experience", name: "area", key: "areasOfExperience", items: facets.areasOfExperience, min: 1, visible: DIR_VISIBLE },
+  { legend: "Fees and concessions", name: "fees", key: "fees", items: facets.fees, min: 1, visible: DIR_VISIBLE },
+];
+
+/** A group's live options (spec 4.3): an option nobody in the list holds never
+ *  appears, except a ticked one (facetDirectory leaves those out already). A
+ *  group whose only options are ticked ones at 0 keeps them, so they can be
+ *  unticked (FacetGroup's `keepZero`). */
+const allZero = (g: Group): boolean => !g.items.some((f) => f.count > 0);
+const liveGroup = (g: Group): Group => ({
+  ...g,
+  // The Online page is the Online tick already; the rail offers the others.
+  items: g.items.filter((f) => (f.count > 0 || f.selected) && !(online && g.name === "setting" && f.value === ONLINE_PAGE.setting)),
+});
+/**
+ * A group shows when the register fills it to its own threshold (spec 4.1)
+ * and the current list leaves it two live options or a tick: one option is no
+ * choice (docs/facets.md, rule 3, the same `facetGroupRenders` FacetGroup
+ * asks). A ticked group always shows, so its tick can be undone.
+ */
+const facetOptions = (g: Group) =>
+  g.items.map((f) => ({ value: f.value, label: g.name === "reg" || g.name === "member" ? bodyLabel(f.value) : f.value, count: f.count, selected: f.selected }));
+const groupShows = (g: Group): boolean =>
+  (g.items.some((f) => f.selected) || register[g.key] >= g.min) && facetGroupRenders(facetOptions(g));
+const railGroups = groups
+  .map(liveGroup)
+  .filter(groupShows)
+  .map((g) => {
+    const child = g.nested ? liveGroup(g.nested.group) : null;
+    return { ...g, child: child && groupShows(child) ? child : null };
+  });
+---
+
+<SiteLayout title={`${heading}${TITLE_SUFFIX}`} active="Find a therapist" description={pageDescription} noindex={!stands}>
+  <form method="get" id="dir-form" data-own-q={placeDef ? "" : undefined}>
+    {/* The head (ds/patterns.html, "The pages she did not draw"), with the
+        search as its action, above the rule. No kicker and no strapline: the
+        heading says what the page is (copy-style: no standfirsts). Each
+        listing shows its own accreditation; the page asserts none. */}
+    <PageHead heading={heading}>
+    <DirectoryExplainer size="lead" class="mt-5 lg:mt-6" />
+    <div class="mt-6 flex flex-col gap-3 md:flex-row md:flex-wrap md:items-center">
+      {/* One search box does it all — name, location, keyword, or a postcode
+          (a postcode ranks by distance, showing the nearest members). */}
+      <div class="relative min-w-[220px] flex-1">
+        <span class="absolute left-3 top-1/2 -translate-y-1/2 text-foreground-subtle">⌕</span>
+        <input
+          name="q"
+          value={q}
+          data-initial={q}
+          class="field w-full pl-9"
+          placeholder={THERAPIST_SEARCH_PLACEHOLDER}
+          aria-label={THERAPIST_SEARCH_ARIA}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded="false"
+          aria-controls="dir-suggest"
+          autocomplete="off"
+        />
+        {/* Suggestions as you type (spec 1.5), filled by the script from
+            /api/directory/suggest: Places, Therapists, Topics. */}
+        <div
+          id="dir-suggest"
+          role="listbox"
+          aria-label="Suggestions"
+          hidden
+          class="absolute left-0 right-0 top-full z-[1200] mt-1 max-h-[70vh] overflow-y-auto border border-foreground bg-background py-1 shadow-md"
+        ></div>
+        {q ? (
+          /* A server-side search (postcode / deep-link q): clearing reloads. */
+          <a
+            href={clearSearchHref}
+            data-clear-search
+            class="absolute right-2.5 top-1/2 -translate-y-1/2 px-1 text-small text-foreground-subtle no-underline hover:text-primary"
+            aria-label="Clear search"
+            title="Clear search"
+          >
+            ✕
+          </a>
+        ) : (
+          /* Instant typing: the script shows this once the box has text and clears it. */
+          <button
+            type="button"
+            id="dir-clear"
+            class="absolute right-2.5 top-1/2 hidden -translate-y-1/2 px-1 text-small text-foreground-subtle hover:text-primary"
+            aria-label="Clear search"
+            title="Clear search"
+          >
+            ✕
+          </button>
+        )}
+      </div>
+      {!sort && <input type="hidden" name="seed" value={seed} />}
+      {/* The area the results are drawn from, so a tick, Sort or Clear all
+          filters keeps it. `data-area` marks the ones a newly typed search
+          replaces (the script below). */}
+      {areaBox && <input type="hidden" name="bounds" value={sp.get("bounds") ?? ""} data-area />}
+      {coords && <input type="hidden" name="lat" value={latRaw ?? ""} data-area />}
+      {coords && <input type="hidden" name="lng" value={lngRaw ?? ""} data-area />}
+      {areaBox && typedQ && <input type="hidden" name="areaFor" value={typedQ} data-area />}
+      {explicitRadius && center && <input type="hidden" name="radius" value={String(explicitRadius)} data-area />}
+      {explicitRadius && center && <input type="hidden" name="radiusFor" value={placeKey} data-area />}
+      {/* A chosen "Other places called …" or "named …", kept through a tick. */}
+      {sp.get("place") && <input type="hidden" name="place" value={sp.get("place") ?? ""} data-area />}
+      {sp.get("named") === "1" && <input type="hidden" name="named" value="1" data-area />}
+      {/* Geolocation — wired in the script below; hidden when unsupported/no-JS. */}
+      <button type="button" id="use-location" class="btn btn-ghost hidden whitespace-nowrap" title="Find members near your current location">
+        ⊕ Use my location
+      </button>
+    </div>
+    </PageHead>
+    {/* 🛑 THE CLIENT-SIDE TWIN OF THE STRIP BELOW. A refused geolocation is
+        said here, in the page, beside the other way a location search fails
+        ("Couldn't find 'M1', showing all results") — never in a native
+        `alert()` the reader has to dismiss before they can see it.
+
+        Rendered here and hidden rather than built by the script, which is how
+        `dir-no-matches` and `dir-none-in-view` do it: the words stay in the
+        markup where they can be read and reviewed, and the script's job is one
+        class. `role="status"` because the reader pressed a button and the whole
+        outcome is this line — without it the press is silent to a screen
+        reader, the button having quietly changed back to its own label. */}
+    <div id="dir-geo-failed" role="status" class="mx-auto hidden w-full max-w-[1326px] px-5 pt-4 text-caption md:px-8 lg:px-12 lg:pt-5">
+      <span class="text-danger">Couldn’t get your location. Search by postcode instead.</span>
+    </div>
+    {/* Three cells, and the phone order is the reason for the shape. The design
+        puts the map DIRECTLY under the header on a phone — a band you always
+        see, above the filters and the results — and on the right of both from
+        `lg` up. So the map is a sibling of the facets and the list rather than
+        nested inside the results column, and `order-*` below `lg` does the
+        rearranging that a nested map couldn't. */}
+    <section class="mx-auto grid w-full max-w-[1326px] grid-cols-1 gap-x-10 gap-y-6 px-5 pb-8 pt-5 md:px-8 lg:px-12 lg:pt-8 lg:grid-cols-[240px_minmax(320px,380px)_1fr] lg:items-start">
+      {/* THE FILTER SHEET (design Rev B, §10). On a phone the facet rail becomes
+          a sheet over the page; from `lg` up it is the rail it always was, and
+          the same markup serves both.
+
+          Harbour's version of this is an instrument — dense, and it applies as
+          you tick. A publication asks once and then gets out of the way: full
+          labels, live counts, ONE primary that says what it will show, and Clear
+          only when something is on.
+
+          It stays a <details>, so with no JavaScript the panel still opens
+          in-flow and "Apply filters" still submits. The script below only makes
+          it behave like a sheet — closing on ✕, on Escape, and after Show.
+
+          🛑 FROM lg THE RAIL IS A SCROLL PANEL, THE SAME HEIGHT AS ITS TWO
+          NEIGHBOURS. The list and the map are deliberately ONE screenful so the
+          map is always in view, and the rail holds to it too rather than running
+          on below the list.
+
+          So `calc(100dvh-14rem)` is written in THREE places on this page —
+          here, the list's `max-h` below, and the map island's `heightClass` —
+          and the three have to agree or a column ends on its own line again.
+          Below lg it applies to nothing: the sheet is `fixed inset-0` and owns
+          the whole screen.
+
+          🛑 AND IT HAS A REAL SCROLLBAR, ON PURPOSE. The house affordance for a
+          scroll panel here is a partly-cut item at the edge (`.pm-scroll`, and
+          the results panel's half-shown card do it that way), but a rail cuts
+          wherever a group boundary happens to fall — at 1280x900 it lands in the
+          gap under "Services offered" and reads as a rail with five groups in
+          it, with Fees and concessions among the four below the line. A thumb
+          the reader can see is the difference between a filter that exists and a
+          filter they will find. */}
+      {/* With no filter to offer, the rail is gone, and Places stand alone from lg. */}
+      {railGroups.length === 0 && <PlacesNav rows={placeRowsNow} listed={population.length} current={pagePath} class="order-2 max-lg:hidden lg:col-start-1 lg:row-start-1" />}
+      <FilterSheet
+        id="dir-filters"
+        class="order-2 lg:col-start-1 lg:row-start-1 lg:max-h-[calc(100dvh-14rem)] lg:overflow-y-auto lg:pr-2"
+        activeCount={activeFacetCount}
+        clearHref={clearFacetsHref}
+        clearCount={activeFacetCount}
+        clearLabel="Clear all filters"
+        clearOffRail={total === 0}
+        submitLabel={`Show ${total} ${total === 1 ? "therapist" : "therapists"}`}
+        hidden={railGroups.length === 0}
+      >
+        <PlacesNav rows={placeRowsNow} listed={population.length} current={pagePath} class="max-lg:hidden" />
+        {
+          railGroups.map((g) => (
+            <FacetGroup
+              legend={g.legend}
+              name={g.name}
+              limit={g.visible}
+              minHidden={DIR_MIN_HIDDEN}
+              sort="given"
+              options={facetOptions(g)}
+              keepZero={allZero(g)}
+              tickedCount={false}
+              nestUnder={g.child ? g.nested?.under : undefined}
+            >
+              {g.child && (
+                <FacetGroup
+                  slot="nested"
+                  nested
+                  legend={g.child.legend}
+                  name={g.child.name}
+                  limit={g.child.visible}
+                  minHidden={DIR_MIN_HIDDEN}
+                  sort="given"
+                  options={facetOptions(g.child)}
+                  keepZero={allZero(g.child)}
+                  tickedCount={false}
+                />
+              )}
+            </FacetGroup>
+          ))
+        }
+      </FilterSheet>
+
+      <div class="order-3 lg:col-start-2 lg:row-start-1">
+        {/* On a phone the count takes its own line over Sort: beside a 168px
+            select it broke into three. */}
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          {/* 🛑 ONE COUNT, SAID ONE WAY (lib/directory-search.ts,
+              directoryCountLine): the server's answer to this query, and what
+              kind of search it was. The list and the map show the same set, and
+              nothing in the browser changes the line; a new search does. */}
+          <p id="dir-count" class="m-0 min-w-0 flex-1 basis-full text-caption text-foreground sm:basis-0" aria-live="polite">{countLine}</p>
+          {/* Beside the line, as links: the other readings of the words. */}
+          <div id="dir-count-links" class="basis-full text-caption">
+            {lineLinks.length > 0 && (
+              <p class="m-0 flex flex-wrap gap-x-3 gap-y-1">
+                {lineLinks.map((l, i) => (
+                  <span>
+                    {i > 0 && <span aria-hidden="true" class="mr-3 text-foreground-muted">·</span>}
+                    {l.prefix ? (
+                      <span>
+                        {l.prefix}
+                        <a href={l.href} class="text-primary no-underline hover:underline">{l.label}</a>
+                        {l.suffix}
+                      </span>
+                    ) : (
+                      <a href={l.href} class="text-primary no-underline hover:underline">{l.label}</a>
+                    )}
+                  </span>
+                ))}
+              </p>
+            )}
+            {otherPlaceLinks.length > 0 && (
+              <ul class="m-0 mt-1 flex list-none flex-wrap gap-x-4 gap-y-1 p-0">
+                {otherPlaceLinks.map((o) => (
+                  <li><a href={o.href} class="text-primary no-underline hover:underline">{o.label}</a></li>
+                ))}
+              </ul>
+            )}
+          </div>
+          {/* Sort, for a search with no place in it. A place or an area is
+              ordered by distance, which the rows' "0.8 mi" already say, so
+              there is nothing to pick and nothing to label. Not over an
+              empty list, where there is nothing to order. */}
+          {!locationSearch && (
+            <label id="dir-sort" class="flex items-center gap-2" hidden={total === 0}>
+              <span class="kicker">Sort</span>
+              <select name="sort" aria-label="Sort results" class="field h-11 w-[168px] px-2 text-caption pointer-fine:h-[var(--control-h-sm)]">
+                {/* The default is a seeded shuffle, and it is a deliberate one:
+                    nobody is permanently top of the list by surname. It has to
+                    be an option, or choosing a sort has no way back. */}
+                <option value="" selected={!sort}>No particular order</option>
+                <option value="name" selected={sort === "name"}>Surname A→Z</option>
+                <option value="updated" selected={sort === "updated"}>Recently updated</option>
+              </select>
+            </label>
+          )}
+        </div>
+        {/* On a phone, what is ticked, as chips that each remove their tick
+            (spec 7), then Clear all filters. The sheet holds the rest. */}
+        <div id="dir-chips" class="lg:hidden">
+          {chips.length > 0 && (
+            <ul class="m-0 mb-3 flex list-none flex-wrap items-center gap-2 p-0">
+              {chips.map((c) => (
+                <li>
+                  <a href={c.href} data-chip aria-label={`Remove ${c.label}`} class="pm-control inline-flex min-h-11 items-center border border-foreground px-3 text-caption text-foreground no-underline">{c.label} ×</a>
+                </li>
+              ))}
+              <li><a href={clearFacetsHref} data-clear-filters class="pm-control inline-flex min-h-11 items-center px-1 text-caption text-primary no-underline hover:underline">Clear all filters</a></li>
+            </ul>
+          )}
+        </div>
+        {/* A TAPPED CLUSTER, named. The map's hover highlight already spoke in
+            plurals; a phone has no hover, so a tap says the same thing and the
+            list narrows to those people. Filled and shown by the script. */}
+        <div id="dir-cluster" class="mb-2 hidden items-center justify-between gap-3 border border-foreground bg-surface px-3 py-2">
+          <span id="dir-cluster-label" class="text-caption text-foreground"></span>
+          <button type="button" id="dir-cluster-clear" class="pm-control shrink-0 text-caption text-primary">Show all</button>
+        </div>
+        {/* ONE view: server-rendered rows here, the map island in the cell above
+            (on a phone) / to the right (from lg). The rows are in the HTML on
+            purpose. The map is client:only, so a map-only page is empty to a
+            search engine, and this is the page that should rank for "existential
+            therapist <place>". The island drives which rows are visible over a
+            custom event; without JS the full list still renders and still works.
+
+            🛑 NO aria-label ON A ROW. Its text is its accessible name, so a
+            screen reader hears the accreditation, distance, town and fee a
+            sighted reader scans; a label would replace all of it with the name. */}
+        <div id="dir-list" class="lg:max-h-[calc(100dvh-14rem)] lg:min-h-[420px] lg:overflow-y-auto lg:pr-1">
+            {entries.map((p, i) => (
+              <a
+                href={`/find-a-therapist/${p.slug}`}
+                data-row
+                data-member-id={rowKey(p, i)}
+                data-search={[p.name, p.town, p.country, bodyWordsOf(p.registeredWith), bodyWordsOf(p.memberOf), p.tradingName, p.languages, p.areasOfExperience.join(" "), p.alsoTrainedIn.join(" "), p.specialistTrainings.join(" ")].filter(Boolean).join(" ").toLowerCase()}
+                class="list-row group flex items-start gap-3 px-1 py-3 no-underline transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+              >
+                <Avatar first={p.first} last={p.last} seed={p.id} size={32} photoUrl={p.hasPhoto ? `/api/members/${p.id}/photo` : undefined} />
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate font-serif text-body font-semibold leading-snug text-foreground group-hover:text-primary">
+                    {p.name}
+                  </span>
+                  {/* A row's details in the body's type (ds/patterns.html,
+                      "A list is a contents list"). */}
+                  <span class="mt-0.5 block truncate text-caption text-foreground-muted">
+                    {[registersShort(p.registeredWith), p.distanceMiles != null ? `${p.distanceMiles} mi` : ""].filter(Boolean).join(" · ")}
+                  </span>
+                  <span class="mt-0.5 block truncate text-caption text-foreground-muted">{p.town}</span>
+                  {/* THE FEE (design notice §78) — the thing a client cannot
+                      find out without writing to ask.
+
+                      🛑 AND ONLY THE FEE. No concession pill ("Trainee rate",
+                      "Free first conversation"): it reads as marketing, and it
+                      steers enquiries towards whoever advertises the cheapest
+                      terms. Concessions are filters in the rail's "Fees and
+                      concessions" group, which is where a client chooses them,
+                      and the member's own listing states all of them.
+
+                      🛑 A LISTING WITH NO FEE SAYS NOTHING HERE. It does not
+                      print "Fee on enquiry" or leave an empty row: §46's
+                      empty-summary rule, applied outward. A summary of nothing
+                      reads as an answer, and the answer would be wrong.
+                      `cardFee` owns that rule; do not re-derive it here. */}
+                  {(() => {
+                    const fee = cardFee({ fee: p.feePerSession });
+                    return fee ? <span class="mt-0.5 block text-caption text-foreground-muted">{fee}</span> : null;
+                  })()}
+                </span>
+              </a>
+            ))}
+            {/* The next step out, under a short list (SHORT_LIST, and why, in
+                lib/directory-search.ts). A link, not a control: the area is the
+                place's, and widening is the reader's deliberate step. In the
+                panel, straight under the last row. */}
+            {total > 0 && widenHref && (
+              <p class="mt-4 px-1 text-caption">
+                <a id="dir-widen" href={widenHref.href} class="text-primary no-underline hover:underline">{widenHref.label}</a>
+              </p>
+            )}
+            {/* 🛑 ONE EMPTY RESULT, ONE SENTENCE, AND IT IS THE COUNT LINE
+                ("No therapists match these filters near EC1A 1BB"). Under it, in
+                line with it and at the top of the list's panel, the ways out:
+                the next step out where there is one, and Clear all filters,
+                which then stands in for the rail's own. */}
+            {
+              total === 0 && (widenHref || activeFacetCount > 0) && (
+                <p id="dir-empty" class="m-0 flex flex-wrap gap-x-5 gap-y-1 text-caption">
+                  {widenHref && <a id="dir-widen" href={widenHref.href} class="text-primary no-underline hover:underline">{widenHref.label}</a>}
+                  {activeFacetCount > 0 && <a href={clearFacetsHref} data-clear-filters class="text-primary no-underline hover:underline">Clear all filters</a>}
+                </p>
+              )
+            }
+        </div>
+        {/* 🛑 A PHONE IS NOT GIVEN FIVE HUNDRED ROWS AT ONCE. From `lg` up the
+            list sits in its own scroll panel beside the map, so its length costs
+            the page nothing; below `lg` there is no panel, and the whole register
+            as one page is dozens of screens of scrolling before the disclaimer.
+
+            The rows are all still in the HTML, which is the point of rendering
+            them server-side: this page has to rank for "existential therapist
+            <place>", and the map is `client:only`. So the trimming is the
+            script's, and with no JavaScript the whole register is there and the
+            button never appears — long, and complete, which is the right way
+            round. */}
+        <button type="button" id="dir-more" class="btn btn-ghost mt-3 hidden w-full text-caption lg:hidden">
+          Show more
+        </button>
+        {/* On a phone the rail is the Filters sheet, so Places follows the list. */}
+        <PlacesNav rows={placeRowsNow} listed={population.length} current={pagePath} class="mt-8 border-t pt-5 lg:hidden" />
+
+        {/* What follows the rows, swapped with them when a tick applies. */}
+        <div id="dir-after">
+        {/* 🛑 ONE PAGING MODEL ON A PHONE AT A TIME, and the server's is the one
+            with a URL. A pager under "Show 10 more" would give three answers to
+            "where am I in this list", and Next would skip the rows the chunk
+            button was offering.
+
+            The chunk hides it (`dir-pager`, below `lg`, while rows are held
+            back) rather than the other way round, because the pager is what
+            keeps the pages ADDRESSABLE — `?page=2` is a real, shareable,
+            server-rendered page and the no-JS reader's only way through the
+            register. A pager counting pages of ten would make one URL mean
+            different rows on a phone and on a desk.
+
+            So on a phone the chunk runs first, and the pager comes back once
+            it has given out everything this page holds — at which point "Next"
+            genuinely is the next page rather than a jump over rows. */}
+        {
+          pageCount > 1 && (
+            <div id="dir-pager" class="mt-6 flex items-center justify-center gap-3 text-caption">
+              {page > 1 ? (
+                <a href={pageHref(page - 1)} class="btn btn-ghost no-underline">
+                  ‹ Prev
+                </a>
+              ) : (
+                <span role="link" aria-disabled="true" class="btn btn-ghost opacity-40">‹ Prev</span>
+              )}
+              <span class="mono text-caption text-foreground-subtle">
+                {page} / {pageCount}
+              </span>
+              {page < pageCount ? (
+                <a href={pageHref(page + 1)} class="btn btn-ghost no-underline">
+                  Next ›
+                </a>
+              ) : (
+                <span role="link" aria-disabled="true" class="btn btn-ghost opacity-40">Next ›</span>
+              )}
+            </div>
+          )
+        }
+        {/* The map's pins for these results, read when a tick swaps them in. */}
+        <script type="application/json" id="dir-map-data" set:html={mapData} />
+        </div>
+      </div>
+      {/* THE MAP BAND, LAST IN THE PAGE'S ORDER AND FIRST ON A PHONE'S
+          SCREEN (`order-1`, and its own grid cell from lg). Last in the markup
+          so the keyboard reaches the filters and the results before it walks
+          the map's pins.
+
+          190px on a phone, expanding to full screen — never a
+          List/Map toggle, because the desktop page's rule is that the map is
+          always in view and a toggle makes it a place you have to remember to
+          go. The island owns its own height and its own expansion (the
+          `mobileBand` prop); neither is driven from here. */}
+      <div class="order-1 lg:col-start-3 lg:row-start-1">
+        {/* Above the map, not under it. Someone reading a pin has to know it is
+            a district and not a front door BEFORE they draw a conclusion from
+            where the dot sits — underneath, it arrives too late. */}
+        <div class="mb-2 flex items-baseline justify-between gap-3">
+          <p class="m-0 text-caption text-foreground-subtle">Locations are approximate.</p>
+          {/* NO "Tap a group for who's there.": a marker on a map is obviously
+              the thing you press (§83). The scroll-zoom hint inside the map stays,
+              on a different ground — the map GATES the wheel, which is a rule the
+              reader cannot see. */}
+          {/* A keyboard affordance, so it goes where there is a keyboard. */}
+          {total > 0 && <p class="kicker m-0 hidden lg:block">↓ to browse</p>}
+        </div>
+        {/* Full-bleed on a phone: a 190px band inset by the page gutter reads as
+            a picture of a map rather than the map. */}
+        <div class="-mx-5 md:-mx-8 lg:mx-0">
+          <DirectoryExplore
+            client:only="react"
+            members={exploreMembers}
+            center={center}
+            origin={origin}
+            fitBox={areaBox}
+            heightClass="lg:h-[calc(100dvh-14rem)] lg:min-h-[420px]"
+            searchArea
+            externalList
+            mobileBand
+            noun={["therapist", "therapists"]}
+            basemap={basemap()}
+          />
+        </div>
+      </div>
+
+    </section>
+  </form>
+
+  {/* THE SOCIETY'S NON-ENDORSEMENT DISCLAIMER (docs/content-parity.md,
+      gap 3).
+
+      At the foot rather than under the heading: this page has no standfirst on
+      purpose (see the heading), and a liability note is not the thing to make
+      the exception for — it would push the search box down the screen for every
+      visitor to say something that matters at the point of choosing somebody.
+      Below the register is that point. The listing carries it too, for the
+      reader who never passes through here. */}
+  <section class="mx-auto w-full max-w-[1326px] px-5 md:px-8 lg:px-12">
+    <p class="py-6 text-caption leading-[1.5] text-foreground-subtle"><span class="block max-w-[68ch]">{DIRECTORY_DISCLAIMER}</span></p>
+  </section>
+</SiteLayout>
+
+<script>
+  import { DIRECTORY_EVENTS, emitDirectory, onDirectory } from "../../lib/directory-bridge.js";
+  import { clearSearchQuery } from "../../lib/directory-search.js";
+
+  // 🛑 ONE SHUFFLE PER VISIT (spec 3): the visit's seed goes into the address
+  // as soon as the page is shown, so a reload and Back keep the order.
+  {
+    const seedField = document.querySelector<HTMLInputElement>('input[name="seed"]');
+    const here = new URL(window.location.href);
+    if (seedField?.value && !here.searchParams.has("seed")) {
+      here.searchParams.set("seed", seedField.value);
+      history.replaceState(history.state, "", here);
+    }
+  }
+
+  // ── A TICK APPLIES AT ONCE, IN PLACE ──────────────────
+  //
+  // Every tick, by mouse, touch or keyboard, fetches this page for the new
+  // query and swaps the count, the rows, the rail and the map's pins in place,
+  // and pushes the URL so Back undoes it. No reload: the phone's filter sheet
+  // stays open and focus stays on the box that was ticked. The sheet's one
+  // button then reads the live number and only closes the sheet. With no
+  // JavaScript none of this runs and the form submits as it always did.
+  const form = document.getElementById("dir-form") as HTMLFormElement | null;
+  const sheet = document.querySelector<HTMLDetailsElement>("#dir-filters");
+  if (form) form.dataset.instant = "";
+  let inflight: AbortController | null = null;
+
+  /** The URL the form describes now, as a GET submit would write it. */
+  const formUrl = (): string => {
+    const p = new URLSearchParams();
+    // Empty fields stay out of the address ("q=&").
+    // A place's page holds its own words in the box: a tick leaves them out of the address.
+    const ownQ = form!.hasAttribute("data-own-q") ? (form!.querySelector<HTMLInputElement>('input[name="q"]')?.dataset.initial ?? "") : null;
+    for (const [k, v] of new FormData(form!)) {
+      if (k === "q" && ownQ != null && typeof v === "string" && v.trim() === ownQ) continue;
+      if (k !== "page" && typeof v === "string" && v !== "") p.append(k, v);
+    }
+    return `${window.location.pathname}?${p.toString()}`;
+  };
+
+  /** The phone sheet's button reads "Close" until a tick in this opening
+   *  changes something, then the live number (spec 7). */
+  let changedSinceOpen = false;
+  const sheetButton = () => sheet?.querySelector<HTMLButtonElement>("[data-filter-submit]") ?? null;
+  const showCloseIfUnchanged = () => {
+    const b = sheetButton();
+    if (b && !changedSinceOpen && sheet?.open && !window.matchMedia("(min-width: 1024px)").matches) b.textContent = "Close";
+  };
+  sheet?.addEventListener("toggle", () => {
+    if (!sheet.open) return;
+    changedSinceOpen = false;
+    showCloseIfUnchanged();
+  });
+
+  /** The fieldset that holds a group's own options (a nested group's is its own). */
+  const groupFieldset = (root: ParentNode, group: string) =>
+    root.querySelector<HTMLInputElement>(`input[name="${CSS.escape(group)}"]`)?.closest("fieldset") ?? null;
+
+  /**
+   * 🛑 IN THE GROUP JUST TICKED, AN OPTION THAT FALLS TO 0 STAYS IN PLACE,
+   * greyed and not tickable (spec 4.3), until a tick in another group, a new
+   * search or a reload. The server leaves it out (an option nobody holds is
+   * not shown); this keeps the group as it was drawn before the tick, the
+   * first options shown and the rest behind its "More (N)" (4.1), with each
+   * option still there swapped for the server's (its new count) and each one
+   * gone greyed at 0 where it stood. It is not in the address, so a reload
+   * drops it.
+   */
+  const keepGreyed = (group: string, old: HTMLFieldSetElement | null) => {
+    const fresh = sheet ? groupFieldset(sheet, group) : null;
+    if (!old || !fresh) return;
+    const optionsIn = (root: ParentNode) =>
+      Array.from(root.querySelectorAll<HTMLInputElement>(`input[name="${CSS.escape(group)}"]`)).map((el) => el.closest("label")).filter((l): l is HTMLLabelElement => l != null);
+    const live = new Map(optionsIn(fresh).map((l) => [l.querySelector("input")!.value, l]));
+    let placed = 0;
+    for (const label of optionsIn(old)) {
+      const value = label.querySelector("input")!.value;
+      const now = live.get(value);
+      const dep = label.nextElementSibling?.hasAttribute("data-facet-dependent") ? label.nextElementSibling : null;
+      if (now) {
+        const nowDep = now.nextElementSibling?.hasAttribute("data-facet-dependent") ? now.nextElementSibling : null;
+        label.replaceWith(now);
+        if (dep && nowDep) dep.replaceWith(nowDep);
+        else if (nowDep) now.after(nowDep);
+        else dep?.remove();
+        live.delete(value);
+        placed++;
+        continue;
+      }
+      const box = label.querySelector("input")!;
+      box.checked = false;
+      box.disabled = true;
+      label.dataset.greyed = "";
+      label.classList.add("opacity-50");
+      label.classList.remove("cursor-pointer");
+      // A box ticked before this one shows no number (4.3): it gains its 0.
+      let n = label.querySelector(".mono");
+      if (!n) {
+        n = document.createElement("span");
+        n.className = "mono text-ui-xs text-foreground-subtle";
+        label.append(n);
+      }
+      n.textContent = "0";
+      dep?.remove();
+    }
+    // An option the old drawing never had (rare): the server's drawing stands.
+    if (live.size > 0 || placed === 0) return;
+    for (const more of old.querySelectorAll<HTMLDetailsElement>(":scope details.facet-more")) {
+      const summary = more.querySelector(":scope > summary");
+      const n = more.querySelectorAll(`:scope > div > label`).length;
+      if (summary) summary.textContent = `More (${n})`;
+    }
+    fresh.replaceWith(old);
+  };
+
+  /** Swap the server's answer for `url` into the page. `group` is the rail
+   *  group just ticked, whose options at 0 stay greyed in place. */
+  const apply = async (url: string, push: boolean, group: string | null = null) => {
+    inflight?.abort();
+    const ctl = new AbortController();
+    inflight = ctl;
+    let html: string;
+    try {
+      const res = await fetch(url, { signal: ctl.signal, headers: { Accept: "text/html" } });
+      if (!res.ok) throw new Error(String(res.status));
+      html = await res.text();
+    } catch (err) {
+      if (ctl.signal.aborted) return;
+      // Anything wrong with the swap: the ordinary page load is the answer.
+      window.location.assign(url);
+      return;
+    }
+    if (inflight !== ctl) return;
+    inflight = null;
+    const next = new DOMParser().parseFromString(html, "text/html");
+    // Focus and the open "More" expanders, put back on their twins.
+    const active = document.activeElement as HTMLInputElement | null;
+    const focusKey = active?.name && sheet?.contains(active) ? `${active.name}\u0000${active.value}` : null;
+    const openMore = new Set(
+      Array.from(sheet?.querySelectorAll<HTMLDetailsElement>("details.facet-more[open]") ?? []).map((d) => d.closest("fieldset")?.querySelector("legend")?.textContent ?? ""),
+    );
+    const swap = (sel: string) => {
+      const here = document.querySelector(sel);
+      const there = next.querySelector(sel);
+      if (here && there) here.innerHTML = there.innerHTML;
+    };
+    const oldGroup = group && sheet ? (groupFieldset(sheet, group)?.cloneNode(true) as HTMLFieldSetElement | undefined) ?? null : null;
+    swap("#dir-filters [data-sheet-body]");
+    if (group) keepGreyed(group, oldGroup);
+    swap("#dir-chips");
+    swap("#dir-filters [data-sheet-actions]");
+    swap("#dir-filters > summary");
+    swap("#dir-list");
+    swap("#dir-after");
+    swap("#dir-count-links");
+    // No group left (Clear all filters on a list that offers no choice): no
+    // rail, and no "Filters" on a phone.
+    if (sheet) {
+      sheet.hidden = next.getElementById("dir-filters")?.hidden ?? false;
+      if (sheet.hidden) sheet.open = false;
+    }
+    const sortHere = document.getElementById("dir-sort");
+    if (sortHere) sortHere.hidden = next.getElementById("dir-sort")?.hidden ?? true;
+    // The count line keeps its element, so its live region announces the change.
+    const count = document.getElementById("dir-count");
+    const nextCount = next.getElementById("dir-count");
+    if (count && nextCount) count.textContent = nextCount.textContent;
+    for (const d of sheet?.querySelectorAll<HTMLDetailsElement>("details.facet-more") ?? []) {
+      if (openMore.has(d.closest("fieldset")?.querySelector("legend")?.textContent ?? "")) d.open = true;
+    }
+    if (focusKey) {
+      const twin = Array.from(sheet?.querySelectorAll<HTMLInputElement>("input[name]") ?? []).find((el) => `${el.name}\u0000${el.value}` === focusKey);
+      twin?.focus();
+    }
+    if (push) history.pushState({ directory: true }, "", url);
+    showCloseIfUnchanged();
+    syncClearSearch();
+    const data = document.getElementById("dir-map-data")?.textContent;
+    if (data) emitDirectory(DIRECTORY_EVENTS.results, JSON.parse(data));
+    rowsChanged();
+  };
+
+  /** The box's ✕ keeps the filters ticked NOW, which a tick applied in place
+   *  has changed since the page was served: its address follows the page's. */
+  const syncClearSearch = () => {
+    const link = document.querySelector<HTMLAnchorElement>("a[data-clear-search]");
+    if (link) link.href = `${window.location.pathname}${clearSearchQuery(window.location.search)}`;
+  };
+
+  form?.addEventListener("change", (e) => {
+    const target = e.target as HTMLElement;
+    if (target instanceof HTMLInputElement && target.type === "text") return; // the box submits on Enter
+    changedSinceOpen = true;
+    void apply(formUrl(), true, target instanceof HTMLInputElement && target.type === "checkbox" ? target.name : null);
+  });
+  // "Clear all filters", the empty result's own link and a phone's chip: the same swap.
+  document.addEventListener("click", (e) => {
+    const link = (e.target as HTMLElement).closest<HTMLAnchorElement>("a[data-clear-filters], a[data-chip]");
+    if (!link || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    void apply(link.href, true);
+  });
+  // The phone sheet's button says how many the list now holds; it closes the
+  // sheet. (From lg the rail has no button: every tick has applied already.)
+  form?.addEventListener("submit", (e) => {
+    const submitter = (e as SubmitEvent).submitter;
+    if (!submitter?.hasAttribute("data-filter-submit")) return;
+    // Enter in the search box submits through the form's first button, which
+    // is this one: that is a search, and it goes to the server.
+    if ((document.activeElement as HTMLInputElement | null)?.name === "q") return;
+    e.preventDefault();
+    if (sheet) sheet.open = false;
+  });
+  // Back and Forward step through the ticks.
+  window.addEventListener("popstate", () => void apply(window.location.href, false));
+
+  // A search typed into the box replaces the map area and the device's
+  // location the form carries. The server lets a typed search win as well; this
+  // also drops a chosen "Widen search" distance, which belongs to the old place.
+  // Enter on the same words returns to the search's own area (spec 5.4): the
+  // map area and a widened distance go, a device location stays.
+  form?.addEventListener("submit", (e) => {
+    if (e.defaultPrevented) return;
+    const box = form.querySelector<HTMLInputElement>('input[name="q"]');
+    if (!box) return;
+    const same = box.value.trim() === (box.dataset.initial ?? "");
+    form.querySelectorAll<HTMLInputElement>("input[data-area]").forEach((el) => {
+      if (same && (el.name === "lat" || el.name === "lng" || el.name === "place" || el.name === "named")) return;
+      el.remove();
+    });
+  });
+  // A search goes to the server as the address the form describes, without
+  // its empty fields ("sort=").
+  form?.addEventListener("submit", (e) => {
+    if (e.defaultPrevented) return;
+    e.preventDefault();
+    window.location.assign(formUrl());
+  });
+  // The filter sheet's open/close behaviour lives in FilterSheet.astro, so the
+  // Journal index gets the same one rather than a second copy of it.
+
+  // "Use my location": only offered when geolocation is available (no-JS / older
+  // browsers keep the postcode field). On success, search by the device's
+  // coordinates (lat/lng params), in map view, preserving the active facets.
+  const geoBtn = document.getElementById("use-location");
+  const geoFailed = document.getElementById("dir-geo-failed");
+  if (geoBtn && "geolocation" in navigator) {
+    geoBtn.classList.remove("hidden");
+    geoBtn.addEventListener("click", () => {
+      geoBtn.textContent = "Locating…";
+      // A fresh attempt clears the last refusal: leaving it up beside
+      // "Locating…" says the thing being tried has already failed.
+      geoFailed?.classList.add("hidden");
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const p = new URLSearchParams(window.location.search);
+          p.set("lat", pos.coords.latitude.toFixed(5));
+          p.set("lng", pos.coords.longitude.toFixed(5));
+          p.delete("near");
+          p.delete("bounds");
+          p.delete("q");
+          p.delete("radius");
+          p.delete("page");
+          window.location.assign(`/find-a-therapist?${p.toString()}`);
+        },
+        () => {
+          geoBtn.textContent = "⊕ Use my location";
+          geoFailed?.classList.remove("hidden");
+        },
+        { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 },
+      );
+    });
+  }
+
+  // Keyboard, mirroring the Harbour admin lists: ↓ from the box drops into the
+  // results, ↑/↓ move between visible rows, Home/End jump, Enter opens, Esc
+  // returns to the box. Enter in the box submits: the server answers every
+  // query, so the box never filters the rows itself.
+  const search = document.querySelector<HTMLInputElement>('input[name="q"]');
+  const clearBtn = document.getElementById("dir-clear");
+  let allRows = Array.from(document.querySelectorAll<HTMLAnchorElement>("a[data-row]"));
+  // The occupants of a tapped cluster. null = no pin chosen, show everyone.
+  let clusterIds: Set<string> | null = null;
+
+  // The ✕ appears once the box has text and empties it.
+  const syncClear = () => clearBtn?.classList.toggle("hidden", (search?.value ?? "") === "");
+  const visibleRows = () => allRows.filter((r) => !r.classList.contains("dir-hidden") && !r.classList.contains("dir-beyond"));
+
+  // ── How many rows a phone gets ──────────────────────────────────────────────
+  //
+  // Below `lg` the list has no scroll panel of its own, so every row is page
+  // height. A chunk and a button, the way the desktop panel's scrollbar does the
+  // same job with a different gesture.
+  //
+  // TEN: about a screen and a half, so the disclaimer and the footer are a flick
+  // away rather than a journey, and the reader asks for more when they want more.
+  const CHUNK = 10;
+  const widePanel = window.matchMedia("(min-width: 1024px)");
+  const moreBtn = document.getElementById("dir-more");
+  // Absent on a single-page result — the pager only renders when there is a
+  // second page to reach.
+  const pager = () => document.getElementById("dir-pager");
+  let revealed = CHUNK;
+  const focusRow = (i: number) => {
+    const vis = visibleRows();
+    vis[Math.max(0, Math.min(vis.length - 1, i))]?.focus();
+  };
+
+  /** Show the rows: a tapped pin's people, or everyone, chunked on a phone. */
+  const applyRows = () => {
+    allRows.forEach((r) => {
+      const id = r.dataset.memberId ?? "";
+      r.classList.toggle("dir-hidden", clusterIds !== null && !clusterIds.has(id));
+    });
+    // The chunk, over the rows shown. Above `lg` the panel scrolls, so there is
+    // no chunk at all.
+    const hits = allRows.filter((r) => !r.classList.contains("dir-hidden"));
+    const limit = widePanel.matches ? hits.length : Math.min(revealed, hits.length);
+    hits.forEach((r, i) => r.classList.toggle("dir-beyond", i >= limit));
+    const rest = hits.length - limit;
+    if (moreBtn) {
+      moreBtn.classList.toggle("hidden", rest <= 0);
+      // The number is the promise the button is making, so it is the number of
+      // rows the next press actually adds — not the number still to come.
+      moreBtn.textContent = `Show ${Math.min(CHUNK, rest)} more`;
+    }
+    // The server's pager, out of the way while the chunk is the thing moving
+    // through the list. `max-lg:hidden` only: above `lg` there is no chunk.
+    pager()?.classList.toggle("max-lg:hidden", rest > 0);
+  };
+
+  // Another chunk. Focus goes to the first row it just revealed rather than
+  // staying on a button that has moved down the page.
+  moreBtn?.addEventListener("click", () => {
+    const first = visibleRows().length;
+    revealed += CHUNK;
+    applyRows();
+    visibleRows()[first]?.focus();
+  });
+
+  // Rotating a phone into landscape crosses `lg` on some devices, and the panel
+  // that makes the chunk unnecessary appears with it.
+  widePanel.addEventListener("change", applyRows);
+  applyRows();
+
+  // A cluster was tapped: name the pin and narrow the rows to the people in it.
+  // This is the touch half of the pin→row highlight: a phone has no hover.
+  const clusterBox = document.getElementById("dir-cluster");
+  const clusterLabel = document.getElementById("dir-cluster-label");
+  onDirectory(DIRECTORY_EVENTS.clusterSelect, ({ ids, label }) => {
+    clusterIds = ids && ids.length > 0 ? new Set(ids) : null;
+    // Toggled as a pair rather than by removing `hidden`: both are display
+    // utilities of equal specificity, so which one wins would come down to the
+    // order Tailwind happened to emit them in.
+    clusterBox?.classList.toggle("hidden", clusterIds === null);
+    clusterBox?.classList.toggle("flex", clusterIds !== null);
+    if (clusterLabel && clusterIds) {
+      const n = clusterIds.size;
+      // The place name only when the pin's occupants agree on one; otherwise the
+      // count alone, which is the honest thing a pin can say about itself.
+      clusterLabel.textContent = `${label ? `${label} · ` : ""}${n} ${n === 1 ? "therapist" : "therapists"} at this pin`;
+    }
+    applyRows();
+  });
+  document.getElementById("dir-cluster-clear")?.addEventListener("click", () => {
+    // Tell the map, don't just clear here — its full-screen sheet is showing the
+    // same cluster and would otherwise go on showing it.
+    emitDirectory(DIRECTORY_EVENTS.clusterClear, {});
+  });
+
+  // Hovering a PIN highlights its rows — the mirror of the row→pin wiring below,
+  // as the admin People map does. The class is a literal string: Tailwind only
+  // compiles classes it can see in the source.
+  //
+  // ROWS, plural: a pin here is often several people at one address, and the map
+  // clusters them. Highlighting only the single-occupant pins would make the
+  // feature look broken rather than making the grouping legible.
+  /** Bring a row into view inside the list's own panel (from lg), never by
+   *  moving the page: a pin under the cursor as the map zooms must not scroll
+   *  the window. False where the list has no panel (a phone). */
+  const scrollInList = (row: HTMLElement, block: "nearest" | "center", smooth = false): boolean => {
+    const list = document.getElementById("dir-list");
+    if (!list || getComputedStyle(list).overflowY === "visible") return false;
+    const r = row.getBoundingClientRect();
+    const l = list.getBoundingClientRect();
+    let by = 0;
+    if (block === "center") by = r.top - l.top - (l.height - r.height) / 2;
+    else if (r.top < l.top) by = r.top - l.top;
+    else if (r.bottom > l.bottom) by = r.bottom - l.bottom;
+    if (by !== 0) list.scrollTo({ top: list.scrollTop + by, behavior: smooth ? "smooth" : "auto" });
+    return true;
+  };
+  let hotRows: HTMLElement[] = [];
+  onDirectory(DIRECTORY_EVENTS.pinHover, ({ ids }) => {
+    for (const r of hotRows) r.classList.remove("bg-surface", "border-primary");
+    hotRows = (ids ?? [])
+      .map((id) => document.querySelector<HTMLElement>(`a[data-row][data-member-id="${id}"]`))
+      .filter((r): r is HTMLElement => r != null);
+    for (const r of hotRows) r.classList.add("bg-surface", "border-primary");
+    // Scroll ONLY for a single pin. A cluster of six has no one row to scroll to,
+    // and a cluster of a hundred would throw the list around as you swept the
+    // map — the highlight is there to say "these are in that pin", not to move you.
+    if (hotRows.length === 1) scrollInList(hotRows[0]!, "nearest");
+  });
+
+  // Hovering or focusing a row highlights its pin.
+  // Clicking a pin brings that person's row to where you can read it. Without
+  // this leg the map could select someone the list never scrolls to.
+  onDirectory(DIRECTORY_EVENTS.select, ({ id }) => {
+    const row = document.querySelector<HTMLElement>(`a[data-row][data-member-id="${id}"]`);
+    if (row && !scrollInList(row, "center", true)) row.scrollIntoView({ block: "center", behavior: "smooth" });
+  });
+
+  const tellMap = (id: string | null) => emitDirectory(DIRECTORY_EVENTS.hover, { id });
+  /** Wire the rows: once at load, and again after a tick swaps them. */
+  const bindRows = () => {
+  for (const r of allRows) {
+    const id = r.dataset.memberId ?? null;
+    r.addEventListener("mouseenter", () => tellMap(id));
+    r.addEventListener("focus", () => tellMap(id));
+    r.addEventListener("mouseleave", () => tellMap(null));
+    r.addEventListener("blur", () => tellMap(null));
+  }
+
+  // Row-to-row navigation over the VISIBLE rows; Enter opens (the row is a link).
+  for (const row of allRows) {
+    row.addEventListener("keydown", (e) => {
+      const vis = visibleRows();
+      const i = vis.indexOf(row);
+      if (e.key === "ArrowDown") { e.preventDefault(); focusRow(i + 1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); if (i <= 0) search?.focus(); else focusRow(i - 1); }
+      else if (e.key === "Home") { e.preventDefault(); focusRow(0); }
+      else if (e.key === "End") { e.preventDefault(); focusRow(vis.length - 1); }
+      else if (e.key === "Escape") { e.preventDefault(); clearSearch(); }
+    });
+  }
+  };
+  bindRows();
+
+  function clearSearch() {
+    if (!search) return;
+    search.value = "";
+    syncClear();
+    closeSuggestions();
+    search.focus();
+  }
+
+  // ── SUGGESTIONS AS YOU TYPE (spec 1.5) ──────────────────────────────────────
+  //
+  // From the second letter, about 200 ms after the last keystroke, the box asks
+  // Harbour (/api/directory/suggest), never a third party. Up and Down move and
+  // wrap, the highlighted row is copied into the box, Enter takes it, Escape
+  // closes. A row is a search: its words, and for a second place of one name
+  // the choice "Other places called …" would make. The ticks are kept.
+  type Suggestion = { label: string; typedAt: number; typedLen: number; q: string; place?: string };
+  type Answer = { places: Suggestion[] | null; therapists: Suggestion[]; topics: Suggestion[] };
+  const listbox = document.getElementById("dir-suggest");
+  const GROUPS: [keyof Answer, string][] = [["places", "Places"], ["therapists", "Therapists"], ["topics", "Topics"]];
+  let shown: Suggestion[] = [];
+  let active = -1;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let asking: AbortController | null = null;
+  const phone = window.matchMedia("(max-width: 767px)");
+
+  function closeSuggestions() {
+    clearTimeout(timer);
+    asking?.abort();
+    shown = [];
+    active = -1;
+    if (listbox) {
+      listbox.hidden = true;
+      listbox.replaceChildren();
+    }
+    search?.setAttribute("aria-expanded", "false");
+    search?.removeAttribute("aria-activedescendant");
+  }
+
+  /** The address a row searches: the form's ticks, the row's words, no old area. */
+  const suggestionHref = (s: Suggestion): string => {
+    const p = new URLSearchParams();
+    for (const [k, v] of new FormData(form!)) {
+      if (typeof v !== "string" || v === "" || ["q", "page", "bounds", "areaFor", "radius", "radiusFor", "lat", "lng", "place", "named"].includes(k)) continue;
+      p.append(k, v);
+    }
+    p.set("q", s.q);
+    if (s.place) p.set("place", s.place);
+    return `${window.location.pathname}?${p.toString()}`;
+  };
+
+  const highlight = (i: number) => {
+    if (!listbox || !search || shown.length === 0) return;
+    active = ((i % shown.length) + shown.length) % shown.length;
+    listbox.querySelectorAll<HTMLElement>('[role="option"]').forEach((el, k) => {
+      const on = k === active;
+      el.setAttribute("aria-selected", on ? "true" : "false");
+      if (on) el.scrollIntoView({ block: "nearest" });
+    });
+    search.setAttribute("aria-activedescendant", `dir-suggest-${active}`);
+    search.value = shown[active]!.label;
+    syncClear();
+  };
+
+  const draw = (answer: Answer) => {
+    if (!listbox || !search) return;
+    shown = [];
+    active = -1;
+    const parts: HTMLElement[] = [];
+    for (const [key, heading] of GROUPS) {
+      const rows = answer[key];
+      if (!rows || rows.length === 0) continue;
+      const group = document.createElement("div");
+      group.setAttribute("role", "group");
+      const id = `dir-suggest-${key}`;
+      group.setAttribute("aria-labelledby", id);
+      const h = document.createElement("div");
+      h.id = id;
+      h.className = "kicker px-3 pb-1 pt-2";
+      h.textContent = heading;
+      group.append(h);
+      for (const r of rows) {
+        const i = shown.length;
+        shown.push(r);
+        const o = document.createElement("div");
+        o.id = `dir-suggest-${i}`;
+        o.setAttribute("role", "option");
+        o.setAttribute("aria-selected", "false");
+        // The chosen row as the house comboboxes draw it, with the selected
+        // row's 2px teal-700 edge (ds/colour.html): the wash alone barely
+        // shows on white.
+        o.className =
+          "cursor-pointer px-3 py-2 text-caption text-foreground min-h-11 pointer-fine:min-h-0 flex items-center aria-selected:bg-accent aria-selected:text-primary aria-selected:shadow-[inset_2px_0_0_var(--action)]";
+        // The typed part plain, the predicted part bold.
+        const a = r.label.slice(0, r.typedAt);
+        const t = r.label.slice(r.typedAt, r.typedAt + r.typedLen);
+        const b = r.label.slice(r.typedAt + r.typedLen);
+        const span = document.createElement("span");
+        if (a) span.append(Object.assign(document.createElement("strong"), { textContent: a }));
+        span.append(document.createTextNode(t));
+        if (b) span.append(Object.assign(document.createElement("strong"), { textContent: b }));
+        o.append(span);
+        // mousedown, so the box keeps focus until the row is taken.
+        o.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          window.location.assign(suggestionHref(r));
+        });
+        o.addEventListener("mousemove", () => {
+          if (active !== i) highlight(i);
+        });
+        group.append(o);
+      }
+      parts.push(group);
+    }
+    listbox.replaceChildren(...parts);
+    listbox.hidden = shown.length === 0;
+    search.setAttribute("aria-expanded", shown.length > 0 ? "true" : "false");
+    search.removeAttribute("aria-activedescendant");
+  };
+
+  const ask = (value: string) => {
+    clearTimeout(timer);
+    asking?.abort();
+    if (value.replace(/\s+/g, "").length < 2) {
+      closeSuggestions();
+      return;
+    }
+    timer = setTimeout(async () => {
+      const ctl = new AbortController();
+      asking = ctl;
+      try {
+        const res = await fetch(`/api/directory/suggest?q=${encodeURIComponent(value)}&rows=${phone.matches ? 5 : 8}`, { signal: ctl.signal });
+        if (!res.ok) return;
+        const answer = (await res.json()) as Answer;
+        if (asking !== ctl || search?.value !== value) return;
+        draw(answer);
+      } catch {
+        /* aborted, or no answer: no list */
+      }
+    }, 200);
+  };
+
+  if (search) {
+    search.addEventListener("input", () => {
+      syncClear();
+      ask(search.value);
+    });
+    search.addEventListener("keydown", (e) => {
+      const open = listbox != null && !listbox.hidden && shown.length > 0;
+      if (open && e.key === "ArrowDown") { e.preventDefault(); highlight(active + 1); }
+      else if (open && e.key === "ArrowUp") { e.preventDefault(); highlight(active < 0 ? shown.length - 1 : active - 1); }
+      else if (open && e.key === "Escape") {
+        e.preventDefault();
+        closeSuggestions();
+      } else if (open && e.key === "Enter" && active >= 0) {
+        e.preventDefault();
+        const r = shown[active]!;
+        closeSuggestions();
+        window.location.assign(suggestionHref(r));
+      } else if (e.key === "ArrowDown") { e.preventDefault(); focusRow(0); }
+      else if (e.key === "Escape" && search.value !== "") { e.preventDefault(); clearSearch(); }
+    });
+    search.addEventListener("blur", () => setTimeout(closeSuggestions, 0));
+  }
+  clearBtn?.addEventListener("click", clearSearch);
+
+  /** After a swap: the new rows, wired, chunked afresh, no pin chosen. */
+  function rowsChanged() {
+    allRows = Array.from(document.querySelectorAll<HTMLAnchorElement>("a[data-row]"));
+    clusterIds = null;
+    revealed = CHUNK;
+    bindRows();
+    applyRows();
+  }
+</script>
+
+<style is:global>
+  /* 🛑 THE RAIL DRAWS ITS SCROLLBAR RATHER THAN OVERLAYING IT (from lg only).
+     The rail is capped to the height of the results panel and the map, so four
+     of its nine groups — Fees and concessions among them — sit below the fold.
+     The house affordance for a scroll panel is a partly-cut item at the edge
+     (`.pm-scroll`, and the results panel's half-shown card), but a rail cuts
+     wherever a group boundary lands: at 1280x900 it lands in the gap under
+     "Services offered" and the rail reads as a rail with five groups in it.
+
+     macOS overlays its scrollbars unless the reader has set otherwise, so
+     nothing is drawn until you already know to scroll. Styling
+     `::-webkit-scrollbar` opts the panel out of that and gives it a real 6px
+     thumb, sized to how much is left. `overflow-y: auto` means the gutter
+     appears only when there IS more, so a shorter rail — a narrowed search, a
+     taller window — still shows none. The results panel takes the same rule:
+     the two sit side by side, and one platform bar beside one 6px one reads as
+     a mistake.
+
+     🛑 CHECK IT IN A REAL BROWSER, BECAUSE PLAYWRIGHT CANNOT SEE IT. Headless
+     Chromium overlays its scrollbars whatever the CSS says, so the rail
+     measures `clientWidth === offsetWidth` there with or without this rule. In
+     Chrome it measures six pixels narrower: the drawn scrollbar. Don't "fix" a
+     spec that asserts the gutter; there isn't one.
+
+     🛑 `is:global` because the element belongs to FilterSheet, not to this
+     page's template, so an Astro-scoped selector would not reach it. Both
+     selectors below are page-specific (`#dir-filters` is this page's own id,
+     `.dir-*` are its own classes), so nothing leaks.
+
+     🛑 AND NOT `scrollbar-width` / `scrollbar-color`. Chromium ignores every
+     ::-webkit-scrollbar rule on an element once either standard property is
+     set, leaving an overlay bar that reserves nothing, which is the thing this
+     is here to stop. */
+  @media (min-width: 1024px) {
+    #dir-filters::-webkit-scrollbar,
+    #dir-list::-webkit-scrollbar { width: 6px; }
+    #dir-filters::-webkit-scrollbar-track,
+    #dir-list::-webkit-scrollbar-track { background: transparent; }
+    #dir-filters::-webkit-scrollbar-thumb,
+    #dir-list::-webkit-scrollbar-thumb { background: var(--border-default); border-radius: 3px; }
+  }
+  /* Ticks apply as they are made (the script sets data-instant), so the rail
+     has no button from lg; the phone sheet keeps its one, which closes it. With
+     no JavaScript the button stays and submits. */
+  @media (min-width: 1024px) {
+    #dir-form[data-instant] [data-filter-submit] { display: none !important; }
+  }
+  /* Live-filter hide. !important so it beats the row's `lg:grid` display utility
+     (the plain `hidden` attribute would lose to it at the lg breakpoint). */
+  .dir-hidden { display: none !important; }
+  /* Past the chunk a phone is showing. A SECOND class rather than reusing the
+     one above, because the two answer different questions — "does this person
+     match?" and "has the reader asked for this far down the list yet?" — and one
+     class would make "Show more" un-hide rows the filter had ruled out. */
+  .dir-beyond { display: none !important; }
+</style>

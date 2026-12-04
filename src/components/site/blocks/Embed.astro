@@ -1,0 +1,29 @@
+---
+import type { EmbedKind } from "../../../lib/site-blocks.js";
+import ContactForm from "../ContactForm.astro";
+import DonateForm from "../DonateForm.astro";
+import MailingListSignup from "../MailingListSignup.astro";
+import SocietyFacts from "./SocietyFacts.astro";
+import UpcomingEvents from "./UpcomingEvents.astro";
+
+// How a page mixes words with machinery: the Society chooses whether the donation
+// form is on /bursary and writes the text around it, and the form itself stays
+// code. See docs/website-editing.md.
+//
+// The other reason it is a placed object rather than text: every one of these
+// has client behaviour, so there is no HTML to paste into the body.
+
+interface Props {
+  embed: EmbedKind;
+  /** The page's own address, so a signup returns here after subscribing. */
+  slug: string;
+}
+const { embed, slug } = Astro.props;
+---
+
+{embed === "donate-general" && <div class="not-prose my-6"><DonateForm fund="general" /></div>}
+{embed === "donate-bursary" && <div class="not-prose my-6"><DonateForm fund="bursary" /></div>}
+{embed === "contact-form" && <div class="not-prose my-6"><ContactForm /></div>}
+{embed === "mailing-list" && <div class="not-prose my-6"><MailingListSignup next={`/${slug}`} /></div>}
+{embed === "upcoming-events" && <UpcomingEvents />}
+{embed === "society-facts" && <SocietyFacts />}

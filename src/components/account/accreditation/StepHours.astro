@@ -1,0 +1,55 @@
+---
+/** Wizard step 4: client and supervision hours, against UKCP's floor and the Society's minimum. */
+import StepNext from "../StepNext.astro";
+import { ActionRequired } from "../../ActionRequired";
+import type { AccreditationView } from "../../../services/accreditation-view.js";
+import { CLIENT_SUPERVISION_HOURS_FLOOR, CLIENT_SUPERVISION_HOURS_MIN, clientSupervisionHours } from "../../../lib/cpd.js";
+
+interface Props {
+  view: AccreditationView;
+  nextLabel: string;
+}
+const { view, nextLabel } = Astro.props;
+// Client plus supervision hours against the two minimums: under UKCP's floor the
+// step is not done, so Review stays shut; under the Society's 160 it is done, with
+// a warning here. Nothing shows until a figure is recorded.
+const hours = clientSupervisionHours(view.clientHours);
+const hoursLevel: "none" | "block" | "warn" | "ok" =
+  hours === 0 ? "none" : hours < CLIENT_SUPERVISION_HOURS_FLOOR ? "block" : hours < CLIENT_SUPERVISION_HOURS_MIN ? "warn" : "ok";
+---
+
+<form method="POST" action="/api/account/accreditation" data-autosave role="tabpanel" id="tab-panel-4" aria-labelledby="tab-btn-4" data-tab-panel="4" class="wizard-step-hidden">
+  <input type="hidden" name="action" value="save-hours" />
+  <input type="hidden" name="submissionId" value={view.id} />
+  <input type="hidden" name="year" value={view.year} />
+  <h2 class="font-serif text-lede">Client &amp; supervision hours</h2>
+  {/* Swapped in place after each auto-save (refreshWizardChrome),
+      so it follows the figures as the member types them. */}
+  <div data-hours-status data-level={hoursLevel} aria-live="polite">
+    {hoursLevel === "block" && (
+      <p class="notice notice-danger mt-3 text-caption leading-[1.6]">
+        UKCP’s minimum is {CLIENT_SUPERVISION_HOURS_FLOOR} client and supervision hours a year, and you have {hours}, so this renewal can’t be submitted.
+        Please <a href="/contact">contact the Registration Officer</a>.
+      </p>
+    )}
+    {hoursLevel === "warn" && (
+      <ActionRequired className="mt-3">
+        <p>The minimum is {CLIENT_SUPERVISION_HOURS_MIN} client and supervision hours a year, and you have {hours}.</p>
+      </ActionRequired>
+    )}
+  </div>
+  <div class="mt-5 grid gap-4 sm:grid-cols-3">
+    <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Private client hrs</span><input class="field" type="number" step="any" min="0" name="privateClientHours" value={view.clientHours.privateClient} /></label>
+    <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Supervision provided to others</span><input class="field" type="number" step="any" min="0" name="privateSupervisionProvidedHours" value={view.clientHours.privateSupervisionProvided} /></label>
+    <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Peer/group supervision received</span><input class="field" type="number" step="any" min="0" name="privateSupervisionPeerHours" value={view.clientHours.privateSupervisionPeer} /></label>
+  </div>
+  <p class="mt-6 kicker">Institutional work (if applicable)</p>
+  <div class="mt-2 grid gap-4 sm:grid-cols-3">
+    <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Institution</span><input class="field" name="institutionName" value={view.clientHours.institutionName ?? ""} /></label>
+    <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Your role</span><input class="field" name="institutionRole" value={view.clientHours.institutionRole ?? ""} /></label>
+    <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Client hrs</span><input class="field" type="number" step="any" min="0" name="institutionalClientHours" value={view.clientHours.institutionalClient} /></label>
+  </div>
+  <button type="submit" class="btn btn-secondary mt-4">Save hours</button>
+
+  <StepNext to={5} label={nextLabel} />
+</form>

@@ -1,0 +1,70 @@
+---
+// THE STAFF TWO-FACTOR GATE — the screen you get when Harbour won't let you in yet.
+//
+// 🛑 IT IS A GATE, NOT A NOTICE, and that is why it is a page of its own.
+//
+// A notice on a MEMBER settings page fails as a gate: that page's own
+// standfirst tells the reader they are somewhere unrelated, the task sits under
+// competing buttons and below the fold, and finishing it leaves them there with
+// no way onward. So: one screen, one job. The URL stays inside /admin — they
+// asked for Harbour and they are in Harbour, one step from the end of it.
+// Nothing else is on this page to compete, and enrolling takes them straight in.
+import "../../styles/global.css";
+import { TwoFactorSetup } from "../../components/TwoFactorSetup";
+import { adminHome } from "../../lib/capabilities.js";
+import { isStaff } from "../../services/authz.js";
+import { isTwoFactorEnabled } from "../../services/two-factor.js";
+import { env } from "../../lib/env.js";
+
+export const prerender = false;
+
+const { actor, member } = Astro.locals;
+if (!member || !actor || !isStaff(actor)) {
+  return Astro.redirect(`/sign-in?next=${encodeURIComponent("/admin")}`);
+}
+// Already done, or the requirement isn't switched on here: there is nothing to
+// ask for, so don't stand between them and the thing they came for.
+if (env("STAFF_2FA_REQUIRED") !== "true" || (await isTwoFactorEnabled(member.id))) {
+  return Astro.redirect(adminHome(actor));
+}
+---
+
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <link rel="icon" type="image/svg+xml" href="/harbour.svg" />
+    <title>Set up two-factor authentication — Harbour</title>
+    {/* The faces are our own files (@font-face in styles/global.css). */}
+    <link rel="preload" href="/fonts/source-sans-3-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+  </head>
+  <body class="harbour">
+    <main class="mx-auto flex max-w-[560px] flex-col px-6 py-16">
+      <span class="kicker">Harbour · staff</span>
+      {/* The heading is the TASK, not a description of the page. */}
+      {/* No standfirst (docs/copy-style.md). */}
+      <h1 data-two-factor-heading class="mt-3 text-heading font-normal">Set up <span class="whitespace-nowrap">two-factor</span> authentication</h1>
+
+      <div class="mt-6">
+        <TwoFactorSetup client:only="react" completeHref={adminHome(actor)} staff />
+      </div>
+
+      {/* A requirement you cannot comply with AND cannot leave is a lockout —
+          the same reason /api/auth/logout is exempt from the API gate. */}
+      <div class="mt-8 flex flex-wrap items-center gap-4 border-t border-border pt-5 text-caption">
+        <a href="/account" class="text-foreground-subtle no-underline hover:text-primary">Your member account</a>
+        <form method="POST" action="/api/auth/logout">
+          <button type="submit" class="btn-link text-caption text-foreground-subtle">Sign out</button>
+        </form>
+      </div>
+    </main>
+    <script>
+      // The island says when the codes show; the page owns the heading.
+      window.addEventListener("two-factor:on", () => {
+        const h = document.querySelector("[data-two-factor-heading]");
+        if (h) h.innerHTML = '<span class="whitespace-nowrap">Two-factor</span> authentication is on';
+      });
+    </script>
+  </body>
+</html>

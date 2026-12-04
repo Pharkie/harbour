@@ -1,0 +1,62 @@
+---
+/**
+ * The brand shape: the organisation's icon placed as artwork, two or three copies
+ * scaled, mirrored and overlapping (`src/site/brand-shape.ts` holds the artwork
+ * and the arrangements).
+ *
+ * 🛑 THE OVERLAPS ARE DRAWN AS SHAPES, NEVER A BLEND: each pair's crossing is the one
+ * shape clipped to the other, filled in the darker colour, the way the logo
+ * draws its own crossings. A `mix-blend-mode` would depend on whatever sits
+ * behind the SVG.
+ *
+ * Decoration only: aria-hidden, never a link, never on a photograph.
+ */
+import { ARRANGEMENTS, DRAWN_W, ICON, LEFT, RIGHT, TOP, type Arrangement, type Placed } from "../../site/brand-shape.js";
+
+interface Props {
+  /** Which arrangement. */
+  of: keyof typeof ARRANGEMENTS;
+  /** Unique on the page: the clip paths are found by id. */
+  id: string;
+  class?: string;
+}
+const { of, id, class: cls = "" } = Astro.props;
+const a: Arrangement = ARRANGEMENTS[of];
+
+const transformOf = ({ x, y, w, flip }: Placed): string => {
+  const s = w / DRAWN_W;
+  return flip ? `translate(${x + RIGHT * s} ${y - TOP * s}) scale(${-s} ${s})` : `translate(${x - LEFT * s} ${y - TOP * s}) scale(${s})`;
+};
+// A margin round the arrangement, so an outline that reaches the edge of its
+// measured box is never shaved off by the SVG's own edge.
+const PAD = Math.round(a.width * 0.03);
+const pairs: [number, number][] = a.shapes.flatMap((_, i) => a.shapes.slice(i + 1).map((__, k): [number, number] => [i, i + 1 + k]));
+---
+
+<svg
+  viewBox={`${-PAD} ${-PAD} ${a.width + 2 * PAD} ${a.height + 2 * PAD}`}
+  class={cls}
+  aria-hidden="true"
+  focusable="false"
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <defs>
+    {a.shapes.map((sh, i) => <path id={`${id}-s${i}`} d={ICON} transform={transformOf(sh)} />)}
+    {
+      a.shapes.map((_, i) => (
+        <clipPath id={`${id}-c${i}`}>
+          <use href={`#${id}-s${i}`} />
+        </clipPath>
+      ))
+    }
+  </defs>
+  {a.shapes.map((_, i) => <use href={`#${id}-s${i}`} style={`fill:${a.fill}`} />)}
+  {pairs.map(([i, j]) => <use href={`#${id}-s${i}`} clip-path={`url(#${id}-c${j})`} style={`fill:${a.cross}`} />)}
+  {
+    a.cross3 && a.shapes.length === 3 && (
+      <g clip-path={`url(#${id}-c1)`}>
+        <use href={`#${id}-s0`} clip-path={`url(#${id}-c2)`} style={`fill:${a.cross3}`} />
+      </g>
+    )
+  }
+</svg>

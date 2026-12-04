@@ -1,0 +1,295 @@
+import { and, eq, sql, type SQL } from "drizzle-orm";
+
+import { db } from "../db/client.js";
+import { members, memberEmailPrefs } from "../db/schema/index.js";
+import { UUID_RE } from "../lib/ids.js";
+import { allSubscribed, EMAIL_CATEGORIES, followedSubscription, isEmailCategory, optInKey, isMemberSelectable, MEMBER_EMAIL_CATEGORIES, type EmailCategory } from "../lib/email-prefs.js";
+
+// 🛑 THE WRITE PATHS ITERATE THE MEMBER-FACING LIST, NOT EVERY KEY. These
+// forms post every switch they DREW and the services treat an absent key as
+// "unticked", so looping over every key would write a Direct messages opt-out
+// row for every member who saved their preferences.
+const MEMBER_EMAIL_CATEGORY_KEYS: EmailCategory[] = MEMBER_EMAIL_CATEGORIES.map((c) => c.key);
+import { assertCan, assertSection, type Actor } from "./authz.js";
+
+// Per-member, per-category marketing preferences. Storage is opt-OUT rows in
+// member_email_prefs (absence = subscribed); see lib/email-prefs.ts for the
+// model. This service is the ONLY place those rows are read/written.
+
+export type CategoryPrefs = Record<EmailCategory, boolean>;
+
+/** A member's category prefs (subscribed=true unless an opt-out row exists).
+ *  No authz — internal; callers below gate for self / staff. */
+async function loadPrefs(memberId: string): Promise<CategoryPrefs> {
+  const prefs = allSubscribed();
+  const rows = await db.select({ category: memberEmailPrefs.category }).from(memberEmailPrefs).where(eq(memberEmailPrefs.memberId, memberId));
+  const held = new Set(rows.map((r) => r.category));
+  for (const key of Object.keys(prefs) as EmailCategory[]) if (held.has(key)) prefs[key] = false;
+  // A category that follows another is read after it (the list names it second).
+  for (const c of EMAIL_CATEGORIES) if (c.follows) prefs[c.key] = followedSubscription(c.key, held, prefs[c.follows]);
+  return prefs;
+}
+
+/** Apply a single category on/off for a member (opt-out row = off). Idempotent. */
+async function applyPref(memberId: string, category: EmailCategory, subscribed: boolean): Promise<void> {
+  // A category that follows another records an explicit choice either way: an
+  // opt-out row, or an opt-in row (`optInKey`). 🛑 A row that already says it
+  // keeps its date (`created_at` is the refusal date the export shows), so only
+  // the OPPOSITE row is deleted and the insert does nothing on a repeat. One
+  // transaction, so two saves at once cannot collide on the primary key.
+  if (EMAIL_CATEGORIES.find((c) => c.key === category)?.follows) {
+    const [keep, drop] = subscribed ? [optInKey(category), category] : [category, optInKey(category)];
+    await db.transaction(async (tx) => {
+      await tx.delete(memberEmailPrefs).where(and(eq(memberEmailPrefs.memberId, memberId), eq(memberEmailPrefs.category, drop)));
+      await tx.insert(memberEmailPrefs).values({ memberId, category: keep }).onConflictDoNothing();
+    });
+    return;
+  }
+  if (subscribed) {
+    await db.delete(memberEmailPrefs).where(and(eq(memberEmailPrefs.memberId, memberId), eq(memberEmailPrefs.category, category)));
+  } else {
+    await db.insert(memberEmailPrefs).values({ memberId, category }).onConflictDoNothing();
+  }
+}
+
+/** The follower categories this member holds no choice for: they follow, and the
+ *  page lets the box mirror the one it follows until they touch it. */
+export async function getFollowing(memberId: string): Promise<EmailCategory[]> {
+  const rows = await db.select({ category: memberEmailPrefs.category }).from(memberEmailPrefs).where(eq(memberEmailPrefs.memberId, memberId));
+  const held = new Set(rows.map((r) => r.category));
+  return EMAIL_CATEGORIES.filter((c) => c.follows && !held.has(c.key) && !held.has(optInKey(c.key))).map((c) => c.key);
+}
+
+/**
+ * Set the master marketing switch, RECORDING WHEN AND HOW when it goes on.
+ *
+ * 🛑 Every write path stamps the date and the source, as `mailing-list.ts`
+ * does. Without it a member who opts back in lands opted-in with no date and
+ * still carrying the `import:wordpress:no-consent-record` source from when they
+ * had not (`backfill-consent-provenance.ts` repaired the imported rows).
+ *
+ * Stamped on the TRANSITION to on, or when the record is missing one, not on
+ * every save. A member re-saving a form they did not change has not consented
+ * again, and moving the date would overstate what we can evidence.
+ *
+ * Turning OFF leaves the stamps alone deliberately. `unsubscribed_at` records
+ * the withdrawal; the consent that preceded it still happened, and erasing when
+ * it happened would destroy the evidence that the Society was entitled to email
+ * them at the time.
+ */
+async function setMarketingMaster(memberId: string, optIn: boolean, source: string, opts?: { restamp?: boolean }): Promise<void> {
+  if (!optIn) {
+    await db.update(members).set({ marketingOptIn: false, unsubscribedAt: new Date() }).where(eq(members.id, memberId));
+    return;
+  }
+  const [before] = await db
+    .select({ optIn: members.marketingOptIn, at: members.marketingOptInAt, source: members.marketingOptInSource })
+    .from(members)
+    .where(eq(members.id, memberId))
+    .limit(1);
+  const isNewConsent = opts?.restamp === true || !before?.optIn || before.at == null || before.source == null;
+  await db
+    .update(members)
+    .set({
+      marketingOptIn: true,
+      unsubscribedAt: null,
+      ...(isNewConsent ? { marketingOptInAt: new Date(), marketingOptInSource: source } : {}),
+    })
+    .where(eq(members.id, memberId));
+}
+
+/**
+ * The cut-over welcome flow's consent moment: the master switch AND all four
+ * categories, because the step asks about all five.
+ *
+ * 🛑 IT RESTAMPS, unlike the account pages. Members imported as
+ * `import:wordpress:mailchimp-opt-in` carry a date that is a last-sync
+ * timestamp, not a decision. Ticking a box on a form that names what the
+ * Society will send is better evidence, and this is the one chance to collect
+ * it from the whole membership at once.
+ *
+ * Turning it OFF behaves as everywhere else: the withdrawal is stamped, the
+ * consent that preceded it is left alone.
+ */
+export async function setOnboardingMarketing(actor: Actor, optIn: boolean, categories: Partial<CategoryPrefs>, touched?: FormChoice["touched"]): Promise<void> {
+  if (!actor?.id) return;
+  // The step draws each box as `master && stored`: a refuser saw them all empty.
+  const drawnPrefs = await loadPrefs(actor.id);
+  const [was] = await db.select({ optIn: members.marketingOptIn }).from(members).where(eq(members.id, actor.id)).limit(1);
+  const drawn = was?.optIn ? drawnPrefs : (Object.fromEntries(MEMBER_EMAIL_CATEGORY_KEYS.map((k) => [k, false])) as CategoryPrefs);
+  await setMarketingMaster(actor.id, optIn, "onboarding:welcome", { restamp: true });
+  await applyFormCategories(actor.id, categories, { touched, drawn });
+}
+
+/**
+ * The rejoin's consent moment: an archived person who has just paid to come
+ * back, recording exactly what they ticked on the join form.
+ *
+ * 🛑 IT RESTAMPS. `archiveMember` turns this flag OFF and keeps no snapshot of
+ * it (member-archive.ts §29: consent does not resume because a filing state
+ * changed), and the reinstate does not put it back. So the only consent this
+ * record has is the one they just gave, dated today.
+ *
+ * No actor: the webhook writes this, because the payment is what makes it real.
+ */
+export async function setRejoinMarketing(memberId: string, optIn: boolean): Promise<void> {
+  await setMarketingMaster(memberId, optIn, "join:rejoin", { restamp: true });
+}
+
+/** What the member changed themselves, and what the form drew (see below). */
+type FormChoice = { touched?: Partial<Record<EmailCategory, boolean>>; drawn?: Partial<CategoryPrefs> };
+
+/**
+ * Save what a form posted: every switch it drew.
+ *
+ * 🛑 A SWITCH THAT FOLLOWS ANOTHER IS RECORDED ONLY WHEN THE MEMBER CHANGES THAT
+ * BOX. Leaving it as drawn is not a choice, whatever happens to the box it
+ * follows: untick Newsletter alone, or re-tick Newsletter over two empty boxes,
+ * and Noticeboard stays following. The page's script mirrors the box while it is
+ * untouched and posts `<key>_touched`; without it the server records only a box
+ * posted differently from what the form drew (`drawn`, else the stored state
+ * before this save).
+ */
+async function applyFormCategories(memberId: string, categories: Partial<CategoryPrefs>, choice: FormChoice = {}): Promise<void> {
+  const before = await loadPrefs(memberId);
+  for (const key of MEMBER_EMAIL_CATEGORY_KEYS) {
+    const on = categories[key] === true;
+    if (EMAIL_CATEGORIES.find((c) => c.key === key)?.follows) {
+      const touched = choice.touched?.[key];
+      const changed = touched ?? on !== (choice.drawn?.[key] ?? before[key]);
+      if (!changed) continue;
+    }
+    await applyPref(memberId, key, on);
+  }
+}
+
+// ── Member self-service ──────────────────────────────────────────────────────
+
+/** The master marketing switch + per-category prefs, for the account page. */
+export type OwnMarketing = { optIn: boolean; categories: CategoryPrefs };
+
+export async function getOwnMarketing(actor: Actor): Promise<OwnMarketing | null> {
+  if (!actor?.id) return null;
+  const [m] = await db.select({ optIn: members.marketingOptIn }).from(members).where(eq(members.id, actor.id)).limit(1);
+  if (!m) return null;
+  return { optIn: m.optIn, categories: await loadPrefs(actor.id) };
+}
+
+/** Save the member's marketing preferences from the account form. `optIn` is the
+ *  master switch (off = no marketing at all, mirrors a full unsubscribe; on clears
+ *  the unsubscribe stamp). Categories are a full map — the form posts every one,
+ *  so any absent key is treated as unsubscribed. */
+export async function setOwnMarketing(actor: Actor, optIn: boolean, categories: Partial<CategoryPrefs>, touched?: FormChoice["touched"]): Promise<OwnMarketing | null> {
+  if (!actor?.id) return null;
+  await setMarketingMaster(actor.id, optIn, "account:email-preferences");
+  await applyFormCategories(actor.id, categories, { touched });
+  return getOwnMarketing(actor);
+}
+
+// ── Admin (people section) ───────────────────────────────────────────────────
+
+/** A member's marketing master switch + category prefs, for the admin panel:
+ *  Emails and preferences (`person.comms`), which the Emails admin reads and
+ *  the Events admin does not. */
+export async function getMemberMarketing(actor: Actor, memberId: string): Promise<OwnMarketing | null> {
+  assertCan(actor, "person.comms", "read");
+  if (!UUID_RE.test(memberId)) return null;
+  const [m] = await db.select({ optIn: members.marketingOptIn }).from(members).where(eq(members.id, memberId)).limit(1);
+  if (!m) return null;
+  return { optIn: m.optIn, categories: await loadPrefs(memberId) };
+}
+
+/** Toggle one category on/off for a member from the admin record. People (write).
+ *  Returns the updated marketing state. */
+export async function setMemberEmailPref(actor: Actor, memberId: string, category: string, subscribed: boolean): Promise<OwnMarketing | null> {
+  assertSection(actor, "people", "write");
+  if (!UUID_RE.test(memberId) || !isEmailCategory(category)) return null;
+  await applyPref(memberId, category, subscribed);
+  // 🛑 AN OPT-OUT ONLY is mirrored to the mailing list: a refusal recorded by
+  // staff must reach it too, and a staff opt-in never re-adds anybody there
+  // (opting in is the member's own act).
+  if (!subscribed) await mirrorConsent(memberId);
+  return getMemberMarketing(actor, memberId);
+}
+
+/** Toggle a member's marketing master switch from the admin record. People
+ *  (write). Off = no marketing at all (stamps unsubscribedAt); on clears it. */
+export async function setMemberMarketingMaster(actor: Actor, memberId: string, optIn: boolean): Promise<OwnMarketing | null> {
+  assertSection(actor, "people", "write");
+  if (!UUID_RE.test(memberId)) return null;
+  // Named for who acted, not just where. Staff switching a member back on is a
+  // different provenance from the member doing it themselves, and an auditor
+  // asking "how do you know they agreed" deserves to see which it was.
+  await setMarketingMaster(memberId, optIn, "admin:member-record");
+  // An opt-out only, as above.
+  if (!optIn) await mirrorConsent(memberId);
+  return getMemberMarketing(actor, memberId);
+}
+
+// ── Token-authenticated preferences page (no session; caller verified the HMAC) ─
+
+/** Master switch + category prefs for a member, keyed by id — for the no-sign-in
+ *  preferences page. The caller MUST have verified the token first. */
+export async function getMarketingByMember(memberId: string): Promise<(OwnMarketing & { firstName: string }) | null> {
+  if (!UUID_RE.test(memberId)) return null;
+  const [m] = await db.select({ optIn: members.marketingOptIn, firstName: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
+  if (!m) return null;
+  return { optIn: m.optIn, categories: await loadPrefs(memberId), firstName: m.firstName };
+}
+
+/** Mirror a consent change out to any enabled extension (Mailchimp). Best-effort
+ *  and a no-op when nothing is enabled — an integration must never be able to break
+ *  a member saving their own preferences. */
+async function mirrorConsent(memberId: string): Promise<void> {
+  try {
+    const { syncMailchimpMember } = await import("./mailchimp-sync.js");
+    await syncMailchimpMember(memberId);
+  } catch {
+    /* best-effort */
+  }
+}
+
+/** Save a member's marketing prefs from the token page (no session; token-verified). */
+export async function setMarketingByMember(memberId: string, optIn: boolean, categories: Partial<CategoryPrefs>, touched?: FormChoice["touched"]): Promise<boolean> {
+  if (!UUID_RE.test(memberId)) return false;
+  const [m] = await db.select({ id: members.id }).from(members).where(eq(members.id, memberId)).limit(1);
+  if (!m) return false;
+  await setMarketingMaster(memberId, optIn, "email-preferences:token");
+  await applyFormCategories(memberId, categories, { touched });
+  await mirrorConsent(memberId);
+  return true;
+}
+
+// ── Unsubscribe-link driven (token-verified by the caller, no session) ────────
+
+/** Opt a member out of ONE category (a category-scoped unsubscribe link). The
+ *  caller must have verified the HMAC token. Idempotent; returns the member's
+ *  first name for the confirmation page. */
+export async function optOutCategory(memberId: string, category: EmailCategory): Promise<{ ok: boolean; name?: string }> {
+  const [m] = await db.select({ first: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
+  if (!m) return { ok: false };
+  await applyPref(memberId, category, false);
+  await mirrorConsent(memberId);
+  return { ok: true, name: m.first };
+}
+
+// ── Send-path filter ─────────────────────────────────────────────────────────
+
+/**
+ * SQL fragment: this member has NOT opted out of `category`, for the audience
+ * query alongside the marketing-consent and suppression conditions.
+ *
+ * 🛑 A CATEGORY THE MEMBER IS NOT OFFERED CANNOT SUPPRESS. `ad-hoc`, a direct
+ * message from staff, is transactional. Opt-out rows recorded for it are kept
+ * as consent evidence but do not gate a send: the alternative is an invisible
+ * preference the member can neither see nor change. `TRUE` rather than a
+ * narrower clause so the query planner drops it entirely.
+ */
+export function subscribedToCategory(category: EmailCategory): SQL {
+  if (!isMemberSelectable(category)) return sql`true`;
+  const notOptedOut = sql`not exists (select 1 from member_email_prefs p where p.member_id = ${members.id} and p.category = ${category})`;
+  const follows = EMAIL_CATEGORIES.find((c) => c.key === category)?.follows;
+  if (!follows) return notOptedOut;
+  // The same rule as `followedSubscription`: an explicit choice wins, else follow.
+  return sql`(${notOptedOut} and (exists (select 1 from member_email_prefs p where p.member_id = ${members.id} and p.category = ${optInKey(category)}) or ${subscribedToCategory(follows)}))`;
+}

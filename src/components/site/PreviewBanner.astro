@@ -1,0 +1,29 @@
+---
+// Slim "beta" bar shown site-wide ONLY on the committee-review deploy
+// (HARBOUR_ENV=preview). Tells visitors this is a work-in-progress rebuild and
+// links them to the current live site. Renders nothing in dev / real prod.
+//
+// Deliberately NOT a brand colour. This is scaffolding that disappears at
+// cut-over; in brand red it would sit directly above the coral logo as a second,
+// slightly different red, which reads as a mistake rather than a palette. Dark
+// chrome (the same tone as the footer and the admin header) makes it read as a
+// system notice, and means the brand palette can change without revisiting it.
+import { isPreview, CURRENT_SITE_URL, CURRENT_SITE_LABEL } from "../../lib/preview";
+import { ORG_SHORT_NAME } from "../../lib/org";
+const show = isPreview();
+---
+{
+  show && (
+    <div class="bg-chrome px-4 py-2 text-center text-caption leading-snug text-background">
+      <span class="mono mr-1 rounded-sm bg-background/15 px-1.5 py-0.5 text-kicker uppercase tracking-wider">
+        Beta
+      </span>
+      This is a work-in-progress preview of a new {ORG_SHORT_NAME} website, shared for review. For the current
+      live site, visit{" "}
+      <a href={CURRENT_SITE_URL} class="font-medium underline underline-offset-2">
+        {CURRENT_SITE_LABEL}
+      </a>
+      .
+    </div>
+  )
+}

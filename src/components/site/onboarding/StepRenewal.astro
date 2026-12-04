@@ -1,0 +1,138 @@
+---
+import { CARD_PAGE_COULD_NOT_OPEN, CARD_PAGE_LIMITED, CARDS_OPEN_AT_LAUNCH } from "../../../lib/payment-refusal.js";
+import { cardsOpenAtLaunch } from "../../../services/stripe-client.js";
+import type { CardPrompt, RenewalPrompt, SavedCard } from "../../../services/membership.js";
+
+/**
+ * The annual round's payment step: the year that is about to be taken.
+ *
+ * 🛑 It is a confirmation, not a purchase, for most of the people who see it.
+ * An auto-renewer's card will be charged whether or not they open this page;
+ * the step exists so the charge is not the first they hear of it, and so the
+ * one member in a hundred whose card has changed can say so before it fails.
+ * That is why it is shown to a member who already has a card, which is exactly
+ * the member the cut-over's version steps over.
+ *
+ * 🛑 The four facts are rows, not sentences. What tier, what rate, when, and
+ * from which card: each is a fact the member is being asked to check, and
+ * `docs/copy-style.md` bans the paragraph that would otherwise introduce them.
+ * The "Was" row is the same rule for the hardest case: a student who has just
+ * said they finished training is the one person in this flow charged more than
+ * last year, so the change is a row of the same table rather than a note, in
+ * the member's own vocabulary ("Student member, £35 a year"), and it appears
+ * only when the record says they actually moved.
+ *
+ * A member who owes money today (their year has run out) is not confirming
+ * anything, so they get `StepCard`'s ask instead: one screen, one question.
+ */
+interface Props {
+  renewal: RenewalPrompt;
+  /** The card ask's own prompt, for a member who has none to confirm. */
+  prompt: CardPrompt;
+  failed: boolean;
+  /** The card button was pressed past its hourly cap. */
+  limited: boolean;
+  saved: SavedCard | null;
+  /** This member's next step — the "Continue" link this screen offers when it
+   *  has somewhere to go and nothing left to save. */
+  nextHref: string;
+}
+const { renewal, prompt, failed, limited, saved, nextHref } = Astro.props;
+const rate = `${renewal.price}${renewal.interval ? ` a ${renewal.interval}` : ""}`;
+// Before launch no card button is drawn (`cardsOpenAtLaunch`).
+const beforeLaunch = cardsOpenAtLaunch();
+---
+
+<div class="mt-8 max-w-[560px]">
+  {
+    saved ? (
+      <>
+        <p class="mt-1 max-w-[52ch] text-small leading-normal">
+          Your card ending {saved.last4} is saved.
+          {saved.renewsOn && ` Your membership renews automatically on ${saved.renewsOn}.`}
+        </p>
+        <div class="mt-5 flex flex-wrap items-center gap-3">
+          <a href={nextHref} class="btn btn-primary no-underline">
+            Continue
+          </a>
+        </div>
+      </>
+    ) : (
+      <>
+        <dl class="flex flex-col gap-2 border-y border-border py-3.5">
+          <div class="flex items-baseline justify-between gap-3.5">
+            <dt class="text-caption text-foreground-subtle">Membership</dt>
+            <dd class="m-0 text-right text-small">{renewal.tierName}</dd>
+          </div>
+          {renewal.movedFrom && (
+            <div class="flex items-baseline justify-between gap-3.5">
+              <dt class="text-caption text-foreground-subtle">Was</dt>
+              <dd class="m-0 text-right text-small">
+                {renewal.movedFrom.name}, {renewal.movedFrom.price} a year
+              </dd>
+            </div>
+          )}
+          <div class="flex items-baseline justify-between gap-3.5">
+            <dt class="text-caption text-foreground-subtle">Rate</dt>
+            <dd class="m-0 text-right text-small">{rate}</dd>
+          </div>
+          {renewal.renewsOn && (
+            <div class="flex items-baseline justify-between gap-3.5">
+              <dt class="text-caption text-foreground-subtle">{renewal.autoRenews ? "We’ll take it on" : "Renews"}</dt>
+              <dd class="m-0 text-right text-small">{renewal.renewsOn}</dd>
+            </div>
+          )}
+          {renewal.card && (
+            <div class="flex items-baseline justify-between gap-3.5">
+              <dt class="text-caption text-foreground-subtle">Card</dt>
+              <dd class="m-0 text-right text-small">{renewal.card}</dd>
+            </div>
+          )}
+        </dl>
+
+        {/* 🛑 TWO DIFFERENT ASKS, AND THE CARD DECIDES WHICH. A member with a
+            card on file is confirming, so the primary control moves them on and
+            the card change is the quiet one beside it. A member without one is
+            being asked for something, so that ask is the primary control. The
+            same screen; the button that matters is the one their record makes
+            true. */}
+        {renewal.card ? (
+          <div class="mt-7 flex flex-wrap items-center gap-3">
+            {/* 🛑 The same words as every other step's primary: this is the step where
+                a member is agreeing to a charge and most wants the control to look
+                familiar. */}
+            <a href={nextHref} class="btn btn-primary no-underline">
+              Confirm and continue
+            </a>
+            {!beforeLaunch && (
+              <form method="POST" action="/api/welcome/card" class="contents">
+                <input type="hidden" name="mode" value="renew" />
+                <button type="submit" class="pm-control text-caption text-foreground-muted underline">
+                  Use a different card
+                </button>
+              </form>
+            )}
+          </div>
+        ) : beforeLaunch ? (
+          <>
+            <p class="mt-7 max-w-[52ch] text-small leading-normal">{CARDS_OPEN_AT_LAUNCH}</p>
+            <div class="mt-5 flex flex-wrap items-center gap-3">
+              <a href={nextHref} class="btn btn-primary no-underline">Continue</a>
+            </div>
+          </>
+        ) : (
+          <form method="POST" action="/api/welcome/card" class="mt-7 flex flex-wrap items-center gap-3">
+            <input type="hidden" name="mode" value="renew" />
+            <button type="submit" class="btn btn-primary">
+              Add a payment card
+            </button>
+
+          </form>
+        )}
+      </>
+    )
+  }
+
+  {failed && <p class="mt-3.5 max-w-[52ch] text-caption leading-normal text-danger">{CARD_PAGE_COULD_NOT_OPEN}</p>}
+  {limited && <p class="mt-3.5 max-w-[52ch] text-caption leading-normal text-danger">{CARD_PAGE_LIMITED}</p>}
+</div>

@@ -1,0 +1,122 @@
+import { inflateRawSync } from "node:zlib";
+
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+
+const hasDb = await testDbAvailable();
+
+/**
+ * The website export is the off-ramp docs/website-editing.md promises: the
+ * whole site as files, readable with no Harbour. Page content lives in one
+ * `body`, and an export that rendered the older `blocks` model instead would
+ * leave every page in the zip a heading with nothing under it. These read the
+ * REAL zip bytes back, so the export cannot silently go empty on either model.
+ */
+
+/** Minimal read side of lib/zip.ts: local file headers, stored or deflated. */
+function readZip(bytes: Uint8Array): Map<string, string> {
+  const out = new Map<string, string>();
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let at = 0;
+  while (at + 30 <= bytes.length && view.getUint32(at, true) === 0x04034b50) {
+    const method = view.getUint16(at + 8, true);
+    const compressed = view.getUint32(at + 18, true);
+    const nameLen = view.getUint16(at + 26, true);
+    const extraLen = view.getUint16(at + 28, true);
+    const name = new TextDecoder().decode(bytes.subarray(at + 30, at + 30 + nameLen));
+    const dataStart = at + 30 + nameLen + extraLen;
+    const raw = bytes.subarray(dataStart, dataStart + compressed);
+    out.set(name, new TextDecoder().decode(method === 8 ? inflateRawSync(raw) : raw));
+    at = dataStart + compressed;
+  }
+  return out;
+}
+
+describe.skipIf(!hasDb)("website export (integration)", () => {
+  let db: Awaited<ReturnType<typeof getTestDb>>;
+  let schema: typeof import("../../src/db/schema/index.js");
+  let pages: typeof import("../../src/services/site-pages.js");
+  let exporter: typeof import("../../src/services/site-export.js");
+
+  const editorId = "00000000-0000-0000-0000-0000000000e1";
+  const editor = { id: editorId, role: "website_editor" as const };
+
+  beforeAll(async () => {
+    db = await getTestDb();
+    schema = await import("../../src/db/schema/index.js");
+    pages = await import("../../src/services/site-pages.js");
+    exporter = await import("../../src/services/site-export.js");
+  });
+  afterAll(async () => resetDb());
+  beforeEach(async () => {
+    await resetDb();
+    await db.insert(schema.members).values({ id: editorId, email: "editor@example.com", firstName: "Ed", lastName: "Itor" });
+  });
+
+  it("a page's words are in the zip, with internal links pointing at sibling files", async () => {
+    const target = await pages.createPage(editor, { slug: "history", title: "History", heading: "Our history" });
+    await pages.publishPage(editor, target.id);
+    const page = await pages.createPage(editor, { slug: "about-export", title: "About", heading: "About the Society" });
+    await pages.saveDraft(editor, page.id, {
+      content: {
+        title: "About",
+        heading: "About the Society",
+        description: "",
+        body: `<p>Founded in 1988.</p><p><a href="#" data-page-id="${target.id}">Read the history</a></p>`,
+        fields: {},
+      },
+    });
+    await pages.publishPage(editor, page.id);
+
+    const files = readZip((await exporter.exportWebsite(editor)).bytes);
+    const html = files.get("pages/about-export.html");
+    expect(html).toContain("Founded in 1988.");
+    expect(html).toContain('href="./history.html"');
+    expect(files.get("pages/history.html")).toContain("Our history");
+  });
+
+  /**
+   * 🛑 A FIELD PAGE IS NOT A PAGE. The homepage's row has slug = "" and no body:
+   * `/` is a code route and the Society owns its SENTENCES, as fields. Exported
+   * through the page path it became `pages/.html` — an empty shell, and a
+   * dotfile, because the slug is empty. Renaming it `index.html` was worse: a
+   * blank page at the exact filename a browser opens when you point it at the
+   * folder. It is skipped, its words go to `fields.md`, and a link to `/` keeps
+   * its live address because no file in the zip renders that page.
+   *
+   * Inserted directly because `createPage` rejects an empty slug: the row comes
+   * from migration 20260822T230018, not from the editor.
+   */
+  it("skips the homepage's field row, carries its words in fields.md, and leaves links to / alone", async () => {
+    const home = {
+      title: "Example Society",
+      heading: "Home",
+      description: "",
+      body: "",
+      fields: { heroHeading: "A headline the Society typed." },
+    };
+    await db.insert(schema.sitePages).values({ slug: "", draft: home, published: home, publishedAt: new Date() });
+
+    const page = await pages.createPage(editor, { slug: "links-home", title: "Links", heading: "Links" });
+    await pages.saveDraft(editor, page.id, {
+      content: { title: "Links", heading: "Links", description: "", body: '<p><a href="/">Home</a></p>', fields: {} },
+    });
+    await pages.publishPage(editor, page.id);
+
+    const files = readZip((await exporter.exportWebsite(editor)).bytes);
+    const names = [...files.keys()];
+    expect(names).not.toContain("pages/.html");
+    expect(names).not.toContain("pages/index.html");
+
+    // The words are the thing that was actually missing from the archive.
+    const fields = files.get("fields.md") ?? "";
+    expect(fields).toContain("A headline the Society typed.");
+    // An untouched field falls back to the copy the page ships with, which is
+    // what the site shows — so the archive carries the live wording either way.
+    expect(fields).toContain("We provide a forum for the expression of views");
+
+    // No file renders the homepage, so the link keeps pointing at the live site.
+    expect(files.get("pages/links-home.html")).toContain('href="/"');
+  });
+});

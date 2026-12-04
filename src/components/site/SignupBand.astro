@@ -1,0 +1,85 @@
+---
+import { SIGNUP_THANKS, signupStatus } from "../../lib/mailing-list-status.js";
+import { isOnMailingList } from "../../services/mailing-list.js";
+
+/**
+ * The mailing-list sign-up band at the foot of every website page, as the designer's
+ * pages draw it (ds/patterns.html, "The sign-up band"): teal, a white heading,
+ * the fields in a row, the button in sand.
+ *
+ * No JavaScript: a form POST to /api/subscribe, which emails a confirmation
+ * link and sends the reader back here with a flag. Nothing is recorded until
+ * the link is opened (services/mailing-list.ts).
+ *
+ * 🛑 A SIGNED-IN MEMBER IS ASKED NOTHING THE SOCIETY HOLDS (CLAUDE.md): the
+ * band is one button, and the API takes their name and address from their own
+ * record. Once they are on the list there is nothing to ask, and the band is
+ * not drawn. A record with no name on it gets the full form, because the list
+ * greets people by name.
+ *
+ * SiteLayout draws it; the private pages (sign-in, account, the wizard) do not.
+ */
+interface Props {
+  /** The path to come back to: the page it is on. */
+  next: string;
+}
+const { next } = Astro.props;
+
+const me = Astro.locals.member;
+const { subscribed, error } = signupStatus(Astro.url.searchParams);
+const alreadyOn = me && !subscribed ? await isOnMailingList(me.id) : false;
+const oneButton = !!me && !!me.firstName.trim() && !!me.lastName.trim();
+
+// The fields are as tall as the Large button beside them (56px on a phone,
+// 60px from 768px), as the designer's band draws them.
+const fieldClass =
+  "min-h-14 w-full min-w-0 rounded-none border-0 bg-page px-4 font-sans text-body text-foreground placeholder:text-foreground-subtle md:min-h-[3.75rem] md:flex-1";
+---
+
+{
+  !alreadyOn && (
+    <section id="mailing-list" class="band-teal" aria-labelledby="mailing-list-heading">
+      <div class="site-wrap py-12 md:py-16 lg:py-20">
+        <h2 id="mailing-list-heading" class="max-w-[34ch] font-serif text-[1.75rem] font-semibold leading-[1.2] text-white md:text-[2.25rem]">
+          Subscribe to our mailing list for events, news and opportunities
+        </h2>
+        {
+          subscribed ? (
+            <p class="mt-6 max-w-[60ch] text-body text-white">{SIGNUP_THANKS}</p>
+          ) : (
+            <form method="POST" action="/api/subscribe" class="mt-8">
+              <input type="hidden" name="next" value={next} />
+              {error && (
+                <p class="mb-4 font-semibold text-white" role="alert">
+                  {error}
+                </p>
+              )}
+              {oneButton ? (
+                <button type="submit" class="btn btn-on-teal btn-lg w-full md:w-auto">
+                  Subscribe
+                </button>
+              ) : (
+                <div class="flex flex-col gap-3 md:flex-row md:items-stretch md:gap-4">
+                  {/* Labelled for a screen reader and by the placeholder for
+                      the eye, as her band draws them: no label above a field. */}
+                  <label class="sr-only" for="band-first">First name</label>
+                  <input id="band-first" name="first_name" required autocomplete="given-name" placeholder="First name" class={fieldClass} />
+                  <label class="sr-only" for="band-last">Last name</label>
+                  <input id="band-last" name="last_name" required autocomplete="family-name" placeholder="Last name" class={fieldClass} />
+                  <label class="sr-only" for="band-email">Email address</label>
+                  <input id="band-email" name="email" type="email" required autocomplete="email" placeholder="Email address" class={fieldClass} />
+                  <button type="submit" class="btn btn-on-teal btn-lg w-full md:w-auto md:shrink-0">
+                    Subscribe
+                  </button>
+                </div>
+              )}
+              {/* The right to withdraw, said where the consent is given, and
+                  nothing else: the heading says what the list is. */}
+              <p class="mt-4 text-caption text-white">You can unsubscribe from any email.</p>
+            </form>
+          )
+        }
+      </div>
+    </section>
+  )
+}

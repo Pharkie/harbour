@@ -1,0 +1,687 @@
+import { and, eq, inArray, isNull } from "drizzle-orm";
+
+import { db } from "../db/client.js";
+import { emailSuppressions, mailchimpCampaigns, memberCommunications, memberNotes, members } from "../db/schema/index.js";
+import { consentingPeople, mailableSharedViews } from "./campaigns.js";
+import { extensionConfig, extensionLive, recordExtensionSync } from "./extensions.js";
+import { accountBillableContacts, archiveMember, audienceStats, campaignRecipients, isMailchimpConfigured, listAudienceEmails, listSentCampaigns, planHeadroom, setMemberTags, upsertMember, verifyAudience } from "./mailchimp.js";
+
+// Harbour → Mailchimp projection (docs/extensions.md). services/mailchimp.ts is the
+// dumb API client; this decides WHO to sync and WHICH tags they get.
+//
+// Harbour is the source of truth. Mailchimp holds a copy so the office can build
+// newsletters in a tool it knows. Existing Mailchimp audience state is ignored
+// by design: we project our own database, so there is no list state to
+// reconcile.
+
+const KEY = "mailchimp";
+
+/**
+ * 🛑 The Society's LIVE Mailchimp audience: the office's working list, with the
+ * contacts, tags and unsubscribe history it depends on. Only production writes
+ * to it: anywhere else (the committee beta, a developer's machine) every write
+ * path refuses this audience unless the caller passes an explicit
+ * `confirmedLiveWrite`. Reads (the preview, the opt-out reconciliation) are
+ * unaffected.
+ *
+ * Production is `HARBOUR_ENV=production`, the line cut-over writes into the
+ * box's deploy/.env (docs/cut-over.md §5), so from then on the nightly sync and
+ * each per-member update reach the live audience. Read on every call, not at
+ * import, so the box's environment is the only switch. The bulk-add breaker
+ * below holds in production too. Don't delete the guard.
+ */
+export const LIVE_AUDIENCE_ID = "0447d7df88";
+
+const isProduction = (): boolean => process.env.HARBOUR_ENV === "production";
+
+function refusesLiveWrite(audienceId: string, confirmed: boolean | undefined): boolean {
+  return audienceId === LIVE_AUDIENCE_ID && !confirmed && !isProduction();
+}
+
+/**
+ * Bulk-add circuit breaker. Mailchimp bills per contact and the Society sits close
+ * to its plan's ceiling, so an unintended full sync (the nightly job firing
+ * while the add-on is pointed somewhere for testing, say) would cost real money.
+ *
+ * A run that would CREATE more than this many contacts stops and records why,
+ * rather than doing it. The cut-over sync passes `confirmedBulkAdd` deliberately.
+ * 100 is comfortably above normal drift and far below "something has gone wrong".
+ */
+const MAX_UNCONFIRMED_NEW_CONTACTS = 100;
+
+/** Live = the extension is switched on AND the API key is present. */
+async function ready(): Promise<{ ok: true; audienceId: string } | { ok: false }> {
+  if (!(await isMailchimpConfigured())) return { ok: false };
+  if (!(await extensionLive(KEY))) return { ok: false };
+  const audienceId = (await extensionConfig(KEY)).audienceId;
+  return audienceId ? { ok: true, audienceId } : { ok: false };
+}
+
+/**
+ * A Harbour saved view's name → its Mailchimp tag, namespaced with "Harbour:".
+ *
+ * The prefix is a SAFETY boundary, not decoration. The sync sets every tag it
+ * manages to an explicit active/inactive, so an un-prefixed tag sharing a name
+ * with one the office created by hand ("Active Member", say) would be switched
+ * OFF on every synced contact. The prefix means Harbour only touches its own tags.
+ *
+ * Mailchimp caps tags at 100 chars, so the view's name is trimmed to fit around it.
+ */
+export const TAG_PREFIX = "Harbour: ";
+const tagName = (viewName: string): string => `${TAG_PREFIX}${viewName.trim()}`.slice(0, 100);
+
+export type SyncResult = { synced: number; archived: number; failed: number; skipped: boolean };
+
+/** Options for a BOUNDED run — proving the integration against a real audience
+ *  without moving everyone's data. Unused by the nightly job, which syncs in full. */
+export type SyncOptions = {
+  /** Only these addresses (the safe way to test: you pick whose data moves). */
+  onlyEmails?: string[];
+  /** Or just the first N consenting people. */
+  limit?: number;
+  /** Override the configured audience (a one-off test target). */
+  audienceId?: string;
+  /** Required to write to the LIVE audience anywhere but production. Deliberate,
+   *  per-run opt-in: see LIVE_AUDIENCE_ID. Without it, such a run is refused. */
+  confirmedLiveWrite?: boolean;
+  /** Required when a run would create more than MAX_UNCONFIRMED_NEW_CONTACTS
+   *  contacts — the first full sync at cut-over. Contacts cost money. */
+  confirmedBulkAdd?: boolean;
+};
+
+/**
+ * Push the current consenting audience to Mailchimp, and tag each person with the
+ * shared Harbour saved views they are in.
+ *
+ * Idempotent: every write is an upsert keyed on the email hash, so re-running is
+ * safe and is the normal recovery path. No-ops entirely when the extension is off
+ * or unconfigured, so it's safe to schedule unconditionally.
+ */
+export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<SyncResult> {
+  const state = await ready();
+  if (!state.ok) return { synced: 0, archived: 0, failed: 0, skipped: true };
+  const audienceId = opts.audienceId ?? state.audienceId;
+  if (refusesLiveWrite(audienceId, opts.confirmedLiveWrite)) {
+    await recordExtensionSync(KEY, { ok: false, error: "Refused: only production writes to the live Mailchimp audience." });
+    return { synced: 0, archived: 0, failed: 0, skipped: true };
+  }
+
+  try {
+    // The SAME audience rule the Harbour composer uses, so the two senders can
+    // never disagree about who's reachable.
+    let people = await consentingPeople();
+    // A bounded first run against a REAL audience: prove the mechanics on a few
+    // people before pushing everyone. `onlyEmails` beats a bare limit because you
+    // choose exactly whose data moves — addresses you control.
+    if (opts.onlyEmails?.length) {
+      const wanted = new Set(opts.onlyEmails.map((e) => e.trim().toLowerCase()));
+      people = people.filter((p) => wanted.has(p.email.toLowerCase()));
+    } else if (opts.limit != null) {
+      people = people.slice(0, Math.max(0, opts.limit));
+    }
+    const consenting = new Map(people.map((p) => [p.id, p]));
+
+    // Which shared saved views each person is in → their tags. Evaluated once
+    // per view rather than once per person.
+    const tagsByPerson = new Map<string, Set<string>>();
+    const allTags: string[] = [];
+    for (const view of await mailableSharedViews()) {
+      const tag = tagName(view.name);
+      if (!tag) continue;
+      allTags.push(tag);
+      for (const id of view.memberIds) {
+        if (!consenting.has(id)) continue; // a view can select people we may not mail
+        if (!tagsByPerson.has(id)) tagsByPerson.set(id, new Set());
+        tagsByPerson.get(id)!.add(tag);
+      }
+    }
+
+    // Circuit breaker: how many of these would be NEW? Checked before writing
+    // anything, so an accidental bulk push is refused rather than half-done.
+    if (!opts.confirmedBulkAdd && people.length > MAX_UNCONFIRMED_NEW_CONTACTS) {
+      const existing = await listAudienceEmails(audienceId);
+      // A breaker that guards billing must fail CLOSED: if we can't count what's
+      // already there (rate limit, outage), we can't know how many contacts we'd
+      // create, so we refuse.
+      if (!existing.ok) {
+        const msg = `Refused: couldn't count existing Mailchimp contacts (${existing.detail ?? existing.reason}), so the bulk-add limit can't be checked. Nothing was written.`;
+        await recordExtensionSync(KEY, { ok: false, error: msg });
+        return { synced: 0, archived: 0, failed: 0, skipped: true };
+      }
+      const present = new Set(existing.contacts.map((c) => c.email));
+      const newCount = people.filter((p) => !present.has(p.email.toLowerCase())).length;
+      if (newCount > MAX_UNCONFIRMED_NEW_CONTACTS) {
+        const msg = `Refused: would create ${newCount} new Mailchimp contacts (limit ${MAX_UNCONFIRMED_NEW_CONTACTS} without confirmation). Contacts are billed.`;
+        await recordExtensionSync(KEY, { ok: false, error: msg });
+        return { synced: 0, archived: 0, failed: 0, skipped: true };
+      }
+    }
+
+    let synced = 0;
+    let failed = 0;
+    for (const p of people) {
+      const res = await upsertMember(audienceId, { email: p.email, firstName: p.first, lastName: p.last });
+      if (!res.ok) {
+        failed += 1;
+        continue;
+      }
+      // Send every managed tag with an explicit active/inactive, so LOSING a
+      // view removes the tag rather than leaving it stuck on for ever. Tags the
+      // office created by hand in Mailchimp aren't in this list and are untouched.
+      const mine = tagsByPerson.get(p.id) ?? new Set<string>();
+      if (allTags.length) await setMemberTags(audienceId, p.email, allTags.map((t) => ({ name: t, active: mine.has(t) })));
+      synced += 1;
+    }
+
+    // Anyone Mailchimp holds who is no longer reachable in Harbour gets archived.
+    // We only archive people we know about (previously synced or suppressed) — we
+    // never enumerate and prune the whole Mailchimp audience, because that would
+    // delete contacts the office added by other means.
+    //
+    // SKIPPED on a bounded run: `people` is a subset there, so the archive set would
+    // wrongly include everyone left out of it. A partial sync must never archive.
+    const bounded = Boolean(opts.onlyEmails?.length || opts.limit != null);
+    const archived = bounded ? 0 : await archiveNoLongerConsenting(audienceId, new Set(people.map((p) => p.email.toLowerCase())));
+
+    // A run where contacts failed is not a clean run: recording ok regardless
+    // would show a fresh green lastSyncAt on a night every upsert failed.
+    await recordExtensionSync(
+      KEY,
+      failed > 0 ? { ok: false, error: `${failed} of ${people.length} contacts failed to sync — they'll be retried on the next run.` } : { ok: true },
+    );
+    return { synced, archived, failed, skipped: false };
+  } catch (e) {
+    const error = e instanceof Error ? e.message : "Mailchimp sync failed";
+    await recordExtensionSync(KEY, { ok: false, error });
+    return { synced: 0, archived: 0, failed: 0, skipped: false };
+  }
+}
+
+/** Archive people Harbour can no longer mail: opted out, or on the suppression
+ *  list. Bounded to those two sets rather than diffing the whole audience. */
+async function archiveNoLongerConsenting(audienceId: string, reachable: Set<string>): Promise<number> {
+  const optedOut = await db
+    .select({ email: members.email })
+    .from(members)
+    .where(and(eq(members.marketingOptIn, false), isNull(members.deletedAt)));
+  const suppressed = await db.select({ email: emailSuppressions.email }).from(emailSuppressions);
+
+  const toArchive = new Set<string>();
+  for (const r of [...optedOut, ...suppressed]) {
+    const e = r.email.toLowerCase();
+    // Guard: never archive someone who IS currently reachable (e.g. a suppression
+    // row for an address that a different, consenting person now uses).
+    if (!reachable.has(e)) toArchive.add(e);
+  }
+
+  let archived = 0;
+  for (const email of toArchive) {
+    const res = await archiveMember(audienceId, email);
+    if (res.ok) archived += 1;
+  }
+  return archived;
+}
+
+/** Sync one person immediately — for the moment their consent changes, so an
+ *  opt-out reaches Mailchimp without waiting for the nightly run. */
+export async function syncMailchimpMember(memberId: string, opts: { confirmedLiveWrite?: boolean } = {}): Promise<void> {
+  const state = await ready();
+  if (!state.ok) return;
+  // This fires from ordinary consent changes, so it's the path most likely to reach
+  // Mailchimp without anyone deciding to — guard it too.
+  if (refusesLiveWrite(state.audienceId, opts.confirmedLiveWrite)) return;
+  try {
+    const [m] = await db
+      .select({ id: members.id, email: members.email, first: members.firstName, last: members.lastName, optIn: members.marketingOptIn, deletedAt: members.deletedAt })
+      .from(members)
+      .where(eq(members.id, memberId))
+      .limit(1);
+    if (!m) return;
+    const [suppressed] = await db.select({ email: emailSuppressions.email }).from(emailSuppressions).where(eq(emailSuppressions.email, m.email)).limit(1);
+    const reachable = m.optIn && !m.deletedAt && !suppressed;
+    if (reachable) await upsertMember(state.audienceId, { email: m.email, firstName: m.first, lastName: m.last });
+    else await archiveMember(state.audienceId, m.email);
+  } catch {
+    // Best-effort: a Mailchimp problem must never break the Harbour action that
+    // triggered it (saving a profile, clicking unsubscribe).
+  }
+}
+
+// ── Inbound: Mailchimp → Harbour ─────────────────────────────────────────────
+
+export type MailchimpWebhookEvent = { type?: string; data?: { email?: string; reason?: string; new_email?: string; old_email?: string } };
+
+/**
+ * Apply one webhook from Mailchimp. This is the half that makes the integration
+ * safe: an unsubscribe made INSIDE Mailchimp is written back to Harbour's own
+ * consent record, so a person who opts out there is opted out everywhere. Without
+ * it, the two systems drift and Harbour eventually mails someone who opted out.
+ */
+export async function applyMailchimpEvent(e: MailchimpWebhookEvent): Promise<{ applied: string }> {
+  // `upemail` carries old_email/new_email and NO `email` field, so the address
+  // guard has to look at all three or valid change-of-address events get dropped.
+  const email = (e.data?.email || e.data?.old_email || "").trim().toLowerCase();
+  if (!email) return { applied: "ignored:no-email" };
+
+  switch (e.type) {
+    case "unsubscribe": {
+      // Scope it to the NEWSLETTER category, not the master switch. A Mailchimp
+      // unsubscribe is a person leaving the newsletter the office sends from there;
+      // it isn't a statement that they no longer want to hear about events or their
+      // own membership, and flipping the master switch would throw away consent
+      // they never withdrew.
+      //
+      // Revisit if the office ever sends announcements/events via Mailchimp too:
+      // then a list-level unsubscribe WOULD mean more than newsletters.
+      const [m] = await db.select({ id: members.id }).from(members).where(eq(members.email, email)).limit(1);
+      if (!m) return { applied: "ignored:unknown-email" };
+      const { optOutCategory } = await import("./email-prefs.js");
+      await optOutCategory(m.id, "newsletter");
+      return { applied: "unsubscribed-newsletter" };
+    }
+    case "cleaned": {
+      // Mailchimp "cleaned" = hard bounce or repeated failure. Unlike an
+      // unsubscribe this is NOT a consent choice, it's a fact about the address, so
+      // it belongs in suppression (which blocks every category) rather than in
+      // anyone's preferences.
+      await db
+        .insert(emailSuppressions)
+        .values({ email, reason: "bounce", detail: `Mailchimp cleaned${e.data?.reason ? `: ${e.data.reason}` : ""}` })
+        .onConflictDoNothing();
+      return { applied: "suppressed" };
+    }
+    case "upemail": {
+      // A member changed their address inside Mailchimp. Harbour does NOT follow it.
+      //
+      // Two reasons, and the second is the serious one:
+      //
+      //  1. Architecture. Mailchimp is a PROJECTION of Harbour (docs/extensions.md);
+      //     letting the projection rewrite the source of truth inverts that, and on
+      //     the one field where it matters most.
+      //  2. Security. `members.email` IS the sign-in identity. This endpoint is
+      //     authenticated by a secret in the URL — which lands in proxy access logs
+      //     and sits in Mailchimp's stored webhook config — so anyone holding that
+      //     URL could repoint a member's login at an address they control and then
+      //     use "forgot password" to take the account. Following an email change is
+      //     a small convenience; that is not a small risk.
+      //
+      // Instead: record it where staff work, so a human makes the change in Harbour
+      // deliberately (and the next sync pushes it out correctly).
+      const next = (e.data?.new_email ?? "").trim().toLowerCase();
+      const prev = (e.data?.old_email ?? email).trim().toLowerCase();
+      if (!next || !prev) return { applied: "ignored:no-new-email" };
+
+      const [person] = await db.select({ id: members.id }).from(members).where(eq(members.email, prev)).limit(1);
+      if (!person) return { applied: "ignored:unknown-email" };
+
+      const clash = await db.select({ id: members.id }).from(members).where(eq(members.email, next)).limit(1);
+      const note = clash.length
+        ? `Mailchimp says this person changed their email to ${next} — but another Harbour record already uses that address. Needs a human: it may be a duplicate to merge.`
+        : `Mailchimp says this person changed their email to ${next}. Harbour has NOT changed it: the email is their sign-in, so it's only ever changed here, by staff. Update it on this record if it's right — until then the next sync will push ${prev} back to Mailchimp, which may leave two contacts for them.`;
+
+      // Once per pending change, not once per delivery — Mailchimp retries.
+      const existing = await db
+        .select({ id: memberNotes.id })
+        .from(memberNotes)
+        .where(and(eq(memberNotes.memberId, person.id), eq(memberNotes.body, note)))
+        .limit(1);
+      if (!existing.length) {
+        await db.insert(memberNotes).values({ memberId: person.id, author: "Mailchimp", body: note });
+      }
+      return { applied: clash.length ? "flagged:email-already-in-use" : "flagged:email-change" };
+    }
+    default:
+      // 'subscribe' deliberately does NOTHING: consent is granted in Harbour, and a
+      // Mailchimp signup must not silently opt someone into our master switch.
+      return { applied: `ignored:${e.type || "unknown"}` };
+  }
+}
+
+// ── Campaign import: keeping the member timeline complete ────────────────────
+// Campaigns are authored and sent entirely in Mailchimp, so Harbour never knows
+// about one in advance — it DISCOVERS sent campaigns afterwards and writes a
+// timeline row per recipient. Without this, a member's record silently omits
+// everything the office sent from Mailchimp, and "what have we sent this person"
+// stops being answerable in one place.
+
+export type ImportResult = { campaigns: number; rows: number; skipped: boolean };
+
+/**
+ * The cut-over date, as an extension setting. Campaigns sent BEFORE this are
+ * never imported: before cut-over Harbour was not the system of record, and a
+ * back-filled timeline would look authoritative while covering only whatever
+ * Mailchimp happened to retain.
+ *
+ * Returns null when unset or unparseable, which STOPS the import rather than
+ * defaulting to "everything". A missing date is ambiguous, and the safe reading of
+ * an ambiguous boundary is to import nothing: a skipped run is visible in the
+ * admin and trivially fixed, whereas rows written across the boundary have to be
+ * hunted down and deleted by hand.
+ */
+async function campaignCutover(): Promise<Date | null> {
+  const raw = (await extensionConfig(KEY)).campaignsFrom?.trim();
+  if (!raw) return null;
+  // Strict YYYY-MM-DD only. A UK admin typing "01/09/2026" (1 September) would
+  // otherwise parse as January 9th — moving the cut-over eight months earlier and
+  // importing exactly the history the date exists to exclude. A wrong format is
+  // treated as unset, which STOPS the import and says why, rather than guessing.
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+  const d = new Date(`${raw}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Pull recently-sent Mailchimp campaigns and log them against the members who
+ * received them.
+ *
+ * Idempotent twice over: campaigns we've already imported are skipped, and the
+ * per-member rows collide on a unique (member_id, external_ref) index, so even
+ * overlapping runs can't double-log a send.
+ */
+export async function importMailchimpCampaigns(opts: { limit?: number } = {}): Promise<ImportResult> {
+  const state = await ready();
+  if (!state.ok) return { campaigns: 0, rows: 0, skipped: true };
+
+  const cutover = await campaignCutover();
+  if (!cutover) {
+    await recordExtensionSync(KEY, {
+      ok: false,
+      error: "No cut-over date set (or not in YYYY-MM-DD form), so no campaigns were imported. Set 'Import campaigns from' in Settings → Add-ons → Mailchimp.",
+    });
+    return { campaigns: 0, rows: 0, skipped: true };
+  }
+
+  try {
+    // Always list from CUT-OVER, not from the newest import: anchoring to the
+    // newest import loses, for good, anything older-but-post-cutover that a
+    // bounded run (--limit 10 of a newest-first list) left behind. The `seen`
+    // check below makes re-listing idempotent, and post-cutover volume is small.
+    const CAMPAIGN_LIST_CAP = 200;
+    const list = await listSentCampaigns(cutover, opts.limit ?? CAMPAIGN_LIST_CAP);
+    if (!list.ok) {
+      await recordExtensionSync(KEY, { ok: false, error: `Couldn't list Mailchimp campaigns: ${list.detail ?? list.reason}` });
+      return { campaigns: 0, rows: 0, skipped: false };
+    }
+
+    let campaigns = 0;
+    let rows = 0;
+    let recipientFailures = 0;
+    // A full page means Mailchimp may be holding more than we asked for — say so
+    // rather than silently importing a truncated set.
+    const possiblyTruncated = list.campaigns.length >= (opts.limit ?? CAMPAIGN_LIST_CAP);
+    const wanted = opts.limit != null ? list.campaigns.slice(0, opts.limit) : list.campaigns;
+    for (const c of wanted) {
+      // Re-check each campaign against cut-over rather than trusting the vendor's
+      // date filter: `since_send_time` is Mailchimp's interpretation of a boundary,
+      // and a campaign with no send time at all would otherwise slip through.
+      if (!c.sentAt || new Date(c.sentAt) < cutover) continue;
+
+      const [seen] = await db.select({ id: mailchimpCampaigns.id }).from(mailchimpCampaigns).where(eq(mailchimpCampaigns.id, c.id)).limit(1);
+      if (seen) continue;
+
+      const recipients = await campaignRecipients(c.id);
+      // If the recipients call failed, do NOT record the campaign: a row with zero
+      // recipients makes the `seen` check above skip it for ever. Left un-recorded,
+      // the next run tries again.
+      if (!recipients.ok) {
+        recipientFailures += 1;
+        continue;
+      }
+      const imported = await logCampaignToTimelines(c, recipients.emails);
+
+      await db
+        .insert(mailchimpCampaigns)
+        .values({ id: c.id, recipientsImported: imported })
+        .onConflictDoNothing();
+      campaigns += 1;
+      rows += imported;
+    }
+
+    const warnings: string[] = [];
+    if (recipientFailures > 0) warnings.push(`${recipientFailures} campaign(s) couldn't fetch recipients and will be retried next run`);
+    if (possiblyTruncated) warnings.push(`the campaign list hit its cap — run again (or raise the limit) to import the rest`);
+    await recordExtensionSync(KEY, warnings.length ? { ok: false, error: `Imported ${campaigns} campaign(s); ${warnings.join("; ")}.` } : { ok: true });
+    return { campaigns, rows, skipped: false };
+  } catch (e) {
+    const error = e instanceof Error ? e.message : "Mailchimp campaign import failed";
+    await recordExtensionSync(KEY, { ok: false, error });
+    return { campaigns: 0, rows: 0, skipped: false };
+  }
+}
+
+/** Write one timeline row per recipient we can match to a person. Addresses we
+ *  don't know (someone added directly in Mailchimp) are skipped rather than
+ *  inventing a member record. */
+async function logCampaignToTimelines(c: { id: string; title: string | null; subject: string | null; sentAt: string | null }, emails: string[]): Promise<number> {
+  if (!emails.length) return 0;
+  const known = await db
+    .select({ id: members.id, email: members.email })
+    .from(members)
+    .where(inArray(members.email, emails.map((e) => e.toLowerCase())));
+  if (!known.length) return 0;
+
+  const sentAt = c.sentAt ? new Date(c.sentAt) : new Date();
+  const subject = c.subject || c.title || "Mailchimp campaign";
+  const inserted = await db
+    .insert(memberCommunications)
+    .values(
+      known.map((m) => ({
+        memberId: m.id,
+        channel: "email",
+        // Its own kind, so the timeline can label where it came from rather than
+        // passing a Mailchimp send off as a Harbour one.
+        kind: "mailchimp-campaign",
+        subject,
+        body: c.title && c.title !== subject ? `Mailchimp campaign: ${c.title}` : null,
+        sentBy: "Mailchimp",
+        externalRef: `mailchimp:${c.id}`,
+        // 🛑 EXPLICITLY NULL, and it is one of only two places that says so.
+        // `redirected_to` carries a column default that stamps whatever
+        // EMAIL_REDIRECT_TO is set to, or the staff-only marker while
+        // EMAIL_ONLY_TO=staff (src/db/schema/communications.ts), which
+        // is right for every row Harbour's own send path writes and wrong here:
+        // this send happened in Mailchimp, days or years ago, and reached the
+        // member. Harbour's delivery mode had nothing to do with it.
+        redirectedTo: null,
+        sentAt,
+      })),
+    )
+    // The unique (member_id, external_ref) index is the real guard; this just makes
+    // a re-run quiet instead of an error.
+    .onConflictDoNothing()
+    .returning({ id: memberCommunications.id });
+  return inserted.length;
+}
+
+// ── Dry run ──────────────────────────────────────────────────────────────────
+
+export type SyncPreview = {
+  audienceName: string;
+  /** Contacts Mailchimp BILLS for = subscribed + unsubscribed. Cleaned contacts
+   *  are held but not billed, which is why the raw member list overstates it. */
+  audienceContacts: number;
+  subscribed: number;
+  unsubscribed: number;
+  cleaned: number;
+  /** ⚠️ Harbour-consenting people who are UNSUBSCRIBED or CLEANED in Mailchimp.
+   *  Historical opt-outs Harbour never heard about — it would email these people.
+   *  Needs a one-time reconciliation before go-live. */
+  conflicting: number;
+  conflictingSample: string[];
+  /** People Harbour would sync. */
+  consenting: number;
+  /** Of those, how many Mailchimp already has — these cost nothing extra. */
+  alreadyPresent: number;
+  /** NEW contacts this sync would create. THIS is the number that costs money. */
+  wouldAdd: number;
+  /** Opted-out/suppressed people we'd archive. Archived contacts don't count
+   *  toward the plan limit, so this REDUCES the billable count. */
+  wouldArchive: number;
+  /** Projected billable contacts in this audience afterwards. */
+  projectedContacts: number;
+  /** Billable contacts across EVERY audience in the account (what Mailchimp bills). */
+  accountContacts: number;
+  accountAudiences: number;
+  /** Account-wide billable contacts after this sync. */
+  projectedAccountContacts: number;
+  /** Plan limit minus projectedAccountContacts; negative means over. */
+  headroom: number;
+};
+
+/**
+ * Measure a sync WITHOUT writing anything.
+ *
+ * Exists because the Society's Mailchimp plan is close to its contact ceiling and
+ * overage is charged per 500 — so "how many contacts would this add?" is a real
+ * money question that should be answered before the first sync, not discovered on
+ * the next invoice.
+ */
+export async function previewMailchimpSync(audienceIdOverride?: string): Promise<{ ok: true; preview: SyncPreview } | { ok: false; error: string }> {
+  if (!(await isMailchimpConfigured())) return { ok: false, error: "MAILCHIMP_API_KEY is not set." };
+  const audienceId = audienceIdOverride || (await extensionConfig(KEY)).audienceId;
+  if (!audienceId) return { ok: false, error: "No audience id — set one in Settings → Add-ons, or pass one." };
+
+  const info = await verifyAudience(audienceId);
+  if (!info.ok) return { ok: false, error: `Couldn't read that audience: ${info.detail ?? info.reason}` };
+
+  const stats = await audienceStats(audienceId);
+  if (!stats.ok) return { ok: false, error: `Couldn't read audience stats: ${stats.detail ?? stats.reason}` };
+
+  // Mailchimp bills the whole account, so headroom needs every audience. Never guess.
+  const account = await accountBillableContacts();
+  if (!account.ok) return { ok: false, error: `Couldn't read the account-wide contact count (${account.detail ?? account.reason}), so headroom can't be worked out. Nothing was changed.` };
+
+  const existing = await listAudienceEmails(audienceId);
+  if (!existing.ok) return { ok: false, error: `Couldn't list the audience: ${existing.detail ?? existing.reason}` };
+  const statusOf = new Map(existing.contacts.map((c) => [c.email, c.status]));
+  const present = new Set(statusOf.keys());
+
+  const people = await consentingPeople();
+  const reachable = new Set(people.map((p) => p.email.toLowerCase()));
+  let alreadyPresent = 0;
+  // The compliance check: someone Harbour thinks consents, who has actually opted
+  // out (or hard-bounced) inside Mailchimp. Harbour would email them.
+  const conflicts: string[] = [];
+  for (const p of people) {
+    const e = p.email.toLowerCase();
+    if (!present.has(e)) continue;
+    alreadyPresent += 1;
+    const st = statusOf.get(e);
+    if (st === "unsubscribed" || st === "cleaned") conflicts.push(e);
+  }
+
+  // Same rule the real sync uses: opted-out members + suppressed addresses, minus
+  // anyone currently reachable.
+  const optedOut = await db.select({ email: members.email }).from(members).where(and(eq(members.marketingOptIn, false), isNull(members.deletedAt)));
+  const suppressed = await db.select({ email: emailSuppressions.email }).from(emailSuppressions);
+  const archiveSet = new Set<string>();
+  for (const r of [...optedOut, ...suppressed]) {
+    const e = r.email.toLowerCase();
+    if (!reachable.has(e) && present.has(e)) archiveSet.add(e); // only ones actually there
+  }
+
+  const wouldAdd = people.length - alreadyPresent;
+  const wouldArchive = archiveSet.size;
+  return {
+    ok: true,
+    preview: {
+      audienceName: stats.name || info.name,
+      // Billable, NOT the raw member total — cleaned contacts are held free.
+      audienceContacts: stats.billable,
+      subscribed: stats.subscribed,
+      unsubscribed: stats.unsubscribed,
+      cleaned: stats.cleaned,
+      conflicting: conflicts.length,
+      conflictingSample: conflicts.slice(0, 5),
+      consenting: people.length,
+      alreadyPresent,
+      wouldAdd,
+      wouldArchive,
+      projectedContacts: stats.billable + wouldAdd - wouldArchive,
+      accountContacts: account.billable,
+      accountAudiences: account.audiences,
+      projectedAccountContacts: account.billable + wouldAdd - wouldArchive,
+      headroom: planHeadroom(account.billable, wouldAdd, wouldArchive),
+    },
+  };
+}
+
+// ── One-time reconciliation ──────────────────────────────────────────────────
+
+export type ReconcileRow = { email: string; status: string; action: "opt-out-newsletter" | "suppress" };
+export type ReconcileResult = { rows: ReconcileRow[]; applied: boolean };
+
+/**
+ * Import Mailchimp's HISTORICAL opt-outs into Harbour.
+ *
+ * The webhook only stops FUTURE drift; it can't fix what already diverged:
+ * people Harbour holds as consenting who unsubscribed or hard-bounced in
+ * Mailchimp, and whom Harbour would email once SES is live. That is a
+ * compliance gap whether or not the integration is ever switched on.
+ *
+ * Same scoping as the webhook, for the same reasons:
+ *   unsubscribed → opt out of the NEWSLETTER category (they left a newsletter, they
+ *                  didn't withdraw all consent);
+ *   cleaned      → suppression (undeliverable address, not a consent choice).
+ *
+ * Dry run by default: returns what it WOULD change and touches nothing.
+ */
+export async function reconcileMailchimpOptOuts(audienceId: string, opts: { commit?: boolean } = {}): Promise<{ ok: true; result: ReconcileResult } | { ok: false; error: string }> {
+  if (!(await isMailchimpConfigured())) return { ok: false, error: "MAILCHIMP_API_KEY is not set." };
+  const existing = await listAudienceEmails(audienceId);
+  if (!existing.ok) return { ok: false, error: `Couldn't list the audience: ${existing.detail ?? existing.reason}` };
+
+  // Only people Harbour currently believes it may email — those are the ones at
+  // risk of being contacted against their wishes.
+  const people = await consentingPeople();
+  const byEmail = new Map(people.map((p) => [p.email.toLowerCase(), p]));
+
+  const rows: ReconcileRow[] = [];
+  for (const c of existing.contacts) {
+    if (c.status !== "unsubscribed" && c.status !== "cleaned") continue;
+    const person = byEmail.get(c.email);
+    if (!person) continue; // already unreachable in Harbour, or unknown to us
+    rows.push({ email: c.email, status: c.status, action: c.status === "cleaned" ? "suppress" : "opt-out-newsletter" });
+  }
+
+  if (opts.commit) {
+    const { optOutCategory } = await import("./email-prefs.js");
+    for (const r of rows) {
+      const person = byEmail.get(r.email)!;
+      if (r.action === "suppress") {
+        await db
+          .insert(emailSuppressions)
+          .values({ email: r.email, reason: "bounce", detail: "Mailchimp cleaned (historical, imported at reconciliation)" })
+          .onConflictDoNothing();
+      } else {
+        await optOutCategory(person.id, "newsletter");
+      }
+    }
+  }
+  return { ok: true, result: { rows, applied: Boolean(opts.commit) } };
+}
+
+/**
+ * The nightly inbound half: a lost unsubscribe webhook must not mean Harbour
+ * retains consent someone withdrew, so the 04:00 job pulls opt-outs back from
+ * Mailchimp instead of relying on webhooks alone.
+ *
+ * Consent truth only flows back from the LIVE audience. The demo/test audience
+ * contains throwaway state (including a deliberately-unsubscribed test contact for
+ * a real person), so reconciling from it would write fiction into real consent
+ * records. This is the mirror of `refusesLiveWrite`: writes TO Mailchimp are gated
+ * on the live audience being confirmed; consent reads FROM Mailchimp are gated on
+ * the audience being the live one at all.
+ */
+export async function nightlyReconcileOptOuts(): Promise<{ applied: number; skipped: boolean }> {
+  const state = await ready();
+  if (!state.ok) return { applied: 0, skipped: true };
+  if (state.audienceId !== LIVE_AUDIENCE_ID) return { applied: 0, skipped: true };
+
+  const res = await reconcileMailchimpOptOuts(state.audienceId, { commit: true });
+  if (!res.ok) {
+    await recordExtensionSync(KEY, { ok: false, error: `Opt-out reconciliation failed: ${res.error}` });
+    return { applied: 0, skipped: false };
+  }
+  return { applied: res.result.rows.length, skipped: false };
+}

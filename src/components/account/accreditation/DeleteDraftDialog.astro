@@ -1,0 +1,67 @@
+---
+/**
+ * The delete-draft dialog, opened by the wizard's "Delete this draft" (the
+ * page's script wires it). Rendered outside the wizard so it is never inside
+ * a hidden panel.
+ *
+ * m-auto because Tailwind's preflight zeroes the UA stylesheet's
+ * `margin:auto` on <dialog>, which is what centres a modal; without it the
+ * dialog pins to the top-left corner (same note as the password dialog on
+ * /account/details).
+ *
+ * 🛑 .dialog-surface goes on the inner form, not on the dialog element: it sets
+ * `display: flex`, an author rule that beats the UA stylesheet's
+ * `dialog:not([open]) { display: none }`, so on the element itself the dialog
+ * renders inline, open or not.
+ */
+import type { AccreditationView } from "../../../services/accreditation-view.js";
+import { periodLabel } from "../../../lib/registration-cycle.js";
+
+interface Props {
+  view: AccreditationView;
+}
+const { view } = Astro.props;
+---
+
+<dialog data-delete-dialog class="m-auto w-[min(32rem,calc(100vw-2rem))] border-0 bg-transparent p-0 backdrop:bg-[rgb(0_0_0/0.4)]">
+  <form method="POST" action="/api/account/accreditation" class="dialog-surface dialog-confirm">
+    <input type="hidden" name="action" value="delete-draft" />
+    <input type="hidden" name="submissionId" value={view.id} />
+    <input type="hidden" name="year" value={view.year} />
+    <div class="px-6 pb-4 pt-5">
+      <h2 class="font-serif text-subhead">Delete this draft?</h2>
+      {/* What goes, named. Not a theme, not reassurance, not a restatement
+          of the button. "Cannot be undone" is the erase dialog's line too. */}
+      <p class="mt-1.5 text-caption leading-relaxed text-foreground-muted">
+        {view.kind === "five_year"
+          ? `Deletes your ${periodLabel(view.year, view.round)} re-accreditation, its hours, CPD activities, supervisors, the years you entered, your reflection and attached files. This cannot be undone.`
+          : `Deletes your ${periodLabel(view.year, view.round)} renewal, its hours, CPD activities, supervisors and attached files. This cannot be undone.`}
+      </p>
+    </div>
+    <div class="dialog-body border-t border-border px-6 py-5">
+      <label class="flex flex-col gap-1.5">
+        <span class="text-small">Type <strong>delete</strong> to confirm</span>
+        {/* Enabled in the HTML and disabled by the script on load, so this
+            still works with JavaScript off — where `required` gives the
+            prompt and the server has the last word either way. The gate is
+            the route, never the form. */}
+        <input class="field" name="confirm" data-delete-confirm autocomplete="off" spellcheck="false" required />
+      </label>
+    </div>
+    {/* Destructive authored FIRST — the contract on Dialog's `actions`
+        prop, and this hand-rolled footer has to keep it too. On mobile
+        .dialog-actions is a plain `column`, so authoring in this order
+        puts the way out on the bottom edge, where a thumb lands by accident. */}
+    <div class="dialog-footer px-6 py-4">
+      {/* The footer's left slot is the audit line, "who this will be
+          recorded as" (Dialog.tsx). Nothing records a member deleting their
+          own draft, so it stays empty, which also keeps the actions
+          right-aligned. */}
+      <span />
+      <span class="dialog-actions flex shrink-0 items-center gap-2">
+        <button type="submit" data-delete-submit class="btn btn-destructive-solid">Delete this draft</button>
+        <button type="button" data-close-delete class="btn btn-ghost">Keep the draft</button>
+      </span>
+    </div>
+  </form>
+</dialog>

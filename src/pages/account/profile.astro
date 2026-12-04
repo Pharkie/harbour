@@ -1,0 +1,535 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import FieldLabel from "../../components/site/FieldLabel.astro";
+import BackLink from "../../components/account/BackLink.astro";
+import Avatar from "../../components/site/Avatar.astro";
+import { getOwnProfile, CLIENT_TYPE_OPTIONS, WORK_TYPE_OPTIONS } from "../../services/account.js";
+import { LANGUAGES } from "../../services/directory.js";
+import CheckboxGroupCapped from "../../components/site/CheckboxGroupCapped.astro";
+import { PlaceList } from "../../components/PlaceList";
+import { listInstitutionsForMember } from "../../services/affiliations.js";
+import { directoryPlacement, homeDirectoryLine, listWorkLocations, reasonCannotListInDirectory } from "../../services/work-locations.js";
+import { addressMessage } from "../../lib/address-messages.js";
+import { mayListInDirectory } from "../../services/directory-eligibility.js";
+import { websiteList } from "../../lib/membertext.js";
+import { websiteCheckLineFor } from "../../lib/website-check.js";
+import { seesInPerson } from "../../lib/member-options.js";
+import RegistersField from "../../components/site/RegistersField.astro";
+import TickList from "../../components/site/TickList.astro";
+import PracticeModeField from "../../components/site/PracticeModeField.astro";
+import { ACCESS_SUBMITTED_FIELD, ACCOUNT_LANDING, LOCATIONS_SUBMITTED_FIELD } from "../../lib/work-location-form.js";
+import {
+  ALSO_TRAINED_IN_OPTIONS,
+  AREAS_OF_EXPERIENCE_OPTIONS,
+  CONCESSION_OPTIONS,
+  CONCESSION_QUESTION,
+  DIRECTORY_TIER_EXCLUDED_MEMBER,
+  LISTING_FIELD_LABELS,
+  LISTING_FIELDS_SUBMITTED_FIELD,
+  SPECIALIST_TRAINING_OPTIONS,
+} from "../../lib/directory-fields.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+
+// Member self-service: edit your own public-directory listing. Posts to
+// /api/account/profile (form POST, works without JS). Gated — signed-out
+// visitors go to sign-in. These are the directory fields the member controls;
+// staff-managed fields (tier, status, UKCP registration) are not editable here.
+export const prerender = false;
+
+if (!Astro.locals.member) return Astro.redirect("/sign-in?next=/account/profile");
+const profile = await getOwnProfile(Astro.locals.actor);
+if (!profile) return Astro.redirect("/sign-in?next=/account/profile");
+
+const saved = Astro.url.searchParams.get("saved");
+// The save went through but the directory toggle was refused — see the invariant
+// in services/work-locations.ts. blockReason (below) names the specific fix.
+const optInBlocked = Astro.url.searchParams.get("optin") === "blocked";
+const error = Astro.url.searchParams.get("error");
+const ERROR_MSG: Record<string, string> = {
+  email_taken: "That email is already used by another member. Please choose a different one.",
+  email_invalid: "Please enter a valid email address.",
+  website_invalid: "One of your website addresses doesn\u2019t look like a web address. Check it for typos.",
+  // Well-formed, but a private or local address no visitor could reach
+  // (services/account.ts, lib/membertext.ts). Not a typo, so it does not say so.
+  website_not_public: "One of your website addresses isn\u2019t a public web address.",
+  // 🛑 NOT REACHABLE FROM THE INTERFACE: "Where you see clients" is one radio
+  // group with an answer always selected. A hand-made POST can still carry a
+  // value we do not offer; everything else on the page saved, because the route
+  // leaves `settings` alone rather than refusing the whole form over one group.
+  practice_mode_required: "Choose where you see clients. Nothing else on this page was lost.",
+};
+const errorMessage = error ? (ERROR_MSG[error] ?? "Something went wrong. Please try again.") : null;
+
+
+// Country of residence: canonicalise the stored value, and when it isn't one of
+// the picker's options (an unusual residence) keep it as a selected extra so a
+// save doesn't silently drop it.
+
+// Languages: split the stored comma list into the ones we offer as checkboxes vs
+// the "other" free-text long tail (e.g. Galician) that isn't worth a tick-box.
+const institutions = await listInstitutionsForMember(Astro.locals.member.id);
+const memberLangs = profile.languages.split(",").map((s) => s.trim()).filter(Boolean);
+const selectedLanguages = memberLangs.filter((l) => LANGUAGES.includes(l));
+const otherLanguages = memberLangs.filter((l) => !LANGUAGES.includes(l)).join(", ");
+
+const sites = websiteList(profile.website);
+// The check result for one of the three inputs, matched on the address
+// itself — a member who reorders their websites keeps each line with its
+// own address rather than with the box it used to sit in.
+const checkFor = (url: string | undefined) => (url ? profile.websiteChecks.find((c) => c.url === url) : undefined);
+
+// ── Practice locations ───────────────────────────────────────────────────────
+// The member's home address (the default practice location) and any others they
+// work from, plus the reason the directory toggle can't be switched on when
+// there is nowhere to place them.
+// Read here (not in the island) so the section works with JavaScript off.
+const workLocations = await listWorkLocations(Astro.locals.member.id);
+const placement = await directoryPlacement(Astro.locals.member.id);
+const blockReason = await reasonCannotListInDirectory(Astro.locals.member.id);
+// Whether their TIER carries a Find a therapist listing at all — the one rule,
+// services/directory-eligibility.ts. Asked here as well as on /account because
+// this is the page a member reaches when they go looking for their listing.
+const listingAllowed = await mayListInDirectory(Astro.locals.member.id);
+// What the member's own address READS as, through the shared address rule
+// (postcode OR town) rather than the postcode column, so an international
+// member's card describes the address they have.
+//
+// 🛑 ONE DERIVATION, SHARED WITH THE ADMIN RECORD (`homeDirectoryLine`), and
+// always the district: the line says what the directory would show, and a card
+// that printed more of a postcode depending on a tick-box would be telling
+// the member two different things about one field.
+const homeAddressLine = await homeDirectoryLine(Astro.locals.member.id);
+
+// The practice-address flashes, from the same save as everything else. Codes,
+// not sentences: the wording lives here so a crafted link can't put words in the
+// Society's mouth. The two "would_unlist" refusals borrow the live reason, which
+// names the specific fix.
+const wlSaved = Astro.url.searchParams.get("wlsaved");
+const wlError = Astro.url.searchParams.get("wlerror");
+// 🛑 ONE NOUN: "WORK ADDRESS", the word on the control
+// (lib/address-messages.ts).
+const WL_SAVED: Record<string, string> = {
+  // 🛑 The district, never the address: Find a therapist shows the outward
+  // code and a map point rounded to about 250 m (services/directory.ts
+  // `publishedPoint`), the same line the home card reads.
+  home: placement.useHome ? "Find a therapist now shows the district of your home address." : "Your home address is no longer published.",
+  added: "Work address added.",
+  updated: "Work address updated.",
+  removed: "Work address removed.",
+  // No `access` line: the access ticks are saved by the card they sit in, which
+  // reports through `updated`. See ACCOUNT_LANDING.
+};
+// 🛑 AND ONE WORDING: the refusals are `addressMessage`'s
+// (lib/address-messages.ts), shared with the wizard and the admin, and this
+// page reads them rather than writing its own. What is left is the one refusal
+// that is not about an address at all.
+//
+// `withSavedNote` only when there is no `error`: the API saves the fields
+// before it attempts the addresses, so a refused address with no field refusal
+// beside it means everything else on the page was stored.
+const WL_ERROR: Record<string, string> = {
+  forbidden: "Please sign in again.",
+};
+const wlSavedMessage = wlSaved ? (WL_SAVED[wlSaved] ?? null) : null;
+const wlErrorMessage = wlError ? (addressMessage(wlError, { withSavedNote: !error }) ?? WL_ERROR[wlError] ?? "Something went wrong. Please try again.") : null;
+
+---
+
+<SiteLayout noindex title={`Your public profile${TITLE_SUFFIX}`} active="">
+  <section class="mx-auto flex max-w-[680px] flex-col px-6 py-16">
+    <BackLink />
+    {/* THE NAME IS A HEADING, NOT A FIELD. It cannot differ from the record,
+        so an input would invite somebody to retype their own name to no
+        effect. Changing it is an Account details job, where every other
+        identity field lives.
+
+        No standfirst either: a page titled "Public profile" does not need a
+        sentence telling you it is how you appear publicly. */}
+    <div class="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+      <div class="flex items-center gap-3">
+        {/* The photo (or initials) is the first thing a visitor sees on the
+            listing, so the page editing that listing leads with it too: the
+            same Avatar, so the same monogram colour as the listing. */}
+        <Avatar
+          first={profile.firstName}
+          last={profile.lastName}
+          seed={Astro.locals.member.id}
+          size={48}
+          photoUrl={profile.hasPhoto ? `/api/members/${Astro.locals.member.id}/photo` : undefined}
+        />
+        <h1 class="text-heading">Public profile: {profile.name}</h1>
+      </div>
+      {/* Out to the live page, in a new tab — the same move as Harbour's
+          "View site ↗", and for the same reason: you edit here and want to see
+          what a visitor sees without losing your place. */}
+      {profile.directoryOptIn && profile.slug && (
+        <a href={`/find-a-therapist/${profile.slug}`} target="_blank" rel="noreferrer" class="pm-control text-caption text-primary no-underline hover:underline">
+          View on the public site ↗
+        </a>
+      )}
+    </div>
+
+    {
+      saved && !optInBlocked && (
+        <p role="status" class="notice notice-success mt-5 text-caption">
+          Your profile has been saved.
+        </p>
+      )
+    }
+    {
+      optInBlocked && (
+        <p role="alert" class="notice notice-danger mt-5 text-caption">
+          Your profile has been saved, but Find a therapist stays off for now. {blockReason}
+        </p>
+      )
+    }
+    {
+      errorMessage && (
+        <p class="notice notice-danger mt-5 text-caption">{errorMessage}</p>
+      )
+    }
+
+    {/* 🛑 NOT LISTED? THEN THERE ARE NO LISTING FIELDS TO EDIT: filling in
+        a bio, languages and websites that publish nowhere wastes somebody's
+        afternoon and then confuses them about why they can't be found.
+
+        🛑 THE SWITCH LIVES ON /account, so that is where this links. It
+        carries the switch AND renders the reason it can’t be turned on yet
+        for somebody with no address, so both states arrive somewhere that
+        can act. */}
+    {/* 🛑 AND WHEN THE TIER CARRIES NO LISTING, THE FACT AND NOTHING ELSE.
+        No button, because there is no switch on /account for them to reach —
+        the card is not on that page either — and a primary button that
+        leads to nothing is the dead end the paragraph above describes,
+        wearing a different label.
+
+        This is the ONE place the consequence is visible. Everything else about
+        it is an absence: no listing card on the account dashboard, no listing
+        pages in the welcome wizard. That is why a bare sentence is allowed here
+        and would not be allowed anywhere else on the page. */}
+    {!listingAllowed ? (
+      <div class="mt-8 flex flex-col items-start gap-3 rounded border border-border bg-surface p-5">
+        <p class="text-small text-foreground">{DIRECTORY_TIER_EXCLUDED_MEMBER}</p>
+      </div>
+    ) : (
+    <>
+    {/* 🛑 THE ADDRESSES OUTLIVE THE LISTING, so this notice replaces the
+        listing FIELDS and not the whole page: an opted-out member can still
+        see, correct and remove the practice addresses on their own record.
+        Opting out of a directory is not handing your address book to
+        somebody else. Find a therapist simply does not show them.
+
+        The button stays primary because listing themselves is still the thing
+        this page is for; the addresses below it are housekeeping. */}
+    {!profile.directoryOptIn && (
+      <div class="mt-8 flex flex-col items-start gap-3 rounded border border-border bg-surface p-5">
+        <p class="text-small text-foreground">You’re not listed in Find a therapist, so there’s nothing here to publish yet.</p>
+        <a href="/account" class="btn btn-primary no-underline">List me in Find a therapist</a>
+      </div>
+    )}
+    {/* ONE FORM, ONE SAVE, AND THE FIELDS SIT WHERE THEY READ BEST.
+
+        HTML forbids nesting forms, and the practice-address cards need their
+        own controls, so the form is declared once, empty, and each control
+        names it by id with the HTML5 `form` attribute from wherever it sits.
+        Native, so the page works with JavaScript off; gathering fields with
+        JS on submit would not, and an unsaved-changes prompt needs JavaScript
+        too.
+
+        Every button on this page posts everything on it. They differ only in
+        what the page says afterwards and which section it scrolls back to.
+
+        🛑 A NEW FIELD NEEDS form="profileForm" OR IT SILENTLY WILL NOT SAVE. */}
+    <form id="profileForm" method="POST" action="/api/account/profile"></form>
+    {/* 🛑 THE DEFAULT BUTTON, AND IT IS LOAD-BEARING RATHER THAN TIDINESS.
+        Pressing Enter in a text field submits the form as if its FIRST submit
+        button in tree order had been clicked, and every other submit on this
+        page carries a `name` that means something to the save — a card's "Save
+        this address", a "Remove". Without a plain save declared ahead of them,
+        Enter in "Practice name" would fire whichever of those the markup
+        happens to put first, and so would any named submit added later.
+        Hidden because "Save profile" at the foot is the same action, said
+        once. */}
+    <button type="submit" form="profileForm" class="hidden" tabindex="-1" aria-hidden="true">Save profile</button>
+    {profile.directoryOptIn && (
+    <>
+    {/* 🛑 SAYS THE LISTING FIELDS BELOW WERE RENDERED. Without it a post from
+        the address cards — which an opted-out member can make on their own,
+        from a page carrying no accreditation, no trading name and no tick-boxes
+        — reads every one of those absences as an empty answer and wipes them.
+        The reasoning is on the constant in lib/directory-fields.ts. */}
+    <input form="profileForm" type="hidden" name={LISTING_FIELDS_SUBMITTED_FIELD} value="1" />
+    {/* Pronouns live on Account details (identity, staff-visible); WHETHER the
+        listing shows them is a listing choice, so the switch lives here. The
+        marker field is the form.has() guard: an unticked box sends nothing. */}
+    <input form="profileForm" type="hidden" name="pronounsPublicSubmitted" value="1" />
+    <label class="mt-4 flex items-start gap-2.5 text-caption">
+      <input form="profileForm" type="checkbox" name="pronounsPublic" checked={profile.pronounsPublic} class="mt-0.5 size-4 shrink-0" />
+      <span>Show my pronouns{profile.pronouns ? ` (${profile.pronouns})` : ""} on this listing</span>
+    </label>
+
+    <div class="mt-8 flex flex-col gap-5">
+      {/* 🛑 NO NOTES BESIDE THESE LABELS ("optional", "if you have one", "up
+          to 3"). A control that needs a caption is a control to fix. */}
+      <label class="flex flex-col gap-1.5"><FieldLabel label="Practice name" /><input form="profileForm" class="field" type="text" name="tradingName" value={profile.tradingName} placeholder="e.g. Riverside Therapy" /></label>
+
+      <RegistersField form="profileForm" registeredWith={profile.registeredWith} memberOf={profile.memberOf} ukcpNumber={profile.ukcpNumber} ukcpRegistered={profile.ukcpRegistered} />
+    </div>
+    </>
+    )}
+
+    {/* ── Where you see clients ─────────────────────────────────────────────────
+        🛑 THE LIST IS `components/PlaceList.tsx`, SHARED WITH THE WELCOME/RENEW
+        WIZARD AND THE ADMIN MEMBER RECORD; the component's own comment carries
+        the anatomy and the reasoning, and the section heading here is the
+        wizard step's heading.
+
+        Every field still belongs to the page's one form, namespaced by its row
+        id (lib/work-location-form.ts) because one form cannot hold four fields
+        called `town`, and every button posts the whole page. It works with
+        JavaScript off: Astro renders the island's HTML on the server, its
+        fields carry real names and `form="profileForm"`, and its disclosures
+        are native <details>. */}
+    <section id="practice" class="mt-12 scroll-mt-6">
+      {/* 🛑 "IN PERSON", WHICH IS THE HALF THAT TELLS THE TWO APART. This page
+          asks two different questions: this section is the list of addresses,
+          and further down a radio group is headed "Where you see clients". The
+          wizard's steps are headed the same two ways. The addresses exist only
+          because somebody sees clients in person, so naming that is also what
+          stops the section needing a sentence explaining why it is here. */}
+      <h2 class="font-serif text-subhead">Where you see clients in person</h2>
+
+      {wlSavedMessage && <p role="status" class="notice notice-success mt-4 text-caption">{wlSavedMessage}</p>}
+      {wlErrorMessage && (
+        <p role="alert" class="notice notice-danger mt-4 text-caption">
+          {wlErrorMessage}
+          {(wlError === "home_would_unlist" || wlError === "remove_would_unlist") && (
+            <>{" "}<a href="/account">Turn it off in your account →</a></>
+          )}
+        </p>
+      )}
+
+      {/* 🛑 ONE LIST, AND THE ACCESS QUESTIONS LIVE IN THE CARDS: a row of
+          the card they describe, as on the other two screens, so a member
+          editing the Clapham card says the Clapham entrance is step-free right
+          there.
+
+          ONLINE ONLY IS NOT AN OMISSION. A member who answers "Online" is not
+          asked at all, as Find a therapist offers Access only under "In
+          person": for a great many members online is the answer, and it is not
+          an accessibility failure.
+
+          🛑 `seesInPerson`, NOT `.includes(IN_PERSON)`. An empty `settings`
+          means the question has never been put, and a bare `includes` would
+          read that as "no" and hide the access questions the wizard shows for
+          the same member. One reading, in the vocabulary. */}
+      {/* 🛑 `listed` IS A FACT THE LIST NEEDS, not one it can infer. It decides
+          two things on the cards — whether "Published" is true of the home
+          address, and whether Remove would leave a listed member unfindable —
+          so all three mounts of the list say one thing. */}
+      <div class="mt-4">
+        <PlaceList
+          client:load
+          asksAccess={seesInPerson(profile.settings)}
+          home={{
+            line: homeAddressLine,
+            placeable: placement.hasHomeLocation,
+            seesPeopleHere: placement.useHome,
+            access: placement.homeAccessFeatures,
+            unplacedReason: profile.unplacedReason,
+            fix: { href: "/account/details", label: "Edit in Account details" },
+          }}
+          places={workLocations.map((w) => ({
+            id: w.id,
+            label: w.label ?? "",
+            addressLine: w.addressLine ?? "",
+            town: w.town ?? "",
+            postcode: w.postcode ?? "",
+            access: w.accessFeatures,
+            unplaced: w.latitude == null,
+          }))}
+          save={{ kind: "form", formId: "profileForm", stayValue: ACCOUNT_LANDING.location, addValue: ACCOUNT_LANDING.add }}
+          listed={placement.optedIn}
+        />
+      </div>
+
+      {/* Says the cards were RENDERED, and that the access boxes came with them.
+          Without these a post from anywhere else would read as "every address
+          cleared" rather than a question that was never put. */}
+      <input form="profileForm" type="hidden" name={LOCATIONS_SUBMITTED_FIELD} value="1" />
+      {seesInPerson(profile.settings) && <input form="profileForm" type="hidden" name={ACCESS_SUBMITTED_FIELD} value="1" />}
+    </section>
+    {profile.directoryOptIn && (
+    <>
+    {/* Then the description, in the order somebody reads a listing: what you do,
+        who for, what you offer, where to find you. Languages last — a long grid
+        that matters greatly to the few it matters to. */}
+    <div class="mt-8 flex flex-col gap-5">
+      <label class="flex flex-col gap-1.5">
+        <FieldLabel label={LISTING_FIELD_LABELS.about} />
+        <textarea form="profileForm" class="field min-h-[160px]" name="bio" placeholder="A few sentences about your practice and approach…">{profile.bio}</textarea>
+      </label>
+
+      <div class="flex flex-col gap-1.5">
+        <FieldLabel label="Websites" />
+        {[0, 1, 2].map((i) => {
+          const check = checkFor(sites[i]);
+          return (
+            <div class="flex flex-col gap-1">
+              <input
+                form="profileForm"
+                class="field"
+                type="text"
+                name={`website${i + 1}`}
+                value={sites[i] ?? ""}
+                placeholder={i === 0 ? "e.g. yourpractice.co.uk" : "Another website (optional)"}
+                inputmode="url"
+              />
+              {/* What the monthly check found, under the address it found it on.
+                  Only where there is a result: before the first run has reached
+                  this member there is no fact to state, and a line saying we
+                  have not looked yet is not one. */}
+              {check && (
+                <span class={`text-ui-xs ${check.outcome === "broken" ? "text-danger" : "text-foreground-subtle"}`}>
+                  {websiteCheckLineFor(check)}
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+
+      {/* 🛑 THE SAME RADIO GROUP AS THE WIZARD'S LISTING STEP, FROM THE SAME
+          COMPONENT, so a member answers the question one way and changes it the
+          same way. One answer is always selected, so no listing can be saved
+          seeing nobody in person and nobody online. The shapes it has had are
+          listed above `PRACTICE_MODES` in lib/member-options.ts. The heading
+          asks the question rather than naming a field. */}
+      <div class="flex flex-col gap-2">
+        <FieldLabel label="Where you see clients" />
+        <PracticeModeField settings={profile.settings} form="profileForm" />
+      </div>
+
+      <div class="flex flex-col gap-2">
+        <FieldLabel label={LISTING_FIELD_LABELS.clientTypes} />
+        <CheckboxGroupCapped form="profileForm" prefix="client:" options={CLIENT_TYPE_OPTIONS} selected={profile.clientTypes} />
+      </div>
+
+      <div class="flex flex-col gap-2">
+        <FieldLabel label={LISTING_FIELD_LABELS.services} />
+        <CheckboxGroupCapped form="profileForm" prefix="work:" options={WORK_TYPE_OPTIONS} selected={profile.workTypes} />
+      </div>
+
+
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div class="flex flex-col gap-2">
+          <FieldLabel label="Trained at" />
+          <div class="flex flex-col gap-2">
+            {institutions.map((i) => (
+              <label class="flex items-center gap-2 rounded border border-border px-3 py-2 text-caption">
+                <input form="profileForm" type="checkbox" name="trained" value={i.id} checked={profile.trainedInstitutionIds.includes(i.id)} />
+                {i.name}
+              </label>
+            ))}
+          </div>
+          <input form="profileForm" class="field mt-1 text-caption" type="text" name="otherTrained" placeholder="Other: add a training institution" />
+        </div>
+        <div class="flex flex-col gap-2">
+          <FieldLabel label="Currently at" />
+          <div class="flex flex-col gap-2">
+            {institutions.map((i) => (
+              <label class="flex items-center gap-2 rounded border border-border px-3 py-2 text-caption">
+                <input form="profileForm" type="checkbox" name="current" value={i.id} checked={profile.currentInstitutionIds.includes(i.id)} />
+                {i.name}
+              </label>
+            ))}
+          </div>
+          <input form="profileForm" class="field mt-1 text-caption" type="text" name="otherCurrent" placeholder="Other: add a current affiliation" />
+        </div>
+      </div>
+
+      {/* Beside existential, never instead of it: every listed therapist is
+          existential, so neither list offers it (lib/directory-fields.ts). */}
+      <TickList label={LISTING_FIELD_LABELS.alsoTrainedIn} form="profileForm" prefix="trained-in:" options={ALSO_TRAINED_IN_OPTIONS} selected={profile.alsoTrainedIn} />
+      <TickList label={LISTING_FIELD_LABELS.specialistTrainings} form="profileForm" prefix="training:" options={SPECIALIST_TRAINING_OPTIONS} selected={profile.specialistTrainings} />
+
+      <div class="flex flex-col gap-2">
+        <FieldLabel label={LISTING_FIELD_LABELS.languages} />
+        {/* British Sign Language is IN this list (§78) — it is a language a
+            therapist works in, not a feature of a building. So the free-text
+            example beside it is not BSL. */}
+        <CheckboxGroupCapped form="profileForm" prefix="lang:" options={LANGUAGES} selected={selectedLanguages} />
+        <label class="mt-1 flex flex-col gap-1.5"><FieldLabel label="Other languages" /><input form="profileForm" class="field" type="text" name="otherLanguages" value={otherLanguages} placeholder="e.g. Galician, Twi" /></label>
+      </div>
+
+      {/* ── FEES AND CONCESSIONS (design notice §78) ──────────────────────────
+          The single hardest thing for a client to find out, and the thing that
+          decides whether they write at all. A range is a valid answer, which is
+          why the field is text and not a number.
+
+          NO PANEL NOTE — §83 cut it. A panel called "Fees and concessions"
+          holding a fee and four concessions does not need a sentence saying so. */}
+      <div class="flex flex-col gap-4 rounded border border-border bg-surface p-4">
+        <FieldLabel label="Fees and concessions" />
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="flex flex-col gap-1.5">
+            <FieldLabel label="Fee per session" />
+            <input form="profileForm" class="field" type="text" name="feePerSession" value={profile.feePerSession} placeholder="e.g. £70, or £60–£90" />
+          </label>
+          <label class="flex flex-col gap-1.5">
+            <FieldLabel label="Concessionary rate" />
+            <input form="profileForm" class="field" type="text" name="concessionaryRate" value={profile.concessionaryRate} placeholder="e.g. from £45" />
+          </label>
+        </div>
+        <div class="flex flex-col gap-2">
+          <FieldLabel label="Concessions you offer" />
+          {/* The STORED value is the short one the rail and the listing card
+              show; the form asks the fuller question. See CONCESSION_QUESTION. */}
+          <CheckboxGroupCapped
+            form="profileForm"
+            prefix="concession:"
+            cols="grid-cols-1 sm:grid-cols-2"
+            options={CONCESSION_OPTIONS}
+            labels={CONCESSION_QUESTION}
+            selected={profile.concessions}
+          />
+        </div>
+        <label class="flex flex-col gap-1.5">
+          <FieldLabel label="Anything a client should know about fees" />
+          <textarea form="profileForm" class="field min-h-[72px]" name="feesNote" placeholder="e.g. Two low-cost places are usually open; ask when you get in touch.">{profile.feesNote}</textarea>
+        </label>
+      </div>
+
+      {/* ── AREAS OF EXPERIENCE (design notice §78) ───────────────────────────
+          No note under the heading. The public listing says it is the member's
+          own description, unaccredited (AREAS_NOTE_PUBLIC). */}
+      <div class="flex flex-col gap-3 rounded border border-border bg-surface p-4">
+        <FieldLabel label={LISTING_FIELD_LABELS.areas} />
+        <div class="flex flex-col gap-2">
+          <CheckboxGroupCapped
+            form="profileForm"
+            prefix="area:"
+            cols="grid-cols-1 sm:grid-cols-2"
+            options={AREAS_OF_EXPERIENCE_OPTIONS}
+            selected={profile.areasOfExperience}
+          />
+        </div>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <button type="submit" form="profileForm" class="btn btn-primary">Save profile</button>
+        <a href="/account" class="pm-control text-caption text-foreground-subtle no-underline hover:text-primary">Cancel</a>
+      </div>
+    </div>
+    </>
+    )}
+    </>
+    )}
+
+  </section>
+</SiteLayout>
+
+{/* 🛑 NO SCRIPT ON THIS PAGE; PlaceList.tsx owns the add card's Cancel. The
+    CSP has no `script-src-attr`, so inline handlers are dead in the
+    production build: anything added here is a hoisted, hashed script. */}

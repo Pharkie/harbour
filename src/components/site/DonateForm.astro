@@ -1,0 +1,113 @@
+---
+// The give-now control, shared by /donate and /bursary so the two cannot drift.
+//
+// No JavaScript: preset amounts are submit buttons carrying their own value, and
+// the custom amount is a separate form so there is exactly one unambiguous
+// `amount` field in whichever one is submitted.
+//
+// 🛑 COUNTING FORMS ACROSS THE TWO PATHS PROVES NOTHING. This file serves THREE
+// <form> elements and one `input[type=number][name=amount]`; a browser with
+// scripting on parses the <noscript> below as text, so it sees one form and no
+// number input, and the amount it posts rides a hidden field. That difference is
+// what <noscript> is for, not an island eating its children — the surviving
+// form's ancestor chain is identical either way.
+//
+// The FUND is a hidden field set by the page, never a choice put to the donor.
+// Someone reading about the bursary means the bursary; everyone else
+// means the Society. Asking would be a decision the context has already made.
+import { MAX_DONATION_PENNIES, MIN_DONATION_PENNIES, type DonationFund } from "../../lib/donations";
+import { PAYMENT_COULD_NOT_START } from "../../lib/payment-refusal";
+import { DonateChoiceForm } from "../DonateChoiceForm";
+import { giftAidAskFor, giftAidEnabled } from "../../services/gift-aid";
+import { giftAidDetailsMissing } from "../../lib/gift-aid";
+interface Props {
+  fund: DonationFund;
+  presets?: number[];
+  giveLabel?: string;
+}
+const { fund, presets = [10, 25, 50, 100], giveLabel = "Give" } = Astro.props;
+
+// Gift Aid is only offered when the charity has an HMRC reference on file, and
+// asks for a name and home address only where the Society holds none.
+const giftAid = await giftAidEnabled();
+const giftAidAsk = giftAid ? await giftAidAskFor(Astro.locals.actor) : "nothing";
+
+// 🛑 THE BOUNCE-BACK LANDS HERE. The route answers a refusal with
+// `?donate=<reason>`; unread, a donor pressing "Donate £25" against a Stripe
+// that refused would come back to the identical form, unable to tell whether
+// the gift had been made. It is read HERE rather than on the two pages because
+// the control is what was pressed, and /donate and /bursary share it.
+//
+// `invalid` is answered here too: the no-JS form takes a free-typed number, so
+// 0.50 and 20000 both bounce, and an unchanged box says nothing about what was
+// wrong with what they typed. Both figures are read from the limits the service
+// enforces, grouped (`£10,000`, not `£10000`) because that is a number a person
+// reads aloud.
+const money = (pennies: number): string => `£${(pennies / 100).toLocaleString("en-GB")}`;
+const donateFlash = Astro.url.searchParams.get("donate");
+const flashMessage =
+  donateFlash === "unavailable"
+    ? PAYMENT_COULD_NOT_START
+    : donateFlash === "invalid"
+      ? `Please give an amount between ${money(MIN_DONATION_PENNIES)} and ${money(MAX_DONATION_PENNIES)}.`
+      : donateFlash === "gift_aid"
+        ? giftAidDetailsMissing(giftAidAsk)
+        : null;
+---
+
+{flashMessage && (
+  <p class="notice notice-danger not-prose mb-4 max-w-[52ch] text-caption leading-normal">{flashMessage}</p>
+)}
+
+{/* The designed control: the same segmented set and Gift Aid disclosure as the
+    event booking panel, from the same component. */}
+<DonateChoiceForm client:load fund={fund} giftAidAvailable={giftAid} giftAidAsk={giftAidAsk} giveLabel={giveLabel} />
+
+{/* Without JavaScript, the original no-JS form. Giving must not depend on a
+    bundle loading — a donation page that quietly stops working is worse than a
+    plainer one that always does. */}
+<noscript>
+{/* 🛑 A LINKED STYLESHEET, NOT AN INLINE <style>. It hides the hydrating ladder
+    above, which without a bundle is a control nobody can operate stacked on top
+    of the one below. An inline <noscript><style> is the obvious way to write
+    this and is dropped outright by the production CSP — `style-src` is Astro's
+    per-build hashes plus 'self' — silently, and only in the built site. Same
+    trap as the no-JS renewal wizard (public/renewal-no-js.css). */}
+<link rel="stylesheet" href="/donate-no-js.css" />
+<div class="not-prose">
+  <form method="POST" action="/api/donate" class="flex flex-wrap items-center gap-2">
+    <input type="hidden" name="fund" value={fund} />
+    <span class="kicker mr-1">{giveLabel}</span>
+    {presets.map((v) => (
+      <button type="submit" name="amount" value={v} class="btn btn-ghost px-4 py-2 text-small">£{v}</button>
+    ))}
+  </form>
+
+  <form method="POST" action="/api/donate" class="mt-3 flex flex-wrap items-center gap-2">
+    <input type="hidden" name="fund" value={fund} />
+    <label for={`donate-amount-${fund}`} class="field-label">
+      Or another amount
+    </label>
+    <span class="relative inline-flex items-center">
+      <span class="pointer-events-none absolute left-3 text-foreground-subtle">£</span>
+      {/* 🛑 `.field`, NOT A HAND-ROLLED COPY OF IT. A near-copy looks right
+          and misses the focus ring, the hover border and the themed
+          placeholder, leaving the "50" in the browser's default grey, which
+          is illegible on a dark ground. Width and the £-prefix padding stay as
+          utilities; they beat `.field` because Tailwind's utilities layer sits
+          after the components layer. */}
+      <input
+        id={`donate-amount-${fund}`}
+        type="number"
+        name="amount"
+        min="1"
+        step="1"
+        inputmode="decimal"
+        placeholder="50"
+        class="field w-32 pl-7 pr-3"
+      />
+    </span>
+    <button type="submit" class="btn btn-primary px-4 py-2 text-small">Donate</button>
+  </form>
+</div>
+</noscript>

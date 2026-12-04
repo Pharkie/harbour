@@ -1,0 +1,125 @@
+---
+// One facet dimension on a public SSR rail (directory, journal). Shares its rules
+// with the admin via src/lib/facets.ts: at most `limit` options, then a no-JS
+// "More (N)" expander (a nested <details>) reveals the rest; ticked options past
+// the cut stay visible. A group with ≤1 usable option renders nothing.
+//
+// The cap and the order are PER INSTANCE, because one rail's balance is not
+// another's: the directory shows three per group and sorts by member count, the
+// journal takes the house defaults (FACET_LIMIT, option-list order). The admin
+// rails are a separate component and keep the defaults too — see docs/facets.md.
+//
+// A DEPENDENT GROUP (docs/facets.md, rule 8) goes in the `nested` slot, and is
+// drawn beneath the option named by `nestUnder`: the directory's Access under
+// Setting's "In person". CSS hides it while that option is unticked, so it
+// appears the moment the box is ticked with or without JavaScript; a browser
+// without `:has()` shows it throughout, and the server ignores its ticks unless
+// the parent is ticked too (`accessInEffect`).
+import { liveFacetOptions, facetGroupRenders, facetView, byCountDesc, FACET_LIMIT, type FacetOption } from "../../lib/facets.js";
+
+interface Props {
+  legend: string;
+  /** Query-param name the checkboxes submit under (e.g. "lang", "section"). */
+  name: string;
+  options: FacetOption[];
+  /** Options shown before the expander. Defaults to the house `FACET_LIMIT`. */
+  limit?: number;
+  /** Options the expander must hide to be worth a row of its own. See facets.ts. */
+  minHidden?: number;
+  /** `"count"` orders by member count (desc, A→Z to break ties) rather than by
+   *  the option list's own order. The sort runs BEFORE the cap splits the list,
+   *  so the tail behind "More" is count-ordered too. */
+  sort?: "count" | "given";
+  /** The option value the `nested` slot is drawn beneath. */
+  nestUnder?: string;
+  /** This group is the dependent one, drawn inside its parent: indented under
+   *  the parent option, with no rule of its own. */
+  nested?: boolean;
+  /** Keep options at 0: the page has no results, and the rail keeps its shape. */
+  keepZero?: boolean;
+  /** false: a ticked option shows no number, only its tick (the directory,
+   *  whose count line already gives the list). */
+  tickedCount?: boolean;
+}
+const { legend, name, options, limit = FACET_LIMIT, minHidden, sort = "given", nestUnder, nested = false, keepZero = false, tickedCount = true } = Astro.props;
+const showsCount = (o: FacetOption) => tickedCount || !o.selected;
+const live = keepZero ? options : liveFacetOptions(options);
+const ordered = sort === "count" ? [...live].sort(byCountDesc) : live;
+const { visible, hidden } = facetView(ordered, { limit, minHidden });
+// The ≤1 rule, from the one function the admin rail also asks — never a second
+// `live.length > 1` here. No public rail is a work queue.
+const renders = keepZero ? options.length > 1 || options.some((o) => o.selected) : facetGroupRenders(live);
+// Rendered once, up front: the parent option may sit in either list, and an
+// empty slot (the dependent group rendering nothing) draws no wrapper.
+const dependent = nestUnder && Astro.slots.has("nested") ? (await Astro.slots.render("nested")).trim() : "";
+const parentOf = (value: string) => dependent !== "" && value === nestUnder;
+---
+
+{
+  renders && (
+    <fieldset class={nested ? "m-0 mt-2 border-0 p-0" : "mb-5 border-0 border-b border-border p-0 pb-5"}>
+      <legend class="kicker mb-2.5 p-0">{legend}</legend>
+      {/* 🛑 44px UNLESS THE POINTER IS A MOUSE (§61), on the row itself. The
+          admin's documented exception ("the 22px checkbox is fine because its
+          ROW is the target") does not apply, because without this the row is
+          19px too. With a mouse the rail keeps its density on purpose; a
+          tablet held sideways shows the rail and is still a finger. More (N)
+          is 44px the same way, by padding: a flex summary loses its triangle. */}
+      <div class="flex flex-col gap-2">
+        {visible.map((o) => (
+          <>
+            <label
+              class="flex cursor-pointer items-center justify-between text-caption text-foreground-muted min-h-11 pointer-fine:min-h-auto"
+              data-facet-parent={parentOf(o.value) ? "" : undefined}
+            >
+              <span class="flex items-center gap-2">
+                <input type="checkbox" name={name} value={o.value} checked={o.selected} />
+                {o.label}
+              </span>
+              {showsCount(o) && <span class="mono text-ui-xs text-foreground-subtle">{o.count}</span>}
+            </label>
+            {parentOf(o.value) && <div class="facet-dependent" data-facet-dependent set:html={dependent} />}
+          </>
+        ))}
+        {hidden.length > 0 && (
+          <details class="facet-more">
+            <summary class="cursor-pointer py-[calc((44px_-_1lh)/2)] text-caption text-primary pointer-fine:py-0">More ({hidden.length})</summary>
+            <div class="mt-2 flex flex-col gap-2">
+              {hidden.map((o) => (
+                <>
+                  <label
+                    class="flex cursor-pointer items-center justify-between text-caption text-foreground-muted min-h-11 pointer-fine:min-h-auto"
+                    data-facet-parent={parentOf(o.value) ? "" : undefined}
+                  >
+                    <span class="flex items-center gap-2">
+                      <input type="checkbox" name={name} value={o.value} checked={o.selected} />
+                      {o.label}
+                    </span>
+                    {showsCount(o) && <span class="mono text-ui-xs text-foreground-subtle">{o.count}</span>}
+                  </label>
+                  {parentOf(o.value) && <div class="facet-dependent" data-facet-dependent set:html={dependent} />}
+                </>
+              ))}
+            </div>
+          </details>
+        )}
+      </div>
+    </fieldset>
+  )
+}
+
+<style>
+  /* Indented under the parent's label, the rule dropping from its checkbox. */
+  .facet-dependent {
+    margin-left: 6px;
+    padding-left: 14px;
+    border-left: 1px solid var(--color-border);
+  }
+  /* 🛑 HIDDEN UNTIL THE PARENT IS TICKED, IN CSS SO IT NEEDS NO SCRIPT. Written
+     as "hide when not ticked" so a browser that cannot read `:has()` drops the
+     whole rule and shows the group: the server then ignores its ticks without
+     In person, which is the no-`:has()` path working, not failing. */
+  [data-facet-parent]:not(:has(input:checked)) + [data-facet-dependent] {
+    display: none;
+  }
+</style>

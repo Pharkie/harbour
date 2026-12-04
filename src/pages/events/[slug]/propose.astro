@@ -1,0 +1,101 @@
+---
+import SiteLayout from "../../../layouts/SiteLayout.astro";
+import NotFound from "../../../components/site/NotFound.astro";
+import PageHead from "../../../components/site/PageHead.astro";
+import ProposalForm from "../../../components/forms/ProposalForm.tsx";
+import { publicCall } from "../../../services/event-proposals.js";
+import { longDayKey } from "../../../lib/format.js";
+import { TITLE_SUFFIX } from "../../../lib/site-blocks.js";
+
+// PROPOSE A SESSION (docs/conference-proposals.md). The call's own page,
+// reached from the event page's "Propose a session". The form is long, so it
+// has a page of its own rather than a fold in the event's.
+//
+// The states, all from the call and the reader: open (the form), closed (the
+// day it closed), and sent (`?sent=1`, the one confirmation).
+//
+// 🛑 A SIGNED-OUT VISITOR CHOOSES FIRST: sign in as a member, or go on as a
+// guest (`?as=guest`). Two equal buttons in the main flow, not a link at the
+// top of the form — most proposers are members, a link gets missed, and a
+// member who proposes as a guest leaves a proposal with no link to their
+// record. Signing in comes back here, prefilled. Somebody signed in skips the
+// step. It is the same step for everybody, so it says nothing.
+//
+// 🛑 THE CONFIRMATION IS THE SAME FOR EVERYBODY TOO — signed in or not, and
+// whatever address was typed: which receipt is sent is decided later, off the
+// request, and nothing here can say.
+export const prerender = false;
+
+const { slug = "" } = Astro.params;
+const call = await publicCall(slug);
+if (!call) Astro.response.status = 404;
+
+const member = Astro.locals.member;
+const sent = Astro.url.searchParams.get("sent") === "1";
+const error = Astro.url.searchParams.get("error");
+const here = `/events/${slug}/propose`;
+const signInHref = `/sign-in?next=${encodeURIComponent(here)}`;
+// The choice step, until they have made it. A signed-in person never sees it.
+const choosing = !member && Astro.url.searchParams.get("as") !== "guest";
+---
+
+{
+  !call ? (
+    <SiteLayout title={`Not found${TITLE_SUFFIX}`} active="Events">
+      <NotFound heading="We couldn’t find that call for proposals" href={`/events/${slug}`} action="Back to the event" />
+    </SiteLayout>
+  ) : (
+    <SiteLayout title={`Propose a session · ${call.title}`} active="Events" description={`Propose a talk, workshop or poster for ${call.title}.`}>
+      {/* The section page's head, as every page outside a section
+          (ds/patterns.html, "The pages she did not draw"): no breadcrumb, the
+          event named and linked under the heading. */}
+      <PageHead heading="Propose a session">
+        <p slot="meta" class="mt-4 text-body text-foreground">
+          <a href={`/events/${call.slug}`} class="pm-control text-primary underline-offset-2 hover:underline">
+            {call.title}
+          </a>
+          {/* The date kept whole: on a phone the line breaks before it. */}
+          {call.state === "open" && !sent && <>{" · "}<span class="whitespace-nowrap">{`Closes ${longDayKey(call.closesOn)}`}</span></>}
+        </p>
+      </PageHead>
+
+      <section class="mx-auto w-full max-w-[1326px] px-5 pb-14 pt-8 md:px-8 lg:px-12 lg:pt-11">
+        <div class="max-w-[640px]">
+          <div id="propose">
+            {sent ? (
+              <div class="notice notice-success" role="status" data-proposal-sent>
+                <p class="text-body">Your proposal has been sent. Thank you.</p>
+              </div>
+            ) : call.state === "closed" ? (
+              <div class="notice notice-info">
+                <p class="text-body">{`Proposals closed on ${longDayKey(call.closesOn)}.`}</p>
+              </div>
+            ) : choosing ? (
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2" data-proposer-choice>
+                <a href={signInHref} class="btn btn-primary w-full no-underline">
+                  Sign in as a member
+                </a>
+                <a href={`${here}?as=guest`} class="btn btn-primary w-full no-underline">
+                  Continue as a guest
+                </a>
+              </div>
+            ) : (
+              <ProposalForm
+                client:load
+                eventId={call.eventId}
+                questions={call.questions}
+                member={member ? { name: member.name, email: member.email } : null}
+                initialError={error}
+              />
+            )}
+            {(sent || call.state === "closed") && (
+              <a href={`/events/${call.slug}`} class="btn btn-secondary mt-6 no-underline">
+                Back to the event
+              </a>
+            )}
+          </div>
+        </div>
+      </section>
+    </SiteLayout>
+  )
+}

@@ -1,0 +1,74 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import { MIN_PASSWORD_LENGTH, PASSWORD_LABEL_SUFFIX, PASSWORD_MESSAGES } from "../../lib/password-rules.js";
+import { LINK_LIFETIME_SENTENCE } from "../../lib/reset-links.js";
+import { lookupResetToken, PASSWORD_PURPOSES } from "../../services/password-reset.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+
+// Choose a new password from a reset link. The token is the path segment and the
+// only credential here. Posts to /api/auth/reset-password (form POST). A link that
+// is unknown, used or expired shows the invalid message instead of the form, and
+// the submit checks the token again (?error=invalid).
+export const prerender = false;
+
+const { token } = Astro.params;
+const error = Astro.url.searchParams.get("error");
+
+// 🛑 The lifetime is a property of the token, so the page reads it rather than
+// stating one: set-password links (guest purchases) land on this screen too and
+// last seven days, not an hour. The sentences are derived from the TTLs in
+// lib/reset-links.ts, and staff see the same duration in the send confirmation.
+const lookup = await lookupResetToken(token ?? "", PASSWORD_PURPOSES);
+// Nothing at all when the token is unknown: a page that cannot say which kind of
+// link this is has no business asserting how long it lasts.
+const lifetime = lookup.purpose ? (LINK_LIFETIME_SENTENCE[lookup.purpose] ?? null) : null;
+const live = lookup.state === "live";
+
+const MESSAGES: Record<string, string> = {
+  match: "The two passwords didn’t match.",
+  weak: PASSWORD_MESSAGES.short,
+  common: PASSWORD_MESSAGES.common,
+  invalid: "This reset link is invalid or has expired. Please request a new one.",
+  throttled: "Too many attempts from here. Please wait a few minutes and try again.",
+};
+const dead = !live || error === "invalid";
+const message = dead ? MESSAGES.invalid : error ? (MESSAGES[error] ?? "Something went wrong. Please try again.") : null;
+---
+
+<SiteLayout noindex title={`Choose a new password${TITLE_SUFFIX}`} active="">
+  <section class="mx-auto flex max-w-[420px] flex-col px-6 py-16">
+    <h1 class="text-heading">Choose a new password</h1>
+    {live && lifetime && <p class="mt-2 text-small text-foreground-muted">{lifetime}</p>}
+
+    {
+      message && (
+        <p class="notice notice-danger mt-5 text-caption">
+          {message}
+          {dead && (
+            <>
+              {" "}
+              <a href="/forgot-password">Request a new link →</a>
+            </>
+          )}
+        </p>
+      )
+    }
+
+    {!dead && (
+      <form method="POST" action="/api/auth/reset-password" class="mt-8 flex flex-col gap-4">
+        <input type="hidden" name="token" value={token} />
+        {/* The limit rides the label, as on the welcome screen, which shares this
+            form and this token. */}
+        <label class="flex flex-col gap-1.5">
+          <span class="field-label">New password{PASSWORD_LABEL_SUFFIX}</span>
+          <input class="field" type="password" name="next" autocomplete="new-password" minlength={MIN_PASSWORD_LENGTH} required />
+        </label>
+        <label class="flex flex-col gap-1.5">
+          <span class="field-label">Confirm new password</span>
+          <input class="field" type="password" name="confirm" autocomplete="new-password" minlength={MIN_PASSWORD_LENGTH} required />
+        </label>
+        <button type="submit" class="btn btn-primary mt-1 w-full">Set new password</button>
+      </form>
+    )}
+  </section>
+</SiteLayout>

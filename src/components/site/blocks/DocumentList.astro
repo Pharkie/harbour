@@ -1,0 +1,121 @@
+---
+import { accessLabel } from "../../../lib/membership-access.js";
+import MembershipAccess from "../MembershipAccess.astro";
+import { documentListLabel } from "../../../lib/site-files.js";
+import type { FolderListing } from "../../../services/site-media.js";
+
+// A whole FOLDER of files, listed and kept listed. A LIVE QUERY, which is why
+// it is a placed object rather than typed links: put a policy in the Files
+// library and it appears here, with nobody editing the page.
+//
+// 🛑 The heading is the folder's CURRENT name, read at render time. The page
+// stores the folder's uuid and nothing else, so renaming a folder renames every
+// heading that lists it — the same trick `data-page-id` uses for links.
+//
+// Subfolders render beneath their parent, recursively, so reorganising the
+// library into subfolders cannot silently empty a published page. Empty ones
+// were already pruned by the service. Heading rank steps down with depth and
+// stops at h4 — a document tree is not an outline processor.
+//
+// The listing is passed in rather than fetched: a page can hold more than one
+// of these and they should cost one query between them.
+//
+// 🛑 THE ROW STATES ITS OWN ACCESS, PER VIEWER, in the journal's words
+// (lib/membership-access.ts): a file in a members-only folder is "Paid content"
+// to a reader locked out, whose link goes to sign-in or membership rather than
+// at a PDF that answers with a redirect, and "Included in your membership",
+// beside "PDF ↓", to a member. The access box above the list says the rest
+// (components/site/MembershipAccess.astro, shared with the journal).
+//
+// 🛑 AND THIS COMPONENT IS SHARED: every documents list uses it, public ones
+// such as /about/governance/policies included. A public folder draws the same
+// rows in every viewer state; the two branches below differ only when
+// `listing.membersOnly` is set.
+
+interface Props {
+  listing: FolderListing | undefined;
+  depth?: number;
+  /** May THIS viewer open a members-only file? An active membership, or staff
+   *  who can read the website section. Resolved once per page by PageBlocks. */
+  canOpenMembersOnly?: boolean;
+  /** Where a row the viewer may not open should take them. Sign-in for a
+   *  signed-out reader, the membership page for somebody already signed in —
+   *  PageBlocks decides, because only it knows who is reading. */
+  gatedHref?: string;
+  /** A current member, as opposed to staff who open the file by role. */
+  member?: boolean;
+  signedIn?: boolean;
+}
+const { listing, depth = 0, canOpenMembersOnly = false, gatedHref = "/sign-in", member = false, signedIn = false } = Astro.props;
+const Heading = depth === 0 ? "h2" : depth === 1 ? "h3" : "h4";
+const headingClass = depth === 0 ? "mb-1 font-serif text-[22px] font-semibold" : "mb-1 font-serif text-[18px] font-semibold";
+const rowClass = "list-row group flex items-center justify-between gap-4 py-3.5 no-underline";
+// A folder the viewer is locked out of. Not "is this folder protected" — a
+// member sees the ordinary row, because for them the file behaves ordinarily.
+const gated = Boolean(listing?.membersOnly) && !canOpenMembersOnly;
+// The access box: once, on the outermost members-only list. Staff who are not
+// members open the files by role and are offered nothing.
+const showAccessBox = Boolean(listing?.membersOnly) && depth === 0 && (member || gated);
+
+// 🛑 THE COVER GOES IN BOTH BRANCHES BELOW, and the gated one is the branch
+// that needs it most. A signed-out reader cannot open an issue to find out what
+// is in it, so the picture is the only thing telling October 2017 from April
+// 2018 — and a cover is not gated, only the bytes are.
+//
+// Sized here rather than at the row, because both branches must agree: get one
+// wrong and the list steps in and out as it scrolls. `h-28 w-auto` keeps the
+// height uniform whatever a cover's proportions are, and the explicit
+// width/height on the <img> reserves the space so the rows do not jump as the
+// pictures arrive. `shrink-0` stops a long title squeezing the picture; the
+// border matters because these covers run to a white edge and would otherwise
+// bleed into the page.
+// 🛑 THE SIZE IS THE FEATURE, not decoration. At h-16 a cover is about 45px
+// wide and every one reads as the same dark strip. h-28 (112px tall, ~79px
+// across at these covers' A4 proportions) is the smallest that still tells
+// October 2017 from April 2018 without reading dates. Shrinking this to tidy
+// the row would quietly undo the feature.
+const coverClass = "h-28 w-auto shrink-0 border border-border bg-surface object-contain";
+---
+
+{
+  listing && (listing.files.length > 0 || listing.folders.length > 0) && (
+    <div class={depth === 0 ? "not-prose my-6" : "not-prose mt-6"}>
+      <Heading class={headingClass}>{listing.name}</Heading>
+      {showAccessBox && <MembershipAccess member={member} signedIn={signedIn} signInHref={gatedHref} class="mb-6 mt-4" />}
+      {listing.files.length > 0 && (
+        <div class="flex flex-col">
+          {listing.files.map((f) =>
+            gated ? (
+              // 🛑 NO `target="_blank"` and no `↓`. Both promise a file. This
+              // link goes to sign-in or to membership, and a reader sent there
+              // in a torn-off tab loses the page they were reading.
+              <a href={gatedHref} class={rowClass}>
+                <span class="flex min-w-0 items-center gap-4">
+                  {f.cover && <img src={f.cover.url} alt={f.cover.alt ?? ""} width={f.cover.width ?? undefined} height={f.cover.height ?? undefined} loading="lazy" class={coverClass} />}
+                  <span class="font-serif text-small font-semibold text-foreground group-hover:text-primary">{documentListLabel(f)}</span>
+                </span>
+                {/* The journal's chip and word for gated content, so the site
+                    has one idea of what a gate looks like. */}
+                <span class="tag shrink-0 whitespace-nowrap">{accessLabel(true, false)}</span>
+              </a>
+            ) : (
+              <a href={f.url} target="_blank" rel="noopener" class={rowClass}>
+                <span class="flex min-w-0 items-center gap-4">
+                  {f.cover && <img src={f.cover.url} alt={f.cover.alt ?? ""} width={f.cover.width ?? undefined} height={f.cover.height ?? undefined} loading="lazy" class={coverClass} />}
+                  <span class="font-serif text-small font-semibold text-foreground group-hover:text-primary">{documentListLabel(f)}</span>
+                </span>
+                <span class="flex shrink-0 items-center gap-4">
+                  {listing.membersOnly && <span class="tag whitespace-nowrap">{accessLabel(true, member)}</span>}
+                  <span class="kicker">{f.format} ↓</span>
+                </span>
+              </a>
+            ),
+          )}
+        </div>
+      )}
+      {listing.folders.map((f) => (
+        <Astro.self listing={f} depth={depth + 1} canOpenMembersOnly={canOpenMembersOnly} gatedHref={gatedHref} member={member} signedIn={signedIn} />
+      ))}
+    </div>
+  )
+}

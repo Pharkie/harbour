@@ -1,0 +1,40 @@
+---
+/**
+ * "← Back": above the page heading, on every step but the first.
+ *
+ * 🛑 Above the title, not beside the button: to the right of the primary
+ * control it reads as going forward. Above the heading it is where the previous
+ * screen is: before this one.
+ *
+ * Drawn once, by `OnboardingShell`, as part of the frame with the rail and the
+ * heading, not by each step body.
+ *
+ * 🛑 It is a link, so it never saves. Going back to look is not a decision to
+ * write anything, and a Back that submitted its form would make "I'll just
+ * check" into an edit. The rail does the same job, but on a phone it sits above
+ * the whole step, a scroll away from the button.
+ *
+ * Absent rather than disabled where there is nothing behind. `href` is null
+ * exactly when this member's own journey has nothing before this step, and on
+ * the finish step once the round is recorded. A control pointing at the page
+ * you are standing on teaches the reader the button does not work.
+ *
+ * The design system's back link: a standalone link, so `.pm-control` makes it
+ * a 44px target, and a link in the interface rather than in a sentence, so no
+ * underline until hovered. With a mouse (`pointer-fine:`) it is its drawn line,
+ * 12px above the heading.
+ */
+interface Props {
+  /** Where the previous step lives in THIS mode, or null where there is none. */
+  href: string | null;
+}
+const { href } = Astro.props;
+---
+
+{
+  href && (
+    <a href={href} class="pm-control text-caption text-foreground-muted no-underline hover:underline pointer-fine:mb-3" data-step-back>
+      ← Back
+    </a>
+  )
+}

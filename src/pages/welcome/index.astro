@@ -1,0 +1,75 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+import { ORG_SHORT_NAME } from "../../lib/org.js";
+
+/**
+ * 🛑 THE WAY IN THAT DOES NOT REQUIRE TRUSTING THE EMAIL.
+ *
+ * An out-of-the-blue "set a password" email is the exact shape of a phishing
+ * message, and telling members "this one is genuine, click the link" teaches
+ * precisely the habit that gets them caught by the next one that is not. So the
+ * email says: you do not have to use the link — type
+ * the site's address and /welcome into your browser yourself and put your
+ * email address in.
+ *
+ * That makes the link a convenience rather than the only route, and it means a
+ * member who is suspicious has somewhere to go that is not their inbox.
+ *
+ * It is also where somebody who deleted the email starts again. `/forgot-password`
+ * works too (it sends a link to anyone on file, password or not), but a member
+ * who has never had a password does not think of it as forgetting one.
+ *
+ * 🛑 THE ANSWER IS THE SAME WHATEVER IS TYPED. A member address, a non-member
+ * address and a typo all produce this page's confirmation, so it cannot be used
+ * to find out who is a member.
+ */
+export const prerender = false;
+
+// A signed-in member is not waiting to set a password. They go to the journey
+// rather than to `/account`: `/welcome` exists to start the set-up, and
+// `resolveWizardStep` decides where in it they belong.
+if (Astro.locals.member) return Astro.redirect("/welcome/step/welcome", 302);
+
+const sent = Astro.url.searchParams.get("sent") === "1";
+---
+
+<SiteLayout chrome="tunnel" noindex title={`Set up your account${TITLE_SUFFIX}`} active="">
+  <section class="mx-auto flex max-w-[460px] flex-col px-6 py-16">
+    {
+      sent ? (
+        <>
+          <h1 class="text-heading">Check your email</h1>
+          <p class="mt-2 text-small text-foreground-muted">
+            If that address belongs to an {ORG_SHORT_NAME} member, a link to set your password is on its way. It
+            works for ninety days.
+          </p>
+          <p class="mt-4 text-small text-foreground-muted">
+            Nothing arrived? Check the spam folder, or <a href="/contact" class="text-primary underline">send us a message</a>.
+          </p>
+        </>
+      ) : (
+        <>
+          <h1 class="text-heading">Set up your account</h1>
+          <p class="mt-2 text-small text-foreground-muted">
+            Our website and members’ area are now one site. Your membership came across.
+            Passwords could not, so your account is waiting for you to set one.
+          </p>
+
+          <form method="POST" action="/api/welcome/request" class="mt-8 flex flex-col gap-4">
+            <label class="flex flex-col gap-1.5">
+              <span class="field-label">Your email address</span>
+              <input class="field" type="email" name="email" autocomplete="email" required autofocus />
+            </label>
+            <button type="submit" class="btn btn-primary w-full">Email me a link</button>
+          </form>
+
+          <p class="mt-8 text-caption text-foreground-subtle">
+            We will never email you asking for a password. If a message asks you to send or confirm
+            one, it is not from us.
+          </p>
+        </>
+      )
+    }
+  </section>
+</SiteLayout>

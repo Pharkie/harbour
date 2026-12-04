@@ -1,0 +1,164 @@
+---
+import { addressMessage } from "../../../lib/address-messages.js";
+import { wizardStepHref, type WizardMode } from "../../../lib/onboarding-steps.js";
+import { missingDetailsMessage, type RequiredDetailField } from "../../../lib/required-details.js";
+
+/**
+ * The wizard's one error banner.
+ *
+ * Every message names the field and what to do about it. "Something went wrong"
+ * after ten minutes of typing is how a member leaves and does not come back.
+ *
+ * 🛑 No message may say "above" or "below". The banner renders at the top of
+ * the step, so a position is wrong from where it is read, and changes on a
+ * phone. Controls are named by their label, which is true from wherever the
+ * words are read and survives the page being re-ordered.
+ *
+ * 🛑 And no message may tell somebody to undo what they just did: a refusal
+ * with two causes gets a code and a sentence for each (the `cannot_list` pair
+ * below).
+ *
+ * A message may carry ONE link, because several of these refusals are fixed on a
+ * different step and a member cannot be expected to know which. The link is
+ * built from the mode, never written out: in the annual round a `/welcome/…`
+ * href drops the member out of their renewal and into the cut-over journey.
+ */
+interface Props {
+  error: string | null;
+  /** Which journey this step belongs to — every link below is built from it. */
+  mode?: WizardMode;
+  /**
+   * The fields the refusal is about, where it is about fields. Narrowed against
+   * the real names by `resolveWizardStep` before it gets here, so this can put
+   * them straight into the sentence.
+   */
+  fields?: string[];
+}
+const { error, mode = "welcome", fields = [] } = Astro.props;
+
+type Message = { text: string; link?: { href: string; label: string } };
+
+/** "Check we hold the right details", in whichever mode is being walked. */
+const DETAILS = { href: wizardStepHref(mode, "details"), label: "Check we hold the right details" };
+/** The Find a therapist yes/no, for a member who would rather not be listed
+ *  after all than go looking for another address. */
+const LISTING = { href: wizardStepHref(mode, "listing"), label: "Include in Find a therapist?" };
+
+/** One shared refusal, with the "everything else saved" half only where a step
+ *  can honestly claim it. Throws nothing: a missing code is a programming error
+ *  the empty string would hide, so it falls through to the generic message. */
+const shared = (code: string, withSavedNote = false): string => addressMessage(code, { withSavedNote }) ?? "";
+
+const MESSAGES: Record<string, Message> = {
+  // 🛑 NAMES THE BLANK FIELDS, and the sentence is built by the same module that
+  // decided they were blank (`missingDetailsMessage`). A banner reading "check
+  // the required fields" over a form the member has just read is a message that
+  // makes them read it again; "We need your town or city and country."
+  // is the same refusal with the work already done. The fields carry the house
+  // "Required" tag as well, so the banner names them and the form points at
+  // them.
+  details_required: { text: missingDetailsMessage(fields as RequiredDetailField[]) || "We need a few more of your details." },
+  // 🛑 SAYS NOTHING WAS LOST, BECAUSE NOTHING WAS. The limit refuses the request
+  // BEFORE the save runs (lib/wizard-rate-limits.ts), so what is on the form is
+  // what is on the form — and the one thing a member reading a refusal wants to
+  // know is whether they have to type it all again. The number is not mentioned:
+  // a hundred saves an hour is a cap on a runaway client, and quoting it to
+  // somebody who has tripped it explains a mechanism instead of naming a fix.
+  // The window is a fixed hour from the first save in it, so "in an hour" is
+  // always enough and anything shorter may not be.
+  too_many_saves: { text: "That’s a lot of saves in a short time. Nothing has been lost. Try again in an hour." },
+  // The finish step's own refusal. The submit is always drawn, so this is
+  // reached by pressing it over an open gap, or from a stale tab, and the gaps
+  // are on the same page as links. It names the heading they sit under rather
+  // than repeating them, and a heading rather than a position: "above" and
+  // "below" are the words this file exists not to use.
+  incomplete: { text: "Nothing has been confirmed yet. Finish what’s listed under “Before you can submit”." },
+  // Sent here from "Where you see clients in person", which cannot draw a list of
+  // places for somebody the Society has no address for at all. It is shown only
+  // on the details step (`resolveWizardStep` redirects there), whose form is the
+  // way to meet it, so it carries no link: one would point at this page.
+  address_needed_first: { text: "We need your address before we can ask where you see clients." },
+  email_taken: { text: "That email address is already used by another member. Use a different one." },
+  email_invalid: { text: "That email address doesn’t look right. Check it and try again." },
+  email_too_many: { text: "Too many tries. Please try again later." },
+  // 🛑 THE POSTCODE ADVICE BELONGS TO THE ONE FIELD WHERE IT IS TRUE. "You can
+  // leave it blank: a town is enough" is right about the member's own address,
+  // where `isPlaceable` takes either — and wrong anywhere a postcode is the
+  // thing doing the placing. Its own code pins that: a future field that carries
+  // a load-bearing postcode gets `invalid_postcode` and does not inherit advice
+  // written for somebody else's field.
+  home_invalid_postcode: {
+    text: "That postcode doesn’t look right. If you’re outside the UK you can leave it blank; a town or city places you just as well.",
+  },
+  invalid_postcode: { text: "That postcode doesn’t look right. Check it and try again." },
+  name_required: { text: "Your name can’t be blank." },
+  photo_bad_type: { text: "That photo needs to be a JPEG, PNG or WebP. Everything else on this page has been saved." },
+  photo_too_big: { text: "That photo is over 5 MB. Choose a smaller one. Everything else on this page has been saved." },
+  photo_not_found: {
+    text: "The photo couldn’t be saved, so it hasn’t been added. Try choosing it again. Everything else on this page has been saved.",
+  },
+  // The upload reached us and the file store refused it. Nothing the member did
+  // is wrong and nothing they can change will help, so the message asks for the
+  // one thing that might — and says what survived, which is everything, because
+  // the photograph is uploaded after the fields are written.
+  photo_storage: {
+    text: "The photo couldn’t be stored, so it hasn’t been added. Everything else on this page has been saved. Try the photo again in a few minutes.",
+  },
+  // 🛑 These come from `lib/address-messages.ts`, so a refusal has one wording
+  // on every screen: the wizard, `/account/profile` and the admin's
+  // work-locations route.
+  //
+  // The LINKS stay here, because they are the one part that is genuinely the
+  // wizard's: they are built from the mode, and neither of the other two
+  // surfaces has a step to send anybody to.
+  //
+  // `withSavedNote` is asked for explicitly: the wizard writes the fields and
+  // then attempts the address, so "everything else on this page has been saved"
+  // is a fact on a step. `/account/profile` does not ask for it.
+  address_invalid_postcode: { text: shared("address_invalid_postcode", true) },
+  address_no_place: { text: shared("address_no_place", true) },
+  address_too_many: { text: shared("address_too_many") },
+  address_not_found: { text: shared("address_not_found", true) },
+  cannot_list: { text: shared("cannot_list") },
+  cannot_list_no_address: { text: shared("cannot_list_no_address"), link: DETAILS },
+  // 🛑 The same refusal, on the step that asks the question. `cannot_list_no_address`
+  // ends "or add a work address here", which is true on "Where you see clients in
+  // person" and false on the yes/no, where there is no address form on the page,
+  // and an online-only member never reaches the other step at all. So the two
+  // get their own sentences.
+  //
+  // It says the answer is kept, because it is: `wants_listing` records what they
+  // said, and the switch is applied the moment they can be placed
+  // (`applyPendingListingOptIn`). Without that line the reader has just been told
+  // their yes did not work, which is not what happened.
+  listing_no_address: { text: shared("listing_no_address"), link: DETAILS },
+  address_would_unlist: { text: shared("address_would_unlist"), link: LISTING },
+  address_remove_would_unlist: { text: shared("address_remove_would_unlist") },
+  // 🛑 Not reachable from the interface, and it stays because a hand-made POST
+  // can still carry a value we do not offer. The control is one radio group with
+  // an answer always selected, so a drawn form cannot produce this with or
+  // without scripting. Everything else on the step saved: see the route.
+  practice_mode_required: {
+    text: "Choose where you see clients. Nothing else on this page was lost.",
+  },
+};
+const message = error
+  ? (MESSAGES[error] ?? { text: "Something didn’t save. Please check the fields and try again." })
+  : null;
+---
+
+{
+  message && (
+    <p role="alert" class="notice notice-danger mt-6 text-caption">
+      {message.text}
+      {message.link && (
+        <>
+          {" "}
+          <a href={message.link.href}>
+            {message.link.label} →
+          </a>
+        </>
+      )}
+    </p>
+  )
+}

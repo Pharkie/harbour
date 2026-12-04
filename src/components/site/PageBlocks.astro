@@ -1,0 +1,141 @@
+---
+import { sanitizePageHtml } from "../../lib/html-sanitize.js";
+import { bodyFolderIds, bodyListsSectionPages, splitPageBody, withLiveFigures, type FigureKind } from "../../lib/page-body.js";
+import { figureKindsInBody, imageIdsInBody, withImageAlts } from "../../lib/page-nodes.js";
+import { inlineLinkIds, scrollableTables, standaloneLinks, withLiveLinks, type SitePageContent } from "../../lib/site-blocks.js";
+import { activeMemberCount } from "../../services/members.js";
+import { listedTherapistCount } from "../../services/directory.js";
+import { offlineSections } from "../../services/settings.js";
+import { pathIsOffline } from "../../lib/site-sections.js";
+import { memberGateHref } from "../../lib/member-gate.js";
+import { canReadMembersOnly, listPublicFolders } from "../../services/site-media.js";
+import { isCurrentMember } from "../../services/membership-check.js";
+import { listImageAlts } from "../../services/site-media.js";
+import { resolvePageLinks } from "../../services/site-pages.js";
+import { sectionPages } from "../../services/site-nav-read.js";
+import DocumentList from "./blocks/DocumentList.astro";
+import Embed from "./blocks/Embed.astro";
+import EventCards from "./blocks/EventCards.astro";
+import PageButton from "./blocks/PageButton.astro";
+import SectionPages from "./blocks/SectionPages.astro";
+import SendMessage from "./blocks/SendMessage.astro";
+import { isInternalHref } from "../../lib/site-routes.js";
+
+// An editable page, inside ProseLayout's prose column.
+//
+// 🛑 A PAGE IS ONE HTML BODY. What sits in it as a placed object is only what
+// cannot be text — a live documents list, a form with client behaviour, a
+// number counted when the page is served. Those sit in the body as empty
+// elements carrying a data attribute and are resolved HERE, the same way
+// `data-page-id` resolves an internal link.
+//
+// `splitPageBody` does the cutting, because the dynamic pieces are components
+// rather than HTML and cannot be pasted in. A live FIGURE is not a segment —
+// it resolves to a number, so it is substituted BEFORE the split.
+
+interface Props {
+  content: SitePageContent;
+  /** The page's own address, so a signup embed returns here after subscribing. */
+  slug: string;
+}
+const { content, slug } = Astro.props;
+
+const bodyHtml = content.body;
+
+// One query, and only when the page actually asks, so a page of plain prose
+// pays nothing for it. Documents are asked for by FOLDER, by uuid: one query
+// for however many lists the page has.
+const folders = await listPublicFolders(bodyFolderIds(bodyHtml));
+
+// Who is reading, resolved ONCE for the page and only when the page actually
+// lists something protected. The rows draw differently per viewer, so a shared
+// cache must not keep this response; nothing sets a cacheable header on a site
+// page, and the gate itself is on the file rather than on the listing, so a
+// stale page can leak titles (which are public) and never bytes.
+const hasMembersOnly = [...folders.values()].some(function anyProtected(l): boolean {
+  return l.membersOnly || l.folders.some(anyProtected);
+});
+const canOpenMembersOnly = hasMembersOnly && (await canReadMembersOnly(Astro.locals.actor));
+// Staff open these by role and are not members, so "may open" and "is a member"
+// are asked apart: only a member reads "Included in your membership".
+const isMember = canOpenMembersOnly && (await isCurrentMember(Astro.locals.actor));
+// 🛑 SIGN-IN IS THE WRONG DOOR FOR SOMEBODY ALREADY THROUGH IT. /sign-in bounces
+// a signed-in visitor to /account, so a LAPSED member clicking an issue would
+// land on their own account page with nothing said. They are sent to renew
+// instead. One definition, in lib/member-gate.ts, shared with
+// api/website/document/[id].ts.
+const gatedHref = memberGateHref(Boolean(Astro.locals.actor?.id), Astro.url.pathname);
+
+// Alt text lives with the IMAGE so re-using a picture can't ship it undescribed;
+// a page may override it where the picture means something different there.
+const imageIds = [...new Set(imageIdsInBody(bodyHtml))];
+const alts = imageIds.length ? await listImageAlts(imageIds) : new Map<string, string | null>();
+
+// Resolved here rather than stored: a link written as an address goes stale the
+// day the target moves, and this one cannot.
+const allLinkIds = [...new Set(inlineLinkIds(bodyHtml))];
+const links = allLinkIds.length ? await resolvePageLinks(allLinkIds) : new Map<string, { slug: string; heading: string }>();
+
+// The pages under this one, and ONLY if the page actually places the block.
+// Read once for the page: a body with two of these blocks in it is the same
+// list twice.
+const childPages = bodyListsSectionPages(bodyHtml) ? await sectionPages(slug) : [];
+
+// Counted only if the prose actually quotes the number.
+const figureKinds = figureKindsInBody(bodyHtml);
+const figures: Partial<Record<FigureKind, number>> = {};
+// The confirm dialog promises "the therapist count goes from the homepage and
+// /about" — /about renders through here, so an offline directory leaves the
+// figure unset and withLiveFigures drops the span. Same for the events embed
+// below.
+const offline = await offlineSections();
+if (figureKinds.includes("listedTherapists") && !pathIsOffline("/find-a-therapist", offline)) figures.listedTherapists = await listedTherapistCount();
+if (figureKinds.includes("activeMembers")) figures.activeMembers = await activeMemberCount();
+
+// ORDER MATTERS. Sanitise what came out of the database first, since the result
+// is handed to `set:html`; then resolve the links, substitute the numbers and
+// fill in the descriptions; then cut at the placeholders. `scrollableTables`
+// runs per segment, on markup that is about to be pasted in.
+const segments = (raw: string) => splitPageBody(withImageAlts(withLiveFigures(withLiveLinks(sanitizePageHtml(raw), links), figures), alts));
+
+/**
+ * A button's address, resolved the same way an inline internal link is: the
+ * page id wins, so the button follows its target when the page moves.
+ *
+ * 🛑 A BUTTON WHOSE PAGE IS GONE RENDERS NOTHING. `withLiveLinks` unlinks a
+ * dead prose link and keeps the sentence, which is the right answer for words
+ * inside a paragraph; a button IS the link, so unlinking it would leave a
+ * styled rectangle that does nothing. A restored old version can name a page
+ * that has since been deleted, and a dead control is worse than a missing one.
+ */
+const buttonHref = (pageId: string | null, href: string): string | null => {
+  if (!pageId) return href || null;
+  const target = links.get(pageId);
+  return target ? `/${target.slug}` : null;
+};
+
+// A converted page's callout is an `<aside>`; `.prose-page aside[data-callout]`
+// is where it gets its treatment.
+---
+
+{
+  segments(bodyHtml).map((segment) => {
+    if (segment.kind === "html") return <Fragment set:html={standaloneLinks(scrollableTables(segment.html))} />;
+    if (segment.kind === "documents")
+      return <DocumentList listing={folders.get(segment.folderId)} canOpenMembersOnly={canOpenMembersOnly} member={isMember} signedIn={Boolean(Astro.locals.actor?.id)} gatedHref={gatedHref} />;
+    if (segment.kind === "button") {
+      const href = buttonHref(segment.pageId, segment.href);
+      if (!href) return null;
+      return <PageButton label={segment.label} href={href} variant={segment.variant} external={!isInternalHref(href)} />;
+    }
+    if (segment.kind === "contact") return <SendMessage recipient={segment.recipient} slug={slug} />;
+    if (segment.kind === "sectionPages") return <SectionPages pages={childPages} />;
+    // Same rule for both events surfaces: "hidden" means the whole section, so a
+    // page that shows the next few events shows none of them while Events is off
+    // the site. A teaser that kept listing them would be the side door the
+    // confirm dialog promises is closed.
+    if (segment.kind === "events") return pathIsOffline("/events", offline) ? null : <EventCards count={segment.count} />;
+    if (segment.embed === "upcoming-events" && pathIsOffline("/events", offline)) return null;
+    return <Embed embed={segment.embed} slug={slug} />;
+  })
+}

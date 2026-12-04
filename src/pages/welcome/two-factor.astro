@@ -1,0 +1,56 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import { TwoFactorSetup } from "../../components/TwoFactorSetup";
+import { wizardStepHref } from "../../lib/onboarding-steps.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+import { isTwoFactorEnabled, mustSetUpTwoFactor } from "../../services/two-factor.js";
+
+/**
+ * Two-factor set-up, straight after the welcome link's password and before the
+ * numbered steps. `WELCOME_TWO_FACTOR_PATH`.
+ *
+ * 🛑 While staff two-factor is required (`STAFF_2FA_REQUIRED`), the numbered
+ * welcome steps send an unenrolled staff member back here, so the page offers
+ * them no skip. Harbour itself stays shut to them either way (the admin gate and
+ * the API's). Everyone else is offered it and may skip, and can turn it on later
+ * from their account.
+ */
+export const prerender = false;
+
+const first = wizardStepHref("welcome", "welcome");
+const { member, actor } = Astro.locals;
+if (!member) return Astro.redirect(`/sign-in?next=${encodeURIComponent("/welcome/two-factor")}`);
+if (await isTwoFactorEnabled(member.id)) return Astro.redirect(first);
+const mustSetUp = await mustSetUpTwoFactor(member.id, actor);
+---
+
+<SiteLayout chrome="tunnel" noindex title={`Set up two-factor authentication${TITLE_SUFFIX}`} active="">
+  <section class="mx-auto flex max-w-[560px] flex-col px-5 py-16 md:px-0">
+    {!mustSetUp && <span class="kicker" data-two-factor-hide>Recommended</span>}
+    <h1 data-two-factor-heading class={`${mustSetUp ? "" : "mt-3 "}text-[2rem] leading-[1.12] lg:text-[2.5rem]`}>Set up <span class="whitespace-nowrap">two-factor</span> authentication</h1>
+    <div class="mt-6">
+      <TwoFactorSetup client:only="react" completeHref={first} staff={mustSetUp} />
+    </div>
+    {
+      mustSetUp ? (
+        /* A requirement you cannot meet and cannot leave is a lockout. */
+        <form method="POST" action="/api/auth/logout" class="mt-6" data-two-factor-hide>
+          <button type="submit" class="btn-link text-small text-foreground-subtle">Sign out</button>
+        </form>
+      ) : (
+        <a href={first} data-two-factor-hide class="pm-control mt-6 self-start text-small text-foreground-subtle no-underline hover:text-primary">
+          Skip for now
+        </a>
+      )
+    }
+  </section>
+</SiteLayout>
+
+<script>
+  // The island says when the codes show; the page owns the heading.
+  window.addEventListener("two-factor:on", () => {
+    const h = document.querySelector("[data-two-factor-heading]");
+    if (h) h.innerHTML = '<span class="whitespace-nowrap">Two-factor</span> authentication is on';
+    document.querySelectorAll("[data-two-factor-hide]").forEach((el) => el.setAttribute("hidden", ""));
+  });
+</script>

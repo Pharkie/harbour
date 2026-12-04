@@ -1,0 +1,18 @@
+---
+/**
+ * "← Back to your account": above the heading on each page under /account.
+ *
+ * A standalone link, so `.pm-control` makes it a 44px target
+ * (ds/principles.html). The box is taller than its 13px line, and `-my-3`
+ * hands most of the difference back to the space around it: the page keeps
+ * the spacing it was laid out with, and the target reaches into the padding
+ * above and the gap under the heading. Every caller has at least 12px of space
+ * on both sides, so the target never covers its neighbours. With a mouse
+ * (`pointer-fine:`) the link keeps its drawn line and the margin goes.
+ *
+ * `self-start`: in a flex column the link would otherwise stretch, and the
+ * whole width of the row would go back to the account.
+ */
+---
+
+<a href="/account" class="pm-control -my-3 self-start text-caption text-foreground-subtle no-underline hover:text-primary pointer-fine:my-0">← Back to your account</a>

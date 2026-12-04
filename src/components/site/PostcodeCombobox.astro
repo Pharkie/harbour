@@ -1,0 +1,244 @@
+---
+// Postcode type-ahead for the server-rendered pages. Progressive enhancement:
+// the field IS a plain text input — with JavaScript off it is just that, and it
+// is the input that submits either way. JS adds a listbox of real postcodes from
+// postcodes.io and, where the form has a town field, offers the town for the
+// chosen postcode.
+//
+// The admin's React equivalent is src/admin/PostcodeInput.tsx. Both drive off
+// lib/postcode-lookup.ts, which is the only thing that knows the API — two hosts
+// (Astro MPA and the client:only admin island), one set of rules.
+
+interface Props {
+  name: string;
+  value?: string;
+  id?: string;
+  class?: string;
+  /** Extra classes for the positioning wrapper — width constraints belong here,
+   *  not on the input, so the listbox lines up with the field. */
+  wrapperClass?: string;
+  required?: boolean;
+  placeholder?: string;
+  autocomplete?: string;
+  /**
+   * `name` of an input in the same form to offer the town for, filled only when
+   * it's empty — a town someone typed themselves is never overwritten.
+   */
+  townTarget?: string;
+  /** id of the <form> this belongs to, when it sits outside it (HTML5 form
+   *  attribute) — the same escape hatch CheckboxGroupCapped takes. */
+  form?: string;
+}
+
+const {
+  name,
+  value = "",
+  id,
+  class: className = "field",
+  wrapperClass = "",
+  required = false,
+  placeholder = "e.g. SW1A 1AA",
+  autocomplete = "off",
+  townTarget,
+  form,
+} = Astro.props;
+
+const inputId = id ?? `postcode-${Math.random().toString(36).slice(2, 9)}`;
+const listId = `${inputId}-list`;
+---
+
+<div class:list={["relative", wrapperClass]} data-postcode-combo data-town-target={townTarget}>
+  <input
+    type="text"
+    id={inputId}
+    class={className}
+    name={name}
+    value={value}
+    required={required}
+    placeholder={placeholder}
+    autocomplete={autocomplete}
+    form={form}
+    data-postcode-input
+  />
+  <ul
+    id={listId}
+    role="listbox"
+    aria-label="Matching postcodes"
+    class="absolute left-0 right-0 z-20 mt-1 max-h-64 overflow-auto rounded-(--radius-lg) border border-border bg-background py-1 shadow-(--shadow-e2)"
+    data-postcode-listbox
+    hidden
+  >
+  </ul>
+</div>
+
+<script>
+  import { searchPostcodes, lookupPostcode, shouldSuggest, isCompletePostcode } from "../../lib/postcode-lookup.js";
+  import { normalisePostcode } from "../../lib/work-locations.js";
+
+  /** Long enough that typing a postcode straight through costs one request, not six. */
+  const DEBOUNCE_MS = 200;
+
+  document.querySelectorAll<HTMLElement>("[data-postcode-combo]").forEach((combo) => {
+    const input = combo.querySelector<HTMLInputElement>("[data-postcode-input]");
+    const listbox = combo.querySelector<HTMLUListElement>("[data-postcode-listbox]");
+    if (!input || !listbox) return;
+
+    // ARIA is added HERE, not in the markup: with JS off there is no listbox to
+    // control, and announcing a combobox that doesn't exist is worse than a
+    // plain field.
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-expanded", "false");
+    input.setAttribute("aria-controls", listbox.id);
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("autocomplete", "off");
+
+    let options: string[] = [];
+    let active = -1;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let inFlight: AbortController | undefined;
+
+    const close = () => {
+      listbox.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+      active = -1;
+    };
+
+    const render = (found: string[]) => {
+      options = found;
+      listbox.innerHTML = "";
+      found.forEach((postcode, i) => {
+        const li = document.createElement("li");
+        li.id = `${listbox.id}-opt-${i}`;
+        li.setAttribute("role", "option");
+        li.setAttribute("aria-selected", "false");
+        li.className = "flex cursor-pointer items-center px-3 py-2 text-small hover:bg-surface aria-selected:bg-accent aria-selected:text-primary min-h-11 pointer-fine:min-h-auto";
+        li.textContent = postcode;
+        li.addEventListener("mousedown", (e) => {
+          e.preventDefault(); // keep focus; fires before blur
+          void commit(postcode);
+        });
+        listbox.appendChild(li);
+      });
+      listbox.hidden = found.length === 0;
+      input.setAttribute("aria-expanded", String(found.length > 0));
+      active = -1;
+    };
+
+    /** The town field in this input's own form, if the page named one.
+     *
+     *  🛑 `input.form`, NOT `closest("form")`. A field attached by the HTML5
+     *  `form=` attribute has no ancestor form to find, so `closest` would return
+     *  null and the town would never be offered. `input.form` resolves both
+     *  shapes. */
+    const townInput = (): HTMLInputElement | null => {
+      const target = combo.dataset.townTarget;
+      if (!target) return null;
+      // form.elements, not form.querySelector: a field attached by its form="…"
+      // attribute is a member of elements but not a descendant, and querySelector
+      // never finds it.
+      const el = input.form?.elements.namedItem(target);
+      return el instanceof HTMLInputElement ? el : null;
+    };
+
+    const commit = async (postcode: string) => {
+      input.value = postcode; // already canonically spaced by the API
+      close();
+      // Only ask for the town when there's an empty field waiting for it.
+      const town = townInput();
+      if (!town || town.value.trim()) return;
+      const detail = await lookupPostcode(postcode).catch(() => null);
+      if (detail?.town && !town.value.trim()) town.value = detail.town;
+    };
+
+    const query = (raw: string) => {
+      inFlight?.abort();
+      const controller = new AbortController();
+      inFlight = controller;
+      searchPostcodes(raw, { signal: controller.signal })
+        .then((found) => {
+          if (!controller.signal.aborted) render(found);
+        })
+        .catch(() => {
+          /* superseded, or the service is unreachable — leave the field alone */
+        });
+    };
+
+    /** Offer the town for a postcode that was typed out in full.
+     *
+     *  Most people know their own postcode and type the whole thing, so they
+     *  never see a suggestion list and never pick from it. Completing the postcode
+     *  is the same intent as choosing one from the list. */
+    let resolved = "";
+    const resolveTown = (raw: string) => {
+      const town = townInput();
+      if (!town || town.value.trim() || raw === resolved) return;
+      resolved = raw;
+      void lookupPostcode(raw)
+        .then((detail) => {
+          if (detail?.town && !town.value.trim()) town.value = detail.town;
+        })
+        .catch(() => {
+          /* the postcode still saves; only the offered town is lost */
+        });
+    };
+
+    const schedule = () => {
+      clearTimeout(timer);
+      const raw = input.value;
+      if (!shouldSuggest(raw)) {
+        inFlight?.abort();
+        close();
+        if (isCompletePostcode(raw)) timer = setTimeout(() => resolveTown(raw), DEBOUNCE_MS);
+        return;
+      }
+      timer = setTimeout(() => query(raw), DEBOUNCE_MS);
+    };
+
+    const setActive = (i: number) => {
+      const items = Array.from(listbox.querySelectorAll<HTMLLIElement>('[role="option"]'));
+      if (items.length === 0) return;
+      items.forEach((li) => li.setAttribute("aria-selected", "false"));
+      active = ((i % items.length) + items.length) % items.length;
+      const li = items[active];
+      if (li) {
+        li.setAttribute("aria-selected", "true");
+        input.setAttribute("aria-activedescendant", li.id);
+        li.scrollIntoView({ block: "nearest" });
+      }
+    };
+
+    input.addEventListener("input", schedule);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (listbox.hidden) schedule();
+        else setActive(active + 1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActive(active - 1);
+      } else if (e.key === "Enter") {
+        const chosen = options[active];
+        // Enter with nothing highlighted submits the form, as it always did.
+        if (!listbox.hidden && active >= 0 && chosen) {
+          e.preventDefault();
+          void commit(chosen);
+        }
+      } else if (e.key === "Escape") {
+        if (!listbox.hidden) {
+          e.stopPropagation(); // the first Escape closes the list, not the dialog
+          close();
+        }
+      }
+    });
+    // Leaving the field tidies the spacing and case ("sw1a 2aa" → "SW1A 2AA"). What
+    // was typed is kept whatever it is: a postcode we can't match is still the
+    // member's postcode, and the service decides what's valid.
+    input.addEventListener("blur", () => {
+      clearTimeout(timer);
+      inFlight?.abort();
+      if (input.value.trim()) input.value = normalisePostcode(input.value);
+      close();
+    });
+  });
+</script>

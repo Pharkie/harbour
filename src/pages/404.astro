@@ -1,0 +1,17 @@
+---
+import SiteLayout from "../layouts/SiteLayout.astro";
+import NotFound from "../components/site/NotFound.astro";
+import { TITLE_SUFFIX } from "../lib/site-blocks.js";
+
+// Rendered by the [...slug] catch-all (Astro.rewrite) when no published page
+// owns the address — a page taken offline, reached from a bookmark, a search
+// result or somebody's own link; the site's own chrome stops linking it the
+// moment it goes (chromeLinkIsLive) — and by Astro for any unmatched route.
+export const prerender = false;
+
+Astro.response.status = 404;
+---
+
+<SiteLayout title={`Page not found${TITLE_SUFFIX}`} active="">
+  <NotFound heading="We couldn’t find that page" line="It may have been taken offline or the link is out of date." href="/" action="Home" />
+</SiteLayout>

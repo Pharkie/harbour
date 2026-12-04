@@ -1,0 +1,112 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import BackLink from "../../components/account/BackLink.astro";
+import { rolesOf } from "../../lib/capabilities.js";
+import { countOf, londonTime, shortDateTime } from "../../lib/format.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+import { agentRuns, droppedHolds, markAgentChangesSeen } from "../../services/agent-record.js";
+
+// "By an agent" (services/agent-record.ts): every change an AI agent made with
+// this person's keys, newest first and grouped by run, with Undo where Harbour
+// can put it back, and the calls Harbour refused because it keeps them to
+// itself. A superadmin reads every key's. Undo posts to
+// /api/account/agent-changes/undo; the script below keeps the reader on the
+// row and shows a refusal there.
+export const prerender = false;
+
+const actor = Astro.locals.actor;
+if (!actor?.id) return Astro.redirect("/sign-in?next=/account/agents");
+if (rolesOf(actor).length === 0) return Astro.redirect("/account");
+
+const [{ runs, everyKey }, dropped] = await Promise.all([agentRuns(actor), droppedHolds(actor)]);
+await markAgentChangesSeen(actor);
+const undone = Astro.url.searchParams.get("undone");
+const refused = Astro.url.searchParams.get("refused");
+// Without scripting, the refusal is read back from the change as it stands.
+const refusedRow = refused ? runs.flatMap((r) => r.changes).find((c) => c.id === refused) : undefined;
+const refusal = !refused
+  ? null
+  : !refusedRow
+    ? "That change is not in the record."
+    : refusedRow.undoneAt
+      ? "That change has been undone already."
+      : !refusedRow.undoable
+        ? "Harbour can't undo that change here. Change it in Harbour."
+        : "That change could not be undone: its record has changed since. Change it in Harbour.";
+---
+
+<SiteLayout noindex title={`By an agent${TITLE_SUFFIX}`} active="">
+  <section class="mx-auto flex w-full max-w-[960px] flex-col px-5 py-12 md:px-8">
+    <BackLink />
+    <h1 class="mt-4 text-heading">By an agent</h1>
+    {undone && <p class="notice notice-success mt-5 text-caption">Undone.</p>}
+    {refusal && <p class="notice notice-danger mt-5 text-caption">{refusal}</p>}
+
+    {dropped > 0 && (
+      <p class="notice notice-warning mt-5 text-caption">{countOf(dropped, "request")} waiting for your approval {dropped === 1 ? "was" : "were"} dropped and never ran.</p>
+    )}
+
+    {runs.length === 0 && <p class="mt-6 text-body text-foreground-muted">{everyKey ? "No agent has changed anything yet." : "Your keys have not changed anything yet."}</p>}
+
+    {runs.map((run) => (
+      <section class="mt-10">
+        <h2 class="kicker border-b border-section pb-3">
+          {run.ownerName ? `${run.ownerName}'s key ${run.keyName}` : `Your key ${run.keyName}`}
+          <span class="ml-2 font-normal normal-case tracking-normal text-foreground-subtle">
+            {shortDateTime(new Date(run.from))}{run.from !== run.to && ` to ${londonTime(new Date(run.to))}`} · {countOf(run.changes.filter((c) => c.kind === "change").length, "change")}
+            {run.changes.some((c) => c.kind === "refused") && ` · ${countOf(run.changes.filter((c) => c.kind === "refused").length, "refusal")}`}
+          </span>
+        </h2>
+        <ol class="m-0 list-none p-0">
+          {run.changes.map((c) => (
+            <li class="flex flex-col gap-1.5 border-b border-border py-4 sm:flex-row sm:items-start sm:gap-6" data-change={c.id}>
+              <span class="w-14 shrink-0 text-caption tabular-nums text-foreground-subtle">{londonTime(new Date(c.at))}</span>
+              <div class="min-w-0 flex-1">
+                <p class="m-0 text-body">
+                  <span class="font-semibold">{c.toolWords}</span>
+                  {c.target && <span>: {c.target}</span>}
+                  {c.kind === "refused" && <span class="tag tag-warn ml-2 align-middle">Refused</span>}
+                  {c.undoneAt && <span class="tag ml-2 align-middle">Undone</span>}
+                </p>
+                {c.line && <p class="m-0 mt-1 break-words text-caption text-foreground">{c.line}</p>}
+                {c.request && <p class="m-0 mt-1 break-words text-caption text-foreground-muted">Asked: “{c.request}”</p>}
+                <p class="m-0 mt-1 hidden text-caption text-danger" data-undo-error></p>
+              </div>
+              {c.undoable && (
+                <form method="POST" action="/api/account/agent-changes/undo" class="shrink-0" data-undo-form>
+                  <input type="hidden" name="id" value={c.id} />
+                  <button type="submit" class="btn btn-secondary btn-sm">Undo</button>
+                </form>
+              )}
+            </li>
+          ))}
+        </ol>
+      </section>
+    ))}
+  </section>
+</SiteLayout>
+
+<script>
+  // Undo without leaving the row. 🛑 A hoisted script, never an on*= attribute:
+  // the production CSP blocks inline handlers.
+  document.querySelectorAll<HTMLFormElement>("form[data-undo-form]").forEach((form) => {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const row = form.closest("li");
+      const error = row?.querySelector<HTMLElement>("[data-undo-error]");
+      const button = form.querySelector("button");
+      if (button) button.disabled = true;
+      const res = await fetch(form.action, { method: "POST", body: new FormData(form), headers: { accept: "application/json" } }).catch(() => null);
+      const body = res ? ((await res.json().catch(() => ({}))) as { undone?: boolean; error?: string }) : { error: "Harbour could not be reached. Try again." };
+      if (body.undone) {
+        form.outerHTML = '<span class="tag shrink-0">Undone</span>';
+        return;
+      }
+      if (button) button.disabled = false;
+      if (error) {
+        error.textContent = body.error ?? "That change could not be undone.";
+        error.classList.remove("hidden");
+      }
+    });
+  });
+</script>

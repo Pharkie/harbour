@@ -1,0 +1,57 @@
+---
+import SiteLayout from "../layouts/SiteLayout.astro";
+import PageHead from "../components/site/PageHead.astro";
+import PageBlocks from "../components/site/PageBlocks.astro";
+import { editablePageFor } from "../services/site-pages.js";
+import { getPostalDetails } from "../services/settings.js";
+import { browserTitle } from "../lib/site-blocks.js";
+import { ORG_NAME } from "../lib/org.js";
+
+// Contact page: an editable page like Donate (Website → Pages), drawn in code
+// because the postal address sits in a column beside it. The heading, kicker,
+// intro line and the words around the form are the page's; the form is the
+// `contact-form` block in its body (components/site/ContactForm.astro); "By
+// post" is Settings → Society, never typed here.
+// Rendered per request: both the page and the settings are read live, and a
+// prerendered page would freeze them at build time.
+export const prerender = false;
+
+// Unpublished, or moved to another address, it behaves as any editable page
+// does: forwarded, or not found.
+const found = await editablePageFor(Astro.locals.actor, "contact", Astro.url.searchParams.get("preview") === "1");
+if (found?.redirect) return Astro.redirect(`/${found.redirect}${Astro.url.search}`, 302);
+if (!found?.page) return Astro.rewrite("/404");
+const page = found.page;
+const { addressLines, charityNo } = await getPostalDetails();
+---
+
+
+<SiteLayout
+  title={browserTitle(page)}
+  active="Contact"
+  description={page.description || undefined}
+  draftPreview={found.preview}
+>
+  {/* The page, then the postal address in a column beside it, parted by the
+      section rule running the column's full height, as an event's booking is
+      (ds/patterns.html, "The other pages"). The head is the page column's, so
+      its rule stops at the column's. On a phone the address follows the form,
+      under the rule. */}
+  <div class="mx-auto flex w-full max-w-[1326px] flex-col lg:flex-row">
+    <div class="min-w-0 flex-1">
+    <PageHead heading={page.heading} column />
+    <div class="px-5 pb-9 md:px-8 lg:pb-12 lg:pl-12 lg:pr-11">
+      <div class="prose-page">
+        <PageBlocks content={page} slug="contact" />
+      </div>
+    </div>
+    </div>
+    <aside class="mx-5 border-t border-section py-9 md:mx-8 lg:mx-0 lg:w-[26rem] lg:shrink-0 lg:border-l lg:border-t-0 lg:py-14 lg:pl-11 lg:pr-12">
+      <h2 class="kicker mb-3">By post</h2>
+      <p class="text-body leading-[1.6] text-foreground">
+        {[ORG_NAME, ...addressLines].map((line, i) => (i === 0 ? line : <><br />{line}</>))}
+      </p>
+      {charityNo && <p class="mono mt-3 text-kicker text-foreground-subtle">REG. CHARITY · {charityNo}</p>}
+    </aside>
+  </div>
+</SiteLayout>

@@ -1,0 +1,407 @@
+---
+import { offlineSections } from "../../services/settings.js";
+import type { AppSectionKey } from "../../lib/site-sections.js";
+import { publicNav } from "../../services/site-nav.js";
+import { pathIsOffline } from "../../lib/site-sections.js";
+import OrgMark from "./OrgMark.astro";
+import AccountMenu from "./AccountMenu.astro";
+import { initialsOf } from "../../lib/avatar.js";
+import { adminUrl } from "../../lib/admin-url.js";
+import { isStaff } from "../../services/authz.js";
+import { isCurrentMember } from "../../services/membership-check.js";
+import { ORG_SHORT_NAME } from "../../lib/org.js";
+
+interface Props {
+  active?: string;
+  /** The ADDRESS of the section this page belongs to, when a section owns it
+   *  (SiteLayout's sidebar lists). Beats the path scan below — see there. */
+  sectionHref?: string;
+  /**
+   * Draw the wizard's header instead of the website's: the mark, the account
+   * menu, and nothing else. See `SiteLayout`'s `chrome` prop for why.
+   *
+   * 🛑 THE MENU IS NOT FETCHED, NOT JUST NOT DRAWN. Both reads below are
+   * skipped, so a wizard step costs neither the navigation query nor the
+   * offline-sections one — and, more to the point, a tunnel page cannot show a
+   * menu item by accident, because there is no list here to render.
+   */
+  tunnel?: boolean;
+}
+const { active = "", sectionHref = "", tunnel = false } = Astro.props;
+
+// Signed-in state: profile circle + menu (account / admin / sign out) instead
+// of "Sign in" — so it's always clear who you are, like the Harbour header.
+// The menu itself is AccountMenu.astro; the drawer's flat version is below.
+const me = Astro.locals.member;
+const meStaff = me ? isStaff(me) : false;
+const adminHref = adminUrl(Astro.url.hostname, me);
+
+// Public top nav, as the designer's pages draw it (ds/patterns.html, "The header"):
+// the logo with its name, the menu, a rule, then Sign in and Join the Society, or
+// the avatar and one action. Above phone width (the <style> below) the menu
+// sits beside the logo on one row; at phone width a burger opens the drawer and the
+// action stays in the bar. Design owns this ROW (how it looks, and that it
+// holds six items: src/lib/site-nav.ts, NAV_MAX_ITEMS). What is IN it is the Society's.
+//
+// 🛑 THE DRAWER IS A <details> SO IT NEEDS NO JAVASCRIPT. The header's nav is
+// hidden below 800px, so a drawer only a script can open leaves no route to
+// Sign in on a phone with scripting off. No CSS carries the
+// mechanism either: a <noscript><style> override is dropped by the production
+// CSP (style-src has no 'unsafe-inline'; Astro hashes only the <style> blocks
+// it processes).
+//
+// The menu is data, edited in Harbour → Website → Navigation. `publicNav()` is
+// cached and takes no actor; if the menu cannot be read it serves none. The
+// footer is its own list (Footer.astro).
+//
+// The OFFLINE filter stays here rather than in the service because it has a
+// different cache: "is the journal serving today" changes without the menu
+// changing. A section taken offline drops out of the menu as well as refusing
+// its routes. Both, not either: a link to a 503 is a dead end a visitor blames
+// themselves for, and a route that answers while the link is gone leaves public
+// the content being taken down.
+//
+// 🛑 IN THE TUNNEL THERE IS NO MENU AT ALL: an empty list, neither read nor
+// rendered, so every branch below that maps over it draws nothing and the
+// `active` machinery has nothing to mark. See the `tunnel` prop.
+// ONE ACTION IN THE HEADER, WHICH DEPENDS ON WHO IS READING:
+// signed out, Join the Society; signed in, Donate for a current
+// member, in her red (`.btn-donate`, the one coral button that is not
+// destructive), and Join the Society for anyone else with a login. Not asked in
+// the tunnel, which draws no action at all.
+const isMember = !tunnel && me ? await isCurrentMember(Astro.locals.actor) : false;
+const action = isMember
+  ? { href: "/donate", label: "Donate", variant: "btn-donate" }
+  : { href: "/membership", label: `Join the ${ORG_SHORT_NAME}`, variant: "btn-primary" };
+
+const offline: AppSectionKey[] = tunnel ? [] : await offlineSections();
+const items: [string, string][] = tunnel
+  ? []
+  : (await publicNav()).map((i): [string, string] => [i.label, i.href]).filter(([, href]) => !pathIsOffline(href, offline));
+
+// 🛑 EXACTLY ONE ITEM IS MARKED, and it is chosen FROM THE PATH FIRST.
+//
+// Path before label because the labels are editable: `active` is a LABEL passed
+// down by the layout, so renaming "Journal" to "Our journal" would stop it
+// matching. An address cannot drift like that.
+//
+// LONGEST MATCH WINS, which is what makes "exactly one" true. The Society can put
+// both /about and /about/governance in the menu, and on
+// /about/governance/accounts a plain prefix test marks both, while aria-current
+// can only be one thing. `sectionForPath` uses the same rule for the same reason.
+//
+// Three ways in, in order of trustworthiness:
+//   1. you are on the item's own page (editable pages render through
+//      [...slug].astro, which passes no label at all);
+//   2. you are somewhere UNDER it, so /journal/issues/37-2 marks Journal;
+//   3. the layout named it, for a page filed under a section whose address it
+//      does not share.
+//
+// …then a CORRECTION for the one case the scan cannot get right. A section can
+// own pages outside its own address (a rail can list any page; an article is
+// /journal/<slug>, see docs/harbour-ia.md), so the scan can answer one item
+// while the rail says another. SiteLayout passes the section's ADDRESS
+// (not its label, so a renamed item still matches) and it overrides the scan.
+//
+// 🛑 IT OVERRIDES ONLY WHEN THE SCAN LANDED OUTSIDE THE SECTION. Taking the
+// section's address first would break longest-match: on /about/governance/accounts
+// the section is About, and "Governance", the closest item, would never be marked.
+const here = Astro.url.pathname.replace(/\/+$/, "") || "/";
+const matchLength = (href: string): number =>
+  href === here || (href !== "/" && here.startsWith(`${href}/`)) ? href.length : -1;
+let activeIndex = -1;
+let bestMatch = -1;
+items.forEach(([, href], i) => {
+  const len = matchLength(href);
+  if (len > bestMatch) {
+    bestMatch = len;
+    activeIndex = i;
+  }
+});
+if (sectionHref) {
+  const winner = (activeIndex >= 0 ? items[activeIndex]?.[1] : "") ?? "";
+  const insideSection = winner === sectionHref || winner.startsWith(`${sectionHref}/`);
+  // `>= 0` because the Society can take a section out of the menu entirely; there is
+  // then nothing to mark and the scan's answer is left alone.
+  const sectionItem = insideSection ? -1 : items.findIndex(([, href]) => href === sectionHref);
+  if (sectionItem >= 0) activeIndex = sectionItem;
+}
+if (activeIndex < 0) activeIndex = items.findIndex(([label]) => label === active);
+const isActive = (i: number): boolean => i === activeIndex && activeIndex >= 0;
+
+// 🛑 THE ROW COLLAPSES IN STEPS, NEVER ALL AT ONCE (27 Nov): the
+// designer's one row (the logo with its name, the menu at 18px, a rule and the
+// account cluster) gives things up as the window narrows, and the menu stays
+// beside the logo down to 800px; only below that is it
+// behind the burger. Never on a row of its own. The steps are in the <style>
+// below. `NAV_MAX_ITEMS` in lib/site-nav.ts is the cap that keeps them true.
+//
+---
+
+<header class="site-header hdr relative">
+  <div class="site-wrap hdr-row flex items-center py-4">
+    {/* The logo with its name beside the menu, at 150px as the design draws it (120px at the narrow steps); the mark
+        alone below it (the name never goes under 100px wide): ds/patterns.html,
+        "The header". */}
+    {/* 🛑 IN THE TUNNEL THE LOGO IS NOT A LINK. Elsewhere it goes to the
+        homepage, an exit the middleware refuses mid-wizard. Linking it to the
+        wizard's first step is worse: three of these pages are reached
+        signed-out, where that step redirects to sign-in. */}
+    {
+      tunnel ? (
+        <span class="flex shrink-0 items-center">
+          <OrgMark width={72} name={false} class="md:hidden" />
+          <OrgMark width={150} class="hidden md:block" />
+        </span>
+      ) : (
+        /* `min-h-11`: on a phone the mark alone is 35px tall, and the link is
+           the way home. The row is the burger's 44px, so nothing moves. */
+        <a href="/" class="flex min-h-11 shrink-0 items-center no-underline">
+          <span class="hdr-narrow"><OrgMark width={72} name={false} /></span>
+          <span class="hdr-logo-full hidden"><OrgMark width={150} /></span>
+          <span class="hdr-logo-small hidden"><OrgMark width={120} /></span>
+        </a>
+      )
+    }
+
+    {/* The tunnel's whole right-hand side: the account menu, at every width.
+        The website hides this cluster below `md` and puts the account block in
+        the drawer instead; there is no drawer here, so it cannot be hidden, and
+        one rendering is also what keeps a single "Sign out" on the page (two
+        would give a screen reader the control twice and break every getByRole
+        in the specs). Signed out (/welcome, /welcome/sent, the password link)
+        it draws nothing at all: "Sign in" and "Join the Society" are exits. */}
+    {
+      tunnel && (
+        <div class="ml-auto flex shrink-0 items-center">
+          <AccountMenu />
+        </div>
+      )
+    }
+
+    {/* 🛑 THE WEBSITE'S HEADER IS NOT RENDERED AND HIDDEN IN THE TUNNEL; IT IS
+        NOT RENDERED. Leaving the row in the DOM under a `hidden` class would
+        put a second "Sign out" and a second "Your account" on every wizard
+        page: `display: none` keeps both out of sight and out of the
+        accessibility tree, but a locator by role still finds them, so every
+        spec that asks a wizard page for the sign-out control would hit a
+        strict-mode violation on two matches. */}
+    {
+      !tunnel && (
+        <Fragment>
+          {/* 🛑 THE MENU'S LINKS ARE THE NAV'S DIRECT CHILDREN (`header nav >
+              a`): the menu-walking spec reads them that way. Source Sans 400 at
+              18px, ink, Sign in the same (regular; 18px; the sites like the
+              Society's set theirs at 17 to 19px); the current page's item carries a
+              bar below it (`.nav-current`), not a text underline: an
+              underlined word reads as a link.
+              Each link, and Sign in, is `.pm-control`: a 44px row with a
+              finger (a tablet), its drawn line with a mouse.
+              The DOM order is logo, menu, cluster, which is the order a
+              keyboard walks it. */}
+          <nav
+            class:list={[
+              "hdr-nav hdr-wide ml-auto hidden items-center font-sans font-normal",
+            ]}
+            aria-label="Main"
+          >
+            {
+              items.map(([label, href], i) => (
+                /* aria-current marks the current page for assistive tech; the
+                   bar marks it for the eye. (Comment outside the attribute
+                   list: the JSX-comment trap in docs/conventions.md.) */
+                <a
+                  href={href}
+                  aria-current={isActive(i) ? "page" : undefined}
+                  class:list={[
+                    "pm-control whitespace-nowrap text-foreground no-underline hover:text-action",
+                    isActive(i) && "nav-current",
+                  ]}
+                >
+                  {label}
+                </a>
+              ))
+            }
+          </nav>
+
+          {/* The account cluster: the rule (only on the one row, where the
+              menu is beside it), then the avatar and the action, or Sign in
+              and Join the Society. */}
+          <div class="hdr-cluster hdr-wide hidden shrink-0 items-center font-sans text-[1rem]">
+            <span class="hdr-rule h-[4.5rem] w-px shrink-0 bg-foreground" aria-hidden="true"></span>
+            <a href="/search" aria-label="Search" title="Search" class="flex h-11 w-11 shrink-0 items-center justify-center text-foreground no-underline hover:text-action">
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75" stroke="currentColor" stroke-width="1.5"></circle><path d="M13 13l5 5" stroke="currentColor" stroke-width="1.5"></path></svg>
+            </a>
+            {
+              me ? (
+                <Fragment>
+                  <AccountMenu />
+                  <a href={action.href} class:list={["hdr-action btn btn-lg shrink-0 whitespace-nowrap no-underline", action.variant]}>{action.label}</a>
+                </Fragment>
+              ) : (
+                <Fragment>
+                  {/* Sign in becomes a person icon below 900px; its
+                      words stay as the link's accessible name (`sr-only`
+                      there), and the link is a 44px square at every pointer. */}
+                  <a href="/sign-in" class="hdr-signin pm-control whitespace-nowrap text-foreground no-underline hover:text-action">
+                    <svg class="hdr-signin-icon hidden" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <circle cx="12" cy="8" r="4" stroke="currentColor" stroke-width="1.5"></circle>
+                      <path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"></path>
+                    </svg>
+                    <span class="hdr-signin-text">Sign in</span>
+                  </a>
+                  <a href={action.href} class:list={["hdr-action btn btn-lg shrink-0 whitespace-nowrap no-underline", action.variant]}>{action.label}</a>
+                </Fragment>
+              )
+            }
+          </div>
+
+          {/* At phone width the logo, the menu and the cluster no longer fit, so
+              the menu goes behind the burger and the one action stays in the
+              bar: Join the Society, or Donate for a member. Default size here,
+              the burger's height; Large is the wider header's. */}
+          <div class="hdr-narrow ml-auto flex shrink-0 items-center gap-3">
+            <a href={action.href} class:list={["btn shrink-0 whitespace-nowrap px-4 no-underline", action.variant]}>{action.label}</a>
+            <a href="/search" aria-label="Search" title="Search" class="flex h-11 w-11 shrink-0 items-center justify-center border border-[var(--border-control)] text-foreground no-underline">
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75" stroke="currentColor" stroke-width="1.5"></circle><path d="M13 13l5 5" stroke="currentColor" stroke-width="1.5"></path></svg>
+            </a>
+            <details class="group shrink-0">
+              <summary
+                id="nav-toggle"
+                aria-label="Menu"
+                class="relative flex h-11 w-11 cursor-pointer select-none list-none items-center justify-center border border-[var(--border-control)] text-foreground [&::-webkit-details-marker]:hidden"
+              >
+                {/* The burger, and a close mark in its place while the menu is
+                    open: the <details> carries the state, so no script. */}
+                <svg width="18" height="14" viewBox="0 0 18 14" fill="none" aria-hidden="true" class="group-open:hidden">
+                  <path d="M0 1h18M0 7h18M0 13h18" stroke="currentColor" stroke-width="1.5"></path>
+                </svg>
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" class="hidden group-open:block">
+                  <path d="M1 1l14 14M15 1L1 15" stroke="currentColor" stroke-width="1.5"></path>
+                </svg>
+              </summary>
+
+              {/* Hangs off the header (which is `relative`) rather than sitting
+                  in flow, so opening it doesn't shove the page down. z-[1100]
+                  is FilterSheet's number, for FilterSheet's reason: Leaflet's
+                  map container makes its own stacking context with panes at
+                  1000, so a drawer that ever lands over the directory map needs
+                  to clear them. */}
+              <nav
+                id="mobile-nav"
+                aria-label="Main"
+                class="absolute inset-x-0 top-full z-[1100] border-y border-border bg-background px-5 pb-2 shadow-(--shadow-e2) md:px-8 lg:px-12"
+              >
+                {
+                  items.map(([label, href], i) => (
+                    <a
+                      href={href}
+                      aria-current={isActive(i) ? "page" : undefined}
+                      class:list={[
+                        "flex min-h-[44px] items-center border-b border-border font-sans text-[1rem] text-foreground no-underline",
+                        isActive(i) ? "font-semibold" : "font-normal",
+                      ]}
+                    >
+                      {label}
+                    </a>
+                  ))
+                }
+                {/* The account block is set as the menu above it: Source Sans
+                    16px, 44px rows, the same hairline under each. */}
+                {
+                  me ? (
+                    <div class="font-sans text-[1rem]">
+                      <div class="flex min-h-[44px] items-center gap-3 border-b border-border py-2">
+                        <span class="flex h-9 w-9 shrink-0 select-none items-center justify-center rounded-full bg-foreground text-caption font-semibold text-onfill">
+                          {initialsOf(me.firstName, me.lastName)}
+                        </span>
+                        <span class="text-foreground">{me.name}</span>
+                      </div>
+                      <a href="/account" class="flex min-h-[44px] items-center border-b border-border text-foreground no-underline">Your account</a>
+                      {meStaff && <a href={adminHref} class="flex min-h-[44px] items-center border-b border-border text-foreground no-underline">Harbour admin</a>}
+                      <form method="POST" action="/api/auth/logout">
+                        <button type="submit" class="flex min-h-[44px] w-full items-center text-left text-foreground">Sign out</button>
+                      </form>
+                    </div>
+                  ) : (
+                    <a href="/sign-in" class="flex min-h-[44px] items-center font-sans text-[1rem] text-foreground no-underline">Sign in</a>
+                  )
+                }
+              </nav>
+            </details>
+          </div>
+        </Fragment>
+      )
+    }
+  </div>
+</header>
+
+<script>
+  // Close any open header <details> — the account menu AND the mobile drawer —
+  // on outside click / Esc. Progressive enhancement only: with scripting off both
+  // still open and close from their own summary, which is the point of the
+  // element. Nothing here is load-bearing.
+  document.addEventListener("click", (e) => {
+    document.querySelectorAll("header details[open]").forEach((d) => {
+      if (!d.contains(e.target as Node)) d.removeAttribute("open");
+    });
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape")
+      document.querySelectorAll("header details[open]").forEach((d) => {
+        d.removeAttribute("open");
+        (d.querySelector("summary") as HTMLElement | null)?.focus(); // return focus to the trigger
+      });
+  });
+</script>
+
+<style>
+  /* THE HEADER'S STEPS. The default (no media query) is the phone's bar; each
+     step below gives something up as the window narrows:
+       from 800   the menu and the cluster beside the logo, the burger gone;
+       to 1159    the action (Join, or Donate) goes and the gaps close up;
+       to 999     the gaps close up again and the menu is 17px;
+       to 899     the rule goes, Sign in becomes a person icon (its words stay
+                  its name), the logo is 120px, not 150, and the two icons sit
+                  edge to edge (each is a 44px box round a 20px glyph);
+       from 1160  the drawn row: the 40px bar padding, with 20px gaps until
+                  1239 (the row with the search icon needs 1224 for 28px).
+     The rule stays from 900 so Sign in never reads as a seventh menu item.
+     Gaps and the menu's size are custom properties, set per step. The menu
+     never goes under 17px, the design system's menu size. */
+  .hdr { --hdr-gap: 28px; --hdr-nav-gap: 28px; --hdr-nav-size: 18px; }
+  .hdr-row { column-gap: var(--hdr-gap); }
+  .hdr-nav { column-gap: var(--hdr-nav-gap); font-size: var(--hdr-nav-size); }
+  .hdr-cluster { column-gap: var(--hdr-gap); }
+  .hdr-signin { font-size: var(--hdr-nav-size); }
+
+  @media (min-width: 800px) {
+    .hdr .hdr-wide { display: flex; }
+    .hdr .hdr-narrow { display: none; }
+    .hdr .hdr-logo-full { display: block; }
+    .hdr .hdr-row { padding-block: 24px; }
+  }
+  @media (min-width: 800px) and (max-width: 1159.98px) {
+    .hdr { --hdr-gap: 22px; --hdr-nav-gap: 22px; }
+    .hdr .hdr-action { display: none; }
+  }
+  @media (min-width: 900px) and (max-width: 999.98px) {
+    .hdr { --hdr-gap: 16px; --hdr-nav-gap: 16px; --hdr-nav-size: 17px; }
+  }
+  @media (min-width: 800px) and (max-width: 899.98px) {
+    .hdr { --hdr-gap: 12px; --hdr-nav-gap: 10px; --hdr-nav-size: 17px; }
+    .hdr .hdr-cluster { column-gap: 0; }
+    .hdr .hdr-rule { display: none; }
+    .hdr .hdr-signin-icon { display: block; }
+    .hdr .hdr-signin { width: 44px; height: 44px; justify-content: center; }
+    .hdr .hdr-signin-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .hdr .hdr-logo-full { display: none; }
+    .hdr .hdr-logo-small { display: block; }
+  }
+  @media (min-width: 1160px) {
+    .hdr .hdr-row { padding-block: 40px; }
+  }
+  @media (min-width: 1160px) and (max-width: 1239.98px) {
+    .hdr { --hdr-gap: 20px; --hdr-nav-gap: 20px; }
+  }
+</style>

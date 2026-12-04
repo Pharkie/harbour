@@ -1,0 +1,43 @@
+---
+/**
+ * The renewal's status, its note, an outstanding fee's Pay button (a renewal
+ * sent before its fee was paid), and the Registration Officer's latest note
+ * when they have queried it.
+ */
+import { ActionRequired } from "../../ActionRequired";
+import type { AccreditationView } from "../../../services/accreditation-view.js";
+
+interface Props {
+  view: AccreditationView;
+  status: { label: string; tag: string; note: string };
+  feeOutstanding: boolean;
+  /** The fee as printed, "£55". */
+  fee: string;
+}
+const { view, status, feeOutstanding, fee } = Astro.props;
+// The officer's most recent note, shown when they've queried it.
+const latestNote = view.reviews[0]?.note ?? null;
+---
+
+<div class="rounded border border-border bg-surface p-5">
+  <span class:list={["tag", status.tag]}>● {status.label}</span>
+  {status.note && <p class="mt-2.5 text-caption leading-[1.6] text-foreground-muted">{status.note}</p>}
+  {feeOutstanding && (
+    <ActionRequired className="mt-4">
+      <p>The {fee} fee is still outstanding.</p>
+      <form method="POST" action="/api/account/accreditation/pay-fee" class="mt-3">
+        <input type="hidden" name="submissionId" value={view.id} />
+        <input type="hidden" name="year" value={view.year} />
+        <button type="submit" class="btn btn-primary">Pay the {fee} fee</button>
+      </form>
+    </ActionRequired>
+  )}
+  {
+    latestNote && view.status === "queried" && (
+      <div class="mt-3 rounded border border-border bg-background p-3.5 text-caption">
+        <span class="kicker">From the Registration Officer</span>
+        <p class="mt-1.5 whitespace-pre-wrap leading-[1.6]">{latestNote}</p>
+      </div>
+    )
+  }
+</div>

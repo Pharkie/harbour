@@ -1,0 +1,181 @@
+---
+/**
+ * The renewal wizard: six steps (eight on a five-year), each ✓ when its
+ * requirements are met (server-derived), then Review & submit, locked until all
+ * are, where paying the fee submits it. Tabs are a progressive enhancement:
+ * without JS the page's <noscript> stylesheet reveals every panel as a single
+ * scroll and the form posts still work. The page's scripts drive the tabs and
+ * the auto-save.
+ */
+import type { OwnProfile } from "../../../services/account.js";
+import type { AccreditationView } from "../../../services/accreditation-view.js";
+import { CLIENT_SUPERVISION_HOURS_FLOOR, clientSupervisionHours } from "../../../lib/cpd.js";
+import StepDetails from "./StepDetails.astro";
+import StepDeclarations from "./StepDeclarations.astro";
+import StepInsurance from "./StepInsurance.astro";
+import StepHours from "./StepHours.astro";
+import StepSupervision from "./StepSupervision.astro";
+import StepCpd from "./StepCpd.astro";
+import StepFiveYearCpd from "./StepFiveYearCpd.astro";
+import StepReflection from "./StepReflection.astro";
+import StepReview from "./StepReview.astro";
+
+interface Props {
+  view: AccreditationView;
+  profile: OwnProfile | null;
+  /** The signed-in member's email. */
+  email: string;
+  /** The page's heading, which names the fee. */
+  title: string;
+  noun: string;
+  /** The fee as printed, "£55". */
+  fee: string;
+  cycleFinished: boolean;
+}
+const { view, profile, email, title, noun, fee, cycleFinished } = Astro.props;
+// The five-year's own parts, on a five-year submission only.
+const fiveYear = view.kind === "five_year" ? view.fiveYear : null;
+
+// ── Step completion ── server-derived; refreshes on reload. Each tab's ✓
+// lights when its requirement is met. Sources mirror docs/cpd-requirements.md.
+const chk = (k: string) => view.checklist.find((c) => c.key === k)?.status === "met";
+// Under UKCP's floor of client plus supervision hours the Hours step is not
+// done, so Review stays shut (StepHours shows why).
+const hours = clientSupervisionHours(view.clientHours);
+// A five-year re-accreditation's detailed-year CPD line with no evidence: no
+// file, and not a Society event (attendance is an event's evidence). Every line
+// needs one, which replaces the annual's 25 evidenced hours.
+const unevidenced = view.cpd.filter((e) => !e.evidenceFile && !e.eventSourced).length;
+// The steps: the annual renewal's six, and on a five-year the two it adds.
+// Review & submit follows them, numbered after the last.
+const TAB_LABELS = ["Your details", "Declarations", "Insurance", "Hours", "Supervision", "CPD", ...(fiveYear ? ["Five years of CPD", "Personal reflection"] : [])];
+const REVIEW = TAB_LABELS.length + 1;
+const tabsDone: boolean[] = [
+  // Nothing on Your details is required: the details are the profile's, and
+  // the first registration date is the UKCP register's.
+  true,
+  view.declarations.every((d) => d.answer !== null),
+  chk("insurance") && (!fiveYear || fiveYear.insuranceCoversOnline !== null),
+  hours >= CLIENT_SUPERVISION_HOURS_FLOOR,
+  // Every listed supervisor must confirm before submitting: by replying to the
+  // emailed request, or via a written confirmation the member uploads.
+  chk("supervision"),
+  chk("cpd-hours") && (fiveYear ? unevidenced === 0 : chk("cpd-evidence")),
+  ...(fiveYear
+    ? [
+        fiveYear.summary.every((y) => y.source !== "missing"),
+        Boolean(fiveYear.reflection.text?.trim() || fiveYear.reflection.file),
+      ]
+    : []),
+];
+const allTabsDone = tabsDone.length === TAB_LABELS.length && tabsDone.every(Boolean);
+---
+
+<div data-wizard class="grid gap-6 lg:grid-cols-[240px_1fr] lg:items-start">
+  {/* Steps as a left rail, numbered from 1, Review last. The circle
+      fills green when the step is complete, stays a plain outline
+      until then; the Review step is muted until every step before it
+      is done. */}
+  <nav role="tablist" aria-orientation="vertical" aria-label="Renewal steps" class="flex flex-col gap-1 lg:sticky lg:top-4">
+    {TAB_LABELS.map((label, i) => (
+      <button
+        type="button"
+        role="tab"
+        id={`tab-btn-${i + 1}`}
+        data-tab-btn={i + 1}
+        aria-controls={`tab-panel-${i + 1}`}
+        aria-selected={i === 0 ? "true" : "false"}
+        tabindex={i === 0 ? 0 : -1}
+        class="group flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-small text-foreground-muted transition-colors hover:bg-surface aria-selected:bg-accent aria-selected:font-medium aria-selected:text-foreground"
+      >
+        <span
+          class:list={["flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-caption font-bold tabular-nums", tabsDone[i] ? "bg-good text-background" : "border border-border text-foreground-subtle group-aria-selected:border-primary group-aria-selected:text-primary"]}
+          aria-hidden="true"
+        >{i + 1}</span>
+        {label}
+      </button>
+    ))}
+    {/* Review & submit — locked until every step before it is ✓.
+        `data-review-tab` is how the scripts find it, whichever
+        number it is. */}
+    <button
+      type="button"
+      role="tab"
+      id={`tab-btn-${REVIEW}`}
+      data-tab-btn={REVIEW}
+      data-review-tab
+      aria-controls={`tab-panel-${REVIEW}`}
+      aria-selected="false"
+      aria-disabled={!allTabsDone}
+      data-locked={!allTabsDone ? "" : undefined}
+      tabindex={-1}
+      class:list={[
+        "group mt-1 flex w-full items-center gap-3 rounded border-t border-border px-3 pb-2.5 pt-3.5 text-left text-small transition-colors aria-selected:bg-accent aria-selected:font-medium",
+        allTabsDone ? "text-foreground hover:bg-surface" : "cursor-not-allowed text-foreground-subtle",
+      ]}
+    >
+      <span
+        class:list={[
+          "flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-caption font-bold tabular-nums",
+          allTabsDone ? "bg-primary text-background" : "border border-border text-foreground-subtle",
+        ]}
+        aria-hidden="true"
+      >{REVIEW}</span>
+      Review &amp; submit
+    </button>
+  </nav>
+
+  <div class="min-w-0 rounded border border-border bg-background p-6">
+    <StepDetails view={view} profile={profile} email={email} nextLabel={TAB_LABELS[1]!} />
+    <StepDeclarations view={view} nextLabel={TAB_LABELS[2]!} />
+    <StepInsurance view={view} fiveYear={fiveYear} nextLabel={TAB_LABELS[3]!} />
+    <StepHours view={view} nextLabel={TAB_LABELS[4]!} />
+    <StepSupervision view={view} nextLabel={TAB_LABELS[5]!} />
+    <StepCpd view={view} fiveYear={fiveYear} unevidenced={unevidenced} review={REVIEW} allTabsDone={allTabsDone} nextLabel={TAB_LABELS[6] ?? ""} />
+    {fiveYear && <StepFiveYearCpd view={view} fiveYear={fiveYear} nextLabel={TAB_LABELS[7]!} />}
+    {fiveYear && <StepReflection view={view} fiveYear={fiveYear} review={REVIEW} allTabsDone={allTabsDone} />}
+    <StepReview
+      view={view}
+      fiveYear={fiveYear}
+      profile={profile}
+      email={email}
+      review={REVIEW}
+      allTabsDone={allTabsDone}
+      unevidenced={unevidenced}
+      title={title}
+      noun={noun}
+      fee={fee}
+      cycleFinished={cycleFinished}
+    />
+  </div>
+
+  {/* ── Delete this draft ──
+      Harbour's dialog pattern (/admin Settings → Export, the erase dialog):
+      a modal whose destructive button stays disabled until the word
+      matches (`.btn:disabled`, the one disabled rule). A native dialog, so Esc, the backdrop and the focus trap
+      come free, as on /account/details. Draft only: a queried submission
+      carries the officer's decision. Not once the fee is paid: the route
+      refuses that, and the office handles it. The dialog itself is
+      DeleteDraftDialog, outside the wizard. */}
+  {view.status === "draft" && !view.fee.paid && (
+    <div class="mt-8">
+      <button type="button" data-open-delete class="btn btn-destructive inline-flex items-center gap-2">
+        {/* Bin. Inline SVG is the site's icon convention (see TopNav);
+            aria-hidden because the button already says the word. */}
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6M10 11v6M14 11v6" />
+        </svg>
+        Delete this draft
+      </button>
+    </div>
+  )}
+</div>
+
+<style is:global>
+  /* The wizard's inactive steps. A plain class rather than the `hidden`
+     attribute: browsers' UA stylesheets carry `[hidden] { display: none
+     !important }`, which the page's <noscript> stylesheet could never override.
+     Global, because the panels are the step components' elements, not this
+     one's; `[data-tab-panel]` keeps it above step 1's `flex` utility. */
+  [data-tab-panel].wizard-step-hidden { display: none; }
+</style>

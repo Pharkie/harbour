@@ -1,0 +1,85 @@
+---
+// The entire /admin surface is one client-only React SPA island. Astro serves
+// the shell + the design CSS/fonts; everything inside AdminApp is React (its own
+// view state, data grids, forms). No SSR/SEO needed behind auth — it's a pure app.
+import "../../styles/global.css";
+
+export const prerender = false;
+import AdminApp from "../../admin/AdminApp.tsx";
+import { isStaff } from "../../services/authz.js";
+import { isTwoFactorEnabled } from "../../services/two-factor.js";
+import { canSeeUkcpRenewals } from "../../services/settings.js";
+import { rolesLabel, rolesOf } from "../../lib/capabilities.js";
+import { basemap, env } from "../../lib/env.js";
+import { offlineSections, siteIsOffline } from "../../services/settings.js";
+import { ARTICLE_PREVIEW_STYLE_HASH } from "../../services/article-preview.js";
+import { sectionInfo } from "../../lib/site-sections.js";
+import Analytics from "../../components/site/Analytics.astro";
+import RenewalBanner from "../../components/RenewalBanner.astro";
+import { ORG_SHORT_NAME } from "../../lib/org.js";
+
+// Staff-only. Non-staff (or signed-out) are sent to sign-in with a return path.
+const { actor, member } = Astro.locals;
+if (!member || !actor || !isStaff(actor)) {
+  return Astro.redirect(`/sign-in?next=${encodeURIComponent(Astro.url.pathname)}`);
+}
+// Staff MUST have two-factor on to use the admin (it holds all-member PII + role
+// grants) — the policy layer over the opt-in enrolment. Gated by an env flag set on
+// the real deployment, so it doesn't fence the seeded admin out of the e2e suite
+// (which runs the prod build); login still challenges anyone WITH 2FA regardless.
+if (env("STAFF_2FA_REQUIRED") === "true" && !(await isTwoFactorEnabled(member.id))) {
+  // A screen of its own, inside /admin: set-up-two-factor.astro says why.
+  return Astro.redirect("/admin/set-up-two-factor");
+}
+const me = {
+  name: member.name,
+  initials: `${member.firstName[0] ?? ""}${member.lastName[0] ?? ""}`.toUpperCase(),
+  email: member.email,
+  role: rolesLabel(actor),
+  roles: rolesOf(actor),
+  ukcpRenewals: await canSeeUkcpRenewals(member.id),
+};
+
+// Staff always see the REAL site — which means nothing tells them it is hidden
+// unless the admin says so, loudly. Server-rendered so it needs no capability
+// call and shows for every staff role.
+//
+// A section that is off is "Unpublished", the word its row on Website → Pages
+// wears. The whole site keeps its own words: it is hidden, not unpublished.
+const hiddenSite = await siteIsOffline();
+const hiddenSections = hiddenSite ? [] : (await offlineSections()).map((k) => sectionInfo(k).label);
+
+// The article editor's live preview is a srcdoc frame, which runs under THIS
+// page's policy, so its one `<style>` element needs its hash here or production
+// refuses it (src/services/article-preview.ts).
+Astro.csp?.insertStyleHash(ARTICLE_PREVIEW_STYLE_HASH);
+---
+
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <link rel="icon" type="image/svg+xml" href="/harbour.svg" />
+    <title>{`Harbour — ${ORG_SHORT_NAME} staff`}</title>
+    {/* The faces are our own files (@font-face in styles/global.css). */}
+    <link rel="preload" href="/fonts/source-sans-3-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <Analytics />
+  </head>
+  <body>
+    {
+      (hiddenSite || hiddenSections.length > 0) && (
+        <a
+          href="/admin/website"
+          class="block bg-[#970411] px-6 py-2.5 text-center font-sans text-[13px] font-medium text-white no-underline hover:bg-[#b0111a]"
+        >
+          {hiddenSite
+            ? "The whole site is unpublished."
+            : `Unpublished: ${hiddenSections.join(", ")}. Visitors can't see ${hiddenSections.length === 1 ? "it" : "them"}. You can, because you are staff.`}
+        </a>
+      )
+    }
+    <RenewalBanner />
+    <AdminApp client:only="react" me={me} basemap={basemap()} />
+  </body>
+</html>

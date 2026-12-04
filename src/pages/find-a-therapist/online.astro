@@ -1,0 +1,13 @@
+---
+import DirectoryPage from "../../components/site/DirectoryPage.astro";
+import { ONLINE_PAGE, placePageSearchRedirect } from "../../lib/directory-place-pages.js";
+
+// Online: `?setting=Online` as an address (spec 14).
+export const prerender = false;
+
+// Typing in its box is a search, and the list page's, keeping the Online tick.
+const search = placePageSearchRedirect(Astro.url, "", { setting: ONLINE_PAGE.setting });
+if (search) return Astro.redirect(search);
+---
+
+<DirectoryPage place="online" />

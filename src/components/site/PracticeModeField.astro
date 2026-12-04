@@ -1,0 +1,28 @@
+---
+import { PracticeModeField } from "../PracticeModeField";
+
+/**
+ * The site's mount of the shared "Where you see clients" control.
+ *
+ * 🛑 A WRAPPER, NOT AN IMPLEMENTATION. The markup lives in
+ * `components/PracticeModeField.tsx` because the ADMIN record draws the same
+ * control and is a React island, and one component means a change to one
+ * screen is carried through to the other two (as with `PlaceList.tsx`).
+ *
+ * 🛑 `client:load`, AND THE STEP STILL WORKS WITH SCRIPTING OFF — the same trade
+ * `StepListingWhere.astro` documents for the place list. Astro renders the
+ * island's HTML on the server with the stored answer already selected, and every
+ * radio carries a real `name`, `value` and `form=`. Hydration only makes the
+ * selection live. `client:load` rather than `client:visible` because a member who
+ * answers immediately should not be racing an observer.
+ */
+interface Props {
+  /** The member's stored `settings` array — empty reads as both. */
+  settings: readonly string[] | null | undefined;
+  /** id of the <form> this belongs to, when it sits outside it. */
+  form?: string;
+}
+const { settings, form } = Astro.props;
+---
+
+<PracticeModeField client:load settings={settings ?? []} save={{ kind: "form", formId: form }} />

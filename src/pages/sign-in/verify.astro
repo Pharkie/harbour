@@ -1,0 +1,59 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import { CHALLENGE_COOKIE } from "../../services/two-factor.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+
+// The second sign-in step: the password passed (a short-lived challenge cookie is
+// set by /api/auth/login) and we ask for the authenticator code. No-JS form.
+export const prerender = false;
+
+if (Astro.locals.member) return Astro.redirect("/account");
+// Reachable only mid-sign-in: no pending challenge → back to the password step.
+if (!Astro.cookies.get(CHALLENGE_COOKIE)?.value) return Astro.redirect("/sign-in");
+const error = Astro.url.searchParams.get("error");
+const next = Astro.url.searchParams.get("next") ?? "";
+---
+
+<SiteLayout noindex title={`Two-factor authentication${TITLE_SUFFIX}`} active="">
+  <section class="mx-auto flex max-w-[420px] flex-col px-6 py-16">
+    <h1 class="text-heading">Two-factor authentication</h1>
+
+    {
+      error && (
+        <p class="notice notice-danger mt-5 text-caption">
+          {error === "rate"
+            ? "Too many attempts. Please wait a few minutes and try again."
+            : error === "used"
+              ? "That code has been used. Wait for the next code and enter that."
+              : "That code didn’t match. Enter the current app code, or one of your backup codes."}
+        </p>
+      )
+    }
+
+    <form method="POST" action="/api/auth/login-2fa" class="mt-8 flex flex-col gap-4">
+      <input type="hidden" name="next" value={next} />
+      <label class="flex flex-col gap-1.5">
+        <span class="field-label">6-digit code from your authenticator app</span>
+        <input
+          class="field text-center text-body tracking-[0.3em]"
+          type="text"
+          name="code"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          autofocus
+          required
+        />
+      </label>
+      <button type="submit" class="btn btn-primary mt-1 w-full">Verify</button>
+    </form>
+
+    {/* No "Lost your device?" help here: the wrong-code error already points to
+        the backup codes. */}
+
+    {/* A standalone link, so `pm-control` makes it a 44px target
+        (ds/principles.html). `self-center` centres it and keeps it to its
+        text: stretched, the whole row went back to sign in. `mt-3 -mb-3` hands
+        the extra height back, so the text sits 24px under the button, as before. */}
+    <a href="/sign-in" class="pm-control mt-3 -mb-3 self-center text-caption text-foreground-subtle no-underline hover:text-primary pointer-fine:mt-6 pointer-fine:mb-0">← Back to sign in</a>
+  </section>
+</SiteLayout>

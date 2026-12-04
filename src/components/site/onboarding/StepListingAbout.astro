@@ -1,0 +1,153 @@
+---
+import type { WizardMode } from "../../../lib/onboarding-steps.js";
+import FieldLabel from "../FieldLabel.astro";
+import StepError from "./StepError.astro";
+import CheckboxGroupCapped from "../CheckboxGroupCapped.astro";
+import PracticeModeField from "../PracticeModeField.astro";
+import MemberPhotoField from "./MemberPhotoField.astro";
+import RegistersField from "../RegistersField.astro";
+import TickList from "../TickList.astro";
+import { ALSO_TRAINED_IN_OPTIONS, AREAS_OF_EXPERIENCE_OPTIONS, CONCESSION_OPTIONS, CONCESSION_QUESTION, LISTING_FIELD_LABELS, SPECIALIST_TRAINING_OPTIONS } from "../../../lib/directory-fields.js";
+import { CLIENT_TYPE_OPTIONS, LANGUAGES, WORK_TYPE_OPTIONS } from "../../../lib/member-options.js";
+import { splitLanguages } from "../../../lib/languages.js";
+import { getOwnProfile } from "../../../services/account.js";
+import type { Actor } from "../../../services/authz.js";
+
+/**
+ * Step 3a. What a listing says about the member.
+ *
+ * 🛑 EVERY OPTION LIST HERE IS IMPORTED, NEVER TYPED. The Languages facet
+ * builds its options from the stored strings, so a free-text box would mint a
+ * one-member filter for every spelling ("Mandarin Chinese", "Spanish
+ * (Castilian)") and drop British Sign Language out of the tick-box §78
+ * deliberately put it in.
+ *
+ * The same pattern the account page and the admin island use: tick the
+ * canonical list, and one "Other" box for the tail.
+ *
+ * `clientTypes`, `workTypes` and the two lists (Registered with, Member of) are here because each is a
+ * directory FACET. A listing built without them is invisible to the filters a
+ * client actually uses, which defeats the point of asking at all.
+ */
+interface Props {
+  memberId: string;
+  actor: Actor;
+  error: string | null;
+
+  /** Which mode's forms these are — the hidden field every wizard POST carries
+   *  so the route knows where to send the member next. Defaults to the cut-over
+   *  in `wizardModeFrom`, so a form without it behaves exactly as it always did. */
+  mode?: WizardMode;
+}
+const { memberId, actor, error, mode = "welcome" } = Astro.props;
+const profile = await getOwnProfile(actor);
+const { known: selectedLanguages, other: otherLanguages } = splitLanguages(profile?.languages ?? "");
+---
+
+<StepError error={error} mode={mode} />
+
+<form method="POST" action={`/api/welcome/listing-about?mode=${mode}`} enctype="multipart/form-data" class="mt-8 flex flex-col gap-8">
+  <section class="flex flex-col gap-3">
+    <h2 class="kicker">Your photo</h2>
+    <MemberPhotoField memberId={memberId} name={profile?.name ?? ""} hasPhoto={profile?.hasPhoto ?? false} />
+  </section>
+
+  {/* Whether pronouns appear on the listing is a LISTING choice, so it is here
+      rather than on the details step — the same split /account/profile makes.
+      Only offered when they have given some: a tick-box for publishing something
+      that does not exist is a question about nothing. */}
+  {
+    profile?.pronouns && (
+      <section class="flex flex-col gap-3">
+        <h2 class="kicker">Pronouns</h2>
+        <label class="flex items-start gap-2.5 text-caption">
+          <input type="checkbox" name="pronounsPublic" checked={profile.pronounsPublic} class="mt-0.5" />
+          <span>Show my pronouns ({profile.pronouns}) on this listing</span>
+        </label>
+        {/* The marker: an unticked box posts nothing, so without it the handler
+            cannot tell "no" from "not asked". */}
+        <input type="hidden" name="pronounsPublicSubmitted" value="1" />
+      </section>
+    )
+  }
+
+  <section class="flex flex-col gap-3">
+    {/* No section heading above it: the field label IS the name, and
+        "ABOUT YOU" over "About you" is the same words twice. */}
+    <label class="flex flex-col gap-1.5">
+      <FieldLabel label={LISTING_FIELD_LABELS.about} />
+      <textarea class="field" name="bio" rows="5">{profile?.bio ?? ""}</textarea>
+    </label>
+  </section>
+
+  {/* Pre-ticked from what Harbour holds (the import, UKCP through the Society)
+      for the member to confirm, number and add to. Nothing ticked is an
+      answer: plenty of members are on no register. */}
+  <section class="flex flex-col gap-5">
+    <RegistersField registeredWith={profile?.registeredWith ?? []} memberOf={profile?.memberOf ?? []} ukcpNumber={profile?.ukcpNumber ?? ""} ukcpRegistered={profile?.ukcpRegistered ?? false} />
+  </section>
+
+  {/* Beside existential, never instead of it: every listed therapist is
+      existential, so neither list offers it (lib/directory-fields.ts). */}
+  <section class="flex flex-col gap-5">
+    <TickList label={LISTING_FIELD_LABELS.alsoTrainedIn} prefix="trained-in:" options={ALSO_TRAINED_IN_OPTIONS} selected={profile?.alsoTrainedIn ?? []} />
+    <TickList label={LISTING_FIELD_LABELS.specialistTrainings} prefix="training:" options={SPECIALIST_TRAINING_OPTIONS} selected={profile?.specialistTrainings ?? []} />
+  </section>
+
+  {/* 🛑 WHERE THEY SEE CLIENTS BELONGS HERE, with the rest of what a
+      listing SAYS about somebody. The addresses step ("Where you see
+      clients in person") exists only when this answer includes in person,
+      so a member who says "Online" is never asked for rooms nobody
+      visits. */}
+  <section class="flex flex-col gap-3">
+    <h2 class="kicker">Where you see clients</h2>
+    <PracticeModeField settings={profile?.settings ?? []} />
+  </section>
+
+  <section class="flex flex-col gap-3">
+    <h2 class="kicker">{LISTING_FIELD_LABELS.clientTypes}</h2>
+    <CheckboxGroupCapped prefix="client:" options={CLIENT_TYPE_OPTIONS} selected={profile?.clientTypes ?? []} />
+  </section>
+
+  <section class="flex flex-col gap-3">
+    <h2 class="kicker">{LISTING_FIELD_LABELS.services}</h2>
+    <CheckboxGroupCapped prefix="work:" options={WORK_TYPE_OPTIONS} selected={profile?.workTypes ?? []} />
+  </section>
+
+  <section class="flex flex-col gap-3">
+    <h2 class="kicker">Fees</h2>
+    <label class="flex flex-col gap-1.5">
+      {/* The example says a range is fine. Same placeholder as
+          /account/profile. */}
+      <FieldLabel label="Fee per session" />
+      <input class="field" type="text" name="feePerSession" value={profile?.feePerSession ?? ""} placeholder="e.g. £70, or £60–£90" />
+    </label>
+    <label class="flex flex-col gap-1.5">
+      <FieldLabel label="Concessionary rate" />
+      <input class="field" type="text" name="concessionaryRate" value={profile?.concessionaryRate ?? ""} />
+    </label>
+    <p class="kicker">Concessions you offer</p>
+    <CheckboxGroupCapped prefix="concession:" options={CONCESSION_OPTIONS} selected={profile?.concessions ?? []} labels={CONCESSION_QUESTION} />
+  </section>
+
+  <section class="flex flex-col gap-3">
+    <h2 class="kicker">{LISTING_FIELD_LABELS.languages}</h2>
+    <CheckboxGroupCapped prefix="lang:" options={LANGUAGES} selected={selectedLanguages} />
+    <label class="flex flex-col gap-1.5">
+      <FieldLabel label="Other languages" />
+      <input class="field" type="text" name="otherLanguages" value={otherLanguages} placeholder="e.g. Galician, Twi" />
+    </label>
+  </section>
+
+  <section class="flex flex-col gap-3">
+    {/* No note under the ticks: the heading already says practice. The
+        visitor-facing AREAS_NOTE_PUBLIC is a different sentence to a
+        different reader and stays on the listing. */}
+    <h2 class="kicker">{LISTING_FIELD_LABELS.areas}</h2>
+    <CheckboxGroupCapped prefix="area:" options={AREAS_OF_EXPERIENCE_OPTIONS} selected={profile?.areasOfExperience ?? []} />
+  </section>
+
+  <div class="flex flex-wrap items-center gap-3">
+    <button type="submit" class="btn btn-primary">Confirm and continue</button>
+  </div>
+</form>

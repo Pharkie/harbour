@@ -1,0 +1,73 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import { openSignup } from "../../services/unsubscribe.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+
+/**
+ * A mailing-list confirmation link. The GET only reads the link; the button
+ * POSTs to /api/subscribe/confirm, because a mail gateway that prefetches links
+ * would otherwise confirm every address it scanned.
+ *
+ * Works with no JavaScript: everything here is a plain form POST.
+ */
+export const prerender = false;
+
+const { token = "" } = Astro.params;
+const opened = openSignup(token);
+const done = Astro.url.searchParams.get("done");
+---
+
+<SiteLayout noindex title={`Confirm your sign-up${TITLE_SUFFIX}`} active="">
+  <section class="mx-auto flex max-w-[460px] flex-col px-6 py-16">
+    {
+      opened.ok && done === "1" && (
+        <>
+          <h1 class="text-heading">Thank you, you’re on the list</h1>
+          <p class="mt-2 text-small text-foreground-muted">We’ll be in touch, and every email has an unsubscribe link.</p>
+          <p class="mt-6 text-caption text-foreground-muted">
+            Want to join the Society as well? <a href="/membership" class="text-primary">See membership</a>.
+          </p>
+        </>
+      )
+    }
+
+    {
+      opened.ok && done !== "1" && (
+        <>
+          <h1 class="text-heading">Confirm your sign-up</h1>
+          <p class="mt-2 text-small">{opened.signup.email}</p>
+          <p class="mt-1 text-small text-foreground-muted">Occasional news from the Society. You can unsubscribe from any email.</p>
+
+          {done === "0" && (
+            <p class="notice notice-danger mt-5 text-caption">
+              That didn’t work. Please try again, or ask the office.
+            </p>
+          )}
+
+          <form method="POST" action="/api/subscribe/confirm" class="mt-8">
+            <input type="hidden" name="token" value={token} />
+            <button type="submit" class="btn btn-primary w-full">Confirm my sign-up</button>
+          </form>
+        </>
+      )
+    }
+
+    {
+      !opened.ok && (
+        <>
+          {opened.reason === "expired" ? (
+            <h1 class="text-heading">This link has expired</h1>
+          ) : (
+            <>
+              <h1 class="text-heading">We don’t recognise this link</h1>
+              <p class="mt-2 text-small text-foreground-muted">
+                It may have been copied incompletely, which email programs do to long links.
+              </p>
+            </>
+          )}
+          <a href="/#mailing-list" class="btn btn-primary mt-8 w-full text-center">Sign up again</a>
+        </>
+      )
+    }
+  </section>
+</SiteLayout>

@@ -1,0 +1,156 @@
+---
+import SiteLayout from "../../../layouts/SiteLayout.astro";
+import NotFound from "../../../components/site/NotFound.astro";
+import PageHead from "../../../components/site/PageHead.astro";
+import { FormFields } from "../../../components/forms/FormFields.tsx";
+import { feedbackFormFor } from "../../../services/event-feedback.js";
+import { ANONYMITY_CHOICES, ANONYMITY_STATEMENTS, ATTENDED_FIELD, sessionPrefix } from "../../../lib/event-feedback.js";
+import { requirementMark } from "../../../lib/forms.js";
+import { TITLE_SUFFIX } from "../../../lib/site-blocks.js";
+
+// FEEDBACK ON AN EVENT (services/event-feedback.ts), opened from the signed
+// link in the feedback email, or by a booker who is signed in. The questions
+// are drawn by FormFields, the builder's preview, and post with scripting off.
+//
+// 🛑 THE FORM SAYS PLAINLY WHO WILL SEE THE NAME, above the questions: the
+// organiser's setting, or, when they let people choose, the choice itself.
+//
+// 🛑 A SESSION'S QUESTIONS SHOW ONCE IT IS TICKED, by CSS alone
+// (`.feedback-session` in global.css), so the form still posts with scripting
+// off. Harbour keeps no attendance per session: the person says which they
+// went to, and is asked about those.
+//
+// 🛑 IT STATES ITS CLOSING DAY, and after that day it shows only that it has
+// closed: no form, and the answer route refuses a post.
+//
+// States: open (the form), closed (its last day has passed), answered
+// (already, or `?sent=1` just now), not yet (the event has not ended), and
+// not booked (somebody signed in who has no
+// place). No link and nobody signed in is a 404, as a wrong link is.
+export const prerender = false;
+
+const { slug = "" } = Astro.params;
+const m = Astro.url.searchParams.get("m") ?? "";
+const t = Astro.url.searchParams.get("t") ?? "";
+const view = await feedbackFormFor(slug, { sessionMemberId: Astro.locals.member?.id ?? null, m, t });
+if (!view) Astro.response.status = 404;
+const sent = Astro.url.searchParams.get("sent") === "1";
+const invalid = Astro.url.searchParams.get("error") === "invalid";
+// The open form, narrowed once: the template's ternaries do not carry the narrowing.
+const open = view?.state === "open" ? view : null;
+const mark = open ? requirementMark([...open.questions, ...open.perSession]) : "required";
+// The questions the last send left unanswered, named in the error: a session's
+// with the session's name after it.
+const missingIds = new Set((Astro.url.searchParams.get("missing") ?? "").split(",").filter(Boolean));
+const missing = open
+  ? [
+      ...open.questions.filter((q) => missingIds.has(q.id)).map((q) => q.label),
+      ...open.sessions.flatMap((s) =>
+        open.perSession.filter((q) => missingIds.has(`${sessionPrefix(s.id)}${q.id}`)).map((q) => `${q.label} (${s.label})`),
+      ),
+    ]
+  : [];
+---
+
+{
+  !view ? (
+    <SiteLayout title={`Not found${TITLE_SUFFIX}`} active="Events" noindex>
+      <NotFound heading="We couldn’t find that link" href={`/events/${slug}`} action="Back to the event" />
+    </SiteLayout>
+  ) : (
+    <SiteLayout title={`Feedback · ${view.title}`} active="Events" noindex>
+      <PageHead heading="How was the event?">
+        <p slot="meta" class="mt-4 text-body text-foreground">
+          {view.title}
+          {" · "}
+          <span class="whitespace-nowrap">{view.when}</span>
+        </p>
+      </PageHead>
+      <section class="mx-auto w-full max-w-[1326px] px-4 pb-14 pt-8 md:px-8 lg:px-12 lg:pt-11">
+        <div class="max-w-[640px]">
+          {sent || view.state === "answered" ? (
+            <div class="notice notice-success" role="status" data-feedback-sent>
+              <p class="text-body">{sent ? "Thank you. Your feedback has been sent." : "You’ve already given your feedback on this event. Thank you."}</p>
+            </div>
+          ) : view.state === "closed" ? (
+            <div class="notice notice-info" data-feedback-closed>
+              <p class="text-body">Feedback for this event closed on {view.closedOn}.</p>
+            </div>
+          ) : view.state === "not_yet" ? (
+            <div class="notice notice-info">
+              <p class="text-body">Feedback opens when the event ends.</p>
+            </div>
+          ) : view.state === "not_booked" ? (
+            <div class="notice notice-info">
+              <p class="text-body">Feedback is for the people who booked a place at this event.</p>
+            </div>
+          ) : open && (
+            <form method="post" action={`/api/events/${open.eventId}/feedback/answer`} class="flex flex-col gap-8" data-feedback-form>
+              <input type="hidden" name="slug" value={open.slug} />
+              <input type="hidden" name="m" value={m} />
+              <input type="hidden" name="t" value={t} />
+              <p class="text-body text-foreground" data-feedback-reply-by>Feedback closes on {open.replyBy}.</p>
+              {invalid && (
+                <div role="alert" class="notice notice-danger text-small">
+                  {missing.length > 0 ? (
+                    <>
+                      <p>Please answer:</p>
+                      <ul class="mt-1 list-disc pl-5">
+                        {missing.map((label) => <li>{label}</li>)}
+                      </ul>
+                    </>
+                  ) : (
+                    <p>Please check your answers and send the form again.</p>
+                  )}
+                </div>
+              )}
+              {open.options.length > 1 ? (
+                <fieldset class="flex flex-col gap-3 border-b border-dashed border-border pb-6" data-feedback-anonymity>
+                  <legend class="kicker mb-3">Your name</legend>
+                  {open.options.map((o) => (
+                    <label class="flex items-start gap-2.5 text-small leading-snug">
+                      <input type="radio" name="anonymity" value={o} class="mt-1" checked={o === open.level} />
+                      <span>
+                        <span class="block text-foreground">{ANONYMITY_CHOICES[o]}</span>
+                        {o !== "named" && <span class="block text-foreground-muted">{ANONYMITY_STATEMENTS[o]}</span>}
+                      </span>
+                    </label>
+                  ))}
+                </fieldset>
+              ) : (
+                <div class="notice notice-info" data-feedback-anonymity>
+                  <p class="text-small">{ANONYMITY_STATEMENTS[open.level]}</p>
+                </div>
+              )}
+              <FormFields questions={open.questions} idPrefix="feedback" mark={mark} />
+              {open.sessions.length > 0 && (
+                <fieldset class="flex flex-col gap-3 border-t border-dashed border-border pt-6" data-feedback-sessions>
+                  <legend class="kicker mb-3">The sessions you went to</legend>
+                  {open.sessions.map((s) => (
+                    <div class="feedback-session rounded border border-border p-4" data-feedback-session={s.id}>
+                      <label class="flex items-start gap-2.5 text-body">
+                        <input type="checkbox" name={ATTENDED_FIELD} value={s.id} class="mt-1.5" />
+                        <span>{s.label}</span>
+                      </label>
+                      <div class="feedback-session-questions mt-5">
+                        <FormFields questions={open.perSession} idPrefix={`feedback-${s.id}`} namePrefix={sessionPrefix(s.id)} mark={mark} browserRequired={false} />
+                      </div>
+                    </div>
+                  ))}
+                </fieldset>
+              )}
+              <div>
+                <button type="submit" class="btn btn-primary">Send feedback</button>
+              </div>
+            </form>
+          )}
+          {(sent || view.state !== "open") && (
+            <a href={`/events/${view.slug}`} class="btn btn-secondary mt-6 no-underline">
+              Back to the event
+            </a>
+          )}
+        </div>
+      </section>
+    </SiteLayout>
+  )
+}

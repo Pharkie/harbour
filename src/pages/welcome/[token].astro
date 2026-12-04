@@ -1,0 +1,141 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import { MIN_PASSWORD_LENGTH, PASSWORD_LABEL_SUFFIX, PASSWORD_MESSAGES } from "../../lib/password-rules.js";
+import { lookupResetToken } from "../../services/password-reset.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+import { withoutTitle } from "../../lib/member-name.js";
+
+/**
+ * The cut-over landing page: what the one welcome email links to.
+ *
+ * It is NOT the reset-password screen, though it reuses its form and its token.
+ * A member arriving here has never had a password on this site, so "reset" is
+ * the wrong word and "request a new link" is the wrong recovery — they cannot
+ * use /forgot-password, which refuses accounts with no credential.
+ *
+ * 🛑 NO STATE DEAD-ENDS. The email is sent once and may be opened weeks later,
+ * so expired is the normal case rather than the error case. An expired token
+ * still says who it was for, and that is what makes the recovery one button
+ * instead of a form.
+ *
+ * Works with no JavaScript: everything here is a plain form POST.
+ */
+export const prerender = false;
+
+const { token = "" } = Astro.params;
+// Welcome links only: any other token here is "we don't recognise this link".
+const lookup = await lookupResetToken(token, ["welcome"]);
+const error = Astro.url.searchParams.get("error");
+
+const MESSAGES: Record<string, string> = {
+  match: "The two passwords didn’t match.",
+  weak: PASSWORD_MESSAGES.short,
+  common: PASSWORD_MESSAGES.common,
+  invalid: "That link has been used or has expired.",
+  throttled: "Too many attempts. Please wait a few minutes and try again.",
+};
+const message = error ? (MESSAGES[error] ?? "Something went wrong. Please try again.") : null;
+
+// Past any title: "Dr Ama Mensah" is "Welcome, Ama.", never "Welcome, Dr." (lib/member-name.ts).
+const firstName = withoutTitle(lookup.member?.name ?? "").split(" ")[0] ?? "";
+---
+
+<SiteLayout chrome="tunnel" noindex title={`Set your password${TITLE_SUFFIX}`} active="">
+  <section class="mx-auto flex max-w-[460px] flex-col px-6 py-16">
+    {
+      lookup.state === "live" && (
+        <>
+          <h1 class="text-heading">Set your password</h1>
+          <p class="mt-2 text-small text-foreground-muted">
+            {firstName ? `Welcome, ${firstName}.` : "Welcome."} Your membership came across from the old site. Passwords could not.
+          </p>
+
+          {message && (
+            <p class="notice notice-danger mt-5 text-caption">{message}</p>
+          )}
+
+          <form method="POST" action="/api/auth/reset-password" class="mt-8 flex flex-col gap-4">
+            <input type="hidden" name="token" value={token} />
+            <input type="hidden" name="from" value="welcome" />
+            {/* Named, and read-only. A member forwarded somebody else's link sees
+                whose account this is before they set a password on it. */}
+            <label class="flex flex-col gap-1.5">
+              <span class="field-label">Email</span>
+              <input class="field" type="email" value={lookup.member?.email} readonly autocomplete="username" />
+            </label>
+            {/* "Set new password", not "Password". Somebody who skipped the
+                heading reads "Password" as "the password you already have" and
+                types their old WordPress one — which will not work, and which
+                they have then typed into a page they reached from an email. */}
+            {/* 🛑 The limit is in the label, with no advice under the field
+                (the shape docs/copy-style.md bans). The limit is the one thing
+                the member could not have known. */}
+            <label class="flex flex-col gap-1.5">
+              <span class="field-label">Set new password{PASSWORD_LABEL_SUFFIX}</span>
+              <input class="field" type="password" name="next" autocomplete="new-password" minlength={MIN_PASSWORD_LENGTH} required autofocus />
+            </label>
+            <label class="flex flex-col gap-1.5">
+              <span class="field-label">Confirm new password</span>
+              <input class="field" type="password" name="confirm" autocomplete="new-password" minlength={MIN_PASSWORD_LENGTH} required />
+            </label>
+            <button type="submit" class="btn btn-primary mt-1 w-full">Set my password</button>
+          </form>
+
+          {/* The same assurance as the email footer, on the page the email leads
+              to, because that is where somebody who is suspicious will be. */}
+          <p class="mt-8 text-caption text-foreground-subtle">
+            We will never email you asking for a password. If a message asks you to send or confirm
+            one, it is not from us.
+          </p>
+        </>
+      )
+    }
+
+    {
+      lookup.state === "expired" && (
+        <>
+          <h1 class="text-heading">This link has expired</h1>
+          <p class="mt-2 text-small text-foreground-muted">
+            {firstName ? `${firstName}, we` : "We"} can send {lookup.member?.email} a new one.
+          </p>
+          <form method="POST" action="/api/welcome/resend" class="mt-8">
+            <input type="hidden" name="token" value={token} />
+            <button type="submit" class="btn btn-primary w-full">Send me a new link</button>
+          </form>
+        </>
+      )
+    }
+
+    {
+      lookup.state === "used" && (
+        <>
+          <h1 class="text-heading">This is set up already</h1>
+          <p class="mt-2 text-small text-foreground-muted">
+            A password was set for {lookup.member?.email} using this link.
+          </p>
+          <div class="mt-8 flex flex-col gap-3">
+            <a href="/sign-in" class="btn btn-primary w-full text-center">Sign in</a>
+            <a href="/forgot-password" class="pm-control -my-3 self-start text-caption text-primary underline pointer-fine:my-0">I’ve forgotten it →</a>
+          </div>
+        </>
+      )
+    }
+
+    {
+      lookup.state === "unknown" && (
+        <>
+          <h1 class="text-heading">We don’t recognise this link</h1>
+          <p class="mt-2 text-small text-foreground-muted">
+            It may have been copied incompletely, which email programs do to long links.
+          </p>
+          <div class="mt-8 flex flex-col gap-3">
+            {/* The typed route, not the inbox: whatever went wrong with the link,
+                entering an email address here works. */}
+            <a href="/welcome" class="btn btn-primary w-full text-center">Email me a new link</a>
+            <a href="/sign-in" class="pm-control -my-3 self-start text-caption text-primary underline pointer-fine:my-0">Sign in →</a>
+          </div>
+        </>
+      )
+    }
+  </section>
+</SiteLayout>

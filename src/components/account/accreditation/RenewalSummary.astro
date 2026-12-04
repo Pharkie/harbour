@@ -1,0 +1,147 @@
+---
+/**
+ * A renewal that cannot be edited (submitted, approved, or paid for and not
+ * yet confirmed), read only. After submitting this is the member's only copy
+ * of what they sent.
+ */
+import type { AccreditationView } from "../../../services/accreditation-view.js";
+import type { FiveYearView } from "../../../lib/reaccreditation.js";
+import { feeOwed } from "../../../services/accreditation.js";
+import { CPD_MIN_FIVE_YEAR } from "../../../lib/cpd.js";
+import { CPD_MIN_FIVE_YEAR_CATEGORY_A } from "../../../lib/reaccreditation.js";
+import { UKCP_ROUND_LABELS } from "../../../lib/registration-cycle.js";
+import { confirmLabel, cpdTypes, DECL_FIELDS, fmtDate, hrs, typeCodes } from "../../../lib/accreditation-display.js";
+
+interface Props {
+  view: AccreditationView;
+  fiveYear: FiveYearView | null;
+  /** The page's heading, which names the fee. */
+  title: string;
+  /** Back from paying, Stripe not yet confirmed: the fee is not called outstanding. */
+  paidUnconfirmed: boolean;
+}
+const { view, fiveYear, title, paidUnconfirmed } = Astro.props;
+const detailedTypes = cpdTypes(view.cpd);
+---
+
+<div class="flex flex-col gap-6">
+  {/* Always shown: every renewal has a round, and the round sets the dates in the heading. */}
+  <div class="rounded border border-border bg-background p-6">
+    <h2 class="font-serif text-lede">UKCP registration</h2>
+    <dl class="mt-3 grid grid-cols-2 gap-y-2 text-small">
+      {view.ukcp.firstRegistered && <><dt class="text-foreground-muted">First registered</dt><dd>{fmtDate(view.ukcp.firstRegistered)}</dd></>}
+      <dt class="text-foreground-muted">UKCP round</dt><dd>{UKCP_ROUND_LABELS[view.round]}</dd>
+      {view.ukcp.otherColleges && <><dt class="text-foreground-muted">Other colleges</dt><dd>{view.ukcp.otherColleges}</dd></>}
+    </dl>
+  </div>
+  <div class="rounded border border-border bg-background p-6">
+    <h2 class="font-serif text-lede">Insurance</h2>
+    <dl class="mt-3 grid grid-cols-2 gap-y-2 text-small">
+      <dt class="text-foreground-muted">Insurer</dt><dd>{view.insurance.provider ?? "—"}</dd>
+      <dt class="text-foreground-muted">Policy</dt><dd>{view.insurance.policyNo ?? "—"}</dd>
+      <dt class="text-foreground-muted">Expiry</dt><dd>{fmtDate(view.insurance.expiry)}</dd>
+      {fiveYear && <><dt class="text-foreground-muted">Online work</dt><dd>{fiveYear.insuranceCoversOnline === true ? "Covered" : fiveYear.insuranceCoversOnline === false ? "Not covered" : "—"}</dd></>}
+    </dl>
+  </div>
+
+  {/* 🛑 The hours and the declarations belong here too: they are the part
+      the member signs for, and after submitting this page is the only copy
+      they have. */}
+  <div class="rounded border border-border bg-background p-6">
+    <h2 class="font-serif text-lede">Client &amp; supervision hours</h2>
+    <dl class="mt-3 grid grid-cols-2 gap-y-2 text-small">
+      <dt class="text-foreground-muted">Private client hours</dt><dd>{view.clientHours.privateClient}</dd>
+      <dt class="text-foreground-muted">Supervision provided to others</dt><dd>{view.clientHours.privateSupervisionProvided}</dd>
+      <dt class="text-foreground-muted">Peer/group supervision received</dt><dd>{view.clientHours.privateSupervisionPeer}</dd>
+      {view.clientHours.institutionName && (
+        <>
+          <dt class="text-foreground-muted">Institution</dt>
+          <dd>{view.clientHours.institutionName}{view.clientHours.institutionRole ? ` · ${view.clientHours.institutionRole}` : ""}</dd>
+          <dt class="text-foreground-muted">Institutional client hours</dt><dd>{view.clientHours.institutionalClient}</dd>
+        </>
+      )}
+    </dl>
+  </div>
+
+  <div class="rounded border border-border bg-background p-6">
+    <h2 class="font-serif text-lede">Declarations</h2>
+    <dl class="mt-3 flex flex-col gap-2.5 text-small">
+      {DECL_FIELDS.map((d, i) => (
+        <div class="grid grid-cols-[1fr_auto] items-baseline gap-x-4">
+          <dt class="text-foreground-muted">{d.label}</dt>
+          <dd class:list={["m-0 text-right", view.declarations[i]?.answer === true ? "text-primary" : ""]}>
+            {view.declarations[i]?.answer === true ? "Yes" : view.declarations[i]?.answer === false ? "No" : "—"}
+          </dd>
+          {view.declarations[i]?.answer === true && view.declarations[i]?.detail && (
+            <dd class="col-span-2 m-0 mt-0.5 text-caption text-foreground-subtle">{view.declarations[i]!.detail}</dd>
+          )}
+        </div>
+      ))}
+    </dl>
+    {view.declarationSignedAt && (
+      <p class="mt-4 border-t border-border pt-3 text-caption text-foreground-muted">
+        Signed {fmtDate(view.declarationSignedAt)}.
+      </p>
+    )}
+  </div>
+  <div class="rounded border border-border bg-background p-6">
+    <h2 class="font-serif text-lede">CPD activities</h2>
+    {view.cpd.length === 0 ? <p class="mt-2 text-small text-foreground-muted">None recorded.</p> : (
+      <ul class="mt-3 flex flex-col gap-2 text-small">{view.cpd.map((e) => (
+        <li>
+          <span class="mono text-ui-mono text-foreground-subtle">{e.category}{e.type}</span> · {e.label} · {e.hours}h{e.date ? ` · ${fmtDate(e.date)}` : ""}{e.description ? ` · ${e.description}` : ""}
+          {e.evidenceFile && <a href={e.evidenceFile.url} target="_blank" rel="noreferrer" class="pm-control ml-2 text-caption text-primary underline-offset-2 hover:underline">📎 {e.evidenceFile.name}</a>}
+        </li>
+      ))}</ul>
+    )}
+  </div>
+  <div class="rounded border border-border bg-background p-6">
+    <h2 class="font-serif text-lede">Supervision</h2>
+    {view.supervision.length === 0 ? <p class="mt-2 text-small text-foreground-muted">None recorded.</p> : (
+      <ul class="mt-3 flex flex-col gap-2 text-small">{view.supervision.map((s) => <li>{s.supervisorName} · {s.settingLabel} · {s.totalHours}h · {confirmLabel(s)}</li>)}</ul>
+    )}
+  </div>
+
+  {/* The five-year's own parts, as sent: the member's only copy. */}
+  {fiveYear && (
+    <div class="rounded border border-border bg-background p-6">
+      <h2 class="font-serif text-lede">Five years of CPD</h2>
+      <ul class="mt-3 flex flex-col gap-2 text-small">
+        {fiveYear.summary.map((y) => (
+          <li>{y.periodLabel} · A {hrs(y.categoryA)} · B {hrs(y.categoryB)} · <span class="mono">{typeCodes(y.activityTypes)}</span>{y.source === "entered" ? " · entered by you" : ""}</li>
+        ))}
+        <li>{view.periodLabel} · A {hrs(view.cpdTotals.categoryA)} · B {hrs(view.cpdTotals.categoryB)} · <span class="mono">{typeCodes(detailedTypes)}</span></li>
+      </ul>
+      <p class="mt-4 border-t border-border pt-3 text-small">
+        {hrs(fiveYear.totals.hours)} of {CPD_MIN_FIVE_YEAR}h over five years · Category A {hrs(fiveYear.totals.categoryA)} of {CPD_MIN_FIVE_YEAR_CATEGORY_A}h · {fiveYear.totals.activityTypes.length} activity {fiveYear.totals.activityTypes.length === 1 ? "type" : "types"}
+      </p>
+    </div>
+  )}
+  {fiveYear && (
+    <div class="rounded border border-border bg-background p-6">
+      <h2 class="font-serif text-lede">Personal reflection</h2>
+      {fiveYear.reflection.file ? (
+        <p class="mt-2 text-small"><a href={fiveYear.reflection.url ?? undefined} class="pm-control text-primary underline-offset-2 hover:underline">📎 {fiveYear.reflection.file.name}</a></p>
+      ) : fiveYear.reflection.text?.trim() ? (
+        <>
+          <p class="mt-1 text-caption text-foreground-muted">{fiveYear.reflection.words.toLocaleString("en-GB")} {fiveYear.reflection.words === 1 ? "word" : "words"}</p>
+          <p class="mt-3 whitespace-pre-wrap text-small leading-[1.7]">{fiveYear.reflection.text}</p>
+        </>
+      ) : (
+        <p class="mt-2 text-small text-foreground-muted">None recorded.</p>
+      )}
+    </div>
+  )}
+
+  {/* The fee, paid or outstanding, so a submitted renewal never looks like
+      a finished one. An outstanding fee is paid from the status card. */}
+  <div class="rounded border border-border bg-background p-6">
+    <h2 class="font-serif text-lede">{title} fee</h2>
+    <p class="mt-2 flex flex-wrap items-baseline gap-2 text-small">
+      <span>£{(view.fee.amountPennies / 100).toFixed(0)}</span>
+      {view.fee.paid
+        ? <span class="tag tag-good">Paid{view.fee.paidAt ? ` · ${fmtDate(view.fee.paidAt)}` : ""}</span>
+        : feeOwed(view.fee) && !paidUnconfirmed && <span class="tag tag-warn">Outstanding</span>}
+    </p>
+  </div>
+</div>

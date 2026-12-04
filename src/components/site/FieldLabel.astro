@@ -1,0 +1,57 @@
+---
+// A form-field label: the label, and an optional qualifier beside it.
+//
+// 🛑 THERE IS NO `visibility` PROP AND THERE SHOULD NOT BE ONE.
+//
+// A per-field pill ("Only the Society sees this", "Shown publicly") is wrong for
+// two reasons:
+//
+//   · IT MAKES PEOPLE READ. A member filling in their phone number has to stop
+//     and parse a tag to learn something that is the same for every field on
+//     the page. If a whole page has one answer, the page says it once.
+//
+//   · "PUBLIC" WOULD BE FALSE. Nothing on the account pages is public in
+//     itself. A name, a town, a country, a postcode district reach Find a
+//     therapist only if the member has opted into the directory AND chosen to
+//     be placed by that address — decided in the LISTING EDITOR, not on the
+//     page carrying the field. onboarding/StepDetails.astro makes the same
+//     point about a name that is public only if listed.
+//
+// Where visibility genuinely varies per field, that is a sign the fields belong
+// on different pages — which is how they are split: /account/details is
+// private, /account/profile IS the public listing. Both say so once, at the
+// top, and neither repeats it per field.
+interface Props {
+  label: string;
+  /** Extra qualifier, e.g. "you sign in with this" or "up to 3". */
+  note?: string;
+  /**
+   * Marks the field the house way: the "Required" tag (ds/components.html),
+   * on the label itself.
+   *
+   * 🛑 THE WORD, NOT AN ASTERISK — the same decision the admin's create pages
+   * took (`admin/event/fields.tsx`, `admin/NewPerson.tsx`), because an asterisk
+   * needs a legend somewhere else on the page explaining what it means, and a
+   * legend is a thing to read before you can start. The mark goes on the field
+   * where it is true and nowhere else; a form whose every label carries it is a
+   * form that has said nothing.
+   */
+  required?: boolean;
+}
+const { label, note, required = false } = Astro.props;
+---
+
+<span class="field-label flex flex-wrap items-center gap-2">
+  {/* `data-label-text`: the span a script appends a conditional mark to. */}
+  <span data-label-text>
+    {label}{note ? ` · ${note}` : ""}{
+      /* `data-required-mark` so a field whose requirement is CONDITIONAL can
+         find its own mark and take it away again — the postcode on the details
+         step is required in the UK and not elsewhere, and the script that
+         follows the country box must not append a second one beside this. */
+      required && (
+        <span class="tag tag-req ml-2" aria-hidden="true" data-required-mark>Required</span>
+      )
+    }
+  </span>
+</span>

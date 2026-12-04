@@ -1,0 +1,63 @@
+---
+import SiteLayout from "../../../layouts/SiteLayout.astro";
+import NotFound from "../../../components/site/NotFound.astro";
+import PageHead from "../../../components/site/PageHead.astro";
+import { speakerDietaryForm } from "../../../services/event-dietary.js";
+import { DIETARY_MAX } from "../../../lib/dietary.js";
+import { TITLE_SUFFIX } from "../../../lib/site-blocks.js";
+
+// A SPEAKER'S OR HOST'S DIETARY NOTES (services/event-dietary.ts),
+// opened from the signed link in the note to speakers and hosts. One box, a
+// Save, and the one confirmation. No JavaScript needed.
+export const prerender = false;
+
+const { slug = "" } = Astro.params;
+const m = Astro.url.searchParams.get("m") ?? "";
+const t = Astro.url.searchParams.get("t") ?? "";
+const form = await speakerDietaryForm({ slug }, m, t);
+if (!form) Astro.response.status = 404;
+const saved = Astro.url.searchParams.get("saved") === "1";
+---
+
+{
+  !form ? (
+    <SiteLayout title={`Not found${TITLE_SUFFIX}`} active="Events" noindex>
+      <NotFound heading="We couldn’t find that link" href={`/events/${slug}`} action="Back to the event" />
+    </SiteLayout>
+  ) : (
+    <SiteLayout title={`Dietary notes · ${form.title}`} active="Events" noindex>
+      <PageHead heading="Any dietary needs?">
+        <p slot="meta" class="mt-4 text-body text-foreground">
+          {form.title}
+          {" · "}
+          <span class="whitespace-nowrap">{form.when}</span>
+        </p>
+      </PageHead>
+      <section class="mx-auto w-full max-w-[1326px] px-4 pb-14 pt-8 md:px-8 lg:px-12 lg:pt-11">
+        <div class="max-w-[640px]">
+          {saved && (
+            <div class="notice notice-success mb-6" role="status" data-dietary-saved>
+              <p class="text-body">Thank you. Your answer has been saved.</p>
+            </div>
+          )}
+          <form method="post" action={`/api/events/${form.eventId}/dietary`} data-speaker-dietary>
+            <input type="hidden" name="slug" value={form.slug} />
+            <input type="hidden" name="m" value={m} />
+            <input type="hidden" name="t" value={t} />
+            <p class="text-body">{form.name}</p>
+            <label for="speaker-dietary" class="field-label mt-4 block">Dietary notes</label>
+            <textarea
+              id="speaker-dietary"
+              name="dietaryRequirements"
+              rows={3}
+              maxlength={DIETARY_MAX}
+              placeholder="e.g. Vegetarian. No nuts."
+              class="field mt-1 w-full py-2"
+            >{form.dietary}</textarea>
+            <button type="submit" class="btn btn-primary mt-4">Save</button>
+          </form>
+        </div>
+      </section>
+    </SiteLayout>
+  )
+}

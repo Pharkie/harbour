@@ -1,0 +1,734 @@
+---
+import { giftAidAskFor, giftAidEnabled } from "../../services/gift-aid.js";
+import { getOwnAccessNeeds, getOwnLastDietary } from "../../services/account.js";
+import EventBooking from "../../components/EventBooking.tsx";
+import { eventSaleOver } from "../../lib/event-attendance.js";
+import ContactSender from "../../components/site/ContactSender.astro";
+import Avatar from "../../components/site/Avatar.astro";
+import { initialsFromName } from "../../lib/avatar.js";
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import NotFound from "../../components/site/NotFound.astro";
+import PageHead from "../../components/site/PageHead.astro";
+import { attendeesWillBeEmailed } from "../../services/event-reminders.js";
+import { formatLabel, getEventBySlug, holdsMemberRate, ownTicketsFor } from "../../services/events.js";
+import { listRecordingsForViewer } from "../../services/event-recordings.js";
+import { recordingOfferFor, recordingPurchaseState } from "../../services/event-recording-sales.js";
+import { isOnWaitingList } from "../../services/event-waiting-list.js";
+import { publicCallForEvent } from "../../services/event-proposals.js";
+import { committeeTicketScope } from "../../services/settings.js";
+import { isOnExco } from "../../services/committee.js";
+import { isCurrentMember, isCurrentStudentMember } from "../../services/membership-check.js";
+import { REFUND_CONTACT_HREF, refundPanel } from "../../lib/event-refund.js";
+import { eventCategoryLabel, eventDays, fullDate, londonDayKey, longDayKey, pounds, timeRange } from "../../lib/format.js";
+import { saleOver } from "../../lib/event-tiers.js";
+import { descriptionToHtml, descriptionToText, headingsOnEventPage } from "../../lib/event-description.js";
+import { sanitizeRichTextHtml } from "../../lib/html-sanitize.js";
+import { isEventLive } from "../../lib/event-live.js";
+import { eventPeopleHeading } from "../../lib/event-people.js";
+import { placesForPublicPanel, typeBooked, typeLimitForPublicPanel, typePlacesLeft } from "../../lib/event-capacity.js";
+import { noPlaceFor } from "../../lib/event-waiting-list.js";
+import { MOST_NUDGES } from "../../lib/event-nudges.js";
+import { nudgesFor } from "../../services/event-nudges.js";
+import { excoCompApplies } from "../../lib/event-comp.js";
+import { structuredData } from "../../lib/structured-data.js";
+import { CONTACT_TOPICS } from "../../lib/contact-topics.js";
+
+// Event detail + booking. Reads the event from the DB in-process during SSR; the
+// booking sidebar is an interactive island. Free tickets confirm immediately;
+// paid tickets hold a place while the booker pays through Stripe Checkout.
+export const prerender = false;
+
+const { slug } = Astro.params;
+const event = slug ? await getEventBySlug(slug) : null;
+import { memberGateHref } from "../../lib/member-gate.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+import { ORG_NAME, ORG_SHORT_NAME } from "../../lib/org.js";
+const member = Astro.locals.member;
+if (!event) {
+  Astro.response.status = 404;
+}
+
+const now = new Date();
+// The event's people: its speakers, and its Hosts list. A host who also speaks
+// is in both.
+const speakerPeople = (event?.people ?? []).filter((p) => p.speaks);
+const hostPeople = (event?.people ?? []).filter((p) => p.hosts).sort((a, b) => a.hostPosition - b.hostPosition);
+// Over once it ENDS, not when it starts: tickets stay on sale while it is under way.
+const isPast = event ? eventSaleOver(event, now) : false;
+// 🛑 CONVERT, THEN SANITISE, AND BOTH EVERY TIME. The column holds editor HTML
+// for events saved in the editor and plain text for the events imported from
+// WordPress (lib/event-description.ts says why there is no migration).
+// `descriptionToHtml` escapes the plain-text branch, so a script tag in plain
+// text renders as characters; `sanitizeRichTextHtml` is the allowlist for the
+// rich branch, which is already applied on write — this is the second half of
+// the same belt, because rendering is the `set:html` sink and a row could
+// predate the write-side rule. Its headings then take this page's ranks
+// (`headingsOnEventPage`), under the h2 above them.
+const descriptionHtml = event ? headingsOnEventPage(sanitizeRichTextHtml(descriptionToHtml(event.description))) : "";
+const descriptionText = event ? descriptionToText(event.description) : "";
+// Structured ticket tiers from the DB — THE pricing model. Both audiences see
+// both prices (ineligible tiers grey out in the island); the server enforces
+// audience on booking.
+const tiers = event?.tiers ?? [];
+const enquiry = Astro.url.searchParams.get("enquiry");
+// The no-JS booking round trip: /api/events/[id]/book answers a form POST with a
+// 303 back here carrying one of these, and the panel renders the same
+// confirmation or error it would have shown inline. Without them a browser with
+// JavaScript off would be told nothing.
+const justBooked = Number(Astro.url.searchParams.get("booked") ?? 0) > 0;
+const bookError = Astro.url.searchParams.get("book");
+// The no-JS "email me if a place comes up" comes back the same way: ?notify=1,
+// or a reason. Not "waitlist": the address bar is something a guest reads.
+const waitlistOutcome = Astro.url.searchParams.get("notify");
+// From the PLAIN-TEXT version: a `<meta>` description is text, and slicing the
+// stored value would put half an opening tag in a search result.
+const eventDescription = event ? `${event.title}. ${eventDays(event.startsAt, event.endsAt)}, ${event.location ?? "Online"}. ${descriptionText.slice(0, 100)}`.slice(0, 155) : undefined;
+// THE PROMOTIONAL PICTURE IS THE EVENT'S CARD. An event shared into a chat or a
+// feed is where a promotional image does most of its work, so it becomes this
+// page's og:image. `undefined` and not null: SiteLayout's default is a
+// destructured one, so a null here would blank the branded fallback rather than
+// fall back to it.
+const eventOgImage = event?.image?.url ?? undefined;
+const eventJsonLd = event
+  ? structuredData({
+      "@context": "https://schema.org",
+      "@type": "Event",
+      name: event.title,
+      // Absolute, because a consumer of this JSON has no page to resolve
+      // against. Same picture the social card uses.
+      ...(event.image ? { image: new URL(event.image.url, Astro.url.origin).href } : {}),
+      startDate: event.startsAt.toISOString(),
+      ...(event.endsAt ? { endDate: event.endsAt.toISOString() } : {}),
+      eventAttendanceMode:
+        event.format === "online"
+          ? "https://schema.org/OnlineEventAttendanceMode"
+          : event.format === "hybrid"
+            ? "https://schema.org/MixedEventAttendanceMode"
+            : "https://schema.org/OfflineEventAttendanceMode",
+      location:
+        event.format === "online"
+          ? { "@type": "VirtualLocation", url: `${Astro.url.origin}/events/${event.slug}` }
+          : { "@type": "Place", name: event.location ?? "" },
+      organizer: { "@type": "Organization", name: ORG_NAME, url: Astro.url.origin },
+      ...(tiers.length > 0
+        ? {
+            // An early rate that has ended is no offer; one still on sale
+            // says until when (lib/event-tiers.ts).
+            offers: tiers
+              .filter((t) => t.audience === "public" && !saleOver(t, londonDayKey(new Date())))
+              .map((t) => ({
+                "@type": "Offer",
+                name: t.label,
+                price: (t.pricePennies / 100).toFixed(2),
+                priceCurrency: "GBP",
+                // Sold out when the event is, or this type is at its own "At
+                // most N places": the fact, with no count beside it.
+                availability:
+                  typePlacesLeft(t, typeBooked(event.bookedByType, t), { capacity: event.capacity, booked: event.booked }) === 0
+                    ? "https://schema.org/SoldOut"
+                    : "https://schema.org/InStock",
+                ...(t.onSaleUntil ? { validThrough: t.onSaleUntil } : {}),
+                url: `${Astro.url.origin}/events/${event.slug}`,
+              })),
+          }
+        : {}),
+    })
+  : null;
+// Per-event, so its hash cannot be in the build-time script-src — the response
+// carries it instead (lib/structured-data.ts).
+if (eventJsonLd) Astro.csp?.insertScriptHash(eventJsonLd.hash);
+const gstamp = (d: Date) => d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+const gcalDates = event ? `${gstamp(event.startsAt)}/${gstamp(event.endsAt ?? new Date(event.startsAt.getTime() + 2 * 60 * 60 * 1000))}` : "";
+// Gift Aid is only offered when the charity has an HMRC reference on file; with
+// none set no declaration is collected anywhere (services/gift-aid.ts).
+const giftAidAvailable = await giftAidEnabled();
+// What ticking it asks for: nothing where the Society holds the address.
+const giftAidAsk = giftAidAvailable ? await giftAidAskFor(Astro.locals.actor) : "nothing";
+// Places TAKEN, so the panel can say whether any are left and refuse before the
+// form rather than after Book. Cancelled bookings don't hold a seat.
+//
+// Off the record rather than a second read of the same table: every event
+// listing carries it, and `getEventBySlug` counts it with the same query.
+const bookedCount = event?.booked ?? 0;
+// Whether THIS reader already holds a place.
+const own = event ? await ownTicketsFor(event.id, member?.id) : { count: 0, firstBookedAt: null };
+// Is a free place going spare for them? Serving on ExCo makes their own place
+// free, ONCE per event, so someone already booked pays for the next one
+// (services/events.ts bookEvent, which decides this again for real).
+// Resolved here so the panel shows what they will actually pay: otherwise the
+// member rate sits there until checkout and the comp looks like it failed, or a
+// £0 is offered to someone who has already had theirs.
+//
+// 🛑 AND HOW FAR IT REACHES IS A SETTING — Events → Event settings → Booking,
+// defaulting to "All events except conferences". `lib/event-comp.ts` holds the
+// rule and the service reads the same pair, so the ladder cannot promise a comp
+// checkout will not honour. With `freePlace` false the panel needs no new copy:
+// the ticket line simply shows the price, and the "Committee: your place is
+// free" note is absent because it is not true.
+const freePlace =
+  !!member && !!event && excoCompApplies(event.category, await committeeTicketScope()) && own.count === 0 && (await isOnExco(member.id));
+// Does this reader hold a paid-up membership? The panel offers the member tier
+// on THIS, not on `signedIn`: a former member still has a login and books at
+// the public rate (services/events.ts bookEvent decides it again for real, and
+// agrees).
+const isMember = await isCurrentMember(Astro.locals.actor);
+// The member rate is theirs once per event: a member who already holds a place
+// at it books again at the standard rate, so the panel does not offer it
+// (services/events.ts bookEvent decides it again for real).
+const memberRateUsed = isMember && !!event && (await holdsMemberRate(event.id, member?.id));
+const memberRate = isMember && !memberRateUsed;
+// A student members' rate is checked against the account, here for the panel
+// and again in bookEvent for real. Asked only where the event has one.
+const isStudentMember = isMember && tiers.some((t) => t.studentMembersOnly) && (await isCurrentStudentMember(Astro.locals.actor));
+// What the panel may say to encourage a booking, and the places it is handed in
+// place of the real two numbers: an island's props are printed into the page,
+// and the count stays off the page until places are short (lib/event-capacity.ts).
+const nudges = event ? ((await nudgesFor([event], new Date(), memberRate)).get(event.id) ?? []).slice(0, MOST_NUDGES) : [];
+const panelPlaces = placesForPublicPanel({ capacity: event?.capacity ?? null, booked: event?.booked ?? 0 });
+// Each type's "At most N places" the same way, and only the fields the panel
+// reads: no type's limit or booked count reaches the page either.
+const panelTiers = tiers.map((t) => ({
+  label: t.label,
+  pricePennies: t.pricePennies,
+  audience: t.audience,
+  eligibility: t.eligibility,
+  concession: t.concession,
+  studentMembersOnly: t.studentMembersOnly === true,
+  onSaleUntil: t.onSaleUntil ?? null,
+  maxPlaces: typeLimitForPublicPanel(t.maxPlaces, event ? typeBooked(event.bookedByType, t) : 0),
+}));
+// Every booking is confirmed by email (services/payment-emails.ts); the attend
+// reminder the day before is separate, and an organiser can switch it off. The
+// panel promises the day-before mail only when this event has one.
+const remindsAttendees = event ? await attendeesWillBeEmailed(event.id) : false;
+
+// The booking panel prefills a member's access and communication needs from
+// their record, because they have already told us once (§85). Their record is
+// the one source — the attendee list reads it and never edits it (§84). Read
+// HERE rather than off the session: it is the most personal thing on the record
+// and one screen needs it, so it does not belong on every request.
+const memberAccessNeeds = member ? await getOwnAccessNeeds(Astro.locals.actor) : null;
+// A catered event that asks: the box starts with what this member said at
+// their latest earlier booking, so they confirm it rather than retype it.
+const memberDietary = member && event?.asksDietary ? await getOwnLastDietary(Astro.locals.actor) : null;
+// A full event's panel offers "email me if a place comes up"; a reader who asked is told
+// so instead of being offered it again.
+const onWaitingList = event && member ? await isOnWaitingList(event.id, member.id) : false;
+
+// This event's recordings as this reader may see them listed — resolved in the
+// service, server-side, against their role and membership.
+// The page renders what it is handed and decides nothing.
+//
+// 🛑 A ROW MAY BE LOCKED, and a locked row is a DIFFERENT TYPE carrying a title
+// and one line about its audience — no url, no host, no passcode: shown and
+// marked, never silently absent. Nothing here has to remember to withhold the
+// link, because a locked row does not have one.
+const recordings = event ? await listRecordingsForViewer(Astro.locals.actor, event.id) : [];
+const watchable = recordings.filter((r) => !r.locked).length;
+// 🛑 THE RECORDING IS ON SALE ONLY TO SOMEBODY WHO WOULD OTHERWISE FIND IT
+// LOCKED: a recording for people who booked that this reader may not yet watch.
+// Staff and holders see it open, so are never offered it. (services/event-recording-sales.ts)
+const recordingOffer =
+  event && recordings.some((r) => r.locked && r.for === "booked") ? await recordingOfferFor(Astro.locals.actor, event) : null;
+// Where the form POST comes back: ?recording=bought, or a reason.
+const recordingFlag = Astro.url.searchParams.get("recording");
+const RECORDING_REFUSALS: Record<string, string> = {
+  not_on_sale: "The recording isn’t on sale.",
+  already_has_access: "You already have this recording.",
+  payments_not_live: "Payments aren’t open yet.",
+  payment_unavailable: "We couldn’t start the payment. Please try again.",
+  sign_in: "Sign in to buy the recording.",
+  not_found: "The recording isn’t on sale.",
+  for_members: "This event is for members.",
+  unavailable: "We couldn’t start the payment. Please try again.",
+};
+const recordingRefusal = recordingFlag && recordingFlag !== "bought" ? (RECORDING_REFUSALS[recordingFlag] ?? "We couldn’t take that. Please try again.") : null;
+// 🛑 "THE RECORDING IS YOURS" IS SAID ONLY OF A PAYMENT THAT HAS SETTLED, and a
+// query string alone says nothing: a crafted ?recording=bought draws no panel,
+// and one that arrives before the webhook says the payment is in. Never drawn on
+// an event that has not ended.
+const recordingPurchase = event && isPast && member && recordingFlag === "bought" ? await recordingPurchaseState(member.id, event.id) : "none";
+const showRecordingPanel =
+  !!event && isPast && (recordingOffer != null || recordingRefusal != null || recordingPurchase !== "none");
+
+// The call for proposals, while there is one to show (docs/conference-proposals.md):
+// open, with the way in, or closed, with the day it closed. Gone once the event
+// has started — a closed call is news to a latecomer, not to an attendee.
+const call = event && !isPast ? await publicCallForEvent(event.id) : null;
+---
+
+{
+  !event ? (
+    <SiteLayout title={`Event not found${TITLE_SUFFIX}`} active="Events">
+      <NotFound heading="We couldn’t find that event" line="It may have been unpublished or the link is out of date." href="/events" action="All events" />
+    </SiteLayout>
+  ) : (
+    <SiteLayout title={`${event.title} · ${ORG_SHORT_NAME} events`} active="Events" description={eventDescription} ogImage={eventOgImage}>
+      {eventJsonLd && (
+        <Fragment slot="head">
+          <script type="application/ld+json" set:html={eventJsonLd.json} is:inline />
+        </Fragment>
+      )}
+      {/* Two columns, as a section page is, mirrored: the page, then the
+          booking beside it, parted by space (ds/patterns.html, "The pages she did not draw"). No
+          breadcrumb: the top menu marks Events, and the head names the event. */}
+      <div class="mx-auto flex w-full max-w-[1326px] flex-col lg:flex-row">
+        <div class="min-w-0 flex-1">
+          <PageHead heading={event.title} column>
+            <div slot="kicker" class="flex flex-wrap gap-2">
+              <span class="tag tag-primary">{eventCategoryLabel(event.category)}</span>
+              <span class="tag">{formatLabel(event.format)}</span>
+              {/* PROMISE vs ARTEFACT. Before the event, the tick is a promise and
+                  says so. Afterwards it is spent: the chip counts the recordings
+                  this reader can actually SEE ON THE PAGE.
+
+                  GREEN ONLY WHEN THERE IS SOMETHING TO WATCH. A chip that counts
+                  locked rows in the good colour reads as "here you are" and then
+                  takes the reader to a row they cannot open; plain, it says a
+                  recording exists, which is the honest half. */}
+              {!isPast && event.recordingAvailable && <span class="tag tag-good">Will be recorded</span>}
+              {recordings.length > 0 && (
+                <a href="#recordings" class="pm-control -my-[11px] no-underline pointer-fine:my-0">
+                  <span class={watchable > 0 ? "tag tag-good" : "tag"}>{recordings.length === 1 ? "Recording" : `${recordings.length} recordings`}</span>
+                </a>
+              )}
+              {isEventLive(event.startsAt, event.endsAt) && <span class="tag tag-good"><span class="animate-pulse">●</span> Live now</span>}
+              {isPast && <span class="tag">Past event</span>}
+              {event.cancelled && <span class="tag tag-warn">Cancelled</span>}
+            </div>
+            {
+              event.cancelled && (
+                <div class="notice notice-warning mt-5">
+                  <p class="text-body">This event has been cancelled.</p>
+                  {event.cancellationReason && <p class="mt-1 text-small leading-relaxed">{event.cancellationReason}</p>}
+                  {/* No word on refunds: the event may have been free, or a
+                      refund may have failed. Each payer's own email
+                      (services/events.ts `cancelEvent`) says what happened to
+                      their payment. */}
+                  <p class="mt-1.5 text-caption">We’ve emailed everyone who booked.</p>
+                </div>
+              )
+            }
+          </PageHead>
+
+          <div class="px-5 py-9 md:px-8 lg:pl-12 lg:pr-11 lg:py-12">
+          {/* The facts, as About's are: each term in 600 beside its detail, in
+              the body's type (ds/patterns.html). */}
+          <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-body leading-[1.6] sm:gap-x-10">
+            <dt class="font-semibold text-foreground">Date</dt>
+            <dd class="m-0 text-foreground">{eventDays(event.startsAt, event.endsAt)}</dd>
+            <dt class="font-semibold text-foreground">Time</dt>
+            <dd class="m-0 text-foreground">{timeRange(event.startsAt, event.endsAt)}</dd>
+            <dt class="font-semibold text-foreground">{event.format === "in_person" ? "Venue" : "Where"}</dt>
+            <dd class="m-0 text-foreground">
+              {event.location || formatLabel(event.format)}
+              {event.venueMapsUrl && (
+                <a href={event.venueMapsUrl} target="_blank" rel="noopener" class="ml-2 text-primary no-underline hover:underline">
+                  View on map ↗
+                </a>
+              )}
+            </dd>
+            {/* 🛑 THE SIZE OF THE ROOM IS NOT WORTH SAYING ONCE THERE IS NONE
+                OF IT LEFT. "Capacity · 7 places" beside a booking panel reading
+                "No places available." reads as seven going, which is why the
+                home card drops the same line (index.astro).
+
+                DROPPED rather than made to carry "No places available": unlike
+                the card, this page has a panel that already says it, and two
+                copies of one sentence on one screen say the same fact twice.
+                Full is the panel's full (`noPlaceFor`): every rate this reader
+                may book at its own limit drops it too. */}
+            {event.capacity != null && !noPlaceFor({ ...event, booked: bookedCount }, memberRate) && (
+              <>
+                <dt class="font-semibold text-foreground">Capacity</dt>
+                <dd class="m-0 text-foreground">{event.capacity} places</dd>
+              </>
+            )}
+            {/* Add to calendar: a Google link and a universal .ics (Apple, Outlook).
+                Each link is 44px tall and `-my-2` hands the extra back, so the
+                row keeps its line. Wrapped onto two lines, they sit 44px
+                apart (`gap-y-4`), so the two tap areas meet and never overlap.
+                With a mouse (`pointer-fine:`) each keeps its drawn line. */}
+            <dt class="font-semibold text-foreground">Add to calendar</dt>
+            <dd class="m-0 flex flex-wrap gap-x-5 gap-y-4 pointer-fine:gap-y-1">
+              <a
+                href={`https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(event.title)}&dates=${gcalDates}&details=${encodeURIComponent(`Details and booking: ${Astro.url.origin}/events/${event.slug}`)}&location=${encodeURIComponent(event.location ?? "Online")}`}
+                target="_blank"
+                rel="noopener"
+                class="pm-control -my-2 text-primary no-underline hover:underline pointer-fine:my-0"
+              >
+                Google Calendar ↗
+              </a>
+              <a href={`/api/events/${event.id}/calendar.ics`} class="pm-control -my-2 text-primary no-underline hover:underline pointer-fine:my-0">
+                Apple / Outlook (.ics)
+              </a>
+            </dd>
+          </dl>
+
+          {/* The promotional picture, ahead of the words it is promoting.
+              Constrained rather than full-bleed: it shares the prose column, and
+              the intrinsic size is on the tag so the page does not jump as it
+              loads. The description belongs to the picture (site_files.alt); an
+              undescribed one is decorative here, because the title above it and
+              the paragraphs below say what this event is. */}
+          {event.image && (
+            <img
+              src={event.image.url}
+              alt={event.image.alt ?? ""}
+              width={event.image.width ?? undefined}
+              height={event.image.height ?? undefined}
+              class="mt-10 h-auto w-full max-w-[560px] bg-surface"
+            />
+          )}
+
+          {/* No description, no heading: a heading with nothing under it reads
+              as a page that failed to load. */}
+          {descriptionText.trim() && (
+            <>
+              <h2 class="mt-10 text-subhead">About this event</h2>
+              {/* `.prose-page prose-event` — the SAME stylesheet the website's own
+                  pages render through, so a bulleted agenda or a subheading looks
+                  like the website's prose rather than like browser defaults. `.prose-event`
+                  carries the two differences this context needs: the body type this
+                  page already used, and headings that stay UNDER "About this
+                  event" rather than out-shouting it. `.prose-event-page` styles
+                  them at the ranks this page prints them at. */}
+              <div class="prose-page prose-event prose-event-page" set:html={descriptionHtml} />
+            </>
+          )}
+
+          {/* SPEAKERS: a portrait beside the paragraph about the person, which
+              is how the Society bills them. The float is desktop-only —
+              on a phone a 160px picture beside text leaves neither enough room,
+              so they stack. `after:table` closes the float so the next speaker
+              starts below this one rather than beside their neighbour's chin. */}
+          {(speakerPeople.length > 0 || event.speakers.length > 0) && (
+            <div class="mt-10">
+              <h2 class="text-subhead">{eventPeopleHeading(speakerPeople.map((p) => p.role), event.speakers.length)}</h2>
+
+              {/* THE MEMBERS, BILLED AS THE EVENT BILLS THEM: the name shown, their
+                  speaker photo (never the profile photo) and a paragraph, each
+                  only when there is one. The name links to their profile only
+                  where the directory would show one — services/event-people.ts
+                  decides that, once, using the directory's own predicate. */}
+              {speakerPeople.map((p) => (
+                <div class="mt-6 sm:flex sm:items-start sm:gap-5">
+                  {p.photoUrl ? (
+                    <img
+                      src={p.photoUrl}
+                      alt=""
+                      width="160"
+                      height="160"
+                      loading="lazy"
+                      class="mb-3 aspect-square w-32 rounded-full bg-surface object-cover sm:mb-0 sm:w-40 sm:shrink-0"
+                      data-person-photo
+                    />
+                  ) : (
+                    <div class="mb-3 h-32 w-32 shrink-0 sm:mb-0 sm:h-40 sm:w-40 [&>span]:!h-full [&>span]:!w-full"><Avatar first="" last="" initials={p.initials} seed={p.memberId} size={160} /></div>
+                  )}
+                  <div class="min-w-0 flex-1">
+                    <h3 class="text-[1.125rem] text-foreground">
+                      {p.href ? (
+                        <a href={p.href} class="pm-control text-primary no-underline hover:underline">
+                          {p.name}
+                        </a>
+                      ) : (
+                        p.name
+                      )}
+                    </h3>
+                    {p.bio
+                      .split("\n\n")
+                      .filter(Boolean)
+                      .map((para) => (
+                        <p class="mt-2 whitespace-pre-line text-body leading-[1.6] text-foreground">{para}</p>
+                      ))}
+                  </div>
+                </div>
+              ))}
+              {event.speakers.map((s) => (
+                <div class="mt-6 sm:flex sm:items-start sm:gap-5">
+                  {s.image ? (
+                    <img
+                      src={s.image.url}
+                      alt={s.image.alt ?? ""}
+                      width={s.image.width ?? undefined}
+                      height={s.image.height ?? undefined}
+                      loading="lazy"
+                      class="mb-3 aspect-square w-32 rounded-full bg-surface object-cover sm:mb-0 sm:w-40 sm:shrink-0"
+                    />
+                  ) : (
+                    <div class="mb-3 h-32 w-32 shrink-0 sm:mb-0 sm:h-40 sm:w-40 [&>span]:!h-full [&>span]:!w-full"><Avatar first="" last="" initials={initialsFromName(s.name)} seed={s.name} size={160} /></div>
+                  )}
+                  <div class="min-w-0 flex-1">
+                    <h3 class="text-[1.125rem] text-foreground">{s.name}</h3>
+                    {s.bio
+                      .split("\n\n")
+                      .filter(Boolean)
+                      .map((p) => (
+                        <p class="mt-2 whitespace-pre-line text-body leading-[1.6] text-foreground">{p}</p>
+                      ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {hostPeople.length > 0 && (
+            <div class="mt-10">
+              <h2 class="text-subhead">{hostPeople.length === 1 ? "Host" : "Hosts"}</h2>
+              {hostPeople.map((p) => (
+                <div class="mt-6 sm:flex sm:items-start sm:gap-5">
+                  {p.photoUrl ? (
+                    <img
+                      src={p.photoUrl}
+                      alt=""
+                      width="160"
+                      height="160"
+                      loading="lazy"
+                      class="mb-3 aspect-square w-32 rounded-full bg-surface object-cover sm:mb-0 sm:w-40 sm:shrink-0"
+                      data-person-photo
+                    />
+                  ) : (
+                    <div class="mb-3 h-32 w-32 shrink-0 sm:mb-0 sm:h-40 sm:w-40 [&>span]:!h-full [&>span]:!w-full"><Avatar first="" last="" initials={p.initials} seed={p.memberId} size={160} /></div>
+                  )}
+                  <div class="min-w-0 flex-1">
+                    <h3 class="text-[1.125rem] text-foreground">
+                      {p.href ? (
+                        <a href={p.href} class="pm-control text-primary no-underline hover:underline">
+                          {p.name}
+                        </a>
+                      ) : (
+                        p.name
+                      )}
+                    </h3>
+                    {p.bio
+                      .split("\n\n")
+                      .filter(Boolean)
+                      .map((para) => (
+                        <p class="mt-2 whitespace-pre-line text-body leading-[1.6] text-foreground">{para}</p>
+                      ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {event.links.length > 0 && (
+            <ul class="mt-6 flex flex-col gap-1.5">
+              {event.links.map((l) => (
+                <li>
+                  <a href={l.url} target="_blank" rel="noopener nofollow" class="pm-control text-small text-primary no-underline hover:underline">
+                    {l.text} ↗
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {event.attachments.length > 0 && (
+            <div class="mt-6">
+              <div class="kicker">Downloads</div>
+              <ul class="mt-2 flex flex-col gap-1.5">
+                {event.attachments.map((a) => (
+                  <li>
+                    <a
+                      href={`/api/events/${event.id}/attachment/${a.key.split("/").pop()}`}
+                      class="pm-control text-small text-primary no-underline hover:underline"
+                    >
+                      {a.name} ↓
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {call && (
+            <div id="call-for-proposals" class="mt-10 scroll-mt-6">
+              <h2 class="text-subhead">Call for proposals</h2>
+              {call.state === "open" ? (
+                <>
+                  <p class="mt-2 text-body text-foreground">{`Closes ${longDayKey(call.closesOn)}`}</p>
+                  <a href={`/events/${event.slug}/propose`} class="btn btn-primary mt-4 no-underline">
+                    Propose a session
+                  </a>
+                </>
+              ) : (
+                <p class="mt-2 text-body text-foreground">{`Closed on ${longDayKey(call.closesOn)}`}</p>
+              )}
+            </div>
+          )}
+
+          {recordings.length > 0 && (
+            <div id="recordings" class="mt-10 scroll-mt-6">
+              <h2 class="text-subhead">{recordings.length === 1 ? "Recording" : "Recordings"}</h2>
+              <ul class="mt-3 flex flex-col gap-3">
+                {recordings.map((r) =>
+                  r.locked ? (
+                    /* A LOCKED ROW LINKS TO THE GATE (memberGateHref, the same
+                       chokepoint as the Circular archive and the
+                       journal), never to the recording: this row's TYPE has no
+                       url to give it. */
+                    <li>
+                      {r.for === "booked" && !!member ? (
+                        <span class="text-small text-foreground-muted">{r.label}</span>
+                      ) : (
+                        <a href={r.for === "booked" ? `/sign-in?next=${encodeURIComponent(`/events/${event.slug}#recordings`)}` : memberGateHref(!!member, `/events/${event.slug}#recordings`)} class="pm-control text-small text-foreground-muted no-underline hover:text-primary hover:underline">
+                          {r.label}
+                        </a>
+                      )}
+                      <span class="mt-0.5 block text-caption text-foreground-subtle">{r.audience}</span>
+                    </li>
+                  ) : (
+                    <li>
+                      <a href={r.url} target="_blank" rel="noopener" class="pm-control text-small text-primary no-underline hover:underline">
+                        {r.label} ↗
+                      </a>
+                      {r.host && <span class="ml-2 text-caption text-foreground-subtle">{r.host}</span>}
+                      {/* The passcode sits with the link it opens. It reached this
+                          page only because the service admitted this reader. */}
+                      {r.accessNote && <span class="mt-0.5 block text-caption text-foreground-muted">{r.accessNote}</span>}
+                    </li>
+                  ),
+                )}
+              </ul>
+            </div>
+          )}
+
+          {/* Contact the organiser — per-event switch (admin); relay keeps the
+              organisers' addresses private (reply-to = enquirer). An enquiry
+              reaches every organiser, so the words follow how many. */}
+          {event.contactFormEnabled && (
+            <div id="contact" class="mt-10">
+              {enquiry === "sent" ? (
+                <div class="notice notice-success text-caption leading-[1.5]">
+                  <strong class="font-medium">Enquiry sent.</strong> {event.organiserCount > 1 ? "A host" : "The host"} will reply to you directly by email.
+                </div>
+              ) : (
+                <details class="group" open={enquiry === "invalid" || enquiry === "error"}>
+                  <summary class="pm-control w-fit cursor-pointer list-none font-medium text-action hover:underline [&::-webkit-details-marker]:hidden">
+                    Got a question? Contact the {event.organiserCount > 1 ? "hosts" : "host"}
+                  </summary>
+                  <form method="POST" action={`/api/events/${event.id}/enquire`} class="mt-3 flex flex-col gap-2.5">
+                    <input type="hidden" name="slug" value={event.slug} />
+                    {enquiry === "invalid" && (
+                      <p class="text-caption text-danger">Please add your name, a valid email, and a short message.</p>
+                    )}
+                    {enquiry === "error" && (
+                      <p class="text-caption text-danger">Sorry, we couldn’t send that just now. Please try again.</p>
+                    )}
+                    {member ? (
+                      <ContactSender member={member} />
+                    ) : (
+                      <>
+                        <input type="text" name="name" required autocomplete="name" placeholder="Your name" class="field" aria-label="Your name" />
+                        <input type="email" name="email" required autocomplete="email" placeholder="Your email" class="field" aria-label="Your email" />
+                      </>
+                    )}
+                    <textarea name="message" required minlength="5" placeholder="Your question…" class="field min-h-[90px]" aria-label="Your question"></textarea>
+                    <input type="text" name="company" tabindex="-1" autocomplete="off" class="hidden" aria-hidden="true" />
+                    <button type="submit" class="btn btn-primary">Send enquiry</button>
+                  </form>
+                </details>
+              )}
+            </div>
+          )}
+          </div>
+        </div>
+
+        {/* Booking column — interactive island (tier selection and Book).
+            No rule beside the column; the island owns the panel rather than
+            being wrapped in one here: on a phone the panel becomes a bottom
+            sheet behind a pinned bar, so its chrome (the phone's rule, sticky,
+            and `data-event-id`) has to be on the element the island itself
+            repositions. */}
+        <aside class="lg:w-[28rem] lg:shrink-0 lg:py-14 lg:pl-[1.375rem] lg:pr-[1.625rem]">
+          {showRecordingPanel && event && (
+            <div id="event-booking-panel" class="bg-background lg:sticky lg:top-14 max-lg:border-t max-lg:border-section">
+              <div class="px-[22px] py-5">
+                <div class="kicker">Recording</div>
+                {recordingPurchase === "held" ? (
+                  <div role="status">
+                    <p class="mt-3 text-small leading-relaxed text-foreground">The recording is yours.</p>
+                    <p class="mt-2 text-caption leading-relaxed text-foreground-muted">
+                      <a href="#recordings" class="text-primary">Watch it below</a>.
+                    </p>
+                  </div>
+                ) : recordingPurchase === "pending" ? (
+                  <p role="status" class="mt-3 text-small leading-relaxed text-foreground">Payment received. The recording opens in a moment.</p>
+                ) : (
+                  <>
+                    {recordingRefusal && <p role="alert" class="mt-3 text-caption text-danger">{recordingRefusal}</p>}
+                    {recordingOffer && (
+                      <>
+                        <dl class="mt-3 flex flex-col gap-1 text-small text-foreground">
+                          <div class="flex items-baseline justify-between gap-3">
+                            <dt>Price</dt>
+                            <dd class="tabular-nums">{recordingOffer.standardPennies === 0 ? "Free" : pounds(recordingOffer.standardPennies)}</dd>
+                          </div>
+                          <div class="flex items-baseline justify-between gap-3">
+                            <dt>Member price</dt>
+                            <dd class="tabular-nums">{recordingOffer.memberPennies === 0 ? "Free" : pounds(recordingOffer.memberPennies)}</dd>
+                          </div>
+                        </dl>
+                        {member ? (
+                          <form method="post" action={`/api/events/${event.id}/book`} class="mt-4">
+                            <input type="hidden" name="slug" value={event.slug} />
+                            <input type="hidden" name="recording" value="1" />
+                            <button type="submit" class="btn btn-primary w-full">{recordingOffer.pricePennies === 0 ? "Get the recording · free" : `Buy the recording · ${pounds(recordingOffer.pricePennies)}`}</button>
+                          </form>
+                        ) : (
+                          <a href={`/sign-in?next=${encodeURIComponent(`/events/${event.slug}`)}`} class="btn btn-primary mt-4 w-full">Sign in to watch</a>
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+          {!showRecordingPanel && (
+          <EventBooking
+            client:load
+            eventId={event.id}
+            slug={event.slug}
+            initialBooked={justBooked}
+            initialError={bookError}
+            alreadyBooked={own.count}
+            alreadyBookedOn={own.firstBookedAt ? fullDate(own.firstBookedAt) : null}
+            remindsAttendees={remindsAttendees}
+            tiers={panelTiers}
+            isPast={isPast}
+            cancelled={event.cancelled}
+            bookingOpen={event.bookingOpen}
+            signInNext={`/events/${event.slug}`}
+            donationsEnabled={event.donationsEnabled}
+            refund={refundPanel(event.startsAt, event.refundPolicy, { selfCancel: !!member })}
+            refundContactHref={REFUND_CONTACT_HREF}
+            giftAidAvailable={giftAidAvailable}
+            giftAidAsk={giftAidAsk}
+            capacity={panelPlaces.capacity}
+            booked={panelPlaces.booked}
+            nudges={nudges}
+            memberOnly={event.memberOnly}
+            signedIn={!!member}
+            isMember={isMember}
+            isStudentMember={isStudentMember}
+            inPerson={event.format !== "online"}
+            memberRateUsed={memberRateUsed}
+            freePlace={freePlace}
+            memberName={member?.name || undefined}
+            memberEmail={member?.email}
+            memberAccessNeeds={memberAccessNeeds}
+            asksDietary={event.asksDietary}
+            contactHref={event.contactFormEnabled ? "#contact" : `/contact?topic=${encodeURIComponent(CONTACT_TOPICS.find((t) => t.recipient === "events")?.label ?? "")}`}
+            memberDietary={memberDietary}
+            onWaitingList={onWaitingList}
+            waitlistOutcome={waitlistOutcome}
+          />
+          )}
+        </aside>
+      </div>
+    </SiteLayout>
+  )
+}

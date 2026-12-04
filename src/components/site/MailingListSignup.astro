@@ -1,0 +1,66 @@
+---
+import { SIGNUP_THANKS, signupStatus } from "../../lib/mailing-list-status.js";
+
+// Mailing-list sign-up, as a block a page can carry (the `mailing-list`
+// embed). Every website page also ends on the sign-up band (SignupBand.astro),
+// which says the same things through the same `signupStatus`.
+//
+// No JavaScript: a form POST to /api/subscribe, which emails a confirmation
+// link and redirects back here with a flag. `next` carries the current path so
+// the reader lands where they were.
+//
+// Name and email are all required. An account is offered once the link is
+// opened (pages/subscribe/[token].astro) rather than asked for first: the point
+// of this form is to be the smallest possible commitment.
+interface Props {
+  /** Path to return to, e.g. "/" or "/journal". */
+  next: string;
+  heading?: string;
+  blurb?: string;
+}
+const { next, heading = "Subscribe to our mailing list", blurb } = Astro.props;
+
+const { subscribed, error } = signupStatus(Astro.url.searchParams);
+---
+
+{/* Its ids differ from the band's, which is on the same page. */}
+<div id="mailing-list-block" class="not-prose">
+  {/* Empty heading = the caller has already set one at its own size,
+      e.g. the homepage's full-width bar. */}
+  {heading && <div class="font-serif text-body font-semibold leading-tight">{heading}</div>}
+  {blurb && <p class="mt-2 text-caption leading-normal text-foreground-muted">{blurb}</p>}
+
+  {subscribed ? (
+    <p class="notice notice-success mt-3 text-small">{SIGNUP_THANKS}</p>
+  ) : (
+    <form method="POST" action="/api/subscribe" class="mt-3 flex flex-col gap-2.5">
+      <input type="hidden" name="next" value={next} />
+      {error && <p class="m-0 text-caption text-danger">{error}</p>}
+      {/* 🛑 `.field`, NOT A HAND-ROLLED COPY OF IT. These three carried
+          `rounded border border-border bg-surface px-3 py-2` — near enough to
+          the house control to look right and not it, so they missed the focus
+          ring, the hover border and, worse, the themed placeholder. These
+          fields are labelled `sr-only`, so the placeholder IS the visible
+          label, and it was falling back to the browser's default grey. */}
+      <div class="flex flex-wrap gap-2.5">
+        <label class="sr-only" for="mlb-first">First name</label>
+        <input id="mlb-first" name="first_name" required autocomplete="given-name" placeholder="First name"
+               class="field min-w-0 flex-1" />
+        <label class="sr-only" for="mlb-last">Last name</label>
+        <input id="mlb-last" name="last_name" required autocomplete="family-name" placeholder="Last name"
+               class="field min-w-0 flex-1" />
+      </div>
+      <div class="flex flex-wrap gap-2.5">
+        <label class="sr-only" for="mlb-email">Email</label>
+        <input id="mlb-email" name="email" type="email" required autocomplete="email" placeholder="you@example.org"
+               class="field min-w-0 flex-1" />
+        <button type="submit" class="btn btn-primary px-4 py-2 text-small">Subscribe</button>
+      </div>
+      {/* What the consent covers and the right to withdraw it, and nothing
+          else: no reassurance about a risk nobody raised. */}
+      <p class="m-0 text-caption leading-normal text-foreground-subtle">
+        Occasional news from the Society. You can unsubscribe from any email.
+      </p>
+    </form>
+  )}
+</div>

@@ -1,0 +1,100 @@
+---
+import ArchiveChecker from "../../components/ArchiveChecker.tsx";
+import { JOURNAL_TITLE } from "../../lib/org.js";
+import { archiveStartYear } from "../../services/journal.js";
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import { canUseChecker } from "../../services/archive-checker.js";
+
+// Archive Checker — the volunteer QA workspace (port of the OJS plugin; see
+// docs/archive-checker.md). Members compare each article's original PDF with
+// the converted HTML and approve or report problems. The page only gates and
+// mounts; the workspace itself is a client-rendered island talking to
+// /api/archive-checker/* (it pages through all 1,400 articles client-side,
+// and the API re-checks identity per request — nothing is trusted client-side).
+export const prerender = false;
+
+if (!Astro.locals.member) return Astro.redirect("/sign-in?next=/journal/archive-checker");
+const allowed = await canUseChecker(Astro.locals.actor);
+
+// Derived, never typed — see services/journal.ts archiveStartYear.
+const archiveFrom = await archiveStartYear();
+---
+
+<SiteLayout title={`Archive Checker · ${JOURNAL_TITLE}`} active="journal">
+  {
+    allowed ? (
+      <div class="mx-auto max-w-[1700px] px-3 pb-4 sm:px-4">
+        <ArchiveChecker client:only="react" archiveFrom={archiveFrom} />
+      </div>
+    ) : (
+      <div class="mx-auto max-w-2xl px-4 py-16">
+        <div class="mono text-kicker tracking-[0.14em] text-foreground-subtle">ARCHIVE CHECKER</div>
+        <h1 class="mt-2 font-serif text-3xl">An active membership is needed</h1>
+        <p class="mt-4 text-foreground-muted">
+          Checking the archive means reading the full text of paywalled articles side-by-side with the original PDFs, so it's open to active
+          members and staff. Your membership isn't currently active.
+        </p>
+        <p class="mt-4">
+          <a class="btn btn-primary" href="/account">
+            Review your membership
+          </a>
+        </p>
+      </div>
+    )
+  }
+</SiteLayout>
+
+<style is:global>
+  /* Pipeline-extracted end-matter is labelled so reviewers can see what the
+     conversion classified (same affordance as the OJS plugin's CSS markers). */
+  .checker-body .jats-notes,
+  .checker-body .jats-bios,
+  .checker-body .jats-provenance {
+    border-left: 3px solid var(--color-border);
+    padding-left: 0.9rem;
+    margin-top: 1.5rem;
+    position: relative;
+    /* The article page's own setting of these (global.css) gives way here. */
+    border-top: 0;
+    border-bottom: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+  .checker-body .jats-notes::before,
+  .checker-body .jats-bios::before,
+  .checker-body .jats-provenance::before {
+    display: block;
+    font-family: var(--font-mono, monospace);
+    font-size: 10.5px;
+    letter-spacing: 0.12em;
+    color: var(--color-foreground-subtle);
+    margin-bottom: 0.4rem;
+  }
+  .checker-body .jats-notes::before {
+    content: "NOTES";
+  }
+  .checker-body .jats-bios::before {
+    content: "AUTHOR BIO";
+  }
+  .checker-body .jats-provenance::before {
+    content: "PROVENANCE";
+  }
+  /* The checker renders body text at reading scale but tighter than the
+     article page (it's a side-by-side comparison surface). */
+  .checker-body .article-body p {
+    font-size: 15.5px;
+    line-height: 1.55;
+  }
+  .checker-body .article-body h2 {
+    font-size: 20px;
+    margin-top: 1.75rem;
+  }
+  .checker-body .article-body h3 {
+    font-size: 17px;
+  }
+  .checker-body .article-body blockquote {
+    font-size: 19px;
+    margin: 1.25rem 0;
+    padding: 0.75rem 0;
+  }
+</style>

@@ -1,0 +1,126 @@
+---
+import { wizardStepHref, type WizardMode } from "../../../lib/onboarding-steps.js";
+import StepError from "./StepError.astro";
+import { PlaceList } from "../../PlaceList";
+import { directoryPlacement, homeDirectoryLine, listWorkLocations } from "../../../services/work-locations.js";
+import { LOCATIONS_SUBMITTED_FIELD, ACCESS_SUBMITTED_FIELD, SUBMIT_CONTINUE, SUBMIT_FIELD, SUBMIT_STAY } from "../../../lib/work-location-form.js";
+import { getOwnProfile } from "../../../services/account.js";
+import type { Actor } from "../../../services/authz.js";
+
+/**
+ * Step 4c. Everywhere somebody can be found, and how easy each one is to get into.
+ *
+ * 🛑 THE LIST ITSELF IS `components/PlaceList.tsx`, SHARED WITH /account/profile
+ * AND THE ADMIN RECORD; the component's own comment carries the reasoning and
+ * the anatomy.
+ *
+ * 🛑 IT TAKES AS MANY ADDRESSES AS THEY HAVE. A therapist with rooms in two
+ * towns is ordinary.
+ *
+ * 🛑 ACCESS IS PER ADDRESS (§78). A step-free room in Clapham and a first-floor
+ * one in Soho are two different answers; one flag on the person would be wrong
+ * about one of them, in the direction that sends somebody on a journey they
+ * cannot complete. Only members who see clients in person are asked: online
+ * only is the answer for a great many members and is not an accessibility
+ * failure.
+ *
+ * 🛑 ONE FORM, AND EVERY BUTTON ON IT SAVES EVERYTHING TYPED ON THE PAGE, so
+ * the step's primary button never discards a corrected town. An unsaved-changes
+ * guard would need JavaScript, and this flow has to work without it. So each
+ * card's fields are namespaced by its row id (lib/work-location-form.ts) and
+ * attached to the step's own form by `form=`, and every button posts the whole
+ * page.
+ *
+ * 🛑 `client:load`, AND THE STEP STILL WORKS WITH SCRIPTING OFF. Astro renders
+ * the island's HTML on the server; every field in it carries a real `name` and
+ * `form="whereForm"`, and its disclosures are native `<details>`. Hydration adds
+ * the Cancel button, and nothing else needs it. `client:load` rather than
+ * `client:visible` because the list is the first thing on the step and a member
+ * who starts typing immediately should not be racing an intersection observer.
+ */
+interface Props {
+  memberId: string;
+  actor: Actor;
+  error: string | null;
+
+  /** Which mode's forms these are — the hidden field every wizard POST carries
+   *  so the route knows where to send the member next. Defaults to the cut-over
+   *  in `wizardModeFrom`, so a form without it behaves exactly as it always did. */
+  mode?: WizardMode;
+}
+const { memberId, actor, error, mode = "welcome" } = Astro.props;
+const profile = await getOwnProfile(actor);
+const locations = await listWorkLocations(memberId);
+const placement = await directoryPlacement(memberId);
+// What is actually published for their own address — the district, never the
+// doorstep — through the shared rule (postcode OR town), so a member practising
+// in Athens sees the address they have rather than an empty line. One
+// derivation, shared with /account/profile and the admin record.
+const homeLine = await homeDirectoryLine(memberId);
+---
+
+<StepError error={error} mode={mode} />
+
+{/* 🛑 DECLARED EMPTY, WITH EVERY FIELD ON THE PAGE ATTACHED BY `form=`. It is
+    the only form here: the cards below are plain elements whose fields attach
+    to this one, so the big button carries every card. A field anywhere on
+    this step without form="whereForm" silently does not save. */}
+<form method="POST" action="/api/welcome/listing-where" id="whereForm"></form>
+<input type="hidden" name="mode" value={mode} form="whereForm" />
+
+{/* 🛑 NO SECOND HEADING. The page heading carries the question
+    (lib/onboarding-steps.ts), and this is simply the list. */}
+<section class="mt-8">
+  {/* Says the cards were RENDERED, the same guard the boxes above carry. Without
+      it a post from anywhere else would read as "every address cleared". */}
+  <input type="hidden" name={LOCATIONS_SUBMITTED_FIELD} value="1" form="whereForm" />
+  {/* And the access boxes with them. */}
+  <input type="hidden" name={ACCESS_SUBMITTED_FIELD} value="1" form="whereForm" />
+
+  {/* 🛑 `listed` BELOW IS `placement.optedIn`, THE STORED SWITCH — the
+      fact `removeWorkLocation` guards on, and never `wants_listing`, which
+      is what the member ASKED for and may not be in force yet. Somebody whose
+      opt-in has not been applied cannot be unlisted by a Remove, because they
+      are not listed, and locking the control for them would be a new dead end.
+      It is what makes Remove inert while it is the only thing placing them. */}
+
+  {/* 🛑 ALWAYS `true`, AND THAT IS THE STEP'S PRECONDITION RATHER THAN A
+      SIMPLIFICATION. Access is asked only of somebody who sees people face
+      to face, and this step exists only for such a member
+      (`onlyIfSeesInPerson` in lib/onboarding-steps.ts), so the condition is
+      "do not draw the step" rather than "hide the panel". */}
+  <PlaceList
+    client:load
+    asksAccess
+    home={{
+      line: homeLine,
+      placeable: placement.hasHomeLocation,
+      seesPeopleHere: profile?.directoryUseHomeAddress ?? true,
+      access: placement.homeAccessFeatures,
+      unplacedReason: profile?.unplacedReason ?? null,
+      // The one screen that can fix an address with no postcode and no town is
+      // the details step, and in THIS mode — a `/welcome/…` link would drop a
+      // renewing member into the cut-over journey.
+      fix: { href: wizardStepHref(mode, "details"), label: "Check we hold the right details" },
+    }}
+    places={locations.map((w) => ({
+      id: w.id,
+      label: w.label ?? "",
+      addressLine: w.addressLine ?? "",
+      town: w.town ?? "",
+      postcode: w.postcode ?? "",
+      access: w.accessFeatures,
+      unplaced: w.latitude == null,
+    }))}
+    save={{ kind: "form", formId: "whereForm", stayValue: SUBMIT_STAY }}
+    listed={placement.optedIn}
+  />
+</section>
+
+{/* The continue control sits AFTER the addresses, because they are the work of
+    this page. Above them it read as "save the two boxes at the top", and a
+    member who pressed it before adding an address left without one. */}
+<div class="mt-10 flex flex-wrap items-center gap-3">
+  <button type="submit" form="whereForm" name={SUBMIT_FIELD} value={SUBMIT_CONTINUE} class="btn btn-primary">Confirm and continue</button>
+</div>
+

@@ -1,0 +1,48 @@
+# Local-dev Postgres only (per CLAUDE.md: Docker is just for Postgres in dev).
+# Production Postgres runs from the deployment's own compose file, not this one.
+services:
+  postgres:
+    image: postgres:17-alpine
+    # 🛑 ONE SERVER, EVERY SESSION, AND THE STOCK CEILING IS 100.
+    #
+    # A worktree gets its own DATABASE, not its own server, so every session on
+    # the machine spends from one pool of connection slots. Postgres ships with
+    # `max_connections = 100`, and a gate whose e2e phase runs as three shards
+    # exhausts it: "sorry, too many clients already" in `docker logs` on this
+    # container, and a gate red on specs in files its branch never touched. See
+    # docs/conventions.md for the demand arithmetic.
+    #
+    # 200, not 300: the Docker VM is under 4 GiB and this container already holds
+    # a large share of it, with no memory limit, so 300 occupied backends (~5 MB
+    # private each on top of shared_buffers) is an OOM that would take every
+    # session's connections with it. 200 covers a whole sharded gate with wide
+    # headroom once the pools beside it are right-sized.
+    #
+    # 🛑 HERE RATHER THAN `ALTER SYSTEM SET`. That writes postgresql.auto.conf
+    # into the data volume, where it survives but is invisible to anyone reading
+    # this file — a fourth place operational truth would live. A fresh machine
+    # gets the right ceiling from `docker compose up` and from nothing else.
+    command: postgres -c max_connections=200
+    # 🛑 EVERY SESSION LOSES POSTGRES WHEN DOCKER RESTARTS WITHOUT THIS. Set by
+    # hand with `docker update` instead, it would be lost whenever the container
+    # is recreated from this file. `bun run db:worktree` puts it back on a
+    # container that has lost it (scripts/lib/machine-health.ts).
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-harbour}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-harbour}
+      POSTGRES_DB: ${POSTGRES_DB:-harbour}
+    ports:
+      # Bound to localhost so a dev machine on an untrusted network doesn't expose
+      # Postgres (default creds) to the LAN.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - harbour-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-harbour} -d ${POSTGRES_DB:-harbour}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  harbour-pgdata:

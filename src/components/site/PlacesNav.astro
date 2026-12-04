@@ -1,0 +1,72 @@
+---
+// THE PLACES LIST (ds/patterns.html, "Rails: places, then filters"), the top of
+// Find a therapist's rail. Places are links, never tick boxes: one is current,
+// London's boroughs sit under it, and each count is who is in the place, which
+// no tick moves. On a phone, where the rail is the Filters sheet, the page
+// puts this after the list instead.
+import type { PlaceRow } from "../../lib/directory-place-pages.js";
+interface Props {
+  rows: PlaceRow[];
+  current: string;
+  /** Everyone listed: the count beside All therapists. */
+  listed: number;
+  class?: string;
+}
+const { rows, current, listed, class: className } = Astro.props;
+const all = "/find-a-therapist";
+const isOn = (href: string) => href === current;
+const branchOpen = (r: PlaceRow) => isOn(r.href) || (r.children ?? []).some((c) => isOn(c.href));
+const row = "flex min-h-11 items-center justify-between gap-3 border-l-2 pl-2.5 pr-1 text-caption no-underline pointer-fine:min-h-9";
+const on = "border-primary bg-selected font-medium text-foreground";
+const off = "border-transparent text-foreground hover:text-primary";
+// Subtle grey is for a row on the page; on the current row's wash it is plain foreground (contrast).
+const sub = (href: string) => (isOn(href) ? "text-foreground" : "text-foreground-subtle");
+---
+
+{
+  rows.length > 0 && (
+    <nav aria-label="Places" class:list={["mb-5 border-b border-border pb-5", className]}>
+      <p class="kicker mb-2.5">Places</p>
+      <ul class="m-0 flex list-none flex-col p-0">
+        <li>
+          <a href={all} aria-current={isOn(all) ? "page" : undefined} class:list={[row, isOn(all) ? on : off, "pl-[1.6rem]"]}>
+            <span>All therapists</span>
+            <span class:list={["mono text-ui-xs", sub(all)]}>{listed}</span>
+          </a>
+        </li>
+        {rows.map((r) => (
+          <li>
+            {r.children && r.children.length > 0 ? (
+              <details open={branchOpen(r)} class="group/place">
+                <summary class="list-none [&::-webkit-details-marker]:hidden">
+                  <a href={r.href} aria-current={isOn(r.href) ? "page" : undefined} class:list={[row, isOn(r.href) ? on : off]}>
+                    <span class="flex items-center gap-1.5">
+                      <span aria-hidden="true" class:list={["w-3", sub(r.href)]}>{branchOpen(r) ? "▾" : "▸"}</span>
+                      {r.label}
+                    </span>
+                    <span class:list={["mono text-ui-xs", sub(r.href)]}>{r.count}</span>
+                  </a>
+                </summary>
+                <ul class="m-0 flex list-none flex-col p-0 pl-[13px]">
+                  {r.children.map((c) => (
+                    <li>
+                      <a href={c.href} aria-current={isOn(c.href) ? "page" : undefined} class:list={[row, isOn(c.href) ? on : off, "pl-[1.6rem]"]}>
+                        <span>{c.label}</span>
+                        <span class:list={["mono text-ui-xs", sub(c.href)]}>{c.count}</span>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : (
+              <a href={r.href} aria-current={isOn(r.href) ? "page" : undefined} class:list={[row, isOn(r.href) ? on : off, "pl-[1.6rem]"]}>
+                <span>{r.label}</span>
+                <span class:list={["mono text-ui-xs", sub(r.href)]}>{r.count}</span>
+              </a>
+            )}
+          </li>
+        ))}
+      </ul>
+    </nav>
+  )
+}

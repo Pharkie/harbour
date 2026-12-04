@@ -1,0 +1,22 @@
+---
+import { senderName, type SenderRecord } from "../../lib/contact-sender.js";
+
+/**
+ * "From", for a signed-in person on a contact form: their name and email from
+ * the record, as a statement in place of two fields (lib/contact-sender.ts).
+ * The booking panel's "Who is booking" and the proposal form's "Who is
+ * proposing" are the same block.
+ */
+interface Props {
+  member: SenderRecord;
+}
+const { member } = Astro.props;
+---
+
+<div class="flex flex-col gap-1.5" data-contact-sender>
+  <span class="kicker">From</span>
+  <p class="text-small leading-[1.45]">
+    {senderName(member)}
+    <span class="block text-foreground-subtle">{member.email}</span>
+  </p>
+</div>

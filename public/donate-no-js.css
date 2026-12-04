@@ -1,0 +1,29 @@
+/* The donation block, with JavaScript off.
+ *
+ * DonateForm.astro renders two controls: the hydrating amount ladder
+ * (DonateChoiceForm, an island) and, inside <noscript>, the plain form posts
+ * that work without a bundle. With scripting off the island never hydrates, so
+ * its server-rendered ladder is furniture: the tier buttons are type="button"
+ * and their handlers never run, while its submit button posts whatever amount
+ * the island happened to render with — £25, whichever tier the donor pressed.
+ * Two ladders, one of them inert, and today they stack one above the other.
+ *
+ * So the enhanced control is hidden when there is nothing to enhance it with,
+ * and the <noscript> form is the only give-now control on the page.
+ *
+ * A REAL STYLESHEET, not a <noscript><style> block, because an inline one is
+ * refused in production: Astro's `style-src` is its per-build hashes plus
+ * 'self', with no 'unsafe-inline', and a raw <style> inside <noscript> is passed
+ * through unhashed and dropped — silently, and only in the built site, which is
+ * why `astro dev` shows it working. Same trap as the no-JS renewal wizard; see
+ * public/renewal-no-js.css and src/components/site/TopNav.astro.
+ *
+ * `style-src 'self'` allows this file, and <noscript><link> means it is only
+ * ever fetched when scripting is off — so nothing here can reach the JS path.
+ *
+ * Loaded from src/components/site/DonateForm.astro.
+ */
+
+[data-donate-enhanced] {
+  display: none !important;
+}

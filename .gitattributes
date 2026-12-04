@@ -1,0 +1,17 @@
+# 🛑 SOURCE IS ALWAYS DIFFED AS TEXT, whatever byte it happens to contain.
+#
+# `src/admin/ReorderableList.tsx` — the one reorderable list every admin screen
+# draws its rows through — carried a raw NUL byte in a string literal from the
+# day it was written until 2026-09-05. Git decides "binary" by looking for a NUL
+# in the first few kilobytes, so every diff of that file printed
+# `Bin 18663 -> 20959 bytes` and every change to it went through review unread.
+#
+# That literal is written as an escape now, so the file is text again on its own
+# merits. This stays anyway: the next one will not be noticed, because a diff
+# that says nothing looks exactly like a diff nobody objected to.
+*.ts    diff
+*.tsx   diff
+*.astro diff
+*.md    diff
+*.json  diff
+*.sql   diff

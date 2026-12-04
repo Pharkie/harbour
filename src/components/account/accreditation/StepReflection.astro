@@ -1,0 +1,76 @@
+---
+/** Five-year wizard step 8: the personal reflection, uploaded as a file or typed here. */
+import StepNext from "../StepNext.astro";
+import type { AccreditationView } from "../../../services/accreditation-view.js";
+import type { FiveYearView } from "../../../lib/reaccreditation.js";
+import { REFLECTION_FILE_TYPES, REFLECTION_WORDS } from "../../../lib/reaccreditation.js";
+
+interface Props {
+  view: AccreditationView;
+  fiveYear: FiveYearView;
+  review: number;
+  allTabsDone: boolean;
+}
+const { view, fiveYear, review, allTabsDone } = Astro.props;
+---
+
+<div role="tabpanel" id="tab-panel-8" aria-labelledby="tab-btn-8" data-tab-panel="8" class="wizard-step-hidden">
+  <h2 class="font-serif text-lede">Personal reflection</h2>
+  {/* What the reflection is about: the member cannot write it
+      without knowing. */}
+  <p class="mt-1 text-caption text-foreground-muted">How your CPD over these five years has developed your practice as an existential therapist.</p>
+  {fiveYear.reflection.file ? (
+    /* An uploaded file stands in for the text box, so typing
+       cannot replace it by accident. Removing it brings the
+       box back, with any text saved before. */
+    <div class="mt-4 rounded border border-border bg-surface p-4">
+      <p class="kicker">Your reflection</p>
+      <span class="mt-1.5 flex flex-wrap items-center gap-2 text-caption">
+        <a href={fiveYear.reflection.url ?? undefined} class="pm-control text-primary underline-offset-2 hover:underline">📎 {fiveYear.reflection.file.name}</a>
+        <form method="POST" action="/api/account/accreditation/reflection" class="inline">
+          <input type="hidden" name="action" value="remove" />
+          <input type="hidden" name="submissionId" value={view.id} />
+          <input type="hidden" name="year" value={view.year} />
+          <button type="submit" class="pm-control text-foreground-subtle underline-offset-2 hover:text-primary hover:underline">remove</button>
+        </form>
+      </span>
+    </div>
+  ) : (
+    <>
+      {/* The upload first: most members write it in Word and
+          send the file. The box below is for typing it here. */}
+      <form method="POST" action="/api/account/accreditation/reflection" enctype="multipart/form-data" data-file-drop class="file-drop mt-4 p-4">
+        <input type="hidden" name="submissionId" value={view.id} />
+        <input type="hidden" name="year" value={view.year} />
+        <p class="kicker">Upload it as one Word or PDF file</p>
+        <div class="mt-1.5 flex flex-wrap items-center gap-2">
+          <input type="file" name="reflectionFile" aria-label="Personal reflection file" accept={[".pdf", ".doc", ".docx", ...REFLECTION_FILE_TYPES].join(",")} required class="max-w-full py-2 text-caption text-foreground-muted pointer-fine:py-0 file:mr-2 file:cursor-pointer file:rounded file:border file:border-border file:bg-surface file:px-2.5 file:py-1 file:text-caption file:text-foreground" />
+          <button type="submit" class="btn btn-secondary px-2.5 py-1 text-caption">Upload file</button>
+        </div>
+      </form>
+      <form method="POST" action="/api/account/accreditation" data-autosave class="mt-6">
+        <input type="hidden" name="action" value="save-reflection" />
+        <input type="hidden" name="submissionId" value={view.id} />
+        <input type="hidden" name="year" value={view.year} />
+        <label class="flex flex-col gap-1.5">
+          <span class="field-label">Or type it here, about {REFLECTION_WORDS.toLocaleString("en-GB")} words</span>
+          <textarea class="field leading-[1.6]" name="reflection" rows="16" data-reflection>{fiveYear.reflection.text ?? ""}</textarea>
+        </label>
+        {/* The count, live as the member types (the script
+            below), and right on first paint from the server. */}
+        <p class="mt-1.5 text-right text-caption text-foreground-subtle tabular-nums" data-word-count aria-live="polite">{fiveYear.reflection.words.toLocaleString("en-GB")} {fiveYear.reflection.words === 1 ? "word" : "words"}</p>
+        <button type="submit" class="btn btn-secondary mt-2">Save reflection</button>
+      </form>
+    </>
+  )}
+
+  <StepNext to={review} label="Review & submit" lockedUntilDone={!allTabsDone} />
+</div>
+
+<script>
+  // This step's upload boxes take a dropped file. Idempotent, so the page's
+  // own call and the other steps' are harmless.
+  import { enableFileDrops } from "../../../lib/file-drop";
+
+  enableFileDrops();
+</script>

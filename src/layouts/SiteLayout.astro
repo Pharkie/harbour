@@ -1,0 +1,253 @@
+---
+import "../styles/global.css";
+import TopNav from "../components/site/TopNav.astro";
+import Analytics from "../components/site/Analytics.astro";
+import SectionSidebar from "../components/site/SectionSidebar.astro";
+import Footer from "../components/site/Footer.astro";
+import SignupBand from "../components/site/SignupBand.astro";
+import DraftPreviewBanner from "../components/site/DraftPreviewBanner.astro";
+import PreviewBanner from "../components/site/PreviewBanner.astro";
+import RenewalBanner from "../components/RenewalBanner.astro";
+import { isPreview } from "../lib/preview";
+import { ORG_NAME } from "../lib/org";
+import { BRAND } from "../lib/brand.js";
+import { chromeLinkIsLive } from "../lib/site-routes.js";
+import { SECTION_CHROME, type RailEntry, type RailGroup, type RailLink } from "../lib/site-nav.js";
+import { publicSections, sectionOfPage, type PublicSection } from "../services/site-nav.js";
+import { livePagePaths } from "../services/site-pages.js";
+import { showsCurrentLogo } from "../services/settings.js";
+
+// SECTIONS WITH A LEFT SIDEBAR. A section gets a permanent rail (a disclosure
+// below lg — see SectionSidebar) grouping its pages, so the whole section is
+// navigable from one place and no page of it is reachable only from the footer.
+// Any path a section owns also lights up its top-nav item. See
+// docs/harbour-ia.md.
+//
+// The rails are rows of `site_nav_entries`, so the office arranges them without
+// a release, and what a section IS follows from the tree: a top-menu entry with
+// children has a rail, and one without does not.
+// 🛑 …AND A TUNNEL PAGE ASKS NONE OF IT. `chrome="tunnel"` draws no top menu and
+// no rail, so `publicSections()`, `livePagePaths()` below and the whole section
+// scan are skipped rather than computed and thrown away — nine wizard steps'
+// worth of reads on the one journey every migrated member makes. Taken from
+// `Astro.props` here because the section machinery runs above the destructure.
+const tunnel = Astro.props.chrome === "tunnel";
+const sections: PublicSection[] = tunnel ? [] : await publicSections();
+
+/**
+ * The rail as a visitor may actually use it: every address checked against
+ * what is live. A page taken off the site keeps its entry's place (the top
+ * menu does the same in `publicNav`), so the link goes quiet here and comes
+ * back when the page does.
+ *
+ * A GROUP OUTLIVES ITS HUB. A hub off the site with pages under it still live
+ * leaves those pages reachable under a plain heading; dropping the whole group
+ * would orphan them to punish one. A group whose hub has been DELETED arrives
+ * here already headingless — `publicSections` builds it that way from a
+ * slugless entry — and takes the same route through.
+ */
+const visibleNav = (nav: readonly RailEntry[], live: ReadonlySet<string> | null): (RailLink | RailGroup)[] =>
+  // The return type is written out because flatMap infers a UNION of array
+  // types from the branches and then rejects its own callback.
+  nav.flatMap((item): (RailLink | RailGroup)[] => {
+    const hubLive = !!item.href && chromeLinkIsLive(item.href, live);
+    if (!("items" in item)) return hubLive ? [item] : [];
+    // A cross-link out of the section points at another section's front page,
+    // which is code — it is never a page anybody can hide.
+    const items = item.items.filter((sub) => sub.external || chromeLinkIsLive(sub.href, live));
+    if (!items.length) return hubLive && item.href ? [{ label: item.label, href: item.href }] : [];
+    return [{ label: item.label, href: hubLive ? item.href : undefined, items }];
+  });
+
+interface Props {
+  title?: string;
+  active?: string;
+  /** Per-page meta description (~155 chars). Defaults to the society line. */
+  description?: string;
+  /** Permanently non-indexable pages (sign-in, reset, unsubscribe, account…). */
+  noindex?: boolean;
+  /** og:type — "article" for journal articles, else website. */
+  ogType?: "website" | "article";
+  /** Absolute or site-relative og:image override (default: branded photo). */
+  ogImage?: string;
+  /** Staff are previewing an unpublished draft — show the warning bar above
+   *  everything, including the site header. See DraftPreviewBanner. */
+  draftPreview?: boolean;
+  /**
+   * How much of the site to draw around the page. `"site"` is the website;
+   * `"tunnel"` is the member wizard.
+   *
+   * 🛑 A LINEAR JOURNEY MUST NOT ADVERTISE THE EXITS IT WILL NOT HONOUR. The
+   * required-action funnel in `src/middleware.ts` sends a member who owes the
+   * welcome back to the wizard from any page, so a header link out of
+   * `/welcome` lands on `/welcome` again: exits the middleware refuses read as
+   * a broken website rather than as a rule. The annual round at `/renew` is the
+   * same journey and keeps the same chrome.
+   *
+   * 🛑 AN OPTION, NOT A SECOND LAYOUT. Everything a wizard step shares with the
+   * website — the head, the canonical, the analytics, the skip link, the body
+   * scaffold — is most of this file, and a `WizardLayout.astro` beside it would
+   * be a copy that drifts. Two components take the flag (`TopNav`, `Footer`) and
+   * draw less; nothing else in here changes.
+   */
+  chrome?: "site" | "tunnel";
+  /**
+   * End the page on the mailing-list sign-up band, as every page of the designer's
+   * does. On by default for an indexed page; a page that is `noindex` is a
+   * private or transactional one (sign-in, account, unsubscribe, a link's
+   * landing), where a newsletter ask is noise, and the wizard never has it.
+   */
+  signup?: boolean;
+  /**
+   * For a page no rail lists that still belongs to a section, an issue of the
+   * journal: the address of the rail entry that lists it ("/journal/issues").
+   * The page is drawn in that section, and the rail marks that entry.
+   */
+  within?: string;
+}
+// Public site carries the organisation's branding; "Harbour" is the internal
+// staff app only. The name comes from lib/org.ts; the descriptor after the dash
+// is the organisation's own and belongs to whoever runs this installation.
+const {
+  title = ORG_NAME,
+  active = "",
+  description = `The ${ORG_NAME} is the professional body for existential psychotherapy in the United Kingdom.`,
+  noindex = false,
+  ogType = "website",
+  ogImage = BRAND.ogImage,
+  draftPreview = false,
+  // Read above as `tunnel`, before the section query it turns off.
+  signup = !noindex,
+  within,
+} = Astro.props;
+const preview = isPreview();
+
+// Canonical: clean path on the current origin (query strings — search, paging
+// seeds — never canonicalise). Self-referential per host, so it is correct on
+// the preview and flips automatically at cutover.
+const path = Astro.url.pathname.replace(/\/$/, "") || "/";
+// Which section owns the page, and which rail entry to mark on it
+// (`sectionOfPage` has the rules).
+const placed = sectionOfPage(sections, path, within);
+const section = placed?.section ?? null;
+const chrome = section ? SECTION_CHROME[section.href] : undefined;
+// The ADDRESS as well as the label: a rail can list a page whose address sits
+// outside its section, where TopNav's path scan alone would mark another item.
+const navActive = section ? section.label : active;
+// Only on a page a section owns, so no other page pays for the read.
+const railNav = section ? visibleNav(section.rail, await livePagePaths()) : [];
+const canonical = new URL(Astro.url.pathname, Astro.url.origin).href;
+// Signed-in only, signed out: the current logo's icons and share image, not
+// the brand's (services/settings.ts `showsCurrentLogo`).
+const heldBack = BRAND.heldBack;
+const currentLogo = heldBack !== null && (await showsCurrentLogo(!!Astro.locals.member));
+const shareImage = currentLogo ? heldBack!.logo.path : ogImage;
+const ogImageAbs = shareImage.startsWith("http") ? shareImage : new URL(shareImage, Astro.url.origin).href;
+---
+
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    {(preview || noindex) && <meta name="robots" content="noindex, nofollow" />}
+    {/* The app icon: the coral icon on a white tile (ds/logo.html, "Favicon
+        and app icon"). The PNG for a browser without SVG icons; the touch icon
+        square and unrounded, since iOS rounds it. */}
+    {
+      currentLogo ? (
+        <>
+          <link rel="icon" type="image/png" sizes="32x32" href={heldBack!.icon32} />
+          <link rel="apple-touch-icon" href={heldBack!.icon180} />
+        </>
+      ) : (
+        <>
+          <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+          <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+          <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+        </>
+      )
+    }
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <meta property="og:site_name" content={ORG_NAME} />
+    <meta property="og:locale" content="en_GB" />
+    <meta property="og:type" content={ogType} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImageAbs} />
+    <meta name="twitter:card" content="summary_large_image" />
+    {/* The faces are our own files (@font-face in styles/global.css). The two
+        every page sets text in are fetched before the stylesheet asks. */}
+    <link rel="preload" href="/fonts/source-sans-3-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/lora-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <Analytics />
+    <slot name="head" />
+  </head>
+  <body class="flex min-h-screen flex-col">
+    {/* Keyboard-first (docs/keyboard.md): first Tab stop jumps past the chrome. */}
+    <a
+      href="#main"
+      class="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded focus:bg-primary focus:px-4 focus:py-2 focus:text-onfill"
+    >
+      Skip to content
+    </a>
+    <PreviewBanner />
+    {draftPreview && <DraftPreviewBanner />}
+    <RenewalBanner />
+    <TopNav active={navActive} sectionHref={section?.href} tunnel={tunnel} />
+    {
+      section ? (
+        // the designer's pages 2 and 3: the side menu, its rule, then the page
+        // (ds/patterns.html, "A section with a side menu"). 1326px is the bands' 1230px column and its two
+        // 48px margins, so the menu lines up with the logo and the bands.
+        <div class="mx-auto flex w-full max-w-[1326px] flex-1 flex-col lg:flex-row">
+          <SectionSidebar
+            nav={railNav}
+            active={path}
+            within={placed?.marked}
+            label={chrome?.label ?? section.label}
+            ariaLabel={chrome?.ariaLabel ?? section.label}
+          />
+          <main id="main" tabindex="-1" class="min-w-0 flex-1">
+            <slot />
+          </main>
+        </div>
+      ) : (
+        <main id="main" tabindex="-1" class="flex-1">
+          <slot />
+        </main>
+      )
+    }
+    {!tunnel && signup && <SignupBand next={path} />}
+    <Footer tunnel={tunnel} />
+    <script>
+      // Bundled by Astro (not is:inline) so it carries a CSP hash under the strict script-src.
+      // Facet rails (details.facets) are a collapsible "Filters" panel on mobile and
+      // the always-open rail at lg. The element ships `open` (so it works with no JS,
+      // and desktop is always expanded); here we collapse it below lg and re-open at lg.
+      (function () {
+        const mq = window.matchMedia("(min-width: 1024px)");
+        const sync = () => {
+          document.querySelectorAll<HTMLDetailsElement>("details.facets").forEach((d) => {
+            d.open = mq.matches;
+          });
+        };
+        sync();
+        mq.addEventListener("change", sync);
+
+        // "More (N)" expanders inside a facet group swap their label to "Less" while open.
+        document.querySelectorAll<HTMLDetailsElement>("details.facet-more").forEach((d) => {
+          const s = d.querySelector("summary");
+          if (!s) return;
+          const more = s.textContent;
+          d.addEventListener("toggle", () => {
+            s.textContent = d.open ? "Less" : more;
+          });
+        });
+      })();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,179 @@
+---
+/** Wizard step 6: the year's CPD activities, their totals and evidence, and what counts as CPD. */
+import StepNext from "../StepNext.astro";
+import { ActionRequired } from "../../ActionRequired";
+import type { AccreditationView } from "../../../services/accreditation-view.js";
+import type { FiveYearView } from "../../../lib/reaccreditation.js";
+import { FIVE_YEAR_EVIDENCE } from "../../../lib/reaccreditation.js";
+import { CPD_ACTIVITY_TYPES, CPD_MIN_ANNUAL, CPD_MIN_FIVE_YEAR } from "../../../lib/cpd.js";
+import { CPD_GUIDE, fmtDate } from "../../../lib/accreditation-display.js";
+import { ORG_SHORT_NAME } from "../../../lib/org.js";
+
+interface Props {
+  view: AccreditationView;
+  fiveYear: FiveYearView | null;
+  /** CPD lines with no evidence: no file, and not a Society event. */
+  unevidenced: number;
+  /** Review & submit's step number. */
+  review: number;
+  allTabsDone: boolean;
+  /** On a five-year, the next step's name; an annual's next is Review. */
+  nextLabel: string;
+}
+const { view, fiveYear, unevidenced, review, allTabsDone, nextLabel } = Astro.props;
+---
+
+<div role="tabpanel" id="tab-panel-6" aria-labelledby="tab-btn-6" data-tab-panel="6" class="wizard-step-hidden">
+  {/* The minimum is on the tiles below, in the tile it applies to
+      ("A + B (min 30h)"), not in a sentence here. */}
+  <h2 class="font-serif text-lede">CPD activities</h2>
+  {/* Running totals, by category — A, B, the A+B combined gate, and the rolling 5-year. Full width so the labels never truncate.
+      The five-year minimum is judged only once five years are on record, so until then its tile says how many there are.
+      A five-year re-accreditation's five years are the next step's, so this step shows the year alone; its A + B tile
+      then spans the row at phone width rather than leave half of one empty. */}
+  <div class:list={["mt-4 grid grid-cols-2 gap-px overflow-hidden rounded border border-border bg-border", fiveYear ? "sm:grid-cols-3" : "sm:grid-cols-4"]}>
+    {([
+      ["Category A", `${view.cpdTotals.categoryA}h`, false, false, null],
+      ["Category B", `${view.cpdTotals.categoryB}h`, false, false, null],
+      [`A + B (min ${CPD_MIN_ANNUAL}h)`, `${view.cpdTotals.combined}h`, view.cpdTotals.meetsAnnual, true, null],
+      ...(fiveYear
+        ? []
+        : ([
+            [
+              `5-year (min ${CPD_MIN_FIVE_YEAR}h)`,
+              `${view.cpdTotals.fiveYear}h`,
+              view.cpdTotals.fiveYear >= CPD_MIN_FIVE_YEAR,
+              false,
+              view.cpdTotals.fiveYearCycles < 5 ? `${view.cpdTotals.fiveYearCycles} of 5 years on record` : null,
+            ],
+          ] as const)),
+    ] as const).map(([label, value, ok, accent, sub]) => (
+      <div class:list={["px-4 py-3", accent ? "bg-surface" : "bg-background", fiveYear && accent && "col-span-2 sm:col-span-1"]}>
+        <div class="kicker">{label}</div>
+        <div class:list={["mt-0.5 font-serif text-lede font-semibold", ok ? "text-good" : "text-foreground"]}>{value}</div>
+        {sub && <div class="mt-0.5 text-caption text-foreground-subtle">{sub}</div>}
+      </div>
+    ))}
+  </div>
+  {/* The five-year's evidence rule, while a line is short of it:
+      the one thing on this step a member who has renewed before
+      would not expect. */}
+  {fiveYear && unevidenced > 0 && (
+    <ActionRequired className="mt-4">
+      <p>{FIVE_YEAR_EVIDENCE}</p>
+    </ActionRequired>
+  )}
+  {
+    view.cpd.length > 0 && (
+          <div class="mt-4 divide-y divide-border border-y border-border">
+            {view.cpd.map((e) => (
+              <div class="py-3">
+                <div class="flex items-baseline justify-between gap-4">
+                  <div class="min-w-0">
+                    <div class="text-small"><span class="mono text-ui-mono text-foreground-subtle">{e.category}{e.type}</span> · {e.label} · <span class="font-medium">{e.hours}h</span>{e.date ? ` · ${fmtDate(e.date)}` : ""}</div>
+                    {e.description && <div class="mt-0.5 text-caption text-foreground-muted">{e.description}</div>}
+                  </div>
+                  {e.eventSourced ? (
+                    <span class="tag tag-good shrink-0">{ORG_SHORT_NAME} event</span>
+                  ) : (
+                    <form method="POST" action="/api/account/accreditation">
+                      <input type="hidden" name="action" value="delete-cpd" />
+                      <input type="hidden" name="submissionId" value={view.id} />
+                      <input type="hidden" name="year" value={view.year} />
+                      <input type="hidden" name="entryId" value={e.id} />
+                      <button type="submit" class="btn-link pm-control text-caption text-foreground-subtle hover:text-primary">Remove</button>
+                    </form>
+                  )}
+                </div>
+                {/* Evidence: event-sourced lines need none (attendance is the proof);
+                    otherwise a download link + remove, else an upload control. */}
+                <div class="mt-1.5 text-caption">
+                  {e.eventSourced ? (
+                    <span class="text-foreground-subtle">Credited from your {ORG_SHORT_NAME} event attendance.</span>
+                  ) : e.evidenceFile ? (
+                    <span class="flex flex-wrap items-center gap-2">
+                      <a href={e.evidenceFile.url} target="_blank" rel="noreferrer" class="pm-control text-primary underline-offset-2 hover:underline">📎 {e.evidenceFile.name}</a>
+                      <form method="POST" action="/api/account/accreditation/evidence" class="inline">
+                        <input type="hidden" name="action" value="remove" />
+                        <input type="hidden" name="submissionId" value={view.id} />
+                        <input type="hidden" name="year" value={view.year} />
+                        <input type="hidden" name="entryId" value={e.id} />
+                        <button type="submit" class="pm-control text-foreground-subtle underline-offset-2 hover:text-primary hover:underline">remove</button>
+                      </form>
+                    </span>
+                  ) : (
+                    <form method="POST" action="/api/account/accreditation/evidence" enctype="multipart/form-data" data-file-drop class="file-drop flex flex-wrap items-center gap-2 p-2.5">
+                      {fiveYear && <span class="tag tag-warn">Needs evidence</span>}
+                      <input type="hidden" name="submissionId" value={view.id} />
+                      <input type="hidden" name="year" value={view.year} />
+                      <input type="hidden" name="entryId" value={e.id} />
+                      <input type="file" name="evidence" aria-label="Evidence: certificate / receipt" accept="application/pdf,image/jpeg,image/png,image/webp" required class="max-w-full py-2 text-caption text-foreground-muted pointer-fine:py-0 file:mr-2 file:cursor-pointer file:rounded file:border file:border-border file:bg-surface file:px-2.5 file:py-1 file:text-caption file:text-foreground" />
+                      <button type="submit" class="btn btn-secondary px-2.5 py-1 text-caption">Attach evidence</button>
+                    </form>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      }
+  {/* `grid-cols-1` (a `minmax(0, 1fr)` track) at phone width: an
+      implicit track grows to the activity select's longest option
+      and pushes both boxes past the step's edge. */}
+  <div class="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-[1fr_minmax(0,260px)] lg:items-start">
+      <form method="POST" action="/api/account/accreditation" enctype="multipart/form-data" class="rounded border border-border bg-surface p-4">
+        <input type="hidden" name="action" value="add-cpd" />
+        <input type="hidden" name="submissionId" value={view.id} />
+        <input type="hidden" name="year" value={view.year} />
+        <p class="kicker">Add an activity</p>
+        <label class="mt-2 flex flex-col gap-1.5"><span class="field-label">Activity type</span>
+          <select class="field" name="activityType" required>
+            {CPD_ACTIVITY_TYPES.map((a) => <option value={a.type}>{a.category}{a.type} · {a.label}</option>)}
+          </select>
+        </label>
+        {/* One above the other at phone width: side by side, the date
+            field is too narrow to show a whole date. */}
+        <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label class="flex flex-col gap-1.5"><span class="field-label">Date</span><input class="field" type="date" name="activityDate" /></label>
+          <label class="flex flex-col gap-1.5"><span class="field-label">Hours</span><input class="field" type="number" step="any" min="0" name="hours" required /></label>
+        </div>
+        <label class="mt-3 flex flex-col gap-1.5"><span class="field-label">Description</span><textarea class="field" name="description" rows="2"></textarea></label>
+        {/* 🛑 A file input is not a text box: `class="field"` draws a bordered
+            box round the browser's own unstyled control. Style the `file:`
+            pseudo-element, as the page's other uploads do. */}
+        <label data-file-drop class="file-drop mt-3 flex flex-col gap-1.5 p-2.5"><span class="field-label">Evidence: certificate / receipt</span><input class="max-w-full py-2 text-caption text-foreground-muted pointer-fine:py-0 file:mr-2 file:cursor-pointer file:rounded file:border file:border-border file:bg-surface file:px-2.5 file:py-1 file:text-caption file:text-foreground" type="file" name="evidence" accept="application/pdf,image/jpeg,image/png,image/webp" /></label>
+        <button type="submit" class="btn btn-secondary mt-3">Add activity</button>
+      </form>
+    {/* Reference: what counts as CPD (sticky beside the form). */}
+    <aside class="rounded border border-border bg-surface p-4 text-caption leading-[1.5] lg:sticky lg:top-4 lg:self-start">
+      <p class="kicker">What counts as CPD?</p>
+      {(["A", "B"] as const).map((cat) => (
+        <div class="mt-3">
+          <p class="font-medium text-foreground">Category {cat} ({cat === "A" ? "types 1–4" : "types 5–8"})</p>
+          <ul class="mt-1.5 flex flex-col gap-1.5 text-foreground-muted">
+            {CPD_ACTIVITY_TYPES.filter((a) => a.category === cat).map((a) => (
+              <li><span class="mono text-primary">{a.category}{a.type}</span> {CPD_GUIDE[a.type]}</li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </aside>
+  </div>
+
+  {/* On an annual renewal this is the last step, whose Next
+      could be a dead control: Review is shut until every step is
+      ✓, so it is not drawn until it will work. The wizard script
+      and the auto-save refresh each keep it in step with the
+      tab. On a five-year it leads on to step 7. */}
+  {/* A plain `&`: this is a STRING PROP, not markup, so an
+      entity written here reaches the page as five characters. */}
+  {fiveYear ? <StepNext to={7} label={nextLabel} /> : <StepNext to={review} label="Review & submit" lockedUntilDone={!allTabsDone} />}
+</div>
+
+<script>
+  // This step's upload boxes take a dropped file. Idempotent, so the page's
+  // own call and the other steps' are harmless.
+  import { enableFileDrops } from "../../../lib/file-drop";
+
+  enableFileDrops();
+</script>

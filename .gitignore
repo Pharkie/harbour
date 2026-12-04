@@ -1,0 +1,49 @@
+# macOS and editors
+.DS_Store
+.idea/
+*.swp
+
+# Dependencies and build output
+node_modules/
+dist/
+dist-s*/
+build/
+.astro/
+/public/site/
+public/**/node_modules
+**/__pycache__/
+*.pyc
+scripts/pipeline/.venv/
+
+# Logs and test output
+*.log
+screenshots/
+test-results/
+playwright-report/
+tests/test-results*
+tests/playwright-report*
+
+# Local environment: never commit real values
+.env
+.env.local
+.env.dev
+.env.production
+.env.bak*
+
+# Local data and uploads
+.dev-uploads/
+.dev-uploads-*/
+backups/
+data/
+scripts/pipeline/private
+
+# This installation's own files, written from the `<name>.example.<ext>`
+# beside each (scripts/lib/site-extension-points.mjs)
+/src/site/config.ts
+/src/site/joint-reviews.ts
+/src/site/legacy-redirects.ts
+/src/site/brand-shape.ts
+/src/site/brand.json
+/src/site/nav-seed.ts
+/src/site/wp-news-calls.ts
+/scripts/pipeline/lib/journal_identity.py

@@ -1,0 +1,15 @@
+{
+  "logo": {
+    "path": "/harbour.svg",
+    "width": 32,
+    "height": 32
+  },
+  "logoWithName": {
+    "path": "/harbour.svg",
+    "width": 32,
+    "height": 32
+  },
+  "ogImage": "/apple-touch-icon.png",
+  "heldBack": null,
+  "gatedFiles": []
+}

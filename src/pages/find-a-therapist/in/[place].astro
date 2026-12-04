@@ -1,0 +1,16 @@
+---
+import DirectoryPage from "../../../components/site/DirectoryPage.astro";
+import { placePageDef, placePageSearchRedirect } from "../../../lib/directory-place-pages.js";
+
+// A place's page: the search for that place, at its own address (spec 14).
+// A place the search does not know by its boundary is no page.
+export const prerender = false;
+
+const place = placePageDef(Astro.params.place);
+if (!place) return new Response(null, { status: 404 });
+// Typing something else in its box is a search, and the list page's.
+const search = placePageSearchRedirect(Astro.url, place.words);
+if (search) return Astro.redirect(search);
+---
+
+<DirectoryPage place={place} />

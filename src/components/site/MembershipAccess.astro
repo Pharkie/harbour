@@ -1,0 +1,54 @@
+---
+import { ACCESS_BOX } from "../../lib/membership-access.js";
+import { ORG_SHORT_NAME } from "../../lib/org.js";
+
+// The access box: ONE for the journal (front page, issue, article) and the
+// newsletter, so the two say the same thing , from the old
+// journal site's "Full text available" box). Two states:
+//
+//   • a current member: full-text access, included in their membership;
+//   • anyone else: the full text comes with membership; join (or rejoin), or
+//     sign in if they are signed out.
+//
+// 🛑 NO "Sign in" FOR A SIGNED-IN READER. /sign-in bounces a signed-in visitor to
+// /account and drops `next`, so for them it is a dead end.
+//
+// A page that sells the item puts its buy buttons in the default slot: they sit
+// inside the box, under Join and Sign in, as one thing.
+//
+// Staff and single-issue buyers who are not members are the caller's business:
+// a page that lets them read draws no box at all, rather than offering them a
+// membership or telling them they hold one.
+
+interface Props {
+  /** A CURRENT member (`isCurrentMember`), not merely somebody who may read. */
+  member: boolean;
+  signedIn: boolean;
+  /** Has a membership on record, so the way in is Rejoin, not Join the Society. */
+  wasMember?: boolean;
+  /** Where Sign in goes, back to this page. Only drawn while signed out. */
+  signInHref: string;
+  /** "h2" where the box opens a section of its own (the article's gate). */
+  as?: "p" | "h2";
+  class?: string;
+}
+const { member, signedIn, wasMember = false, signInHref, as: Line = "p", class: className } = Astro.props;
+---
+
+{/* A call-out on the teal wash with a teal edge, in both states, so it reads
+    as a box rather than more of the page. The notice idiom's
+    colours: on --info-bg the kicker measures 4.84:1, the line 13.1:1 and the
+    outlined button 5.15:1. */}
+<div data-membership-access={member ? "member" : "join"} class:list={["border-l-[3px] border-info bg-[var(--info-bg)] px-5 py-5 md:px-6", className]}>
+  <div class="kicker">{ACCESS_BOX.kicker}</div>
+  <Line class="mt-2 font-serif text-[1.25rem] font-semibold leading-[1.3] text-foreground">{member ? ACCESS_BOX.member : ACCESS_BOX.nonMember}</Line>
+  {
+    !member && (
+      <div class="mt-4 flex flex-wrap gap-3">
+        <a href="/membership" class="btn btn-primary no-underline">{wasMember ? "Rejoin" : `Join the ${ORG_SHORT_NAME}`}</a>
+        {!signedIn && <a href={signInHref} class="btn btn-secondary no-underline">Sign in</a>}
+      </div>
+    )
+  }
+  {!member && Astro.slots.has("default") && <slot />}
+</div>

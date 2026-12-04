@@ -1,0 +1,413 @@
+import Stripe from "stripe";
+import { and, eq, isNotNull, ne, sql } from "drizzle-orm";
+
+import { db } from "../db/client.js";
+import { contributions, members, memberships } from "../db/schema/index.js";
+import { nameOf } from "../lib/member-name.js";
+
+import { recordAudit } from "./audit.js";
+import { getStripe, isStripeConfigured } from "./stripe-client.js";
+import { refundSecondPaymentLine } from "./stripe-refunds.js";
+import { asString, idOf, secondsToDate, subscriptionPeriodEnd, type Settlement } from "./stripe-settlement-plan.js";
+
+// ── Mandates ─────────────────────────────────────────────────────────────────
+// Ending a member's Stripe subscriptions once the period they paid for is
+// over, a replayed or superseded activation, and a second subscription paid
+// for one membership. `applySettlement` (stripe-settlement.ts) and the
+// archive and lapse paths call them.
+
+/**
+ * 🛑 NO STRIPE SUBSCRIPTION OUTLIVES THE PERIOD IT PAID FOR. This pair of
+ * functions, and the archive path that shares them, are the whole of that rule.
+ *
+ * Without it a rejoining member's old uncancelled mandate would keep charging:
+ * `refuseIfArchived` keys on the filing state, rejoin un-archives them, and
+ * they would pay twice for one membership. So the mandate is ended upstream,
+ * at each point a membership genuinely ends, not guarded at settlement time.
+ *
+ * 🛑 "OUTLIVES THE PERIOD IT PAID FOR", NOT "OUTLIVES ITS MEMBERSHIP". Turning
+ * off auto-renewal writes `cancelled` IMMEDIATELY with `cancel_at` at the end
+ * of the period already bought, while the subscription stays live until then;
+ * cancelling on a status change would revoke months they paid for. So the
+ * trigger is a membership ENDING, never a status merely changing.
+ *
+ * WHERE IT FIRES, all sharing this pair:
+ *   ARCHIVE      `applyArchive`: it refuses to run while any membership is
+ *                live, so anything live then is stale. Covers the unattended
+ *                24-month job, which shares that write.
+ *   ACTIVATION   below: any activation recording a NEW subscription id ends
+ *                the one it replaces.
+ *   LAPSE        `cancelMandateForLapsedMembership`, which spares a
+ *                subscription Stripe is still retrying (`cancelOneMandate`).
+ *   SECOND       `refundSecondSubscription`: a second subscription paying for
+ *   PAYMENT      a membership already paid for. The FIRST is kept, never this
+ *                rule's to end: an activation that is a second payment
+ *                supersedes nothing (`secondSubscriptionOf`).
+ */
+export async function supersededMandateIds(memberId: string | null, keepSubscriptionId: string | null): Promise<string[]> {
+  // Dormant Stripe: there is no mandate to cancel because there is no Stripe, so
+  // an entry telling the office to "cancel it in the dashboard" would be a lie.
+  if (!memberId || !isStripeConfigured()) return [];
+  const rows = await db
+    .selectDistinct({ subscriptionId: memberships.stripeSubscriptionId })
+    .from(memberships)
+    .where(
+      and(
+        eq(memberships.memberId, memberId),
+        isNotNull(memberships.stripeSubscriptionId),
+        ...(keepSubscriptionId ? [ne(memberships.stripeSubscriptionId, keepSubscriptionId)] : []),
+      ),
+    );
+  return rows.map((r) => r.subscriptionId).filter((id): id is string => Boolean(id));
+}
+
+/**
+ * End each of them, and file what happened. Never throws.
+ *
+ * 🛑 CALLED AFTER THE WRITE IT ACCOMPANIES. The archive and the activation
+ * stand even if Stripe is unreachable: a failed housekeeping call must not stop
+ * a record being filed or a member being made one on the night they paid. The
+ * uncancelled mandate gets an audit line NAMING the subscription, the one thing
+ * here anybody has to act on.
+ *
+ * Cancelled IMMEDIATELY rather than at period end: every caller has already
+ * established that the period this mandate paid for is over, or (a second
+ * payment for one membership) that it was paid for twice and is being given
+ * back (`refundSecondSubscription`). `cancel` itself takes no money and
+ * refunds none.
+ */
+export async function cancelMandates(memberId: string, subscriptionIds: string[], context: "archive" | "activation" | "lapse" | "second_payment"): Promise<void> {
+  if (!subscriptionIds.length || !isStripeConfigured()) return;
+
+  // The name on the entry, because `audit_log.subject_id` is `on delete set
+  // null` (as in `refuseIfArchived`).
+  const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, memberId)).limit(1);
+  const subjectLabel = m ? nameOf(m) : null;
+
+  for (const subscriptionId of subscriptionIds) {
+    const outcome = await cancelOneMandate(subscriptionId, { sparePayingRetries: context === "lapse" });
+    // Already gone is the common case and not news: a mandate usually dies of
+    // failed payments first, and a re-delivered webhook re-runs this function.
+    // `still_recovering` is silent too: Stripe is mid-dunning and may yet succeed.
+    if (outcome.kind === "already_gone" || outcome.kind === "still_recovering") continue;
+    await recordAudit({
+      // No actor even on the staff archive path: nobody decided to cancel this;
+      // the rule did.
+      actor: null,
+      action: outcome.kind === "cancelled" ? "membership.old_mandate_cancelled" : "membership.old_mandate_not_cancelled",
+      subjectId: memberId,
+      subjectLabel,
+      detail: outcome.kind === "cancelled" ? { subscriptionId, context } : { subscriptionId, context, error: outcome.detail },
+    });
+  }
+}
+
+/**
+ * Archiving a record ends every mandate it still carries.
+ *
+ * Exported for `member-archive.ts`, which reaches it by dynamic import: this
+ * module already dynamically imports THAT one (`reinstateMemberForRejoin`), so a
+ * static edge back would close the cycle.
+ */
+export async function cancelMandatesForArchivedMember(memberId: string): Promise<void> {
+  await cancelMandates(memberId, await supersededMandateIds(memberId, null), "archive");
+}
+
+/**
+ * A membership just lapsed: end its mandate, unless Stripe is still trying to
+ * collect on it.
+ *
+ * Takes the subscription id the lapsed ROW carried rather than sweeping the
+ * member's rows, because only that row's membership has ended — the same person
+ * may hold another that has not. Called by the unattended lapse job, so it never
+ * throws and needs no actor; see `sparePayingRetries` for why this one path
+ * checks the subscription's status before ending it.
+ */
+export async function cancelMandateForLapsedMembership(memberId: string, subscriptionId: string | null): Promise<void> {
+  if (!subscriptionId) return;
+  await cancelMandates(memberId, [subscriptionId], "lapse");
+}
+
+/**
+ * 🛑 THE BACKSTOP, AND IT SHOULD NEVER FIRE. An entry from it IS the alarm.
+ *
+ * Everything above prevents a mandate outliving the period it paid for; this
+ * catches subscriptions created before that prevention existed, whose
+ * membership row has long since been superseded.
+ *
+ * The failure it prevents is a STUCK WEBHOOK. A member can hold several
+ * membership rows (`memberships_one_active_per_member` forbids only two ACTIVE
+ * ones), so a late invoice on a superseded row would flip it to `active` while
+ * another already is, hit the partial unique index and throw; the route's 500
+ * makes Stripe redeliver for three days, failing identically each time.
+ *
+ * So: ignore it, file it, and return normally. The 200 stops Stripe retrying
+ * something that can never succeed. The money is untouched; only the
+ * membership write is refused, and the entry names the subscription so
+ * somebody can cancel the mandate.
+ */
+async function isSupersededMandate(memberId: string, subscriptionId: string): Promise<boolean> {
+  const [live] = await db
+    .select({ id: memberships.id })
+    .from(memberships)
+    .where(and(eq(memberships.memberId, memberId), eq(memberships.status, "active"), sql`${memberships.stripeSubscriptionId} is distinct from ${subscriptionId}`))
+    .limit(1);
+  return Boolean(live);
+}
+
+/** True when the settlement was refused and filed. Callers return `changed: 0`. */
+export async function refuseIfSuperseded(memberId: string | null, subscriptionId: string, effect: string): Promise<boolean> {
+  if (!memberId) return false;
+  if (!(await isSupersededMandate(memberId, subscriptionId))) return false;
+  await fileSupersededMandate(memberId, subscriptionId, { effect });
+  return true;
+}
+
+/** The `membership.superseded_mandate_payment` entry, written by both refusals. */
+export async function fileSupersededMandate(memberId: string, subscriptionId: string, detail: { effect: string; reason?: string }): Promise<void> {
+  const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, memberId)).limit(1);
+  await recordAudit({
+    actor: null,
+    action: "membership.superseded_mandate_payment",
+    subjectId: memberId,
+    subjectLabel: m ? nameOf(m) : null,
+    detail: { subscriptionId, ...detail },
+  });
+}
+
+/**
+ * 🛑 A REPLAYED CHECKOUT SESSION MAY NOT UNDO THE ONE THAT CAME AFTER IT.
+ *
+ * `checkout.session.completed` is replayable (the dashboard's "Resend", Stripe's
+ * retry window). `activate_membership` takes the member's NEWEST row, so an old
+ * session for subscription A replayed after they moved to B would point that
+ * row back at dead A, and `supersededMandateIds` would hand the live, paying B
+ * to `cancelMandates`.
+ *
+ * 🛑 TIME-ORDERED, NOT STATE-ORDERED. "Refuse whenever the row holds a
+ * different subscription" would break a lapsed member renewing by NEW
+ * checkout, whose row holds their old id and must be superseded. Only WHEN the
+ * person paid tells them apart: a renewal's session was created after the row
+ * it replaces started; a replay's before.
+ *
+ * So the floor is the target row's own `startedAt`, and it applies only where
+ * there is something to lose: the row must already carry a DIFFERENT
+ * subscription id (a first join carries none; a redelivery carries the same
+ * one). No `startedAt`, or no session timestamp, means no floor.
+ */
+export function isStaleActivation(row: { startedAt: Date | null; stripeSubscriptionId: string | null }, s: Extract<Settlement, { kind: "activate_membership" }>): boolean {
+  if (!s.occurredAt || !row.startedAt) return false;
+  if (!row.stripeSubscriptionId || row.stripeSubscriptionId === s.subscriptionId) return false;
+  return s.occurredAt.getTime() < row.startedAt.getTime();
+}
+
+/**
+ * What an activation records on the PERSON once their membership row is
+ * written: the Stripe customer it bills (`customerId`, when the Session named
+ * the member), and that no membership Checkout is open for them any more
+ * (`closeEarlierMembershipCheckout`), so a Session already settled is never
+ * settled again by a later press.
+ *
+ * 🛑 AFTER THE ROW, NEVER BEFORE: a second payment (`secondSubscriptionOf`)
+ * or a replayed old Session must not point the member at the customer of a
+ * subscription they are not billed on, and an archived record picks up none.
+ */
+export async function recordActivationOn(memberId: string | null, s: { memberId: string | null; customerId: string | null } | null): Promise<void> {
+  if (!memberId) return;
+  const customer = s?.memberId && s.customerId ? { stripeCustomerId: s.customerId } : {};
+  await db
+    .update(members)
+    .set({ ...customer, membershipCheckoutSessionId: null, updatedAt: new Date() })
+    .where(eq(members.id, memberId));
+}
+
+/** A subscription that pays a second time for a membership already paid for. */
+type SecondSubscription = { subscriptionId: string; invoiceId: string | null; amountPaidPennies: number; paidAt: Date | null };
+
+/**
+ * 🛑 IS THIS SUBSCRIPTION A SECOND PAYMENT FOR A MEMBERSHIP ALREADY PAID FOR?
+ *
+ * Two Stripe pages open at once and both paid: two tabs pressed together, or
+ * pages opened before Harbour remembered them. (A second press closes the
+ * first, `closeEarlierMembershipCheckout`; this is the race that cannot.)
+ * Whichever settled first holds the member's row; this is the other. Asked of
+ * Stripe rather than the row, whose renewal date is written best-effort:
+ *
+ *  - the row is `active` on ANOTHER subscription, and Stripe says that one is
+ *    collecting (`active` or `trialing`): the member is paid up; and
+ *  - this subscription's latest invoice is its first (`subscription_create`)
+ *    and the period it bought has not ended: it paid for the same time again.
+ *
+ * Never true of a membership Harbour sells: `startJoin` opens a Checkout only
+ * for somebody with no live membership, or an overdue one, which holds no
+ * subscription. A replayed Session for a subscription that ran its course
+ * fails the second half and meets `isStaleActivation` as before.
+ *
+ * The same answer on every redelivery: Stripe keeps an ended subscription's
+ * first invoice and period, so a second payment stays one after
+ * `refundSecondSubscription` has ended it.
+ *
+ * 🛑 STRIPE UNREACHABLE THROWS: the webhook fails and Stripe delivers again,
+ * rather than this deciding blind and ending the paid one.
+ */
+export async function secondSubscriptionOf(
+  row: { status: string; stripeSubscriptionId: string | null },
+  subscriptionId: string,
+  now: Date = new Date(),
+): Promise<SecondSubscription | null> {
+  const kept = row.stripeSubscriptionId;
+  if (row.status !== "active" || !kept || kept === subscriptionId || !isStripeConfigured()) return null;
+  const sub = await subscriptionOrNull(subscriptionId, ["latest_invoice"]);
+  const inv = sub?.latest_invoice;
+  if (!sub || !inv || typeof inv !== "object") return null;
+  const periodEnd = subscriptionPeriodEnd(sub);
+  if (inv.billing_reason !== "subscription_create" || !periodEnd || periodEnd.getTime() <= now.getTime()) return null;
+  const keptSub = await subscriptionOrNull(kept);
+  if (keptSub?.status !== "active" && keptSub?.status !== "trialing") return null;
+  return {
+    subscriptionId,
+    invoiceId: asString(inv.id),
+    amountPaidPennies: typeof inv.amount_paid === "number" ? inv.amount_paid : 0,
+    paidAt: secondsToDate(inv.status_transitions?.paid_at),
+  };
+}
+
+/** A subscription as Stripe holds it, or null for one it has never heard of. */
+async function subscriptionOrNull(id: string, expand?: string[]): Promise<Stripe.Subscription | null> {
+  try {
+    return await getStripe().subscriptions.retrieve(id, expand ? { expand } : undefined);
+  } catch (err) {
+    if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") return null;
+    throw err;
+  }
+}
+
+/**
+ * Give a second membership payment back (`secondSubscriptionOf`).
+ *
+ * Its subscription is ended at once, so it never charges again. Its first
+ * payment is a ledger line of its own, keyed by the invoice as every
+ * membership payment is (`recordMembershipPayment`), so the invoice event, the
+ * Session and a redelivery all find the one line; it is refunded through
+ * `refundContribution` (claim, Stripe idempotency key, audit entry, "Refund
+ * FAILED" in Sales if Stripe refuses) and the payer told, as for a UKCP fee
+ * paid twice. Once only, however often it is asked.
+ */
+export async function refundSecondSubscription(memberId: string, keptSubscriptionId: string, second: SecondSubscription): Promise<void> {
+  await cancelMandates(memberId, [second.subscriptionId], "second_payment");
+  await recordActivationOn(memberId, null);
+  const invoiceId = second.invoiceId;
+  if (!invoiceId || second.amountPaidPennies <= 0) return;
+  const onInvoice = and(eq(contributions.type, "subscription"), eq(contributions.stripeInvoiceId, invoiceId));
+  const [had] = await db.select({ paymentIntentId: contributions.stripePaymentIntentId }).from(contributions).where(onInvoice).limit(1);
+  const paymentIntentId = had?.paymentIntentId ?? (await invoicePaymentIntent(invoiceId));
+  await db
+    .insert(contributions)
+    .values({
+      memberId,
+      type: "subscription",
+      amountPennies: second.amountPaidPennies,
+      status: "succeeded",
+      source: "stripe",
+      stripeInvoiceId: invoiceId,
+      stripePaymentIntentId: paymentIntentId,
+      metadata: { subscriptionId: second.subscriptionId },
+      createdAt: second.paidAt ?? new Date(),
+    })
+    .onConflictDoNothing({ target: contributions.stripeInvoiceId, where: sql`type = 'subscription' and stripe_invoice_id is not null` });
+  // The invoice event may have written the line first: the same payment.
+  const [line] = await db
+    .update(contributions)
+    .set({
+      memberId: sql`coalesce(${contributions.memberId}, ${memberId}::uuid)`,
+      stripePaymentIntentId: sql`coalesce(${contributions.stripePaymentIntentId}, ${paymentIntentId}::text)`,
+      metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || jsonb_build_object('secondPaymentOf', ${keptSubscriptionId}::text)`,
+    })
+    .where(onInvoice)
+    .returning({ id: contributions.id, paymentIntentId: contributions.stripePaymentIntentId, refundedAt: contributions.refundedAt });
+  if (!line || line.refundedAt) return;
+  if (!line.paymentIntentId) {
+    // Nothing to refund it through; Sales lists the line for the office.
+    await db
+      .update(contributions)
+      .set({ refundNote: "Refund owed: paid twice for one membership, and Stripe's record of the payment could not be read. Refund it in Stripe." })
+      .where(eq(contributions.id, line.id));
+    return;
+  }
+  await refundSecondPaymentLine(line.id, memberId, "one membership");
+}
+
+type MandateCancelOutcome =
+  | { kind: "cancelled" }
+  /** Already cancelled, or no such subscription in this Stripe account. */
+  | { kind: "already_gone" }
+  /** Stripe is still retrying it and may yet succeed. Left alone on purpose. */
+  | { kind: "still_recovering" }
+  | { kind: "failed"; detail: string };
+
+/**
+ * Cancel one subscription, immediately, and never throw.
+ *
+ * 🛑 It RETRIEVES before it cancels, so a webhook redelivery stays honest:
+ * Stripe refuses to cancel an already-cancelled subscription, and a straight
+ * `cancel()` would fail on the second delivery and file "this mandate is still
+ * live" about one that is not. An alert that is sometimes wrong stops being
+ * read.
+ *
+ * 🛑 `sparePayingRetries` IS THE LAPSE PATH. A membership can lapse while
+ * Stripe is still retrying its renewal (a failed payment does not move
+ * `current_period_end`), and a retry that succeeds (Smart Retries, the card
+ * Account Updater) re-activates it through `renew_membership`. Cancelling
+ * `past_due` or `unpaid` would silently end the membership of somebody whose
+ * card merely expired. So at lapse only `active` and `trialing` are ended, and
+ * Stripe finishes its own retries; when they are exhausted Stripe itself
+ * cancels (docs/stripe-go-live.md §4).
+ */
+async function cancelOneMandate(subscriptionId: string, opts: { sparePayingRetries?: boolean } = {}): Promise<MandateCancelOutcome> {
+  try {
+    const sub = await getStripe().subscriptions.retrieve(subscriptionId);
+    if (sub.status === "canceled") return { kind: "already_gone" };
+    // Anything that is not plainly live is left alone: `past_due` and `unpaid`
+    // are mid-recovery, and `incomplete` / `incomplete_expired` / `paused` are
+    // not collecting anyway, so ending them buys nothing and can only surprise.
+    if (opts.sparePayingRetries && sub.status !== "active" && sub.status !== "trialing") return { kind: "still_recovering" };
+    await getStripe().subscriptions.cancel(subscriptionId);
+    return { kind: "cancelled" };
+  } catch (err) {
+    // `resource_missing` means this id names nothing in the account we hold keys
+    // for — a subscription deleted long ago, or data from before a key change.
+    // There is nothing to cancel and nothing for anybody to do.
+    if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") return { kind: "already_gone" };
+    return { kind: "failed", detail: err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300) };
+  }
+}
+
+/** Whose membership row carries this subscription, if any. */
+export async function subscriptionHolder(subscriptionId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ memberId: memberships.memberId })
+    .from(memberships)
+    .where(eq(memberships.stripeSubscriptionId, subscriptionId))
+    .limit(1);
+  return row?.memberId ?? null;
+}
+
+/**
+ * The payment intent that paid an invoice: what `charge.refunded` names, so a
+ * refund issued in the Stripe Dashboard nets off the membership payment as it
+ * does any other (`record_refund`).
+ *
+ * 🛑 THE INVOICE NO LONGER CARRIES IT. At the pinned API version the Invoice
+ * has no `payment_intent`; it is on the invoice's payments, which an event
+ * payload does not include, so it is asked for. Best-effort: a row without it
+ * is still the right row, and only a Dashboard refund of it would go unrecorded.
+ */
+export async function invoicePaymentIntent(invoiceId: string): Promise<string | null> {
+  if (!isStripeConfigured()) return null;
+  try {
+    const page = await getStripe().invoicePayments.list({ invoice: invoiceId, status: "paid", limit: 1 });
+    return idOf(page.data[0]?.payment?.payment_intent);
+  } catch {
+    return null;
+  }
+}

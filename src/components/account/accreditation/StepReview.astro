@@ -1,0 +1,157 @@
+---
+/**
+ * Wizard step Review & submit (7, or 9 on a five-year): a read-only summary of
+ * what is being submitted (detail and edits live in the steps), then the fee,
+ * the consent and submit. `data-submit-area` is re-fetched after an in-place
+ * save, so the summary, fee and lock state stay live without a full reload.
+ */
+import type { OwnProfile } from "../../../services/account.js";
+import type { AccreditationView } from "../../../services/accreditation-view.js";
+import type { FiveYearView } from "../../../lib/reaccreditation.js";
+import { feeOwed } from "../../../services/accreditation.js";
+import { CPD_MIN_FIVE_YEAR } from "../../../lib/cpd.js";
+import { CPD_MIN_FIVE_YEAR_CATEGORY_A } from "../../../lib/reaccreditation.js";
+import { roundYearOpens, UKCP_ROUND_LABELS } from "../../../lib/registration-cycle.js";
+import { DECL_FIELDS, fmtDate, hrs, onlineLabel } from "../../../lib/accreditation-display.js";
+
+interface Props {
+  view: AccreditationView;
+  fiveYear: FiveYearView | null;
+  profile: OwnProfile | null;
+  email: string;
+  review: number;
+  allTabsDone: boolean;
+  unevidenced: number;
+  /** The page's heading, which names the fee. */
+  title: string;
+  noun: string;
+  fee: string;
+  cycleFinished: boolean;
+}
+const { view, fiveYear, profile, email, review, allTabsDone, unevidenced, title, noun, fee, cycleFinished } = Astro.props;
+// The line under Your details: the registration as far as it is known, in the
+// labels step 1's UKCP registration section uses.
+const ukcpLine = [
+  view.ukcp.firstRegistered ? `First registered ${fmtDate(view.ukcp.firstRegistered)}` : null,
+  `UKCP round ${UKCP_ROUND_LABELS[view.round]}`,
+  view.ukcp.otherColleges,
+].filter(Boolean).join(" · ");
+---
+
+<div role="tabpanel" id={`tab-panel-${review}`} aria-labelledby={`tab-btn-${review}`} data-tab-panel={review} class="wizard-step-hidden">
+  {/* The heading is the task and every Edit control is on screen, so
+      there is no instruction under it. */}
+  <h2 class="font-serif text-lede">Review &amp; submit</h2>
+  <div data-submit-area>
+    {/* `break-words` on every value, as on step 1: an email address
+        has nowhere to break, and ran under Edit and out of the card. */}
+    <dl class="mt-5 divide-y divide-border border-y border-border text-small [&_dd]:break-words">
+      <div class="grid grid-cols-[1fr_auto] gap-x-4 py-3.5">
+        <dt class="kicker col-start-1 min-w-0">Your details &amp; registration</dt>
+        <dd class="col-start-1 min-w-0 mt-1">{profile?.name || "—"} · {email}</dd>
+        {ukcpLine && <dd class="col-start-1 min-w-0 mt-0.5 text-caption text-foreground-muted">{ukcpLine}</dd>}
+        <dd class="col-start-2 row-span-3 row-start-1 self-start"><button type="button" data-goto-tab="1" class="pm-control justify-center text-caption text-primary hover:underline">Edit</button></dd>
+      </div>
+      <div class="grid grid-cols-[1fr_auto] gap-x-4 py-3.5">
+        <dt class="kicker col-start-1 min-w-0">Declarations</dt>
+        {view.declarations.filter((d) => d.answer === true).length === 0 ? (
+          <dd class="col-start-1 min-w-0 mt-1 text-foreground-muted">Nothing to declare.</dd>
+        ) : (
+          <dd class="col-start-1 min-w-0 mt-1 flex flex-col gap-0.5">
+            {view.declarations.filter((d) => d.answer === true).map((d) => (
+              <div><span class="text-primary">Yes</span> · {DECL_FIELDS.find((f) => f.key === d.key)?.label ?? d.label}{d.detail ? `: ${d.detail}` : ""}</div>
+            ))}
+          </dd>
+        )}
+        <dd class="col-start-2 row-span-3 row-start-1 self-start"><button type="button" data-goto-tab="2" class="pm-control justify-center text-caption text-primary hover:underline">Edit</button></dd>
+      </div>
+      <div class="grid grid-cols-[1fr_auto] gap-x-4 py-3.5">
+        <dt class="kicker col-start-1 min-w-0">Insurance</dt>
+        {/* The policy number moves to the next line whole rather
+            than splitting at its hyphen ("LP-" / "204117"); one
+            too long for the line still breaks, inside its box. */}
+        <dd class="col-start-1 min-w-0 mt-1">{view.insurance.provider ?? "—"} · policy <span class="inline-block max-w-full">{view.insurance.policyNo ?? "—"}</span> · expires {fmtDate(view.insurance.expiry)}</dd>
+        <dd class="col-start-1 min-w-0 mt-0.5 text-caption text-foreground-muted">{view.insurance.evidenceFile ? "Certificate attached ✓" : "No certificate attached"}{fiveYear && ` · ${onlineLabel(fiveYear.insuranceCoversOnline)}`}</dd>
+        <dd class="col-start-2 row-span-3 row-start-1 self-start"><button type="button" data-goto-tab="3" class="pm-control justify-center text-caption text-primary hover:underline">Edit</button></dd>
+      </div>
+      <div class="grid grid-cols-[1fr_auto] gap-x-4 py-3.5">
+        <dt class="kicker col-start-1 min-w-0">Client &amp; supervision hours</dt>
+        <dd class="col-start-1 min-w-0 mt-1">{view.clientHours.privateClient + view.clientHours.institutionalClient} client hours · {view.clientHours.privateSupervisionProvided}h provided to others · {view.clientHours.privateSupervisionPeer}h peer/group</dd>
+        <dd class="col-start-2 row-span-3 row-start-1 self-start"><button type="button" data-goto-tab="4" class="pm-control justify-center text-caption text-primary hover:underline">Edit</button></dd>
+      </div>
+      <div class="grid grid-cols-[1fr_auto] gap-x-4 py-3.5">
+        <dt class="kicker col-start-1 min-w-0">Supervision</dt>
+        {view.supervision.length === 0 ? (
+          <dd class="col-start-1 min-w-0 mt-1 text-foreground-muted">None listed.</dd>
+        ) : (
+          <dd class="col-start-1 min-w-0 mt-1 flex flex-col gap-0.5">
+            {view.supervision.map((s) => (
+              <div>{s.supervisorName} · <span class:list={[s.confirmed ? "text-good" : "text-primary"]}>{s.confirmed ? "confirmed" : "awaiting confirmation"}</span></div>
+            ))}
+          </dd>
+        )}
+        <dd class="col-start-2 row-span-3 row-start-1 self-start"><button type="button" data-goto-tab="5" class="pm-control justify-center text-caption text-primary hover:underline">Edit</button></dd>
+      </div>
+      <div class="grid grid-cols-[1fr_auto] gap-x-4 py-3.5">
+        <dt class="kicker col-start-1 min-w-0">CPD</dt>
+        <dd class="col-start-1 min-w-0 mt-1">{view.cpdTotals.combined}h total (A {view.cpdTotals.categoryA}h · B {view.cpdTotals.categoryB}h) · {view.cpd.filter((e) => e.evidenceFile || e.eventSourced).reduce((a, e) => a + e.hours, 0)}h evidenced</dd>
+        <dd class="col-start-1 min-w-0 mt-0.5 text-caption text-foreground-muted">{view.cpd.length} {view.cpd.length === 1 ? "activity" : "activities"} logged{fiveYear && ` · ${view.cpd.length - unevidenced} of ${view.cpd.length} evidenced`}</dd>
+        <dd class="col-start-2 row-span-3 row-start-1 self-start"><button type="button" data-goto-tab="6" class="pm-control justify-center text-caption text-primary hover:underline">Edit</button></dd>
+      </div>
+      {fiveYear && (
+        <div class="grid grid-cols-[1fr_auto] gap-x-4 py-3.5">
+          <dt class="kicker col-start-1 min-w-0">Five years of CPD</dt>
+          <dd class="col-start-1 min-w-0 mt-1">{hrs(fiveYear.totals.hours)} of {CPD_MIN_FIVE_YEAR}h over five years (A {hrs(fiveYear.totals.categoryA)} of {CPD_MIN_FIVE_YEAR_CATEGORY_A}h) · {fiveYear.totals.activityTypes.length} activity {fiveYear.totals.activityTypes.length === 1 ? "type" : "types"}</dd>
+          <dd class="col-start-1 min-w-0 mt-0.5 text-caption text-foreground-muted">
+            {fiveYear.summary.filter((y) => y.source === "renewal").length} from your renewals · {fiveYear.summary.filter((y) => y.source === "entered").length} entered{fiveYear.summary.some((y) => y.source === "missing") && ` · ${fiveYear.summary.filter((y) => y.source === "missing").length} to enter`}
+          </dd>
+        <dd class="col-start-2 row-span-3 row-start-1 self-start"><button type="button" data-goto-tab="7" class="pm-control justify-center text-caption text-primary hover:underline">Edit</button></dd>
+        </div>
+      )}
+      {fiveYear && (
+        <div class="grid grid-cols-[1fr_auto] gap-x-4 py-3.5">
+          <dt class="kicker col-start-1 min-w-0">Personal reflection</dt>
+          <dd class="col-start-1 min-w-0 mt-1">
+            {fiveYear.reflection.file
+              ? <a href={fiveYear.reflection.url ?? undefined} class="pm-control text-primary underline-offset-2 hover:underline">📎 {fiveYear.reflection.file.name}</a>
+              : fiveYear.reflection.text?.trim()
+                ? `${fiveYear.reflection.words.toLocaleString("en-GB")} ${fiveYear.reflection.words === 1 ? "word" : "words"}`
+                : "Not added yet"}
+          </dd>
+        <dd class="col-start-2 row-span-3 row-start-1 self-start"><button type="button" data-goto-tab="8" class="pm-control justify-center text-caption text-primary hover:underline">Edit</button></dd>
+        </div>
+      )}
+    </dl>
+
+    <div class="mt-6 flex items-baseline justify-between border-y border-border py-3">
+      <span class="text-small text-foreground-muted">{title} fee</span>
+      {view.fee.paid
+        ? <span class="tag tag-good">Paid{view.fee.paidAt ? ` · ${fmtDate(view.fee.paidAt)}` : ""}</span>
+        : <span class="text-body font-semibold">£{(view.fee.amountPennies / 100).toFixed(0)}</span>}
+    </div>
+    <form method="POST" action="/api/account/accreditation" class="mt-4">
+      <input type="hidden" name="action" value="submit" />
+      <input type="hidden" name="submissionId" value={view.id} />
+      <input type="hidden" name="year" value={view.year} />
+      <p class="text-caption leading-[1.6] text-foreground-muted">
+        By submitting you confirm the information above is correct and that we may verify it, and you consent to our holding this
+        submission for at least five years or until your next re-accreditation.
+        {feeOwed(view.fee)
+          ? ` Paying the fee submits your ${noun}, locks the form and notifies the Registration Officer.`
+          : " Submitting locks the form and notifies the Registration Officer."}
+      </p>
+      <label class="mt-3 flex items-center gap-2 text-small"><input type="checkbox" required disabled={!allTabsDone || !cycleFinished} /> I confirm the information is correct.</label>
+      {/* The cycle gate sits beside the completeness gate, because
+          a member who finishes every step in April would
+          otherwise meet an enabled Submit and a refusal.
+          The button says what happens: with the fee owed it
+          opens the payment, and the payment submits. */}
+      <button type="submit" class="btn btn-primary mt-4" disabled={!allTabsDone || !cycleFinished}>
+        {feeOwed(view.fee) ? `Pay the ${fee} fee` : view.status === "queried" ? "Resubmit for review" : "Submit for review"}
+      </button>
+      {!cycleFinished && (
+        <p class="mt-2 text-caption text-foreground-muted">Submit opens on {roundYearOpens(view.year, view.round)}.</p>
+      )}
+    </form>
+  </div>
+</div>

@@ -1,0 +1,481 @@
+---
+import { registerWords } from "../../lib/member-options.js";
+import ContactSender from "../../components/site/ContactSender.astro";
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import NotFound from "../../components/site/NotFound.astro";
+import PageHead from "../../components/site/PageHead.astro";
+import Avatar from "../../components/site/Avatar.astro";
+import { describeProfile, getDirectoryProfile, loadDirectoryPopulation } from "../../services/directory.js";
+import { recordListingView } from "../../services/directory-stats.js";
+import { pagesHolding, placeCounts } from "../../services/directory-place-pages.js";
+import { allowDirectoryHit, isVerifiedCrawler } from "../../services/directory-rate.js";
+import { isStaff } from "../../services/authz.js";
+import { clientIp } from "../../services/rate-limit.js";
+import { getMemberAffiliations } from "../../services/affiliations.js";
+import { websiteList } from "../../lib/membertext.js";
+import { CLIENT_TYPE_OPTIONS } from "../../lib/member-options.js";
+import { practiceLine } from "../../lib/work-locations.js";
+import { AREAS_NOTE_PUBLIC, CONCESSION_OPTIONS, DIRECTORY_DISCLAIMER, ONLINE_ONLY, isOnlineOnly } from "../../lib/directory-fields.js";
+import { structuredData, therapistProfileLd } from "../../lib/structured-data.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+import { ORG_NAME, ORG_SHORT_NAME } from "../../lib/org.js";
+
+// Public member profile. Reads the listed member in-process during SSR; 404s if
+// the slug is unknown or the member isn't listed. Bio is the member's own where
+// set, else a neutral sentence built from the listing.
+export const prerender = false;
+
+const { slug } = Astro.params;
+// Per-visitor limit (services/directory-rate.ts), counted before the lookup so
+// guessing at addresses counts too.
+let socket: string | undefined;
+try {
+  socket = Astro.clientAddress;
+} catch {
+  socket = undefined;
+}
+const limited = !(await allowDirectoryHit("profile", clientIp(Astro.request, socket), isStaff(Astro.locals.actor) || isVerifiedCrawler(Astro.request, socket)));
+const profile = slug && !limited ? await getDirectoryProfile(slug) : null;
+// The reader, when signed in: the enquiry form shows their name and email
+// rather than asking (components/site/ContactSender.astro).
+const viewer = Astro.locals.member;
+const affiliations = profile ? await getMemberAffiliations(profile.id) : { trained: [], current: [] };
+if (!profile) Astro.response.status = limited ? 429 : 404;
+
+const bio = profile ? describeProfile(profile) : "";
+// "More therapists in Camden · London": the place pages that stand and hold this
+// listing's published pins (lib/directory-place-pages.ts).
+const morePlaces = profile ? pagesHolding(profile.places ?? [], await placeCounts(await loadDirectoryPopulation())) : [];
+const clientTypes = profile ? profile.clientTypes.filter((s) => CLIENT_TYPE_OPTIONS.includes(s)) : [];
+// Practice locations, district-level, the member's own address among them when
+// they publish it. A row with neither a town nor a district says nothing, so it
+// isn't a row. No separate "location" line: a town of residence that is not a
+// practice location means nothing to a visitor.
+const practices = (profile?.practices ?? []).filter((p) => p.town?.trim() || p.outward);
+// Search-result description: where they PRACTISE, which is what someone is
+// looking for, rather than where they happen to live.
+const searchDescription = (() => {
+  const where = practices.map((p) => p.town?.trim()).filter(Boolean);
+  if (where.length > 0) return `, ${[...new Set(where)].join(" and ")}`;
+  return profile?.town ? `, ${profile.town}` : "";
+})();
+const offersOnline = profile?.settings.includes("Online") ?? false;
+// §78's three, resolved once. Canonical ORDER for the ticks, not storage order,
+// so two listings never disagree about how the same set reads.
+const concessions = CONCESSION_OPTIONS.filter((c) => profile?.concessions.includes(c));
+// A fees block exists only when there is something in it. The empty-summary rule
+// (§46, applied outward by §78) is why: an empty "Fees" heading reads as an
+// answer, and the answer would be wrong.
+const hasFees = Boolean(profile?.feePerSession.trim() || profile?.concessionaryRate.trim() || concessions.length > 0 || profile?.feesNote.trim());
+const areas = profile?.areasOfExperience ?? [];
+const onlineOnly = isOnlineOnly(profile?.settings ?? []);
+const offersSupervision = profile?.workTypes.includes("Supervision") ?? false;
+// Enquiry relay outcome, read back from the redirect (?enquiry=sent|invalid|error).
+const enquiry = Astro.url.searchParams.get("enquiry");
+
+// STATISTICS — somebody opened this listing (docs/directory-stats.md). Fire and
+// forget: a counter must never slow this page or break it. The service excludes
+// bots, staff, and the member looking at their OWN listing — the account page
+// links straight here, so self-views would otherwise be most of the number a
+// quiet listing ever shows its owner.
+if (profile) void recordListingView(profile.id, Astro.locals.actor, Astro.request.headers.get("user-agent"));
+
+// Structured data for the search engines, and the CSP hash that describes it.
+// Built here rather than inline in the markup so the bytes that are hashed are
+// the bytes that are served — see lib/structured-data.ts.
+const origin = Astro.url.origin;
+// What the page shows under Practice locations, for the structured data: the
+// town and outward code of each, else the listing's town alone.
+const places = practices.length > 0
+  ? practices.map((p) => ({ town: p.town?.trim() ?? "", outward: p.outward || undefined }))
+  : profile?.town ? [{ town: profile.town }] : [];
+// Search words, built from the listing's own published fields: the town is
+// publishedTown's, never a home town the member keeps back.
+const town = profile?.town.trim() ?? "";
+const roleLine = town ? ` in ${town}` : "";
+const pageTitle = profile ? `${profile.name}, existential therapist${town ? ` in ${town}` : ""}${TITLE_SUFFIX}` : "";
+const photoUrl = profile?.hasPhoto ? `/api/members/${profile.id}/photo` : undefined;
+const personLd = profile
+  ? structuredData(
+      therapistProfileLd({
+        url: new URL(Astro.url.pathname, origin).href,
+        societyUrl: new URL("/about", origin).href,
+        societyName: ORG_NAME,
+        name: profile.name,
+        bio,
+        languages: profile.languages,
+        areas: areas,
+        websites: websiteList(profile.website),
+        image: photoUrl ? new URL(photoUrl, origin).href : undefined,
+        places,
+        country: profile.country,
+        countryTown: profile.town,
+        updatedAt: profile.updatedAt,
+      }),
+    )
+  : null;
+if (personLd) Astro.csp?.insertScriptHash(personLd.hash);
+---
+
+{
+  limited ? (
+    <SiteLayout title={`Too many requests${TITLE_SUFFIX}`} active="Find a therapist" noindex>
+      <NotFound kicker="429" heading="We can’t show this listing just now" href="/find-a-therapist" action="Back to Find a therapist" />
+    </SiteLayout>
+  ) : !profile ? (
+    <SiteLayout title={`Profile not found${TITLE_SUFFIX}`} active="Find a therapist">
+      <NotFound heading="We couldn’t find that member" line="The listing may have been removed, or the member has opted out of Find a therapist." href="/find-a-therapist" action="Back to Find a therapist" />
+    </SiteLayout>
+  ) : (
+    <SiteLayout
+      title={pageTitle}
+      ogImage={photoUrl}
+      active="Find a therapist"
+      description={`${profile.name}, existential therapist${searchDescription}. ${ORG_SHORT_NAME} member; contact via the Society's Find a therapist listing.`}
+    >
+      <Fragment slot="head">
+        <script type="application/ld+json" set:html={personLd!.json} is:inline />
+      </Fragment>
+      {/* Two columns, as an event's: the listing, then its details beside it,
+          parted by the section rule running the column's height (ds/patterns.html,
+          "The pages she did not draw"). No breadcrumb: the top menu marks Find
+          a therapist, and the head names the member. */}
+      <div class="mx-auto flex w-full max-w-[1326px] flex-col lg:flex-row">
+        <div class="min-w-0 flex-1">
+          {/* "<short name> member", NOT "<short name> accredited member". There is no such
+              status: Registered with (REGISTERS in lib/member-options.ts) names
+              OUTSIDE bodies, and nothing in the schema records an
+              accreditation by the Society. Many listed members are on no
+              register at all. Membership IS true and checked:
+              the directory requires an active membership as well as the
+              opt-in. */}
+          <PageHead heading={profile.name} column>
+            <p slot="kicker" class="kicker"><a href="/about" class="hover:underline">{ORG_SHORT_NAME} member</a></p>
+            {/* Smaller on a phone, so the name beside it keeps its line. */}
+            <Fragment slot="picture">
+              <span class="md:hidden">
+                <Avatar first={profile.first} last={profile.last} seed={profile.id} size={72} photoUrl={photoUrl} alt={profile.name} />
+              </span>
+              <span class="hidden md:block">
+                <Avatar first={profile.first} last={profile.last} seed={profile.id} size={132} photoUrl={photoUrl} alt={profile.name} />
+              </span>
+            </Fragment>
+            {/* The registers and the bodies they belong to, each register
+                linked to that body's own public register (straight to the
+                entry for BACP) so a visitor can check it there: the Society
+                checks none but UKCP through itself. Nothing at all when
+                they list none: "not registered" would read as a finding. */}
+            <div slot="meta" class="mt-2 flex flex-col gap-1 text-small text-foreground-muted">
+              <p class="text-body text-foreground" data-role-line><a href="/about/existential-approach" class="underline decoration-border underline-offset-2 hover:text-primary">Existential therapist</a>{roleLine}{offersOnline && <span class="whitespace-nowrap"> · Online</span>}</p>
+            {(profile.registeredWith.length > 0 || profile.memberOf.length > 0) && (
+              <div class="flex flex-col gap-1" data-registers>
+                {profile.registeredWith.length > 0 && (
+                  <p>
+                    Registered with:{" "}
+                    {profile.registeredWith.map((r, i) => (
+                      <>
+                        {i > 0 && " · "}
+                        {r.url ? (
+                          <a href={r.url} target="_blank" rel="noopener noreferrer" class="text-foreground-muted underline decoration-border underline-offset-2 hover:text-primary">
+                            {registerWords(r)} ↗
+                          </a>
+                        ) : (
+                          registerWords(r)
+                        )}
+                      </>
+                    ))}
+                  </p>
+                )}
+                {profile.memberOf.length > 0 && <p>Member of: {profile.memberOf.map((m) => m.label).join(", ")}</p>}
+              </div>
+            )}
+            </div>
+          </PageHead>
+
+          <div class="px-5 py-9 md:px-8 lg:pl-12 lg:pr-11 lg:py-12">
+          <h2 class="text-subhead">About</h2>
+          <p class="mt-3 max-w-[68ch] text-body leading-[1.6] text-foreground">{bio}</p>
+
+          <div class="mt-7 flex flex-wrap gap-2">
+            {offersSupervision && <span class="tag">Offers supervision</span>}
+            {/* "Online only" rather than "Online sessions" where that is the whole
+                answer: it tells somebody looking for a room that this is not
+                one. */}
+            {onlineOnly ? <span class="tag">{ONLINE_ONLY}</span> : offersOnline && <span class="tag">Online sessions</span>}
+          </div>
+
+          {/* Where they see clients. District only — the outward code names a
+              few thousand addresses, the full postcode names about fifteen, and
+              the service never hands this page the second half. */}
+          {practices.length > 0 && (
+            <>
+              <h2 class="mt-10 text-subhead">Practice locations</h2>
+              <ul class="mt-3 flex list-none flex-col gap-2.5 p-0">
+                {practices.map((p) => (
+                  <li class="flex flex-col gap-1">
+                    <span class="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                      <span class="text-body text-foreground">
+                        {practiceLine(p.label, p.town) || "Practice address"}
+                      </span>
+                      {p.outward && <span class="text-small text-foreground-muted">{p.outward}</span>}
+                    </span>
+                    {/* ACCESS, AT THE ADDRESS IT IS TRUE OF (design notice §78).
+                        Beside the address rather than in a panel of its own,
+                        because a member with a step-free room in Clapham and a
+                        first-floor one in Soho has two answers, and a single
+                        list would be wrong about one of them — in the direction
+                        that sends somebody on a journey they cannot complete.
+                        An address with nothing ticked shows nothing. */}
+                    {p.access.length > 0 && (
+                      <span class="flex flex-wrap gap-1.5">
+                        {p.access.map((a) => (
+                          <span class="tag">{a}</span>
+                        ))}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          {/* FEES (design notice §78) — the single hardest thing for a client to
+              find out, and the thing that decides whether they write.
+
+              🛑 THE WHOLE BLOCK IS ABSENT WHEN THERE IS NOTHING IN IT. §46's
+              empty-summary rule applied outward: a "Fees" heading over an empty
+              row reads as an answer, and the answer would be wrong. */}
+          {hasFees && (
+            <>
+              <h2 class="mt-10 text-subhead">Fees</h2>
+              <dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-body leading-[1.6] sm:gap-x-10">
+                {profile.feePerSession.trim() && (
+                  <>
+                    <dt class="font-semibold text-foreground">Per session</dt>
+                    <dd class="m-0 text-foreground">{profile.feePerSession}</dd>
+                  </>
+                )}
+                {profile.concessionaryRate.trim() && (
+                  <>
+                    <dt class="font-semibold text-foreground">Concessionary</dt>
+                    <dd class="m-0 text-foreground">{profile.concessionaryRate}</dd>
+                  </>
+                )}
+              </dl>
+              {concessions.length > 0 && (
+                <div class="mt-3 flex flex-wrap gap-2">
+                  {concessions.map((c) => (
+                    <span class="tag tag-primary">{c}</span>
+                  ))}
+                </div>
+              )}
+              {profile.feesNote.trim() && (
+                <p class="mt-3 max-w-[68ch] text-body leading-[1.6] text-foreground">{profile.feesNote}</p>
+              )}
+            </>
+          )}
+
+          {/* AREAS OF EXPERIENCE (design notice §78).
+
+              🛑 BOTH HALVES OF THE NOTE ARE LOAD-BEARING AND IT MUST NOT BECOME
+              A BADGE. This describes the therapist's PRACTICE and the experience
+              they bring to it, never their identity — a member who ticked
+              "Refugee and asylum experience" is saying they have worked with it,
+              not that it is their own history. And the Society accredits none of
+              it: what a visitor is reading is the member's own description.
+              AREAS_NOTE_PUBLIC is the single copy of that sentence; changing it
+              here rather than there is how the two drift. */}
+          {areas.length > 0 && (
+            <>
+              <h2 class="mt-10 text-subhead">Areas of experience</h2>
+              <p class="mt-2 max-w-[58ch] text-caption text-foreground-subtle">{AREAS_NOTE_PUBLIC}</p>
+              <div class="mt-3 flex flex-wrap gap-2">
+                {areas.map((a) => (
+                  <span class="tag">{a}</span>
+                ))}
+              </div>
+            </>
+          )}
+          </div>
+        </div>
+
+        <aside class="mx-5 border-t border-section py-9 md:mx-8 lg:mx-0 lg:w-[26rem] lg:shrink-0 lg:border-t-0 lg:py-14 lg:pl-11 lg:pr-12">
+          <div class="lg:sticky lg:top-14">
+          <div class="kicker mb-3">At a glance</div>
+          <dl class="m-0 flex flex-col gap-3.5 text-body">
+            {clientTypes.length > 0 && (
+              <div>
+                <dt class="font-semibold text-foreground">Works with</dt>
+                <dd class="m-0 mt-0.5 text-foreground">{clientTypes.join(", ")}</dd>
+              </div>
+            )}
+            {profile.tradingName && (
+              <div>
+                <dt class="font-semibold text-foreground">Practice</dt>
+                <dd class="m-0 mt-0.5 text-foreground">{profile.tradingName}</dd>
+              </div>
+            )}
+            {profile.languages && (
+              <div>
+                <dt class="font-semibold text-foreground">Languages</dt>
+                <dd class="m-0 mt-0.5 text-foreground">{profile.languages}</dd>
+              </div>
+            )}
+            {/* Beside existential, never instead of it: every listed therapist
+                is existential (lib/directory-fields.ts). Absent when empty. */}
+            {profile.alsoTrainedIn.length > 0 && (
+              <div>
+                <dt class="font-semibold text-foreground">Also trained in</dt>
+                <dd class="m-0 mt-0.5 text-foreground">{profile.alsoTrainedIn.join(", ")}</dd>
+              </div>
+            )}
+            {profile.specialistTrainings.length > 0 && (
+              <div>
+                <dt class="font-semibold text-foreground">Specialist trainings</dt>
+                <dd class="m-0 mt-0.5 text-foreground">{profile.specialistTrainings.join(", ")}</dd>
+              </div>
+            )}
+            {affiliations.trained.length > 0 && (
+              <div>
+                <dt class="font-semibold text-foreground">Trained at</dt>
+                <dd class="m-0 mt-0.5 text-foreground">{affiliations.trained.map((i) => i.name).join(", ")}</dd>
+              </div>
+            )}
+            {affiliations.current.length > 0 && (
+              <div>
+                <dt class="font-semibold text-foreground">Currently at</dt>
+                <dd class="m-0 mt-0.5 text-foreground">{affiliations.current.map((i) => i.name).join(", ")}</dd>
+              </div>
+            )}
+            {profile.website && (
+              <div>
+                <dt class="font-semibold text-foreground">{websiteList(profile.website).length > 1 ? "Websites" : "Website"}</dt>
+                <dd class="m-0 mt-0.5 flex flex-col gap-0.5">
+                  {websiteList(profile.website).map((w) => (
+                    <a
+                      href={w}
+                      target="_blank"
+                      rel="noopener nofollow"
+                      data-website-link={profile.slug}
+                      class="pm-control text-primary underline-offset-2 hover:underline"
+                    ><span class="min-w-0 break-words">{w.replace(/^https?:\/\//, "")}</span></a>
+                  ))}
+                </dd>
+              </div>
+            )}
+          </dl>
+          <div class="h-6" aria-hidden="true"></div>
+          {/* 🛑 ABOVE THE BUTTON, NOT UNDER IT. A sentence under a control is
+              what docs/copy-style.md bans, and this is the one thing a reader
+              needs BEFORE deciding to press: what the button is not for. The
+              routing half stays inside the form, where it is read at the moment
+              it matters. */}
+          <p class="mb-3 text-caption leading-[1.5] text-foreground-subtle">We do not handle bookings.</p>
+          <div id="enquire">
+            {enquiry === "sent" ? (
+              <div class="notice notice-success text-caption leading-[1.5]">
+                <strong class="font-medium">Enquiry sent.</strong> {profile.first} will reply to you directly by email.
+              </div>
+            ) : (
+              <details class="group" open={enquiry === "invalid" || enquiry === "error"}>
+                {/* 🛑 SECONDARY, NOT PRIMARY, because a `<summary>` STAYS ON
+                    SCREEN when its `<details>` opens — as primary it would sit
+                    directly above "Send enquiry" as a second full-width marine
+                    block, asking the same question twice in the same weight. The
+                    disclosure is the region's trigger and the submit is the action
+                    (design §57): `.btn-secondary` is the tinted step that exists for
+                    exactly that pair. It also auto-opens on a validation error. */}
+                <summary class="btn btn-secondary w-full cursor-pointer list-none text-center [&::-webkit-details-marker]:hidden">
+                  Enquire about availability
+                </summary>
+                <form method="POST" action={`/api/directory/${profile.slug}/enquire`} class="mt-3 flex flex-col gap-2.5">
+                  {enquiry === "invalid" && (
+                    <p class="text-caption text-danger">Please add your name, a valid email, and a short message.</p>
+                  )}
+                  {enquiry === "error" && (
+                    <p class="text-caption text-danger">Sorry, we couldn’t send that just now. Please try again.</p>
+                  )}
+                  {viewer ? (
+                    <ContactSender member={viewer} />
+                  ) : (
+                    <>
+                      <input type="text" name="name" required autocomplete="name" placeholder="Your name" class="field" aria-label="Your name" />
+                      <input type="email" name="email" required autocomplete="email" placeholder="Your email" class="field" aria-label="Your email" />
+                    </>
+                  )}
+                  <textarea name="message" required rows="3" placeholder={`Ask ${profile.first} about availability…`} class="field" aria-label="Your message" />
+                  {/* Honeypot: hidden from people; bots fill it and get silently dropped. */}
+                  <input type="text" name="company" tabindex="-1" autocomplete="off" class="hidden" aria-hidden="true" />
+                  <button type="submit" class="btn btn-primary">Send enquiry</button>
+                  {/* WHO READS THE REPLY (design Rev B §35), as ONE BARE FACT: the
+                      relay sets reply-to to the enquirer, so the reply travels between
+                      the two of them and never reaches us. That is the part nobody can
+                      see; the confirmation already says the message goes to the
+                      therapist. Directly beneath the button and inside the form, so it
+                      is on screen whenever the button is.
+
+                      13px, not the notice's 12.5: the scale is in rem so it
+                      honours a browser text preference, and `text-caption`
+                      (0.8125rem) is the nearest step. Nothing in px. */}
+                  <p class="text-caption leading-[1.5] text-foreground-subtle">We do not see their reply.</p>
+                </form>
+              </details>
+            )}
+          </div>
+          {/* The register's non-endorsement disclaimer (docs/content-parity.md,
+              gap 3). It is on the LISTING as well as the index because search
+              engines send people straight to a listing — somebody who found this
+              therapist on Google has never seen the index — and because this is
+              the page where they decide to make contact, which is what its second
+              sentence is about. */}
+          <p class="mt-2.5 text-caption leading-[1.5] text-foreground-subtle">{DIRECTORY_DISCLAIMER}</p>
+          </div>
+        </aside>
+      </div>
+      {
+        morePlaces.length > 0 && (
+          /* Site navigation, not the therapist's own text: below the listing, set off by a rule. */
+          <nav aria-label="More therapists" class="mx-auto mt-2 w-full max-w-[1326px] px-5 pb-10 md:px-8 lg:px-12">
+            <p class="m-0 border-t border-border pt-4 text-caption text-foreground">
+              More therapists in{" "}
+              {morePlaces.map((m, i) => (
+                <Fragment>
+                  {i > 0 && " · "}
+                  <a href={m.href} class="font-medium underline decoration-border underline-offset-2 hover:text-primary">{m.name}</a>
+                </Fragment>
+              ))}
+            </p>
+          </nav>
+        )
+      }
+
+      <script>
+        // Website click-through beacon (docs/directory-stats.md). A click that
+        // leaves the site is not a page view, so nothing server-side and nothing
+        // in Umami can see it; this is the only way to tell a member their
+        // listing sent somebody to them.
+        //
+        // Aggregate: the beacon carries the listing's slug and nothing else — not
+        // which of their websites, not who clicked. Same-origin, so it clears
+        // the CSRF origin check, and sendBeacon survives the page unloading,
+        // which a fetch on an outbound link does not.
+        //
+        // 🛑 THE SLUG ARRIVES ON THE ELEMENT, NOT THROUGH `define:vars`, AND
+        // THAT IS THE WHOLE REASON THIS SCRIPT WORKS. `define:vars` bakes the
+        // value into the script body, which makes the body different on every
+        // member's page — and astro.config.mjs's script-src is a list of hashes
+        // computed at BUILD time, so a per-member body can never be in it, and
+        // Chrome refuses the script. Read from the DOM and the body is the same
+        // bytes for everyone, so Astro's one build-time hash covers every
+        // listing.
+        for (const a of document.querySelectorAll("[data-website-link]")) {
+          const slug = a.getAttribute("data-website-link");
+          if (!slug) continue;
+          a.addEventListener("click", () => {
+            navigator.sendBeacon(`/api/directory/${encodeURIComponent(slug)}/click`);
+          });
+        }
+      </script>
+    </SiteLayout>
+  )
+}

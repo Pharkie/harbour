@@ -1,0 +1,31 @@
+---
+import PageBlocks from "./PageBlocks.astro";
+import ProseLayout from "../../layouts/ProseLayout.astro";
+import { browserTitle } from "../../lib/site-blocks.js";
+import type { SitePageContent } from "../../lib/site-blocks.js";
+
+// One editable page, drawn. The catch-all (`pages/[...slug].astro`) draws every
+// page this way, and so does the article route for a page living at
+// `/journal/<one part>` (lib/site-routes.ts, SHARED_PREFIXES) — one component,
+// so a Journal page cannot look different from any other page.
+interface Props {
+  page: SitePageContent;
+  slug: string;
+  draftPreview: boolean;
+}
+const { page, slug, draftPreview } = Astro.props;
+---
+
+{/* The Society's name is appended by `browserTitle`, not typed into a field:
+    the editor owns what the page is called and cannot break the pattern every
+    other page follows. (This comment sits ABOVE the element, not in its
+    attribute list — see the JSX-comment trap in docs/conventions.md.) */}
+<ProseLayout
+  title={browserTitle(page)}
+  heading={page.heading}
+  description={page.description || undefined}
+  date={page.date}
+  draftPreview={draftPreview}
+>
+  <PageBlocks content={page} slug={slug} />
+</ProseLayout>

@@ -1,0 +1,126 @@
+---
+import { getOfficeEmail } from "../../../services/settings.js";
+import SiteLayout from "../../../layouts/SiteLayout.astro";
+import NotFound from "../../../components/site/NotFound.astro";
+import PageHead from "../../../components/site/PageHead.astro";
+import { getIssueWithToc, hasReadAccess } from "../../../services/journal.js";
+import { isFirstTimeMember } from "../../../services/membership.js";
+import { usageToken } from "../../../services/journal-stats.js";
+import { groupTocBySection, fmtIssue } from "../../../lib/journal-toc.js";
+import { issueName, issueRef } from "../../../lib/issue-name.js";
+import { JOURNAL_TITLE, ORG_SHORT_NAME } from "../../../lib/org.js";
+import IssueToc from "../../../components/site/IssueToc.astro";
+import MembershipAccess from "../../../components/site/MembershipAccess.astro";
+import BuyIssue from "../../../components/site/BuyIssue.astro";
+import { isCurrentMember } from "../../../services/membership-check.js";
+
+// A single issue, as the Journal's front page draws its current issue (design
+// source ds/patterns.html, "The Journal's front page and an issue"): the
+// journal's name with the issue's number, its editors, its one action (the
+// full-issue PDF, member-gated, or the purchase), then the contents grouped by
+// editorial section. In the Journal's section, with All issues marked in the
+// side menu. Linked from /journal/issues and the article reader's breadcrumb.
+export const prerender = false;
+
+const { slug } = Astro.params;
+const selected = slug ? await getIssueWithToc(slug) : null;
+if (!selected) Astro.response.status = 404;
+
+// Entitlement decides which affordance renders: the download (members/staff/
+// issue buyers) or the purchase path (everyone else). Never a button that 403s.
+const canDownload = selected ? await hasReadAccess(Astro.locals.actor, null, selected.issue.id) : false;
+// The full-issue PDF's download counts from this page's beacon, never from the
+// file's own address (docs/journal-stats.md, "What counts").
+const statsToken = selected?.issue.pdfFileKey && canDownload ? usageToken("issue", selected.issue.id) : null;
+// 🛑 No "sign in" for a signed-in reader: /sign-in bounces an already-signed-in
+// visitor to /account, dropping `next`. `hasReadAccess` lets any non-`member`
+// role through, so a signed-in reader who is refused here is not a member —
+// telling them to sign in is telling them to do the thing they have done.
+const signedIn = Boolean(Astro.locals.actor?.id);
+// A former member is asked to rejoin, as the article page asks them. Only
+// asked when the purchase path shows, so a member's visit costs no query.
+const viewerId = Astro.locals.actor?.id ?? null;
+// A current member is told the issue is theirs through membership, in the box
+// and on every paid row. Staff and buyers read by other routes and are told
+// neither (components/site/MembershipAccess.astro).
+const member = selected != null && viewerId != null && (await isCurrentMember(Astro.locals.actor));
+const wasMember = selected != null && !canDownload && viewerId != null && !(await isFirstTimeMember(viewerId));
+const lockedPdf = Astro.url.searchParams.get("locked") === "pdf";
+const purchaseFailed = Astro.url.searchParams.get("purchase") === "failed";
+const officeEmail = purchaseFailed ? await getOfficeEmail() : null;
+const purchased = Astro.url.searchParams.get("purchased") === "1";
+
+const issueLabel = selected ? fmtIssue(selected.issue, { withDate: true }) : "";
+const tocGroups = selected ? groupTocBySection(selected.toc) : [];
+---
+
+{
+  !selected ? (
+    <SiteLayout title={`Issue not found · ${JOURNAL_TITLE}`} active="Journal">
+      <NotFound heading="We couldn’t find that issue" href="/journal/issues" action="Browse all issues" />
+    </SiteLayout>
+  ) : (
+    <SiteLayout
+      title={`${issueName(selected.issue)}${selected.issue.publishedAt ? ` · ${selected.issue.publishedAt.getUTCFullYear()}` : ""}`}
+      active="Journal"
+      within="/journal/issues"
+      description={`${issueName(selected.issue)}${selected.issue.publishedAt ? ` (${selected.issue.publishedAt.getUTCFullYear()})` : ""}. ${selected.issue.articleCount} articles; table of contents and member access.`}
+    >
+      <PageHead kicker={issueLabel}>
+        {/* The journal's name with the issue's number after it, in the
+            section's heading, as any section page sets its head. */}
+        <h1 slot="heading" class="max-w-[26ch] text-[2rem] leading-[1.12] text-brand-text lg:text-[2.5rem]">
+          {JOURNAL_TITLE}
+          {selected.issue.volume != null && <>{" "}{issueRef(selected.issue)}</>}
+        </h1>
+        {selected.issue.editorsLinked && selected.issue.editorsLinked.length > 0 ? (
+          <p class="mt-4 font-sans text-[0.9375rem] text-foreground-muted lg:text-[1rem]">
+            Edited by {selected.issue.editorsLinked.map((e, i) => (
+              <>{i > 0 ? ", " : ""}{e.slug ? <a href={`/find-a-therapist/${e.slug}`} class="text-foreground-muted underline-offset-2 hover:text-primary hover:underline">{e.name}</a> : e.name}</>
+            ))}
+          </p>
+        ) : selected.issue.editors && <p class="mt-4 font-sans text-[0.9375rem] text-foreground-muted lg:text-[1rem]">Edited by {selected.issue.editors}</p>}
+        {purchased && (
+          <p class="notice notice-success mt-5 text-caption">
+            <strong class="font-medium">Thank you.</strong> Your purchase is complete. Download away.
+          </p>
+        )}
+        {selected.issue.pdfFileKey && canDownload ? (
+          <a href={`/api/journal/issues/${selected.issue.id}/pdf`} data-usage-url={`/api/journal/issues/${selected.issue.id}/usage`} data-usage-token={statsToken} class="btn btn-primary mt-5 no-underline">
+            Download full issue (PDF)
+          </a>
+        ) : lockedPdf && selected.issue.pdfFileKey ? (
+          <p class="notice notice-info mt-5 text-caption">
+            The full-issue PDF is included with {ORG_SHORT_NAME} membership, or buy this issue.
+          </p>
+        ) : null}
+        {/* For a member, that the issue is theirs; for anyone else who cannot
+            read it, the way in to membership with the purchase under it, in
+            one box. */}
+        {(member || !canDownload) && (
+          <MembershipAccess
+            member={member}
+            signedIn={signedIn}
+            wasMember={wasMember}
+            signInHref={`/sign-in?next=${encodeURIComponent(`/journal/issues/${selected.issue.slug}`)}`}
+            class="mt-8"
+          >
+            {selected.issue.pdfFileKey && (
+              <BuyIssue issue={selected.issue} back={`/journal/issues/${selected.issue.slug}`} failedEmail={purchaseFailed ? officeEmail : null} />
+            )}
+          </MembershipAccess>
+        )}
+      </PageHead>
+      <IssueToc groups={tocGroups} level={2} member={member} />
+      <script>
+        // Readership beacon for the full-issue PDF (docs/journal-stats.md): a
+        // download counts when the link is clicked here. Address and token come
+        // from the element, so the body is one build-time CSP hash.
+        const link = document.querySelector<HTMLElement>("[data-usage-token]");
+        const url = link?.dataset.usageUrl;
+        const token = link?.dataset.usageToken;
+        if (link && url && token) link.addEventListener("click", () => navigator.sendBeacon(url, `download ${token}`));
+      </script>
+    </SiteLayout>
+  )
+}

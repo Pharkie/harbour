@@ -1,0 +1,1146 @@
+---
+import { moduleOn, NEWSLETTER } from "../lib/modules.js";
+import Avatar from "../components/site/Avatar.astro";
+import SiteLayout from "../layouts/SiteLayout.astro";
+import { canRenewOwnUkcpRegistration, getOwnUkcpRegister, listOwnAccreditationYears, periodLabel, submittableRegistrationYear } from "../services/accreditation.js";
+import { renewalKindFor } from "../lib/reaccreditation.js";
+import { isCurrentMember } from "../services/membership-check.js";
+import { getAccountSummary, getOwnProfile } from "../services/account.js";
+import { listOwnCpdCertificates } from "../services/cpd-certificates.js";
+import { ownRecordingTickets } from "../services/event-recording-sales.js";
+import { profileCompleteness } from "../lib/profile-completeness.js";
+import { getOwnListingStats } from "../services/directory-stats.js";
+import { reasonCannotListInDirectory } from "../services/work-locations.js";
+import { ukcpReaccreditationFeeOrNull, ukcpRegistrationFeeOrNull } from "../services/settings.js";
+import { categoryShown, EMAIL_CATEGORIES } from "../lib/email-prefs.js";
+import { adminHome, holdsRole, ROLE_LABELS, rolesOf } from "../lib/capabilities.js";
+import { navItems } from "../admin/data.js";
+import { MEMBER_STATUS_TAG, memberStatusLabel } from "../lib/member-status.js";
+import { REG_STATUS_TAG, REG_STATUS_LABEL_MEMBER } from "../lib/registration-status.js";
+import { readApplication } from "../services/free-year.js";
+import { claimOwnCardSetup, getStudentCheck } from "../services/membership.js";
+import { cardBrandLabel, countOf, eventDateParts, eventDays, eventSpansDays, fullDate, pounds, shortDate, timeRange, tierRate } from "../lib/format.js";
+import { ONBOARDING_STEPS } from "../lib/onboarding-steps.js";
+import { CARD_PAGE_COULD_NOT_OPEN, PAYMENT_COULD_NOT_START } from "../lib/payment-refusal.js";
+import { ApiKeysSection } from "../components/ApiKeysSection";
+import { hasAiAccess } from "../services/api-keys.js";
+import { unseenAgentChanges } from "../services/agent-record.js";
+import { TITLE_SUFFIX } from "../lib/site-blocks.js";
+import { ORG_SHORT_NAME } from "../lib/org.js";
+import { CARDS_OPEN_AT_LAUNCH } from "../lib/payment-refusal.js";
+import { REFUND_CONTACT_HREF } from "../lib/event-refund.js";
+import { cardsOpenAtLaunch } from "../services/stripe-client.js";
+
+// Member account dashboard (logged-in landing). Gated: signed-out visitors are
+// sent to sign-in. Populated from the signed-in member's own record.
+export const prerender = false;
+if (!Astro.locals.member) return Astro.redirect("/sign-in?next=/account");
+
+// 🛑 BEFORE THE SUMMARY, because it changes what the summary says. A member
+// coming back from Stripe's hosted card capture has a card and a subscription
+// the moment this settles, and the membership card below is drawn from the
+// summary — reading it first would draw the card as it was a second ago, still
+// asking for the card they have just added. Idempotent with the webhook.
+const savedCard =
+  Astro.url.searchParams.get("billing") === "saved"
+    ? await claimOwnCardSetup(Astro.locals.actor, Astro.url.searchParams.get("session_id") ?? "")
+    : null;
+
+const summary = await getAccountSummary(Astro.locals.actor);
+if (!summary) return Astro.redirect("/sign-in?next=/account");
+
+// Does this reader hold a paid-up membership? The page must work for a former
+// member (it is their account too), so this gates the member-only facts on it
+// (the member ticket rate), never the page.
+const viewerIsMember = await isCurrentMember(Astro.locals.actor);
+
+// The annual CPD/registration renewal is for UKCP registrants only.
+const ukcpRegistered = await canRenewOwnUkcpRegistration(Astro.locals.actor);
+// Only student-tier members get anything back here; everyone else sees nothing
+// rather than an irrelevant question about their rate.
+const studentCheck = await getStudentCheck(Astro.locals.actor);
+// The button asks the question in the words of the page it opens: that page's
+// h1 is the training step's title, so both read it from the step list.
+const trainingQuestion = ONBOARDING_STEPS.find((s) => s.key === "training")!.title;
+// Attended CPD events → downloadable Certificates of Attendance (on demand).
+const cpdCerts = await listOwnCpdCertificates(Astro.locals.actor);
+const boughtRecordings = await ownRecordingTickets(Astro.locals.actor);
+// Their per-year registration history (most recent first) — its own section.
+const registrationYears = ukcpRegistered ? await listOwnAccreditationYears(Astro.locals.actor) : [];
+
+// Staff access, read from the actor the middleware already resolved: no extra
+// query, and the same role the admin authorises against, so the two cannot
+// disagree about what you are.
+const staffRoles = rolesOf(Astro.locals.actor);
+// The areas are the admin rail's own items (`navItems`), so the page names what
+// the nav shows. Superadmin reaches every one, and listing them reads as a wall
+// of nouns where one word is the honest summary.
+const staffSections = holdsRole(Astro.locals.actor, "superadmin") ? "Every section" : navItems(Astro.locals.actor).join(", ");
+// The member's own API keys, at the foot: AI agent access is staff's, and
+// only for those a superadmin gave it (services/api-keys.ts).
+const showApiKeys = staffRoles.length > 0 && Astro.locals.actor?.id ? await hasAiAccess(Astro.locals.actor.id) : false;
+const superadmin = holdsRole(Astro.locals.actor, "superadmin");
+const unseenChanges = staffRoles.length > 0 ? await unseenAgentChanges(Astro.locals.actor) : 0;
+
+const welcome = Astro.url.searchParams.get("welcome") || Astro.url.searchParams.get("joined");
+// 🛑 A renewal is not a welcome: `startJoin` sends a signed-in member who
+// already held a live membership here with `?renewed=1`, not `?joined=1`, so a
+// long-standing member who has just paid this year's fee is not welcomed to
+// the Society.
+const renewed = Astro.url.searchParams.get("renewed") === "1";
+const memberId = Astro.locals.member.id;
+// A free first year in flight: applied for, and waiting for the office. Not
+// transient like the flashes below it: the wait lasts days, and a member who
+// finds nothing on their account will ring the office to ask what happened.
+const freeYear = await readApplication(memberId);
+const pendingApplication = freeYear && (freeYear.stage === "awaiting_verification" || freeYear.stage === "awaiting_approval") ? freeYear : null;
+// 🛑 THE ANSWER IS THE OFFICE'S OWN WORDS, shown to the person it was sent to.
+// A member who reads "Pending" on their card and nothing else has been refused
+// in silence, which is the failure the required reason exists to stop.
+const declinedApplication = freeYear?.stage === "declined" ? freeYear : null;
+const justVerified = Astro.url.searchParams.get("verified") === "1";
+// Flashes from the billing endpoints (auto-renewal toggle, billing portal).
+const membershipFlash = Astro.url.searchParams.get("membership");
+const billingFlash = Astro.url.searchParams.get("billing");
+const bookingFlash = Astro.url.searchParams.get("booking");
+
+// Profile completeness — a gentle nudge to enrich the public listing. Scored from
+// the member's own directory fields (same scorer the admin record uses).
+const ownProfile = await getOwnProfile(Astro.locals.actor);
+const ukcpFeePennies = await ukcpRegistrationFeeOrNull();
+const ukcpFiveYearFeePennies = ukcpRegistered ? await ukcpReaccreditationFeeOrNull() : null;
+const listingBlockReason = await reasonCannotListInDirectory(Astro.locals.member.id);
+// Their own directory figures (docs/directory-stats.md) — the answer to "is
+// being listed doing anything for me".
+// Not while the listing is suspended: the figures describe a listing the public
+// can see, and "0 profile views" said of a listing nobody can open is a number
+// about the wrong thing.
+// Nor when their tier carries no listing at all: the card is not on the page,
+// and figures about a listing nobody can reach are figures about nothing.
+const listingStats = summary.listingAllowed && summary.directoryListed && !summary.listingSuspended ? await getOwnListingStats(Astro.locals.actor) : null;
+const completeness = ownProfile
+  ? profileCompleteness({
+      hasPhoto: ownProfile.hasPhoto,
+      bio: ownProfile.bio,
+      accreditation: ownProfile.accreditation,
+      town: ownProfile.town,
+      tradingName: ownProfile.tradingName,
+      website: ownProfile.website,
+      languages: ownProfile.languages,
+      clientTypes: ownProfile.clientTypes,
+    })
+  : null;
+
+// The window the listing figures actually cover. "Last 12 months" once there is
+// a year behind them; before that, the day counting started. A period we were
+// not recording is absent, not zero — the same rule membership_history_from
+// exists for, and the reason a confident zero is worse than a figure that says
+// where it begins.
+const statsSince = listingStats?.since ? new Date(`${listingStats.since}T00:00:00Z`) : null;
+const statsWindow =
+  statsSince && Date.now() - statsSince.getTime() < 360 * 24 * 60 * 60 * 1000 ? `Since ${shortDate(statsSince)}` : "Last 12 months";
+
+const hour = new Date().getHours();
+const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+
+// How long they have been a member — years actually held, gaps excluded
+// (lib/membership-history.ts). Null, not zero, for somebody with no membership
+// history: the kicker then says nothing about it rather than "0 years".
+const years = summary.member.memberYears;
+
+// The line above the greeting, assembled from what is true rather than from a
+// template with holes in it: every part is optional.
+//
+// 🛑 No tier and nothing in the present tense for a former member: the tier
+// they held is not what they are today. It changes tense rather than going
+// blank ("3 years a member, 2019–2024"), one string from `formerTenureLine`, so
+// the count and its years cannot be assembled two ways. Pending keeps the
+// tier: that is the tier they are joining on.
+//
+// 🛑 A join that was never finished is not a former membership. An abandoned
+// checkout leaves a `pending` row that is not live, so excluding Pending keeps
+// that person on the joining path: the CTA falls through to "Join",
+// or, with Stripe live, to "Continue to payment →".
+const formerMember = summary.membership != null && summary.membership.status !== "Pending" && !viewerIsMember;
+const kicker = formerMember
+  ? (summary.member.formerTenureLine ?? "")
+  : [
+      summary.membership && summary.membership.status !== "Former member" ? summary.membership.tierName : null,
+      // No-break spaces: on a phone the line wraps between its parts, never inside the date.
+      summary.member.memberSince ? `since ${summary.member.memberSince}`.replaceAll(" ", "\u00a0") : null,
+      years !== null && years >= 1 ? `${years} ${years === 1 ? "year" : "years"} a member` : null,
+    ]
+      .filter(Boolean)
+      // A no-break space after the dot: a wrap falls before it, so the dot
+      // opens the next line rather than hanging off the end of the first.
+      .join(" · ");
+
+
+// Membership + registration status tag colours / labels live in lib/member-status
+// + lib/registration-status (shared with the admin). "Former member" is neutral.
+
+// The two years a UKCP registrant cares about, in their own round: the finished
+// one (ready to submit) and the in-progress one (can be prepared early,
+// submitted once it ends). Each is click-to-view/edit; status, round and kind
+// come from an existing submission, which keeps the round it was filed in. A
+// year with none is annual or five-year by the register.
+const ukcpRegister = ukcpRegistered ? await getOwnUkcpRegister(Astro.locals.actor) : { round: "june" as const, firstRegistered: null };
+const ukcpRound = ukcpRegister.round;
+const finishedYear = submittableRegistrationYear(ukcpRound);
+const subByYear = new Map(registrationYears.map((y) => [y.year, y] as const));
+const regRows = ukcpRegistered
+  ? [
+      { year: finishedYear, submittable: true },
+      { year: finishedYear + 1, submittable: false },
+    ].map((r) => {
+      const status = subByYear.get(r.year)?.status ?? null;
+      const round = subByYear.get(r.year)?.round ?? ukcpRound;
+      const fiveYear = (subByYear.get(r.year)?.kind ?? renewalKindFor(r.year, ukcpRegister.firstRegistered, round)) === "five_year";
+      const [label, tag] = status
+        ? ([REG_STATUS_LABEL_MEMBER[status] ?? status, REG_STATUS_TAG[status] ?? "tag"] as [string, string])
+        : r.submittable
+          ? ([fiveYear ? "Ready to start" : "Ready to renew", "tag-warn"] as [string, string])
+          : ([fiveYear ? "Five-year · prepare early" : "Open · prepare early", "tag"] as [string, string]);
+      return { ...r, status, round, fiveYear, label, tag };
+    })
+  : [];
+
+// Membership card rows. "Renewal date" shows the next charge + days remaining
+// while auto-renewing; switches to the end date once auto-renewal is off. Payment
+// shows the amount and (once Stripe is live) the card on file.
+const mem = summary.membership;
+// 🛑 The migrated member's state: they arrive with no card, so the membership
+// renews by card once they add one. It is neither "Automatic" nor "Off, won't
+// renew", which would accuse them of switching something off.
+const awaitingCard = Boolean(mem?.awaitingCard);
+// Before launch no card button is drawn here (`cardsOpenAtLaunch`).
+const beforeLaunch = cardsOpenAtLaunch();
+// The free year's own ask, deliberately disjoint from `awaitingCard`: the
+// wizard's step 2b does not draw it, this page does, and both use the same
+// button and the same route.
+const freeYearCard = Boolean(mem?.freeYearCard);
+const renewalValue = mem
+  ? mem.autoRenews
+    ? mem.renewsOn
+      ? // 🛑 No countdown on a renewal that has already fallen due: Stripe
+        // attempts it at the period end, so one waiting on the member's bank has
+        // a date today or just behind, and `renewsInDays` clamps at zero. The
+        // label changes with it, to "Renewal due".
+        `${mem.renewsOn}${mem.renewsInDays != null && !mem.confirmRenewalUrl ? ` · ${mem.renewsInDays} ${mem.renewsInDays === 1 ? "day" : "days"}` : ""}`
+      : "—"
+    : mem.endsOn
+      ? mem.endsOn
+      : "—"
+  : "—";
+// The label switches with the value, and has a tense: `ended` is the
+// past/future test, made in services/account.ts where the Date still is one,
+// and "Ended" is the word the exports and the admin use.
+//
+// 🛑 A granted free year is a third state: `manual` with no `cancel_at`, so
+// `autoRenews` is false, but nothing was switched off; no card was taken at
+// join (docs/membership-tiers.md decision 4). Its rows say what is true, and
+// the middle one is what the year-one email leads with: nothing will happen
+// by itself.
+//
+// 🛑 A membership waiting for a card reads "Renews": the period end is the
+// date it renews on, not the date it stops. The row under it carries the
+// condition as a sentence ("Automatic once you add a payment card"), and the
+// button below carries the act.
+const introYear = Boolean(mem?.inIntroductoryYear);
+// 🛑 "Ran out", not "Renews", once the date has gone past: for the overdue
+// member the period end is the day the year ran out, beside a "Renew now"
+// button.
+const renewOverdue = Boolean(mem?.renewOverdue);
+// 🛑 The renewal that did not happen and did not fail: the member's bank wants
+// them to confirm this year's payment (3D Secure, off-session), so Stripe
+// holds the invoice open. Nothing is wrong with the card (so this is not the
+// failing-payment state), and nothing renews until they act (so the card
+// cannot say "Renewal · Automatic").
+//
+// The URL is Stripe's hosted invoice page and it is the whole of the ask: the
+// summary carries a link or nothing (`confirmRenewalUrl`, services/account.ts),
+// so there is no state here where the sentence appears without its button.
+const confirmRenewalUrl = mem?.confirmRenewalUrl ?? null;
+// 🛑 "Renewal due" once the attempt has been made and stalled: the date is
+// today or just behind, so "Renews" would be the wrong tense. Not "Ran out":
+// nothing has run out, the invoice is open and she is Active and entitled.
+//
+// 🛑 "Free year ends", not "Free until": the value is the day the year ends,
+// and "until" names the last day covered (`lastDayPaidKey`), the day before.
+const renewalLabel = introYear
+  ? "Free year ends"
+  : confirmRenewalUrl
+    ? "Renewal due"
+    : renewOverdue
+    ? "Ran out"
+    : awaitingCard
+      ? "Renews"
+      : mem && !mem.autoRenews && mem.endsOn
+        ? (mem.ended ? "Ended" : "Ends")
+        : "Renews";
+const paymentValue = !mem
+  ? "—"
+  : introYear
+    ? // What you pay this year, and what it becomes.
+      `Free first year, then ${tierRate(mem.price, mem.interval)}`
+    : // `cardBrandLabel`, not the raw column: Stripe stores the brand as a
+      // lower-case token ("visa"). The same formatter names the card in the
+      // expiring-card email, which is why it lives in lib/.
+      `${tierRate(mem.price, mem.interval)}${mem.card ? ` · ${cardBrandLabel(mem.card.brand)} ·· ${mem.card.last4}` : ""}`;
+
+/**
+ * The rows the card carries, as a list rather than three fixed entries.
+ *
+ * 🛑 A pending free-year application is not a membership yet: it is a
+ * `pending`, `manual` row with no `current_period_end` and no
+ * `introductory_until` (approval stamps those), so the standing rows would
+ * describe a period not started, accuse them of switching something off, and
+ * quote the price they applied not to pay. One row instead: what they asked
+ * for, and that it is the office's to grant. `introductoryOffer` is the tier's
+ * own line (`introductoryOfferLine`), so the months and the price are read,
+ * not typed.
+ *
+ * 🛑 An unpaid join gets one row too: its `pending` row is written `auto` with
+ * no subscription, so `autoRenews` is true of somebody who has paid nothing.
+ * The rate alone, not a payment in flight (none is: the join must be started
+ * again, which the button under the card does); the tag beside it carries the
+ * state ("Not paid").
+ *
+ * 🛑 A membership that has ended has no renewal left to describe: the row
+ * above already says it ended, and when.
+ *
+ * 🛑 Life gets the rate alone (`neverEnds`): no date to renew on or end on,
+ * and nothing to switch on or off.
+ *
+ * The pending branches do not overlap `awaitingCard`, whose predicate needs a
+ * displayed status of Active; putting them first makes that visible.
+ */
+const membershipRows: [string, string][] = pendingApplication
+  ? [["Rate", `${mem?.introductoryOffer ?? paymentValue}, once the office approves`]]
+  : mem?.awaitingFirstPayment || mem?.neverEnds
+    ? [["Rate", paymentValue]]
+    : [
+      [renewalLabel, renewalValue],
+      // A staff move off a student tier, waiting for the renewal: what the
+      // renewal is billed as (pending-tier-move.ts).
+      ...(mem?.renewsAs ? ([["Renews as", `${mem.renewsAs.tierName}, ${tierRate(mem.renewsAs.price, mem.renewsAs.interval)}`]] as [string, string][]) : []),
+      // 🛑 Dropped for a renewal waiting to be confirmed, as for `ended`: every
+      // value this row can take is false of that member, and the sentence under
+      // the card and its button say the true thing once.
+      ...(mem?.ended || confirmRenewalUrl
+        ? []
+        : ([
+            [
+              "Renewal",
+              // No `renewOverdue` branch: an overdue membership is `ended` by these
+              // dates, so the whole Renewal row is already dropped above.
+              !mem ? "—" : introYear ? "No payment card on file" : awaitingCard ? "Automatic once you add a payment card" : mem.autoRenews ? "Automatic" : "Off, won’t renew",
+            ],
+          ] as [string, string][])),
+        ["Rate", paymentValue],
+      ];
+// What needs the member, computed from real state, never a static list. It
+// renders only when something is outstanding and disappears entirely when
+// nothing is: an empty "nothing needs you" box is still a box to read past.
+const needsYou: { kicker: string; title: string; body: string; action: string; href: string }[] = [];
+
+// A failing payment is the most urgent thing on the page, and it belongs here,
+// not inside the membership card: it is precisely a thing that needs the member.
+if (mem?.paymentFailing) {
+  needsYou.push({
+    kicker: "Membership · payment",
+    title: "Your last payment didn't go through",
+    body: "Your membership stays active while we retry, but it will lapse if the card keeps failing.",
+    action: "Update your card",
+    // The membership card below holds "Visit Stripe for payments and invoices ↗".
+    href: "#membership",
+  });
+}
+// 🛑 Not here: "your membership won't renew" and "you're not in the
+// directory". Both have a control on this screen already (the membership
+// card's auto-renewal button, the listing card's switch), and the panel is for
+// things with no control elsewhere on the page. The failing-payment item above
+// stays: the card has a "Visit Stripe for payments and invoices ↗" link but nothing that says
+// the payment failed.
+// Not while the listing is suspended: a nudge about a page nobody can reach,
+// and adding a photograph would not put them back in Find a therapist.
+// Nor when the tier carries no listing: a member whose stored opt-in predates
+// the tier being switched off cannot become listed, so the nudge would be an
+// errand with no end.
+if (summary.listingAllowed && summary.directoryListed && !summary.listingSuspended && completeness && completeness.missing.length > 0) {
+  needsYou.push({
+    kicker: "Find a therapist listing",
+    // One missing detail is named in the heading and has no body; several need
+    // the list, because a heading naming five things is not a heading.
+    //
+    // The phrase comes from the scorer, not from lower-casing the label: the
+    // labels are list items, and "missing an about you" is what happens when
+    // you try to bend one into a sentence.
+    title:
+      completeness.missing.length === 1
+        ? `Your listing is missing ${completeness.missing[0]!.phrase}`
+        : `Your listing is missing ${completeness.missing.length} details`,
+    // 🛑 No "listings with more detail get more enquiries" here: nothing has
+    // measured it. The figures on the listing card and the Directory reports
+    // will; do not make the claim without a report to cite.
+    body:
+      completeness.missing.length === 1
+        ? ""
+        : `${completeness.missing.map((m) => m.label).slice(0, 3).join(", ")}${completeness.missing.length > 3 ? ", and more" : ""}.`,
+    action: completeness.missing.length === 1 ? "Add it" : "Add them",
+    href: "/account/profile",
+  });
+}
+for (const r of regRows) {
+  if (r.submittable && r.status !== "submitted" && r.status !== "approved") {
+    needsYou.push(
+      r.fiveYear
+        ? {
+            kicker: `UKCP five-year re-accreditation · ${periodLabel(r.year, r.round)}`,
+            title: r.status ? "Your UKCP re-accreditation is unfinished" : "Your UKCP re-accreditation is ready to start",
+            body: r.status ? "Please complete and submit it." : "Gather your materials and begin.",
+            action: r.status ? "Finish it" : "Start it",
+            href: "/account/accreditation",
+          }
+        : {
+            kicker: `UKCP annual renewal · ${periodLabel(r.year, r.round)}`,
+            title: r.status ? "Your UKCP renewal is unfinished" : "Your UKCP renewal is ready to start",
+            body: r.status ? "Please complete and submit it." : "Gather your materials and begin.",
+            action: r.status ? "Finish it" : "Start it",
+            href: "/account/accreditation",
+          },
+    );
+  }
+}
+
+// The three cards, in the artboard's order: what you have with the Society,
+// what the public sees, and the registration that is not the same as either.
+// A member who isn't UKCP-registered gets two — an empty third card would be a
+// box explaining something that doesn't apply to them.
+const reg0 = regRows[0] ?? null;
+// The year's own fee: the submission's, once there is one (its fee is fixed
+// when it starts, and it says whether it is paid), else the setting for its
+// kind; a five-year re-accreditation has its own.
+const reg0Sub = reg0 ? subByYear.get(reg0.year) ?? null : null;
+const reg0FeePennies = reg0Sub ? reg0Sub.feePennies : reg0?.fiveYear ? ukcpFiveYearFeePennies : ukcpFeePennies;
+const reg0FeePaid = reg0Sub?.feePaid ?? false;
+const priorRegYear = registrationYears.find((y) => y.year < (reg0?.year ?? 0)) ?? null;
+
+---
+
+<SiteLayout noindex title={`Your account${TITLE_SUFFIX}`} active="">
+  {/* Head: who you are, how long you've been here, and the two links the
+      artboard puts beside the greeting. Sign out posts to /api/auth/logout —
+      the same route the nav's avatar menu uses. */}
+  <section class="mx-auto w-full max-w-[1326px] px-5 md:px-8 lg:px-12">
+    {/* The rule is drawn by the inner box so it runs the column, as PageHead's does. */}
+    <div class="border-b border-section pb-9 pt-8 lg:pb-11 lg:pt-14">
+      <div class="flex flex-wrap items-center gap-5">
+        <Avatar
+          first={summary.member.firstName}
+          last={summary.member.lastName}
+          seed={memberId}
+          size={62}
+          photoUrl={summary.hasPhoto ? `/api/members/${memberId}/photo?v=${Date.now()}` : undefined}
+        />
+        <div class="min-w-[260px] flex-1">
+          {kicker && <p class="kicker text-foreground-subtle">{kicker}</p>}
+          <h1 class="mt-1.5 text-[2rem] leading-[1.12] lg:text-[2.5rem]">
+            <span id="greeting">{greeting}</span>, {summary.member.firstName}.
+          </h1>
+          {/* No thank-you line: the kicker directly above already carries the
+              tier, the join date and the years. */}
+        </div>
+        {/* Editing your details is one of the two things people come here to do,
+            so it is a control that says what it edits. Sign out is a plain link:
+            it is also in the nav's avatar menu, and the two shouldn't compete. */}
+        <div class="flex items-center gap-4">
+          <a href="/account/details" class="btn btn-secondary whitespace-nowrap no-underline">Edit your details</a>
+          <form method="POST" action="/api/auth/logout">
+            <button type="submit" class="pm-control text-caption text-foreground-muted underline underline-offset-2 hover:text-foreground">Sign out</button>
+          </form>
+        </div>
+      </div>
+      <script>
+        // The server renders in UTC; correct the greeting to the visitor's local hour.
+        // Bundled by Astro (not is:inline) so it carries a CSP hash under the strict script-src.
+        (function () {
+          var h = new Date().getHours();
+          var el = document.getElementById("greeting");
+          if (el) el.textContent = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+        })();
+      </script>
+
+      {/* Says what you are and opens the door, for the people who have one. Named
+          level rather than a bare "you're staff": the roles differ sharply — a
+          Journal admin cannot open a member record at all — so what it reaches is
+          listed, not implied.
+
+          Nothing renders for an ordinary member by construction rather than by
+          remembering to check: rolesOf fails closed on "member" and on any
+          role it does not recognise (lib/capabilities.ts). */}
+      {staffRoles.length > 0 && (
+        <div class="mt-7 flex flex-wrap items-center justify-between gap-4 border-t border-section pt-5">
+          <div class="min-w-[240px] flex-1">
+            <h2 class="kicker text-foreground-subtle">Harbour staff access</h2>
+            <div class="mt-1.5 flex flex-wrap items-baseline gap-2.5">
+              {staffRoles.map((r) => <span class="tag tag-primary">{ROLE_LABELS[r]}</span>)}
+              <span class="text-small text-foreground-muted">{staffSections}</span>
+            </div>
+          </div>
+          {/* Two destinations, because they are two errands: going to work, and
+              looking at your own record without searching the admin for it. */}
+          <div class="flex flex-wrap items-center gap-3">
+            <a href={`/admin/people/${memberId}`} class="pm-control text-small text-primary no-underline hover:underline">Your record</a>
+            <a href={adminHome(Astro.locals.actor)} class="btn btn-primary whitespace-nowrap no-underline">Open the admin</a>
+          </div>
+        </div>
+      )}
+
+      {/* Responses to something the member just did. Transient, so they sit above
+          the cards rather than inside one. */}
+      {/* 🛑 The application is stated for as long as it is waiting, not once:
+          the flashes below answer something the member just did, and this is a
+          state they are in until the office acts. It sits outside the Membership
+          card because the card describes a membership and this is the absence of
+          one; "Pending" on the card does not say who is holding it up. */}
+      {pendingApplication && (
+        <p class="notice notice-info mt-5 inline-block text-caption">
+          {pendingApplication.stage === "awaiting_verification"
+            ? `You’ve applied for a free first year of ${pendingApplication.tierName}. Open the link in your email to confirm your address.`
+            : `You’ve applied for a free first year of ${pendingApplication.tierName}. The office emails you when it starts. Your free year runs from that day.`}
+        </p>
+      )}
+      {declinedApplication && (
+        <p class="notice notice-warning mt-5 inline-block text-caption">
+          We couldn’t approve your application for a free first year of {declinedApplication.tierName}. {declinedApplication.declinedReason}
+        </p>
+      )}
+      {justVerified && pendingApplication?.stage === "awaiting_approval" && (
+        <p class="notice notice-success mt-5 inline-block text-caption">
+          Thank you, your address is confirmed.
+        </p>
+      )}
+      {/* 🛑 Not shown over an application: the pending sentence is about a
+          payment, and a free-year applicant owes none. The line above is theirs. */}
+      {welcome && !pendingApplication && (
+        <p class="notice notice-success mt-5 inline-block text-caption">
+          Welcome to the {ORG_SHORT_NAME}. {summary.membership?.status === "Pending" ? "Your membership is active as soon as your first payment is confirmed." : "Your membership is set up."}
+        </p>
+      )}
+      {/* 🛑 BOTH FACTS, AND THE SECOND ONLY ONCE IT IS TRUE. Stripe redirects here
+          having taken the money, so "paid" is safe to state immediately; the
+          renewal DATE comes from the webhook rolling the period forward, which may
+          be a few seconds behind the redirect. Claiming a date we have not been
+          given would be a promise about a subscription nobody has confirmed. */}
+      {renewed && (
+        <p class="notice notice-success mt-5 inline-block text-caption">
+          {summary.membership?.renewsOn
+            ? `Your renewal is paid. Your membership renews automatically on ${summary.membership.renewsOn}.`
+            : "Your renewal is paid. Your membership updates as soon as the payment is confirmed."}
+        </p>
+      )}
+      {membershipFlash === "paused" && <p class="notice notice-success mt-5 text-caption">Auto-renewal is off. Your membership runs to the end of the current period.</p>}
+      {membershipFlash === "resumed" && <p class="notice notice-success mt-5 text-caption">Auto-renewal is back on.</p>}
+      {membershipFlash === "unavailable" && (
+        <p class="notice notice-info mt-5 text-caption">
+          Nothing changed: there’s no card on your membership to renew it with.
+        </p>
+      )}
+      {membershipFlash === "still-on" && <p class="notice notice-danger mt-5 text-caption">We couldn’t turn off auto-renewal just now, so it’s still on. Please try again later or contact us.</p>}
+      {membershipFlash === "still-off" && <p class="notice notice-danger mt-5 text-caption">We couldn’t turn auto-renewal back on just now, so it’s still off. Please try again later or contact us.</p>}
+      {membershipFlash === "error" && <p class="notice notice-danger mt-5 text-caption">Sorry, that couldn’t be changed. Please try again or contact the office.</p>}
+      {/* 🛑 THE TWO FACTS, AND THE SECOND ONLY WHEN IT IS TRUE. The card is saved
+          either way; "renews automatically on <date>" is a promise about a Stripe
+          subscription, and `renewsOn` is null exactly when the settlement could
+          not start one (services/stripe.ts, `start_autorenewal`). */}
+      {savedCard && (
+        <p class="notice notice-success mt-5 text-caption">
+          Your card ending {savedCard.last4} is saved.{savedCard.renewsOn && ` Your membership renews automatically on ${savedCard.renewsOn}.`}
+        </p>
+      )}
+      {/* Nothing for `billing=no-price`, a tier with no Stripe Price: only a
+          payments-off beta or dev has one, and no member sees either. */}
+      {/* 🛑 Names what did not open. One string, shared with welcome step 2b,
+          where the same button lives. */}
+      {billingFlash === "error" && (
+        <p class="notice notice-danger mt-5 max-w-[52ch] text-caption leading-normal">{CARD_PAGE_COULD_NOT_OPEN}</p>
+      )}
+      {/* 🛑 A SEPARATE FLASH FROM `error` ABOVE, BECAUSE THE ASK IS DIFFERENT.
+          That one is "Add a payment card", which charges nothing; this is "Renew
+          now", which is money — so the member's first question is whether they
+          have been charged, and the sentence answers it. Set by
+          /api/membership/join when `startJoin` returns `payment_unavailable`; the
+          same words appear on /join and on welcome step 2b (src/lib/payment-refusal.ts). */}
+      {billingFlash === "renewal-error" && (
+        <p class="notice notice-danger mt-5 max-w-[52ch] text-caption leading-normal">{PAYMENT_COULD_NOT_START}</p>
+      )}
+    </div>
+  </section>
+
+  {/* What this person's agents changed since they last looked (services/agent-record.ts). */}
+  {unseenChanges > 0 && (
+    <section class="mx-auto w-full max-w-[1326px] px-5 pt-9 md:px-8 lg:px-12">
+      <p class="notice notice-info m-0 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 text-body">
+        <span>Your agents made {countOf(unseenChanges, "change")} since you last looked.</span>
+        <a href="/account/agents" class="font-semibold text-action">Review</a>
+      </p>
+    </section>
+  )}
+
+  {/* Status across the three things a member has with the Society. Two cards
+      when they aren't UKCP-registered: an empty third would be a box explaining
+      something that doesn't apply to them. */}
+  <section class:list={["mx-auto grid w-full max-w-[1326px] items-stretch gap-x-10 gap-y-9 px-5 py-9 md:px-8 lg:px-12 lg:py-12", ukcpRegistered ? "lg:grid-cols-3" : "md:grid-cols-2"]}>
+    {/* Membership. `#membership` is the failing-payment item's target. */}
+    <div id="membership" class="flex scroll-mt-6 flex-col">
+      <h2 class="kicker border-b border-section pb-3">Membership</h2>
+      <div class="mt-2.5 flex flex-wrap items-baseline gap-2.5">
+        <span class="font-serif text-subhead font-semibold leading-[1.1]">{mem?.tierName ?? "No membership"}</span>
+        {/* 🛑 One term for one state: an applicant's tag uses the office's own
+            "Awaiting approval" (`memberStatusLabel`), which leaves every other
+            pending join alone: that one really is waiting for a payment. */}
+        {/* 🛑 The tag has to agree with the line under it. An overdue member is
+            `Active` (the grace window keeps them entitled), but beside "Ran out"
+            and "Renew now" the tag reads "Ready to renew", tag-warn: the UKCP
+            card's words for the same state. Only the tag changes: they really are
+            Active, which is what every gate on the site reads. */}
+        {/* 🛑 An abandoned checkout says so ("Not paid"): nothing is in flight,
+            and the next move is theirs, the "Join" button further down.
+            It stays out of `memberStatusLabel` deliberately: that is the filter
+            vocabulary, carried by `?status=Pending` and every saved view, and
+            `awaitingFirstPayment` is a fact only this screen has in hand. */}
+        {mem && (
+          <span class:list={["tag", renewOverdue || mem.awaitingFirstPayment ? "tag-warn" : (MEMBER_STATUS_TAG[mem.status] ?? "tag-warn")]}>
+            {renewOverdue ? "Ready to renew" : mem.awaitingFirstPayment ? "Not paid" : memberStatusLabel(mem.status, freeYear?.stage ?? null)}
+          </span>
+        )}
+      </div>
+      {/* Facts: each term in 600 beside its detail, as an event's are
+          (ds/patterns.html, "The pages she did not draw"). */}
+      <dl class="mt-3.5 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-body leading-[1.5]">
+        {membershipRows.map(([k, v]) => (
+          <>
+            <dt class="font-semibold text-foreground">{k}</dt>
+            <dd class="m-0 text-foreground">{v}</dd>
+          </>
+        ))}
+      </dl>
+      {/* The student check sits on this card because this is where the rate is:
+          a student who has qualified shouldn't have to ring the office. It sets
+          the NEXT renewal and charges nothing now. */}
+      {studentCheck.applicable && (
+        <div class="mt-4">
+          {/* 🛑 Nothing above the button while the question is open: the button
+              asks it in full. The two answered lines stay: they are the answer on
+              record, the only place a member can read back what they told the
+              Society. */}
+          {studentCheck.answeredAt && (
+            <p class="text-caption text-foreground-muted">
+              {studentCheck.stillTraining
+                ? "You've told us you're still in training, so this rate continues."
+                : "You've told us you've finished training. Your next renewal moves to the full rate."}
+            </p>
+          )}
+          {/* A button, not a bare link: the one thing on this card that needs an
+              answer must not read as the end of the sentence. Same ghost-button
+              affordance the UKCP card uses for "Start renewal". */}
+          <a href="/account/student-status" class="btn btn-secondary btn-sm mt-2 no-underline">
+            {studentCheck.answeredAt ? "Change your answer" : trainingQuestion}
+          </a>
+        </div>
+      )}
+      {/* The one fact, above the one button: nothing goes under a control
+          (copy-style). The button is the act; this is the news, without which
+          "Confirm your renewal" is unexplained on a card that says everything
+          is automatic.
+
+          🛑 It does not say "failed" and it does not say "card": both belong to
+          the failing-payment state, and would send this member to change a card
+          that works. The bank is waiting for them; that is all.
+
+          🛑 And it is not also in the "needs you" panel, which carries only
+          things with no control elsewhere on the page. Here the card breaks the
+          news and carries the control. */}
+      {confirmRenewalUrl && <p class="mt-3 text-small">Your renewal needs a quick confirmation.</p>}
+      {/* Spaced off the rows only when it holds a button: "What it includes →"
+          alone is a 44px target, which already clears them. */}
+      <div class="mt-auto flex flex-wrap items-center gap-3 has-[.btn]:pt-4">
+        {/* 🛑 A free year has nothing to manage. `manageable` is "displays as
+            Active", which it does, but its `autoRenews` false means "no
+            subscription and no card", not "you switched it off": "Turn on
+            auto-renewal" would tell Stripe nothing and still flash "Auto-renewal
+            is back on."
+
+            So it gets "Add a payment card" (below): the year-one emails send the
+            member here, and the button starts a subscription anchored on
+            `introductory_until` (`start_autorenewal`), so nothing is taken during
+            the free year and year two collects itself. */}
+        {beforeLaunch && confirmRenewalUrl ? (
+          <p class="text-small">{CARDS_OPEN_AT_LAUNCH}</p>
+        ) : confirmRenewalUrl ? (
+          /* 🛑 First in the chain, and it has to be: this member is Active, not in
+             a free year and not awaiting a card, so otherwise they fall into the
+             manage pair below: two controls about a stuck subscription, neither of
+             which unsticks it, one inviting them to replace a card that works.
+
+             🛑 The href leaves Harbour, uniquely on this page: authenticating a card
+             is between the member and their bank, Stripe hosts it on the invoice's
+             own page, and Harbour loads no Stripe.js (docs/stripe-go-live.md). So a
+             plain link, not a POST through an /api route. `rel` because it is
+             off-site; same tab, because Stripe returns them. */
+          <a href={confirmRenewalUrl} rel="noopener noreferrer" class="btn btn-primary btn-sm no-underline">Confirm your renewal</a>
+        ) : mem?.manageable && !introYear && !awaitingCard ? (
+          <>
+            {mem.autoRenews ? (
+              <form method="POST" action="/api/account/membership">
+                <input type="hidden" name="action" value="pause-renewal" />
+                <button type="submit" class="btn btn-secondary btn-sm">Turn off auto-renewal</button>
+              </form>
+            ) : (
+              <form method="POST" action="/api/account/membership">
+                <input type="hidden" name="action" value="resume-renewal" />
+                <button type="submit" class="btn btn-secondary btn-sm">Turn on auto-renewal</button>
+              </form>
+            )}
+            {!beforeLaunch && (
+              <form method="POST" action="/api/account/billing-portal">
+                <button type="submit" class="pm-control text-caption text-primary underline-offset-2 hover:underline">Visit Stripe for payments and invoices<span aria-hidden="true">&nbsp;↗</span></button>
+              </form>
+            )}
+          </>
+        ) : beforeLaunch && (awaitingCard || freeYearCard) ? (
+          <p class="text-small">{CARDS_OPEN_AT_LAUNCH}</p>
+        ) : awaitingCard && renewOverdue ? (
+          /* 🛑 The same member past their renewal date is a different ask: "Add a
+             payment card" anchors a subscription on the next renewal date, and
+             theirs has gone. They owe this year's fee, so the button says so and
+             takes the renewing member's path (`startJoin`): one Checkout for the
+             card and the money, next renewal a year from today. Same POST and tier
+             slug as "Continue to payment →" below: the same errand. */
+          <form method="POST" action="/api/membership/join">
+            <input type="hidden" name="tierSlug" value={mem!.tierSlug} />
+            {/* Where to come back to, success or refusal: one of two words the
+                route recognises, never a path. */}
+            <input type="hidden" name="from" value="account" />
+            <button type="submit" class="btn btn-primary btn-sm">Renew now</button>
+          </form>
+        ) : awaitingCard || freeYearCard ? (
+          /* 🛑 The migrated member's one true action: there is no subscription to
+             turn on, so the card asks for the thing that would make one. Same POST
+             as "Visit Stripe for payments and invoices", the same errand; `ownCardCaptureUrl` picks
+             the card-capture flow (hosted `setup` Checkout with no Stripe customer,
+             the Billing Portal with one). */
+          <form method="POST" action="/api/account/billing-portal">
+            <button type="submit" class="btn btn-primary btn-sm">Add a payment card</button>
+          </form>
+        ) : mem?.awaitingFirstPayment ? (
+          /* An unfinished join: account made, checkout abandoned, nothing paid.
+             The POST resumes through startJoin's signed-in branch
+             (services/membership.ts): same pending row, a fresh Checkout Session.
+             Same words as /join's button: it is the same step. */
+          <form method="POST" action="/api/membership/join">
+            <input type="hidden" name="tierSlug" value={mem.tierSlug} />
+            <button type="submit" class="btn btn-primary btn-sm">Continue to payment →</button>
+          </form>
+        ) : formerMember && !pendingApplication ? (
+          /* 🛑 The way back in: /membership is where rejoining starts, and
+             `startJoin` has the rejoin branch behind it.
+
+             🛑 Not to somebody whose application is with the office: they hold a
+             non-live membership row too, and "Rejoin" would start a second, paid
+             join of the tier they applied for free. They get no button; "What it
+             includes →" is all this card can honestly offer them.
+
+             Not to an abandoned checkout either: `formerMember` excludes Pending,
+             so that member falls past this to the joining path. */
+          <a href="/membership" class="btn btn-primary btn-sm no-underline">Rejoin</a>
+        ) : mem ? null : (
+          /* 🛑 Nothing for anybody else with a membership: a button to a page that
+             cannot do the thing is worse than no button, and contact details have
+             their own control at the top of the page. */
+          <a href="/membership" class="btn btn-secondary btn-sm no-underline">Join the {ORG_SHORT_NAME}</a>
+        )}
+        <a href="/membership" class="pm-control text-caption">What it includes →</a>
+      </div>
+    </div>
+
+    {/* Find a therapist listing.
+
+        🛑 The whole card is absent when their tier carries no listing: not a
+        disabled switch, not a card explaining itself. The fact that replaces
+        it is one line on /account/profile. `mayListInDirectory`
+        (services/directory-eligibility.ts) answers this, and again server-side
+        on every save: hiding the switch is not the gate. */}
+    {summary.listingAllowed && (
+    <div class="flex flex-col">
+      <h2 class="kicker border-b border-section pb-3">Find a therapist listing</h2>
+      {/* A TOGGLE STAYS ON THE PAGE IT IS ON. The label does not change with
+          the state — the switch already says on or off, and a heading that
+          flips between "Published" and "Private" makes you read the word to
+          learn what the toggle already shows. `returnTo` brings the POST back
+          here rather than dumping you on the public profile for flicking a
+          switch. Being listed needs an address Find a therapist can place you by;
+          a refusal names the fix. */}
+      <form method="POST" action="/api/account/listing" class="mt-2.5 flex flex-wrap items-center justify-between gap-2.5">
+        <input type="hidden" name="returnTo" value="/account" />
+        <div class="flex flex-wrap items-baseline gap-2.5">
+          <span class="font-serif text-subhead font-semibold leading-[1.1]">Public listing</span>
+        </div>
+        {/* Drawn at the design system's size (ds/kit.css `.k-switch`): a 36 × 20
+            track and a 16px knob, inside a label that is the 44px target. */}
+        <label class="flex min-h-11 min-w-11 cursor-pointer items-center justify-end">
+          <span class="sr-only">List me in Find a therapist</span>
+          <input type="checkbox" data-listing-switch name="directoryOptIn" class="peer sr-only" checked={summary.directoryListed} />
+          <span class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-(--border-control) transition-colors peer-checked:bg-primary peer-checked:[&>span]:translate-x-4 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary">
+            <span class="ml-0.5 h-4 w-4 rounded-full bg-white transition-transform"></span>
+          </span>
+        </label>
+        <noscript><button type="submit" class="btn btn-ghost px-3 py-1 text-caption">Save</button></noscript>
+      </form>
+      {listingBlockReason && <p class="mt-2 text-caption text-danger">{listingBlockReason}</p>}
+      {/* 🛑 NO LINK TO A PROFILE THAT IS NOT THERE. Find a therapist serves
+          current members only (services/directory.ts), so this link 404s for a
+          former member with the switch still on — an "↗ View on the public site"
+          that breaks is a worse answer than the sentence below. */}
+      {/* 🛑 One link to the public page, not two: it sits at the foot, with
+          the action it belongs to ("Edit public profile"). */}
+      {/* 🛑 Listed means the opt-in and a live membership. A former member
+          with the switch on is told their choice stands, is not publishing
+          today, and what brings it back: nothing was deleted when they lapsed. */}
+      {summary.listingSuspended ? (
+        <p class="mt-3.5 border-t border-border pt-3 text-caption leading-normal text-foreground-muted">
+          Find a therapist shows current members only. Your listing is kept, and returns when your membership does.
+        </p>
+      ) : summary.directoryListed ? (
+        completeness && completeness.missing.length > 0 ? (
+          <p class="mt-3.5 border-t border-border pt-3 text-caption leading-normal text-foreground-muted">
+            {completeness.score}% complete, {completeness.missing.length === 1 ? "one detail" : `${completeness.missing.length} details`} still to add.
+          </p>
+        ) : (
+          <p class="mt-3.5 border-t border-border pt-3 text-caption text-foreground-muted">Complete.</p>
+        )
+      ) : null}
+      {/* Nothing under the switch when it is off: the switch says it. */}
+      {/* What being listed is doing (docs/directory-stats.md): a number with
+          a label and nothing else. The window above them stays: it changes how
+          every number reads.
+
+          🛑 Website clicks reads "—" for a member with no website on their
+          listing, never 0: "nobody clicked" and "there is no link to click"
+          must not look the same. The dash keeps the row of three. */}
+      {summary.directoryListed && listingStats && (
+        <div class="mt-5">
+          <p class="kicker m-0 text-foreground-subtle">{statsWindow}</p>
+          <dl class="m-0 mt-2.5 grid grid-cols-3 gap-x-4 gap-y-3.5">
+            <div class="flex flex-col-reverse justify-end">
+              <dt class="text-caption leading-snug text-foreground-muted">Profile views</dt>
+              <dd class="m-0 font-serif text-subhead font-semibold leading-none">{listingStats.profileViews}</dd>
+            </div>
+            <div class="flex flex-col-reverse justify-end">
+              <dt class="text-caption leading-snug text-foreground-muted">Website clicks</dt>
+              <dd class="m-0 font-serif text-subhead font-semibold leading-none">
+                {listingStats.websiteClicks ?? "\u2014"}
+              </dd>
+            </div>
+            <div class="flex flex-col-reverse justify-end">
+              <dt class="text-caption leading-snug text-foreground-muted">Enquiries</dt>
+              <dd class="m-0 font-serif text-subhead font-semibold leading-none">{listingStats.enquiries}</dd>
+            </div>
+          </dl>
+        </div>
+      )}
+      {/* NO EDIT LINK WHILE THE LISTING IS OFF. There is nothing to edit that
+          anybody can see, and offering it is how somebody spends an afternoon
+          filling in a profile that publishes nothing. */}
+      {summary.directoryListed && (
+        <div class="mt-auto flex flex-wrap items-center gap-3 pt-4">
+          {/* 🛑 Secondary: this is the directory card's action, and the staff
+              banner's is the page's (design §57). A committee member who is also a
+              listed therapist must not get two primary buttons on one screen. */}
+          <a href="/account/profile" class="btn btn-secondary btn-sm no-underline">Edit public profile</a>
+          {/* Edit it, or see what a visitor sees — new tab, so the account page
+              stays where it was. Not while the listing is suspended: there is no
+              public page to see. Editing stays, because the profile is still
+              theirs and is what comes back when they renew. */}
+          {summary.directorySlug && !summary.listingSuspended && (
+            <a href={`/find-a-therapist/${summary.directorySlug}`} target="_blank" rel="noreferrer" class="pm-control text-caption text-primary no-underline hover:underline">
+              View public listing ↗
+            </a>
+          )}
+        </div>
+      )}
+    </div>
+    )}
+
+    {/* UKCP registration — its own form, fee and dates. A member seeing two
+        things called "renewal" has no way to know that paying one does nothing
+        for the other, which is how a registration gets missed for years. */}
+    {ukcpRegistered && reg0 && (
+      <div class="flex flex-col">
+        <h2 class="kicker border-b border-section pb-3">{reg0.fiveYear ? "UKCP five-year re-accreditation" : "UKCP annual renewal"}</h2>
+        <div class="mt-2.5 flex flex-wrap items-baseline gap-2.5">
+          <span class="font-serif text-subhead font-semibold leading-[1.1]">{reg0.year - 1}–{String(reg0.year).slice(2)}</span>
+          <span class:list={["tag", reg0.tag]}>{reg0.label}</span>
+        </div>
+        {/* Said in full, not shortened to the "Fee" row below. This is the one
+            screen where both renewals are visible at once, so it is the only
+            cheap place to make the distinction — and someone who assumes paying
+            one covers the other is how a registration gets missed for years. */}
+        <dl class="mt-3.5 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-body leading-[1.5]">
+          <dt class="font-semibold text-foreground">Period</dt>
+          <dd class="m-0 text-foreground">{periodLabel(reg0.year, reg0.round)}</dd>
+          {regRows[1] && (
+            <>
+              <dt class="font-semibold text-foreground">Next period</dt>
+              {/* A link, because the row is an offer: nothing else leads to the
+                  in-progress cycle (the chips below are built from existing
+                  submissions, and the renewal page defaults to the finished year).
+                  44px tall; `-my-2.5` hands the extra back, so the row keeps
+                  the 24px of its line. */}
+              <dd class="m-0">
+                <a href={`/account/accreditation?year=${regRows[1].year}`} class="pm-control -my-2.5 text-primary no-underline hover:underline pointer-fine:my-0">{regRows[1].label} →</a>
+              </dd>
+            </>
+          )}
+          <dt class="font-semibold text-foreground">Fee</dt>
+          <dd class="m-0 text-foreground">
+            {reg0FeePennies == null ? "Not set" : pounds(reg0FeePennies)}
+            {reg0FeePaid && <span class="tag tag-good ml-2">Paid</span>}
+          </dd>
+        </dl>
+        <div class="mt-auto flex flex-wrap items-center gap-3 pt-4">
+          {/* The button names what the page it opens can do: a submitted or
+              approved renewal is read-only there, so only draft and queried say
+              "Continue renewal". */}
+          <a href={`/account/accreditation?year=${reg0.year}`} class="btn btn-secondary btn-sm no-underline">
+            {`${!reg0.status ? "Start" : reg0.status === "draft" || reg0.status === "queried" ? "Continue" : "View"} ${reg0.fiveYear ? "re-accreditation" : "renewal"}`}
+          </a>
+          {/* The artboard calls this "Last year's". It often isn't — this is the
+              most recent registration BEFORE the current one, which for a member
+              who skipped a year is not last year. It says which year it is. */}
+          {priorRegYear && (
+            <a
+              href={`/account/accreditation?year=${priorRegYear.year}`}
+              class="pm-control text-caption"
+              aria-label={`View your ${periodLabel(priorRegYear.year, priorRegYear.round)} registration`}
+            >
+              {priorRegYear.year - 1}–{String(priorRegYear.year).slice(2)} →
+            </a>
+          )}
+        </div>
+      </div>
+    )}
+  </section>
+
+  {/* Only what needs the member, and only when something does. The design's
+      argument for this page: a member arriving wants to know whether anything
+      needs them. An empty "nothing needs you" box is still a box to read past. */}
+  {needsYou.length > 0 && (
+    <section class="mx-auto w-full max-w-[1326px] px-5 pb-9 md:px-8 lg:px-12 lg:pb-12">
+      <div>
+        <h2 class="kicker border-b border-section pb-3">
+          {needsYou.length === 1 ? "One thing needs you" : `${needsYou.length} things need you`}
+        </h2>
+        {needsYou.map((t, i) => (
+          <div
+            class:list={[
+              "grid items-center gap-6 border-b border-section py-4 sm:grid-cols-[1fr_auto]",
+            ]}
+          >
+            <div>
+              <p class="kicker">{t.kicker}</p>
+              <p class="mt-1.5 font-serif text-lede font-semibold leading-tight">{t.title}</p>
+              <p class="mt-1 text-caption leading-normal text-foreground-muted">{t.body}</p>
+            </div>
+            <a href={t.href} class="btn btn-secondary btn-sm whitespace-nowrap no-underline">{t.action}</a>
+          </div>
+        ))}
+      </div>
+    </section>
+  )}
+
+  {/* The member's own things after their standing: what they have booked,
+      what has happened, and where else to go. A group each, a kicker over the
+      section rule (ds/patterns.html, "A group, not a box"). Nothing about the
+      Society's journal or events at large: the account is the member's.
+
+      🛑 ONE GRID WITH THE STATUS ROW ABOVE: its columns, its count. Thirds
+      beside a UKCP registrant's three groups; halves beside everyone else's
+      two, with Recent activity and Also here stacked in the second half. */}
+  <section class:list={["mx-auto grid w-full max-w-[1326px] items-start gap-x-10 gap-y-9 px-5 pb-12 md:px-8 lg:px-12 lg:pb-16", ukcpRegistered ? "lg:grid-cols-3" : "md:grid-cols-2"]}>
+    <div>
+      <h2 class="kicker border-b border-section pb-3">Your bookings</h2>
+      {/* "contact us" opens the contact page with the events topic chosen. */}
+      {bookingFlash === "refunded" && <p class="notice notice-success mt-4 text-caption">Your place is cancelled and your refund is on its way.</p>}
+      {bookingFlash === "refund-owed" && <p class="notice notice-danger mt-4 text-caption">Your place is cancelled, but the refund didn’t go through. Please <a href={REFUND_CONTACT_HREF}>contact us</a> and we’ll put it right.</p>}
+      {bookingFlash === "closed" && <p class="notice notice-danger mt-4 text-caption">The refund period for that event has ended. Please <a href={REFUND_CONTACT_HREF}>contact us</a>.</p>}
+      {bookingFlash === "office" && <p class="notice notice-danger mt-4 text-caption">That booking can’t be cancelled here. Please <a href={REFUND_CONTACT_HREF}>contact us</a> to cancel it.</p>}
+      {bookingFlash === "error" && <p class="notice notice-danger mt-4 text-caption">That booking couldn’t be cancelled. Please try again or <a href={REFUND_CONTACT_HREF}>contact us</a>.</p>}
+      {/* Rows as Events draws them: the date block, the title in Lora 600,
+          the time and place under it. Not one link per row, as on Events: a
+          booking can carry the member's own join link. */}
+      {summary.upcoming.length === 0 ? (
+        <p class="py-4 text-small text-foreground">Nothing booked. <a href="/events" class="text-primary no-underline hover:underline">All events →</a></p>
+      ) : (
+        summary.upcoming.map((e) => {
+          const d = eventDateParts(e.startsAt);
+          return (
+            <div class="grid grid-cols-[76px_1fr] items-start gap-4 border-b border-section py-4">
+              <div class="pr-3 text-center">
+                <p class="kicker">{d.dow}</p>
+                <p class="font-serif text-heading font-semibold leading-none">{d.day}</p>
+                <p class="mono whitespace-nowrap text-kicker uppercase tracking-[0.1em] text-foreground-muted">{d.mon} {d.year}</p>
+              </div>
+              <div class="min-w-0">
+                <p class="font-serif text-lede font-semibold leading-tight">
+                  <a href={`/events/${e.slug}`} class="text-foreground no-underline hover:underline">{e.title}</a>
+                </p>
+                <p class="mt-1.5 text-pretty text-caption leading-snug text-foreground-muted">
+                  {eventSpansDays(e.startsAt, e.endsAt) && <span class="whitespace-nowrap">{eventDays(e.startsAt, e.endsAt, { short: true })} · </span>}
+                  <span class="whitespace-nowrap">{timeRange(e.startsAt, e.endsAt)}</span>
+                  {e.location && ` · ${e.location}`}
+                </p>
+                {e.joinUrl && (
+                  <p class="mt-1.5">
+                    <a href={e.joinUrl} target="_blank" rel="noreferrer" class="text-caption">Join online ↗</a>
+                  </p>
+                )}
+                {/* One bare fact: the limit the join link enforces.
+
+                    This comment sits above the expression, not as the first child of
+                    the parenthesised branch: that breaks the build. */}
+                {e.joinIsPersonal && (
+                  <p class="mt-1 text-caption leading-[1.45] text-foreground-subtle">
+                    Yours alone, and it works on one device at a time.
+                  </p>
+                )}
+                {/* Only inside the event's refund window, and only for a place
+                    the member paid for: the button is what the window allows.
+                    A <details> asks once before money moves; no script. The
+                    summary opens on the page, so it is drawn as a button, not
+                    a link. */}
+                {e.cancel && (
+                  <details class="mt-2.5 text-caption">
+                    <summary class="btn btn-secondary btn-sm cursor-pointer list-none [&::-webkit-details-marker]:hidden">Cancel booking</summary>
+                    <form method="post" action="/api/account/bookings/cancel" class="mt-2">
+                      <input type="hidden" name="ticketId" value={e.ticketId} />
+                      <button type="submit" class="btn btn-secondary btn-sm">Cancel and refund {pounds(e.cancel.refundPennies)}</button>
+                    </form>
+                  </details>
+                )}
+              </div>
+            </div>
+          );
+        })
+      )}
+
+      {/* A recording bought is not a place: no date block, no joining link. It
+          is watched from the event's page (services/event-recording-sales.ts). */}
+      {boughtRecordings.length > 0 && (
+        <div class="mt-8">
+          <h3 class="kicker border-b border-section pb-3">Recordings</h3>
+          {boughtRecordings.map((r) => (
+            <p class="border-b border-section py-3 text-small leading-normal text-foreground">
+              {r.title} · bought {fullDate(r.boughtOn)} ·
+              <a href={`/events/${r.slug}#recordings`} class="ml-1">Watch →</a>
+            </p>
+          ))}
+        </div>
+      )}
+
+      {/* Past bookings, which for a CPD event means the certificate. */}
+      {cpdCerts.length > 0 && (
+        <div class="mt-8">
+          <h3 class="kicker border-b border-section pb-3">Past bookings</h3>
+          {cpdCerts.map((c) => (
+            <p class="border-b border-section py-3 text-small leading-normal text-foreground">
+              {c.title} · {c.date} ·
+              <a href={`/api/account/cpd-cert/${c.eventId}`} target="_blank" rel="noreferrer" class="ml-1">CPD certificate ({c.hours}h) ↓</a>
+            </p>
+          ))}
+        </div>
+      )}
+    </div>
+
+    <div class:list={[ukcpRegistered ? "contents" : "flex flex-col gap-y-9"]}>
+    <div>
+      <h2 class="kicker border-b border-section pb-3">Recent activity</h2>
+      <div>
+        {summary.activity.length === 0 ? (
+          <p class="py-4 text-small text-foreground">No activity yet.</p>
+        ) : (
+          summary.activity.map((a) => (
+            <div class="flex items-baseline justify-between gap-4 border-b border-section py-3.5">
+              <span>
+                <span class="kicker block">{a.kind}</span>
+                <span class="mt-1 block text-body">{a.label}</span>
+              </span>
+              <span class="whitespace-nowrap text-caption text-foreground-subtle">{a.when}</span>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+
+    {/* "Also here" — the things a member reaches for occasionally, in one list
+        rather than scattered. Every href checked against src/pages before
+        linking; the artboard's "Receipts and invoices" row is NOT here because
+        no such route exists, and a link to nowhere is worse than an absent one. */}
+    <div>
+      <h2 class="kicker border-b border-section pb-3">Also here</h2>
+      <div>
+        {[
+          ["/about/governance/policies", `${ORG_SHORT_NAME} policies and member documents`, "Code of ethics, training standards, complaints, data protection and member forms."],
+          // No "membership and billing" row: the rate, the renewal and the card are
+          // on the card at the top of this page, and "Edit your details" beside the
+          // greeting goes to /account/details.
+          // NOT /email-preferences — that page is the no-sign-in route for links in
+          // email footers, and answers a signed-in member with "link not valid".
+          // 🛑 The categories, from EMAIL_CATEGORIES, so a renamed or added category
+          // cannot leave this row describing a screen the member does not meet.
+          ["/account/details#email-prefs", "Email preferences", `${EMAIL_CATEGORIES.filter((c) => categoryShown(c.key)).map((c) => c.label).join(", ")}.`],
+          // The newsletter only where its module runs (lib/modules.ts).
+          ...(moduleOn("circular") ? [[NEWSLETTER.path, NEWSLETTER.name, "Our magazine, posted to members."]] : []),
+        ].map(([href, title, sub]) => (
+          <a
+            href={href}
+            class:list={[
+              "flex items-center justify-between gap-4 border-b border-section py-3.5 no-underline",
+            ]}
+          >
+            <span>
+              <span class="block font-serif text-body font-semibold text-foreground">{title}</span>
+              <span class="block text-caption text-foreground-subtle">{sub}</span>
+            </span>
+            <span class="text-action" aria-hidden="true">→</span>
+          </a>
+        ))}
+      </div>
+    </div>
+    </div>
+  </section>
+
+  {(showApiKeys || superadmin) && (
+    <section id="api-keys" class="mx-auto w-full max-w-[1326px] scroll-mt-6 px-5 pb-12 md:px-8 lg:px-12 lg:pb-16">
+      <h2 class="kicker flex items-baseline justify-between gap-4 border-b border-section pb-3">
+        AI agent access
+        {/* What agents changed, with Undo: their own keys', or every key's for a superadmin. */}
+        <a href="/account/agents" class="font-normal normal-case tracking-normal text-action">{superadmin ? "What agents changed" : "What your agents changed"} →</a>
+      </h2>
+      {showApiKeys && <div class="mt-4 max-w-[760px]"><ApiKeysSection client:only="react" /></div>}
+    </section>
+  )}
+</SiteLayout>
+
+<script>
+  // 🛑 This cannot become onchange="this.form.requestSubmit()". astro.config.mjs
+  // sets a CSP with per-build script hashes and no script-src-attr, so an
+  // inline handler attribute is silently blocked in the production build: the
+  // switch moves and the form never submits. The dev server applies no such
+  // policy, so it looks fine locally. A hoisted script is bundled and hashed by
+  // Astro, so it is allowed.
+  document.querySelectorAll("input[data-listing-switch]").forEach((el) => {
+    el.addEventListener("change", () => (el as HTMLInputElement).form?.requestSubmit());
+  });
+</script>

@@ -1,0 +1,58 @@
+---
+import SiteLayout from "./SiteLayout.astro";
+import PageHead from "../components/site/PageHead.astro";
+import { publicSections, sectionOfPage } from "../services/site-nav.js";
+
+// Shared shell for text-heavy content pages (constitution, privacy, committee,
+// publications…). Header band + a measured prose column. Body markup goes in
+// the default slot and is styled by `.prose-page` in global.css.
+//
+// ONE LOOK, COLOURED BY WHERE THE PAGE SITS. A page a section owns (About's,
+// the Journal's) is drawn as the design drew them: `PageHead` in her red beside the
+// side menu, the body the page column's width (`.prose-section`). Any other
+// page (Privacy, Terms, Donate) is the same page without the side menu: the
+// head in ink, the body in the bands' column at a section page's measure
+// (`.prose-plain`, ds/patterns.html "The pages she did not draw"). The section
+// is read the way SiteLayout reads it, from the same cached tree, so the frame
+// and the head cannot disagree.
+interface Props {
+  title: string;
+  active?: string;
+  kicker?: string;
+  heading: string;
+  lead?: string;
+  description?: string;
+  /** The day the page is dated, "2026-03-27", for a dated page (a News item).
+   *  Printed under the heading as "27 March 2026". */
+  date?: string;
+  /** Forwarded to SiteLayout — the draft-preview warning bar. */
+  draftPreview?: boolean;
+}
+const { title, active = "", kicker, heading, lead, description, date, draftPreview = false } = Astro.props;
+const path = Astro.url.pathname.replace(/\/$/, "") || "/";
+// A page is its heading, then its text: with no lead between them the head
+// gives up its bottom space and the text sits a short step below.
+const placed = sectionOfPage(await publicSections(), path);
+---
+
+<SiteLayout title={title} active={active} description={description ?? lead} draftPreview={draftPreview}>
+  {
+    placed ? (
+      <>
+        <PageHead heading={heading} lead={lead} kicker={kicker} date={date} flush={!lead} />
+        <section class:list={["prose-page prose-section px-5 pb-9 md:px-6 lg:px-11 lg:pb-12", lead ? "pt-9 lg:pt-12" : "pt-6 lg:pt-8"]}>
+          <slot />
+        </section>
+      </>
+    ) : (
+      <>
+        <PageHead heading={heading} lead={lead} kicker={kicker} date={date} flush={!lead} />
+        <div class:list={["mx-auto w-full max-w-[1326px] px-5 pb-9 md:px-8 lg:px-12 lg:pb-12", lead ? "pt-9 lg:pt-12" : "pt-6 lg:pt-8"]}>
+          <section class="prose-page prose-plain">
+            <slot />
+          </section>
+        </div>
+      </>
+    )
+  }
+</SiteLayout>

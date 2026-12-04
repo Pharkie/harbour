@@ -1,0 +1,47 @@
+---
+import type { ButtonVariant } from "../../../lib/site-blocks.js";
+
+// A call to action the Society placed in a page.
+//
+// 🛑 IT IS A COMPONENT BECAUSE THE SANITISER DROPS `class`, and always will —
+// that is what stops a page acquiring its own appearance. So the body carries
+// the fact that this is a button (a placeholder with a label, an address and a
+// variant) and the design supplies everything else. See `PageSegment` in
+// lib/page-body.ts.
+//
+// The variant is a MEANING: primary is the one thing this page wants you to do,
+// secondary is the alternative beside it. Two, and there will not be a third
+// (BUTTON_VARIANTS in lib/site-blocks.ts).
+
+interface Props {
+  label: string;
+  /** Already resolved: an internal button's address comes from its page id, so
+   *  by the time this renders there is one address and it is current. */
+  href: string;
+  variant: ButtonVariant;
+  /** True when the address leaves the site, so the link is hardened the same
+   *  way the sanitiser hardens an outbound one in prose. */
+  external: boolean;
+}
+const { label, href, variant, external } = Astro.props;
+---
+
+{/* `not-prose` so the prose rules do not give it serif type and a link colour;
+    `.prose-page a:not(.btn)` already exempts a button from the link colour, and
+    this is the other half.
+
+    🛑 `inline-block`, so TWO BUTTONS IN A ROW SIT ON ONE LINE. Each button is
+    its own block in the body — the Society inserts them one at a time and there is
+    no "button row" to configure — and stacked, a main action and its
+    alternative read as two unrelated things rather than a choice. Anything that
+    follows is a block element and still starts on its own line, so a single
+    button is unaffected. */}
+<p class="not-prose my-6 mr-3 inline-block align-top">
+  <a
+    href={href}
+    class:list={["btn", variant === "secondary" ? "btn-secondary" : "btn-primary", "no-underline"]}
+    rel={external ? "noopener nofollow ugc" : undefined}
+  >
+    {label}
+  </a>
+</p>

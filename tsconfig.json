@@ -1,0 +1,23 @@
+{
+  "extends": "astro/tsconfigs/strict",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "jsxImportSource": "react",
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "resolveJsonModule": true,
+    "paths": { "@/*": ["./src/*"] }
+  },
+  "include": [".astro/types.d.ts", "src/**/*", "tests/**/*", "*.config.ts", "*.config.mjs"],
+  // 🛑 The two artefact trees are excluded because `astro check` CRASHES on
+  // them — Abort trap: 6, exit 134 — after walking Playwright's minified
+  // trace-viewer bundles. They are gitignored (.gitignore lines 59-60) but
+  // tsconfig does not read .gitignore, and `tests/**/*` above pulls them in.
+  //
+  // It only bites AFTER A RED: a gate that fails at e2e leaves the reports
+  // behind, and the NEXT gate typechecks before e2e clears them, so the
+  // re-run dies at typecheck for a reason that has nothing to do with the
+  // diff. Measured 2026-09-21: 93 diagnostics out of
+  // tests/playwright-report-s2/trace/**, then the abort.
+  "exclude": ["node_modules", "dist", "build", "tests/playwright-report*", "tests/test-results*"]
+}

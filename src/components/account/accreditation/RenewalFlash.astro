@@ -1,0 +1,74 @@
+---
+/**
+ * The one-line notices at the head of the renewal page: the outcome of the
+ * last post (`?saved=`, `?error=`, `?submitted=`, `?deleted=`), the return
+ * from paying the fee, and a refused submit's list of what is missing. The
+ * page reads the address and passes what it found.
+ */
+import { renewalUploadRefusal } from "../../../services/accreditation.js";
+import { roundYearOpens, type UkcpRound } from "../../../lib/registration-cycle.js";
+import { PAYMENT_COULD_NOT_START } from "../../../lib/payment-refusal.js";
+
+interface Props {
+  /** "renewal", or "re-accreditation" in a five-year year. */
+  noun: string;
+  /** The fee as printed, "£55"; empty with no renewal. */
+  fee: string;
+  year: number;
+  yearRound: UkcpRound;
+  saved: string | null;
+  submitted: string | null;
+  deleted: string | null;
+  errorCode: string | null;
+  uploadReason: string | null;
+  /** What a refused submit is missing, from the renewal as it stands. */
+  missing: string[];
+  paidConfirmed: boolean;
+  paidUnconfirmed: boolean;
+  awaitingPayment: boolean;
+}
+const { noun, fee, year, yearRound, saved, submitted, deleted, errorCode, uploadReason, missing, paidConfirmed, paidUnconfirmed, awaitingPayment } = Astro.props;
+---
+
+{submitted && <p class="notice notice-success mb-6 text-caption">Your {noun} has been submitted to the Registration Officer. You'll hear back by email.</p>}
+{/* The status card below says whether it has been sent. */}
+{paidConfirmed && <p class="notice notice-success mb-6 text-caption">Thank you. Your {fee} fee is paid.</p>}
+{paidUnconfirmed && (
+  <p class="notice notice-success mb-6 text-caption">
+    {awaitingPayment
+      ? `Thank you for your payment. Your ${noun} will be submitted to the Registration Officer as soon as the payment is confirmed. We'll email you when it is.`
+      : "Thank you for your payment."}
+  </p>
+)}
+{saved === "supervisor-emailed" && <p class="notice notice-success mb-6 text-caption">Confirmation request emailed to the supervisor.</p>}
+{errorCode === "supervisor-not-sent" && <p class="notice notice-danger mb-6 text-caption">Couldn't send the request to the supervisor.</p>}
+{saved && saved !== "supervisor-emailed" && <p class="notice notice-success mb-6 text-caption">Saved.</p>}
+{
+  missing.length > 0 && (
+    <div class="notice notice-danger mb-6 text-caption">
+      <p class="font-medium">Not ready to submit. The following are incomplete:</p>
+      <ul class="mt-1.5 list-disc pl-5">{missing.map((m) => <li>{m}</li>)}</ul>
+    </div>
+  )
+}
+{errorCode === "not-finished" && (
+  <p class="notice notice-info mb-6 text-caption">
+    This cycle is still running, so it can’t be submitted yet. Everything you’ve filled in is saved, and Submit opens on {roundYearOpens(year, yearRound)}.
+  </p>
+)}
+{deleted && <p class="notice notice-success mb-6 text-caption">Your draft has been deleted.</p>}
+{errorCode === "delete-unconfirmed" && <p class="notice notice-danger mb-6 text-caption">Nothing was deleted. Type <span class="mono">delete</span> in the box to confirm.</p>}
+{errorCode === "delete-not-draft" && <p class="notice notice-danger mb-6 text-caption">Only a draft can be deleted. This one has been sent to the Registration Officer.</p>}
+{errorCode === "delete-fee-paid" && <p class="notice notice-danger mb-6 text-caption">You've paid the fee for this renewal, so it can't be deleted here. Please contact the office.</p>}
+{errorCode === "delete-not-found" && <p class="notice notice-danger mb-6 text-caption">That renewal no longer exists.</p>}
+{errorCode === "locked" && <p class="notice notice-danger mb-6 text-caption">That submission can't be edited right now (it may be under review).</p>}
+{(errorCode === "cpd" || errorCode === "supervision") && <p class="notice notice-danger mb-6 text-caption">Please check the fields and try again.</p>}
+{errorCode === "evidence" && <p class="notice notice-danger mb-6 text-caption">{renewalUploadRefusal("evidence", uploadReason)}</p>}
+{errorCode === "evidence-empty" && <p class="notice notice-danger mb-6 text-caption">Choose a file to attach.</p>}
+{errorCode === "insurance-cert" && <p class="notice notice-danger mb-6 text-caption">{renewalUploadRefusal("insurance-cert", uploadReason)}</p>}
+{errorCode === "insurance-cert-empty" && <p class="notice notice-danger mb-6 text-caption">Choose a certificate file to attach.</p>}
+{errorCode === "supervision-cert" && <p class="notice notice-danger mb-6 text-caption">{renewalUploadRefusal("supervision-cert", uploadReason)}</p>}
+{errorCode === "supervision-cert-empty" && <p class="notice notice-danger mb-6 text-caption">Choose a confirmation file to attach.</p>}
+{errorCode === "reflection" && <p class="notice notice-danger mb-6 text-caption">{renewalUploadRefusal("reflection", uploadReason)}</p>}
+{errorCode === "reflection-empty" && <p class="notice notice-danger mb-6 text-caption">Choose a file to upload.</p>}
+{errorCode === "payment-unavailable" && <p class="notice notice-danger mb-6 text-caption">{PAYMENT_COULD_NOT_START}</p>}

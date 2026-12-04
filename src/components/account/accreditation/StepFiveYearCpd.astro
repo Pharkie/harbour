@@ -1,0 +1,111 @@
+---
+/** Five-year wizard step 7: the four years before this one, entered or from earlier renewals, against UKCP's five-year minimums. */
+import StepNext from "../StepNext.astro";
+import type { AccreditationView } from "../../../services/accreditation-view.js";
+import type { FiveYearView } from "../../../lib/reaccreditation.js";
+import { CPD_ACTIVITY_TYPES, CPD_MIN_ANNUAL, CPD_MIN_FIVE_YEAR } from "../../../lib/cpd.js";
+import { CPD_MIN_FIVE_YEAR_CATEGORY_A, CPD_MIN_FIVE_YEAR_TYPES } from "../../../lib/reaccreditation.js";
+import { cpdTypes, hrs, typeCodes } from "../../../lib/accreditation-display.js";
+
+interface Props {
+  view: AccreditationView;
+  fiveYear: FiveYearView;
+  nextLabel: string;
+}
+const { view, fiveYear, nextLabel } = Astro.props;
+// The detailed year's own row: this submission's CPD.
+const detailedTypes = cpdTypes(view.cpd);
+---
+
+<div role="tabpanel" id="tab-panel-7" aria-labelledby="tab-btn-7" data-tab-panel="7" class="wizard-step-hidden">
+  <h2 class="font-serif text-lede">Five years of CPD</h2>
+  {/* The totals against UKCP's five-year minimums. A figure
+      short of one is not a block: the Registration Officer
+      sees it, and this is where the member sees it coming.
+      Re-read after each save of a year below. */}
+  <div data-refresh="five-year-totals" class="mt-4 grid grid-cols-1 gap-px overflow-hidden rounded border border-border bg-border sm:grid-cols-3">
+    {([
+      [`Five years (min ${CPD_MIN_FIVE_YEAR}h)`, hrs(fiveYear.totals.hours), fiveYear.totals.hours >= CPD_MIN_FIVE_YEAR],
+      [`Category A (min ${CPD_MIN_FIVE_YEAR_CATEGORY_A}h)`, hrs(fiveYear.totals.categoryA), fiveYear.totals.categoryA >= CPD_MIN_FIVE_YEAR_CATEGORY_A],
+      [`Activity types (min ${CPD_MIN_FIVE_YEAR_TYPES})`, String(fiveYear.totals.activityTypes.length), fiveYear.totals.activityTypes.length >= CPD_MIN_FIVE_YEAR_TYPES],
+    ] as const).map(([label, value, ok]) => (
+      <div class="bg-background px-4 py-3">
+        <div class="kicker">{label}</div>
+        <div class:list={["mt-0.5 font-serif text-lede font-semibold", ok ? "text-good" : "text-foreground"]}>{value}</div>
+      </div>
+    ))}
+  </div>
+  <div class="mt-5 flex flex-col gap-3">
+    {fiveYear.summary.map((y) => (
+      <div class="rounded border border-border bg-surface p-4" data-summary-year={y.year}>
+        {/* The year's heading and where its figures come from.
+            Re-read after a save, so a year just entered reads
+            as entered and gains its Remove. */}
+        <div data-refresh={`summary-${y.year}`} class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          {/* A year typed in carries the annual minimum the
+              Registration Officer checks it against. At phone
+              width the period breaks after its dash, so the
+              minimum stays on the line of the year it is for. */}
+          <p class="text-small font-medium">{y.periodLabel.split(" – ")[0]} – <span class="whitespace-nowrap">{y.periodLabel.split(" – ")[1]}{y.source !== "renewal" && <span class="font-normal text-foreground-muted">{` · min ${CPD_MIN_ANNUAL}h`}</span>}</span></p>
+          {y.source === "renewal" ? (
+            <a href={`/account/accreditation?year=${y.year}`} class="pm-control -my-3 text-caption text-primary no-underline hover:underline pointer-fine:my-0">Your renewal →</a>
+          ) : y.source === "entered" ? (
+            <form method="POST" action="/api/account/accreditation">
+              <input type="hidden" name="action" value="remove-summary-year" />
+              <input type="hidden" name="submissionId" value={view.id} />
+              <input type="hidden" name="year" value={view.year} />
+              <input type="hidden" name="summaryYear" value={y.year} />
+              <button type="submit" class="btn-link pm-control text-caption text-foreground-subtle hover:text-primary">Remove</button>
+            </form>
+          ) : (
+            <span class="tag">To enter</span>
+          )}
+        </div>
+        {y.source === "renewal" ? (
+          <dl class="mt-2 grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)] gap-x-3 gap-y-1 text-small">
+            <dt class="text-foreground-muted">Category A</dt><dd>{hrs(y.categoryA)}</dd>
+            <dt class="text-foreground-muted">Category B</dt><dd>{hrs(y.categoryB)}</dd>
+            <dt class="text-foreground-muted">Activity types</dt><dd class="mono">{typeCodes(y.activityTypes)}</dd>
+          </dl>
+        ) : (
+          <form method="POST" action="/api/account/accreditation" data-autosave class="mt-2">
+            <input type="hidden" name="action" value="save-summary-year" />
+            <input type="hidden" name="submissionId" value={view.id} />
+            <input type="hidden" name="year" value={view.year} />
+            <input type="hidden" name="summaryYear" value={y.year} />
+            <div class="grid grid-cols-2 gap-3">
+              <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Category A (h)</span><input class="field" type="number" step="any" min="0" name="categoryAHours" value={y.source === "entered" ? y.categoryA : ""} /></label>
+              <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Category B (h)</span><input class="field" type="number" step="any" min="0" name="categoryBHours" value={y.source === "entered" ? y.categoryB : ""} /></label>
+            </div>
+            <fieldset class="mt-3">
+              <legend class="kicker">Activity types</legend>
+              <div class="mt-1.5 grid gap-x-4 gap-y-1 sm:grid-cols-2">
+                {CPD_ACTIVITY_TYPES.map((a) => (
+                  <label class="flex items-baseline gap-2 text-caption">
+                    <input type="checkbox" name="activityTypes" value={a.type} checked={y.activityTypes.includes(a.type)} />
+                    <span><span class="mono text-foreground-subtle">{a.category}{a.type}</span> {a.label}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <button type="submit" class="btn btn-secondary mt-3">Save year</button>
+          </form>
+        )}
+      </div>
+    ))}
+    {/* This year, the detailed one, from the CPD step. */}
+    <div class="rounded border border-border bg-background p-4">
+      <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <p class="text-small font-medium">{view.periodLabel}</p>
+        <button type="button" data-goto-tab="6" class="pm-control text-caption text-primary hover:underline">This year’s CPD →</button>
+      </div>
+      <dl class="mt-2 grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)] gap-x-3 gap-y-1 text-small">
+        <dt class="text-foreground-muted">Category A</dt><dd>{hrs(view.cpdTotals.categoryA)}</dd>
+        <dt class="text-foreground-muted">Category B</dt><dd>{hrs(view.cpdTotals.categoryB)}</dd>
+        <dt class="text-foreground-muted">Activity types</dt><dd class="mono">{typeCodes(detailedTypes)}</dd>
+      </dl>
+    </div>
+  </div>
+
+  <StepNext to={8} label={nextLabel} />
+</div>

@@ -1,0 +1,157 @@
+---
+/**
+ * Wizard step 5: supervision arrangements. Each supervisor is an editable card
+ * that auto-saves, with its confirmation state; "Add another supervisor"
+ * reveals a separate blank set of boxes.
+ */
+import StepNext from "../StepNext.astro";
+import type { AccreditationView } from "../../../services/accreditation-view.js";
+import { confirmLabel, notSent } from "../../../lib/accreditation-display.js";
+
+interface Props {
+  view: AccreditationView;
+  nextLabel: string;
+}
+const { view, nextLabel } = Astro.props;
+---
+
+<div role="tabpanel" id="tab-panel-5" aria-labelledby="tab-btn-5" data-tab-panel="5" class="wizard-step-hidden">
+  {/* No instruction under the heading: the controls below (Add supervisor,
+      the request button, Upload confirmation) are the routes. */}
+  <h2 class="font-serif text-lede">Supervision arrangements</h2>
+  {
+    view.supervision.length > 0 && (
+      <div class="mt-4 flex flex-col gap-4">
+        {view.supervision.map((s) => (
+          <div class="rounded border border-border bg-surface p-4">
+            <div class="flex items-baseline justify-between gap-3">
+              <p class="kicker">Supervisor</p>
+              <form method="POST" action="/api/account/accreditation">
+                <input type="hidden" name="action" value="delete-supervision" />
+                <input type="hidden" name="submissionId" value={view.id} />
+                <input type="hidden" name="year" value={view.year} />
+                <input type="hidden" name="arrangementId" value={s.id} />
+                <button type="submit" class="btn-link pm-control text-caption text-foreground-subtle hover:text-primary">Remove</button>
+              </form>
+            </div>
+            {/* Editable, auto-saving details for this supervisor. */}
+            <form method="POST" action="/api/account/accreditation" data-autosave class="mt-2">
+              <input type="hidden" name="action" value="update-supervision" />
+              <input type="hidden" name="submissionId" value={view.id} />
+              <input type="hidden" name="year" value={view.year} />
+              <input type="hidden" name="arrangementId" value={s.id} />
+              <div class="grid gap-3 sm:grid-cols-2">
+                <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Supervisor name</span><input class="field" name="supervisorName" value={s.supervisorName} required /></label>
+                <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Supervisor email</span><input class="field" type="email" name="supervisorEmail" value={s.supervisorEmail ?? ""} /></label>
+                <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Supervisor phone</span><input class="field" name="supervisorPhone" value={s.supervisorPhone ?? ""} /></label>
+                <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Setting</span>
+                  <select class="field" name="setting"><option value="private" selected={s.setting === "private"}>Private practice</option><option value="institutional" selected={s.setting === "institutional"}>Institutional</option></select>
+                </label>
+                <label class="flex flex-col justify-between gap-1.5"><span class="field-label">From</span><input class="field" type="date" name="fromDate" value={s.fromDate ?? ""} data-save-on-leave /></label>
+                <label class="flex flex-col justify-between gap-1.5"><span class="field-label">To</span><input class="field" type="date" name="toDate" value={s.toDate ?? ""} data-save-on-leave /></label>
+                <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Total hours</span><input class="field" type="number" step="any" min="0" name="totalHours" value={s.totalHours} data-save-on-leave /></label>
+                <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Frequency</span>
+                  <select class="field" name="frequency">
+                    <option value="weekly" selected={s.frequency === "weekly"}>Weekly</option>
+                    <option value="fortnightly" selected={s.frequency === "fortnightly"}>Fortnightly</option>
+                    <option value="monthly" selected={s.frequency === "monthly"}>Monthly</option>
+                    <option value="other" selected={s.frequency === "other"}>Other</option>
+                  </select>
+                </label>
+              </div>
+              <button type="submit" class="btn btn-secondary mt-3">Save supervisor</button>
+            </form>
+            {/* Confirmation — required before the renewal can be submitted.
+                Tagged so an auto-save can refresh it: editing a
+                confirmed supervisor's hours, dates or email puts it
+                back to awaiting, and a card still reading
+                "Confirmed" after that would be a lie. */}
+            <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3 text-caption" data-supervision-status={s.id}>
+              {s.confirmed ? (
+                <>
+                  <span class="tag tag-good">✓ {confirmLabel(s)}</span>
+                  {s.confirmationFile && (
+                    <>
+                      <a href={s.confirmationFile.url} target="_blank" rel="noreferrer" class="pm-control text-primary underline-offset-2 hover:underline">📎 {s.confirmationFile.name}</a>
+                      <form method="POST" action="/api/account/accreditation/supervision-confirmation" class="inline">
+                        <input type="hidden" name="action" value="remove" />
+                        <input type="hidden" name="submissionId" value={view.id} />
+                        <input type="hidden" name="year" value={view.year} />
+                        <input type="hidden" name="arrangementId" value={s.id} />
+                        <button type="submit" class="pm-control text-foreground-subtle underline-offset-2 hover:text-primary hover:underline">remove</button>
+                      </form>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <span class:list={["tag", notSent(s) ? "tag-bad" : "tag-warn"]}>{confirmLabel(s)}</span>
+                  {s.supervisorEmail && (
+                    <form method="POST" action="/api/account/accreditation" class="inline">
+                      <input type="hidden" name="action" value="resend-supervision" />
+                      <input type="hidden" name="submissionId" value={view.id} />
+                      <input type="hidden" name="year" value={view.year} />
+                      <input type="hidden" name="arrangementId" value={s.id} />
+                      <button type="submit" class="btn btn-secondary px-2.5 py-1 text-caption">{s.requestSent ? "Resend request" : notSent(s) ? "Try again" : "Send request"}</button>
+                    </form>
+                  )}
+                  <form method="POST" action="/api/account/accreditation/supervision-confirmation" enctype="multipart/form-data" data-file-drop class="file-drop flex flex-wrap items-center gap-2 p-2.5">
+                    <input type="hidden" name="submissionId" value={view.id} />
+                    <input type="hidden" name="year" value={view.year} />
+                    <input type="hidden" name="arrangementId" value={s.id} />
+                    <input type="file" name="confirmation" aria-label={`Supervision confirmation from ${s.supervisorName}`} accept="application/pdf,image/jpeg,image/png,image/webp" required class="max-w-full py-2 text-caption text-foreground-muted pointer-fine:py-0 file:mr-2 file:cursor-pointer file:rounded file:border file:border-border file:bg-surface file:px-2.5 file:py-1 file:text-caption file:text-foreground" />
+                    <button type="submit" class="btn btn-secondary px-2.5 py-1 text-caption">Upload confirmation</button>
+                  </form>
+                </>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    )
+  }
+  {/* Add another — a separate, clearly-blank set of boxes. Only one
+      "add" affordance is ever on screen: when the member already has
+      a supervisor we show just the toggle button; clicking it reveals
+      the blank form (with the single "Add supervisor" submit) and
+      hides the toggle. With no supervisors yet the form shows straight
+      away (no toggle). No-JS: the <noscript> rule reveals the form. */}
+  <div class="mt-5">
+    {view.supervision.length > 0 && (
+      <button type="button" data-add-supervisor-toggle class="btn btn-secondary">+ Add another supervisor</button>
+    )}
+    <div data-add-supervisor class:list={[view.supervision.length > 0 ? "hidden" : ""]}>
+    <form method="POST" action="/api/account/accreditation" class="rounded border border-border bg-surface p-4">
+      <input type="hidden" name="action" value="add-supervision" />
+      <input type="hidden" name="submissionId" value={view.id} />
+      <input type="hidden" name="year" value={view.year} />
+      <p class="kicker">New supervisor</p>
+      <div class="mt-2 grid gap-3 sm:grid-cols-2">
+        <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Supervisor name</span><input class="field" name="supervisorName" required /></label>
+        <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Supervisor email</span><input class="field" type="email" name="supervisorEmail" /></label>
+        <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Supervisor phone</span><input class="field" name="supervisorPhone" /></label>
+        <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Setting</span>
+          <select class="field" name="setting"><option value="private">Private practice</option><option value="institutional">Institutional</option></select>
+        </label>
+        <label class="flex flex-col justify-between gap-1.5"><span class="field-label">From</span><input class="field" type="date" name="fromDate" /></label>
+        <label class="flex flex-col justify-between gap-1.5"><span class="field-label">To</span><input class="field" type="date" name="toDate" /></label>
+        <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Total hours</span><input class="field" type="number" step="any" min="0" name="totalHours" /></label>
+        <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Frequency</span>
+          <select class="field" name="frequency"><option value="weekly">Weekly</option><option value="fortnightly" selected>Fortnightly</option><option value="monthly">Monthly</option><option value="other">Other</option></select>
+        </label>
+      </div>
+      <button type="submit" class="btn btn-primary mt-3">Add supervisor</button>
+    </form>
+    </div>
+  </div>
+
+  <StepNext to={6} label={nextLabel} />
+</div>
+
+<script>
+  // This step's upload boxes take a dropped file. Idempotent, so the page's
+  // own call and the other steps' are harmless.
+  import { enableFileDrops } from "../../../lib/file-drop";
+
+  enableFileDrops();
+</script>

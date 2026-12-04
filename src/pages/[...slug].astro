@@ -1,0 +1,26 @@
+---
+import EditablePage from "../components/site/EditablePage.astro";
+import { editablePageFor } from "../services/site-pages.js";
+
+// Every editable page on the public site (docs/website-editing.md). Astro gives
+// a real .astro route priority over this catch-all, so every developer page in
+// src/pages still wins; lib/site-routes.ts refuses those addresses in the editor
+// so the two can never disagree about who owns a path. The one route that
+// yields is the article route, for `/journal/<one part>`, and it draws the page
+// with the same component.
+export const prerender = false;
+
+const slug = Array.isArray(Astro.params.slug) ? Astro.params.slug.join("/") : (Astro.params.slug ?? "");
+const found = await editablePageFor(Astro.locals.actor, slug, Astro.url.searchParams.get("preview") === "1");
+
+// A page that has moved keeps its old address working, automatically — the
+// rename wrote the redirect, nobody had to remember. 302 rather than 301: a
+// permanent redirect is cached hard by browsers, which is wrong while somebody
+// is still settling on an address (see the migration).
+if (found?.redirect) return Astro.redirect(`/${found.redirect}${Astro.url.search}`, 302);
+// The styled page, not a bare Response: a zero-byte blank gives the reader no
+// clue why. 404.astro sets the status itself.
+if (!found?.page) return Astro.rewrite("/404");
+---
+
+<EditablePage page={found.page} slug={slug} draftPreview={found.preview} />

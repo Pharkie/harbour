@@ -1,0 +1,28 @@
+---
+// One sentence pair on what the profession is, with the link to read more,
+// for a visitor from a search engine who may see only this one Find a Therapist
+// page. The wording is the installation's own (`pages.directoryExplainer` in
+// its site configuration); with none, nothing is drawn.
+// `lead` is the page's lead size, running the full width of its column (the
+// index, under its heading); `body` is body text at a reading measure.
+import { DIRECTORY_EXPLAINER } from "../../lib/org.js";
+
+interface Props {
+  size?: "lead" | "body";
+  class?: string;
+}
+const { size = "body", class: className } = Astro.props;
+---
+
+{DIRECTORY_EXPLAINER && (
+  <p
+    class:list={[
+      "text-body leading-[1.6] text-foreground",
+      size === "lead" ? "lg:text-[1.125rem]" : "max-w-[60ch]",
+      className,
+    ]}
+  >
+    {DIRECTORY_EXPLAINER.text}{" "}
+    <a href={DIRECTORY_EXPLAINER.linkHref} class="underline decoration-border underline-offset-2 hover:text-primary">{DIRECTORY_EXPLAINER.linkLabel}</a>
+  </p>
+)}

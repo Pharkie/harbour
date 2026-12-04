@@ -1,0 +1,89 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import EventsTabs from "../../components/site/EventsTabs.astro";
+import PageHead from "../../components/site/PageHead.astro";
+import { listEvents } from "../../services/events.js";
+import { visibleRecordingCount } from "../../services/event-recordings.js";
+import { eventCategoryLabel, eventDays } from "../../lib/format.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+import { ORG_SHORT_NAME } from "../../lib/org.js";
+
+// The events archive (the Past tab): the full past-events record (imported back
+// to 2019), grouped by year with a jump-nav. Upcoming events live on /events.
+export const prerender = false;
+
+const { upcoming, past } = await listEvents();
+// Per reader — the tab only appears for someone who has something to watch.
+const recordingCount = await visibleRecordingCount(Astro.locals.actor);
+
+const byYear: { year: number; events: typeof past }[] = [];
+for (const e of past) {
+  const y = e.startsAt.getUTCFullYear();
+  const last = byYear[byYear.length - 1];
+  if (last && last.year === y) last.events.push(e);
+  else byYear.push({ year: y, events: [e] });
+}
+
+const label = eventCategoryLabel;
+---
+
+<SiteLayout
+  title={`Past events${TITLE_SUFFIX}`}
+  active="Events"
+  description={`The ${ORG_SHORT_NAME} events archive: ${past.length} past webinars, symposia, reading groups and conferences back to 2019.`}
+>
+  <PageHead heading="Past events" flush>
+    <EventsTabs active="past" upcomingCount={upcoming.length} pastCount={past.length} recordingCount={recordingCount} />
+  </PageHead>
+
+  {/* A jump to a year only when there is more than one: a lone chip repeats
+      the heading under it. */}
+  {
+    byYear.length > 1 && (
+      <section class="mx-auto w-full max-w-[1326px] px-5 pt-6 md:px-8 lg:px-12">
+        <nav aria-label="Jump to year" class="flex flex-wrap gap-2">
+          {byYear.map((g) => (
+            <a href={`#y${g.year}`} class="mono border border-border px-3 py-1.5 text-caption tracking-[0.08em] text-foreground no-underline hover:border-primary hover:text-primary">
+              {g.year}
+            </a>
+          ))}
+        </nav>
+      </section>
+    )
+  }
+
+  <section class="mx-auto w-full max-w-[1326px] px-5 py-8 md:px-8 lg:px-12">
+    {byYear.map((g) => (
+      <div id={`y${g.year}`} class="mb-10 scroll-mt-6">
+        <div class="flex items-baseline gap-3 pb-1">
+          <h2 class="font-serif text-subhead font-semibold">{g.year}</h2>
+          <span class="text-small text-foreground-muted">{g.events.length} event{g.events.length === 1 ? "" : "s"}</span>
+        </div>
+        {/* One grid for the year, each row a subgrid of it, so the date column
+            is as wide as its longest date ("Sat 7 – Sun 8 Nov 2026") and every
+            title starts in line. The date is a row's detail: Source Sans, in
+            the same case at every width (ds/patterns.html). */}
+        <ul class="m-0 grid list-none grid-cols-[minmax(0,1fr)_auto] gap-x-4 p-0 sm:grid-cols-[max-content_minmax(0,1fr)_auto] sm:gap-x-6">
+          {g.events.map((e) => (
+            <li class="list-row col-span-full grid grid-cols-subgrid items-baseline py-3 transition-colors hover:bg-surface">
+              <span class="hidden whitespace-nowrap text-small text-foreground-muted sm:block">
+                {eventDays(e.startsAt, e.endsAt)}
+              </span>
+              <span class="min-w-0">
+                <a href={`/events/${e.slug}`} class="pm-control font-serif text-body font-semibold leading-snug text-foreground no-underline hover:text-primary">
+                  {e.title}
+                </a>
+                <span class="block text-small text-foreground-muted sm:hidden">{eventDays(e.startsAt, e.endsAt)}</span>
+              </span>
+              <span class="justify-self-end self-center">
+                {e.cancelled && <span class="tag tag-warn mr-2">Cancelled</span>}
+                <span class="tag">{label(e.category)}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))}
+    {byYear.length === 0 && <p class="text-body text-foreground">No past events yet.</p>}
+  </section>
+</SiteLayout>

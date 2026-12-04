@@ -1,0 +1,65 @@
+---
+import { RENEWAL_BANNER_HIDDEN_COOKIE, RENEWAL_NOTICE_HREF, renewalNoticeCopy } from "../lib/renewal-notice.js";
+import { showsRenewalBanner } from "../lib/required-actions.js";
+
+/**
+ * THE RENEWAL BANNER: one line and a button across the top of every page, the
+ * public site's and Harbour's, for a signed-in member whose renewal is due.
+ *
+ * The middleware has already asked (`Astro.locals.renewalNotice`), so this
+ * reads the answer and asks nothing. Not drawn on the wizard's own pages.
+ *
+ * The close button hides it for the rest of the visit: a session cookie the
+ * server reads, so a closed banner does not flash back on the next page, and
+ * sign-out clears it. If the cookie cannot be written the banner is only hidden
+ * on this page, which fails safe to "shown".
+ *
+ * A notice, not an error, so never red, and loud enough to be seen (amber). The amber notice ground with dark text: ink-850 on gold-200
+ * is 11:1.
+ */
+const notice = Astro.locals.renewalNotice ?? null;
+const hidden = Astro.cookies.get(RENEWAL_BANNER_HIDDEN_COOKIE)?.value === "1";
+const show = notice !== null && !hidden && showsRenewalBanner(Astro.url.pathname);
+const copy = notice ? renewalNoticeCopy(notice) : null;
+---
+
+{
+  show && copy && (
+    <div data-renewal-banner role="region" aria-label="Membership renewal" class="renewal-banner border-b border-border bg-[var(--gold-200)] font-sans text-foreground">
+      <div class="mx-auto flex w-full max-w-[1326px] items-center gap-x-4 gap-y-2 py-2 pl-4 pr-1 sm:pl-6 md:pl-12 md:pr-8">
+        <p class="m-0 min-w-0 flex-1 text-small font-medium leading-snug">{copy.line}</p>
+        <a href={RENEWAL_NOTICE_HREF} class="btn btn-primary btn-sm shrink-0 no-underline">
+          {copy.action}
+        </a>
+        <button
+          type="button"
+          data-renewal-banner-close
+          aria-label="Close"
+          class="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center pointer-fine:min-h-[32px] pointer-fine:min-w-[32px] text-foreground hover:opacity-70"
+        >
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
+            <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  )
+}
+
+<script>
+  import { RENEWAL_BANNER_HIDDEN_COOKIE } from "../lib/renewal-notice.js";
+
+  // Bundled by Astro (not is:inline), so it carries a CSP hash under the strict
+  // script-src: an inline on*= handler is refused in the production build.
+  document.querySelectorAll<HTMLElement>("[data-renewal-banner]").forEach((banner) => {
+    banner.querySelector("[data-renewal-banner-close]")?.addEventListener("click", () => {
+      banner.remove();
+      try {
+        const secure = location.protocol === "https:" ? "; Secure" : "";
+        document.cookie = `${RENEWAL_BANNER_HIDDEN_COOKIE}=1; path=/; SameSite=Lax${secure}`;
+      } catch {
+        // Hidden on this page only; the next page shows it again.
+      }
+    });
+  });
+</script>

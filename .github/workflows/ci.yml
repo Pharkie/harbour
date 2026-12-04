@@ -1,0 +1,178 @@
+name: CI
+
+# Runs on every pull request and on every push to main. No secrets, no
+# `pull_request_target`: a pull request from a fork runs its own code with a
+# read-only token and nothing else.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # One value for every job: a throwaway HMAC key and the like, never a secret.
+  UNSUBSCRIBE_SECRET: ci-e2e-secret
+  EXTENSION_SECRETS_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
+  ASTRO_TELEMETRY_DISABLED: "1"
+  PUBLIC_BASE_URL: http://localhost:4321
+  STORAGE_DIR: /tmp/harbour-uploads
+
+jobs:
+  # Typecheck, lint, the unit tests and the journal pipeline's tests.
+  checks:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Cache bun packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      # Chromium for the PDF determinism test.
+      - name: Install the browser
+        run: bunx playwright install chromium
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Lint
+        run: bun run lint
+      - name: Unit tests
+        run: bunx vitest run tests/unit/
+      - name: Journal pipeline tests
+        run: bun run test:pipeline
+
+  # The integration suite, against a Postgres service. The tests migrate the
+  # database themselves; it only has to exist.
+  integration:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: harbour
+          POSTGRES_PASSWORD: harbour
+          POSTGRES_DB: harbour
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U harbour" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://harbour:harbour@localhost:5432/harbour
+      TEST_DATABASE_URL: postgres://harbour:harbour@localhost:5432/harbour_test
+      REQUIRE_TEST_DB: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Cache bun packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Create the test database
+        run: |
+          bun -e '
+            const postgres = (await import("postgres")).default;
+            const sql = postgres(process.env.DATABASE_URL, { max: 1 });
+            await sql.unsafe("CREATE DATABASE harbour_test");
+            await sql.end();
+          '
+      - name: Integration tests
+        run: bunx vitest run tests/integration/
+
+  # The browser suite, in Playwright's own image (Chromium and its libraries
+  # are baked in), three ways. The tag must match @playwright/test in bun.lock.
+  e2e:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    container:
+      image: mcr.microsoft.com/playwright:v1.62.1-resolute
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: harbour
+          POSTGRES_PASSWORD: harbour
+          POSTGRES_DB: harbour
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U harbour" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      # The job runs in a container, so Postgres is the service's name; the
+      # seed refuses any host but loopback unless told this one is throwaway.
+      DATABASE_URL: postgres://harbour:harbour@postgres:5432/harbour
+      SEED_ALLOW_REMOTE: "1"
+      # Throwaway database: keep the fixed dev passwords the specs sign in with.
+      SEED_DEV_PASSWORDS: "1"
+      # The suite serves the production build, as the image does.
+      HARBOUR_E2E_PROD_BUILD: "1"
+      # No STRIPE_SECRET_KEY here, deliberately: a key, even a fake one, turns
+      # on the payments code the main server's specs expect dormant. The
+      # payments specs run against a second server with its own stub.
+    steps:
+      - uses: actions/checkout@v7
+      # Bun from npm: the image has no `unzip` for setup-bun.
+      - name: Install Bun
+        run: npm install -g --no-fund --no-audit --allow-scripts=bun bun@1.4.5
+      - name: Cache bun packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      # Most specs exercise the journal, UKCP or the newsletter, which the
+      # shipped configuration leaves off, so this job turns them on for the
+      # build it tests (the checkout is discarded after).
+      - name: Turn the optional modules on
+        run: |
+          bun scripts/lib/site-extension-points.mjs
+          sed -i -E 's/(ukcp|journal|circular): false/\1: true/' src/site/config.ts
+      - name: Migrate and seed
+        run: mkdir -p "$STORAGE_DIR" && bun run db:migrate && bun run db:seed
+      - name: Build
+        run: bun run build
+      - name: Run this shard of the browser suite
+        run: bun run test:e2e -- --shard=${{ matrix.shard }}/3
+      - name: Upload the Playwright report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-shard-${{ matrix.shard }}
+          path: |
+            tests/playwright-report
+            tests/test-results
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,0 +1,56 @@
+---
+// A boxed-checkbox form group with the house long-list cap: the first FACET_LIMIT
+// options show, the rest hide behind a no-JS "More (N)" expander (a ticked option
+// past the cut stays visible so a selection is never hidden). Same FACET_LIMIT +
+// facetView as the public/admin facet rails — the front-and-back-end standard for
+// any option list over ten (see docs/facets.md).
+import { facetView } from "../../lib/facets.js";
+
+interface Props {
+  /** Per-option checkbox name prefix, e.g. "lang:" → name="lang:English". */
+  prefix: string;
+  options: string[];
+  selected: string[];
+  cols?: string;
+  /** Optional per-option display label, keyed by the STORED value. The value
+   *  stays canonical (it is what the facet filters on) while the form can ask a
+   *  fuller question — "A number of low-cost places" reads better than the
+   *  "Low-cost places" the rail and the listing card show. */
+  labels?: Record<string, string>;
+  /** id of the <form> these belong to, when they sit outside it (HTML5 form
+   *  attribute). Lets the page order fields freely without nesting forms. */
+  form?: string;
+}
+const { prefix, options, selected, cols = "grid-cols-2 sm:grid-cols-3", form, labels } = Astro.props;
+const labelFor = (v: string): string => labels?.[v] ?? v;
+const sel = new Set(selected);
+const { visible, hidden } = facetView(options.map((o) => ({ value: o, selected: sel.has(o) })));
+---
+
+<div>
+  <div class:list={["grid gap-2", cols]}>
+    {
+      visible.map((o) => (
+        <label class="flex items-center gap-2 rounded border border-border px-3 py-2 text-caption">
+          <input type="checkbox" name={`${prefix}${o.value}`} checked={o.selected} form={form} />
+          {labelFor(o.value)}
+        </label>
+      ))
+    }
+  </div>
+  {
+    hidden.length > 0 && (
+      <details class="facet-more mt-2">
+        <summary class="cursor-pointer py-[calc((44px_-_1lh)/2)] text-caption text-primary pointer-fine:py-0">More ({hidden.length})</summary>
+        <div class:list={["mt-2 grid gap-2", cols]}>
+          {hidden.map((o) => (
+            <label class="flex items-center gap-2 rounded border border-border px-3 py-2 text-caption">
+              <input type="checkbox" name={`${prefix}${o.value}`} checked={o.selected} form={form} />
+              {labelFor(o.value)}
+            </label>
+          ))}
+        </div>
+      </details>
+    )
+  }
+</div>

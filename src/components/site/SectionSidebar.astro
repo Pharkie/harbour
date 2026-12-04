@@ -1,0 +1,169 @@
+---
+// A SECTION's permanent left sidebar. Grouped, prominent, keyboard-operable
+// plain links. Rendered by SiteLayout for any path a section owns. See
+// docs/harbour-ia.md.
+//
+// ONE COMPONENT for every section, so no near-copy drifts. The words that
+// differ are props: the section's name on a phone and the nav's accessible name.
+//
+// Below lg it is a DISCLOSURE, not a rail. The primary nav collapses to a burger
+// on a phone; an open list of every section link above each page would push the
+// <h1> the reader came for below the fold.
+//
+// Same mechanism as the facet rail (FilterSheet, and the sync in SiteLayout):
+// ships `open`, and the script below closes it under lg. That way it costs
+// nothing without JavaScript — the list renders in flow — and the summary is
+// hidden from lg up, so the rail is never a control.
+export interface SectionLink {
+  label: string;
+  href: string;
+  /** Cross-link OUT of this section (e.g. About → the Journal). */
+  external?: boolean;
+}
+export interface SectionGroup {
+  label: string;
+  /** The group's own hub page. Absent when it has been taken off the site —
+   *  the heading stays so its children are not orphaned with it. */
+  href?: string;
+  items: SectionLink[];
+}
+interface Props {
+  nav: (SectionLink | SectionGroup)[];
+  active: string; // current pathname
+  /** On a page the rail does not draw (a News item), the address of the entry
+   *  that lists it (News), marked in its place. */
+  within?: string;
+  /** The section's name, on the phone's disclosure. */
+  label: string;
+  /** Accessible name for the <nav>, e.g. "About the Society". */
+  ariaLabel: string;
+}
+const { nav, active, within, label, ariaLabel } = Astro.props;
+// 🛑 TWO KINDS OF "HERE". The page itself is `aria-current="page"`. On a News
+// item, which the rail does not draw, the entry that lists it is marked the
+// same way to the eye and as `aria-current="true"` to a screen reader, which is
+// "the current one of these" and not "this page".
+const isPage = (href: string) => active === href || active === `${href}/`;
+const isOn = (href: string) => isPage(href) || (!!within && within === href);
+const current = (href: string) => (isPage(href) ? "page" : isOn(href) ? "true" : undefined);
+const isGroup = (x: SectionLink | SectionGroup): x is SectionGroup => Array.isArray((x as SectionGroup).items);
+
+---
+
+<aside class="mx-5 shrink-0 border-b border-section md:mx-6 lg:mx-0 lg:w-[17.5rem] lg:border-b-0 lg:border-r">
+  <details class="section-nav" open>
+    {/* The section, not the page: the page's own heading sits just below. */}
+    <summary class="flex min-h-[3.25rem] cursor-pointer items-center justify-between gap-3 font-sans text-[1rem] font-semibold text-brand-text lg:hidden">
+      <span>{label}</span>
+      <span class="chev transition-transform" aria-hidden="true">▾</span>
+    </summary>
+    {/* The design's pages 2 and 3 (ds/patterns.html, "A section with a side menu"):
+        Source Sans at 16px, the top level in her red at 600, a
+        group's pages in ink, set in from a 2px red bar. Nothing above the
+        first row: the top menu already names the section. */}
+    <nav aria-label={ariaLabel} class="pb-3 font-sans text-[1rem] leading-[1.3] lg:sticky lg:top-0 lg:pb-12 lg:pl-12 lg:pr-3 lg:pt-14">
+      <ul class="m-0 flex list-none flex-col p-0">
+        {
+          nav.map((item) =>
+            isGroup(item) ? (
+              <li class="mb-3 last:mb-0">
+                {/* The same words either way: a hub taken off the site becomes
+                    a heading over its children rather than a link into a 404. */}
+                {item.href ? (
+                  <a href={item.href} aria-current={current(item.href)} class:list={["side-link side-top", isOn(item.href) && "is-on"]}>
+                    <span>{item.label}</span>
+                  </a>
+                ) : (
+                  <span class="side-link side-top">{item.label}</span>
+                )}
+                <ul class="m-0 ml-1.5 flex list-none flex-col border-l-2 border-brand-text p-0 pl-3.5">
+                  {item.items.map((sub) => (
+                    <li>
+                      <a href={sub.href} aria-current={current(sub.href)} class:list={["side-link side-sub", isOn(sub.href) && "is-on"]}>
+                        {/* One span, so the row's flex box sees one item and
+                            the arrow stays with the words. Non-breaking, so it
+                            never wraps alone onto a line of its own. */}
+                        <span>
+                          {sub.label}
+                          {sub.external && <span aria-hidden>{"\u00a0↗"}</span>}
+                        </span>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ) : (
+              <li>
+                <a href={item.href} aria-current={current(item.href)} class:list={["side-link side-top", isOn(item.href) && "is-on"]}>
+                  <span>{item.label}</span>
+                </a>
+              </li>
+            ),
+          )
+        }
+      </ul>
+    </nav>
+  </details>
+</aside>
+
+<style>
+  /* Every part of these selectors is authored in this file, so Astro's scoping
+     lands on all of them. (Reaching for a class from the layout here — say
+     `.prose-page ol` — silently never matches: Astro scopes each compound, and a
+     class authored elsewhere carries no cid of this component.) */
+  details.section-nav > summary {
+    list-style: none;
+  }
+  details.section-nav > summary::-webkit-details-marker {
+    display: none;
+  }
+  details.section-nav[open] > summary .chev {
+    transform: rotate(180deg);
+  }
+  /* A row is 44px at least; a long name wraps inside it, its lines 24px
+     apart so the current page's underline, 6px under each line, clears the
+     line below. A one-line row is the 44px it always was. */
+  .side-link {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding-block: 0.4rem;
+    line-height: 1.5;
+    text-decoration: none;
+    text-underline-offset: 0.3em;
+  }
+  .side-top {
+    font-weight: 600;
+    color: var(--brand-text);
+  }
+  .side-sub {
+    font-weight: 400;
+    color: var(--text-primary);
+  }
+  a.side-link:hover {
+    text-decoration-line: underline;
+    text-decoration-thickness: 1px;
+  }
+  /* The page you are on: underlined in the entry's own colour. Weight already
+     tells the two levels apart, so it cannot also mark the current page. */
+  a.side-link.is-on {
+    text-decoration-line: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 6px;
+  }
+</style>
+
+<script>
+  // Open on the rail, shut as a disclosure. Set here rather than in the markup
+  // because `open` is one attribute and this is two states — and it ships `open`
+  // so that with no JavaScript the section nav is still a plain list of links.
+  const sectionNav = document.querySelector<HTMLDetailsElement>("details.section-nav");
+  if (sectionNav) {
+    const rail = window.matchMedia("(min-width: 1024px)");
+    const sync = () => {
+      sectionNav.open = rail.matches;
+    };
+    sync();
+    rail.addEventListener("change", sync);
+  }
+</script>

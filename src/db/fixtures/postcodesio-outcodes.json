@@ -1,0 +1,1059 @@
+{
+  "_captured": "2026-09-06, live https://api.postcodes.io. Regenerate: bun scripts/dev/capture-geocode-fixtures.ts",
+  "_why": "every distinct UK postcode in src/db/fixtures/members.json, so a seeded member's address can be re-geocoded out of the cache when a spec restores it. See the header of the capture script.",
+  "B1": {
+    "status": 200,
+    "result": {
+      "outcode": "B1",
+      "longitude": -1.9094849686520388,
+      "latitude": 52.47970603134798,
+      "northings": 286867,
+      "eastings": 406244,
+      "admin_district": [
+        "Birmingham"
+      ],
+      "parish": [
+        "Birmingham, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Bordesley & Highgate",
+        "Ladywood",
+        "Newtown",
+        "Soho & Jewellery Quarter"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Birmingham Ladywood"
+      ]
+    }
+  },
+  "BA1": {
+    "status": 200,
+    "result": {
+      "outcode": "BA1",
+      "longitude": -2.361258119921362,
+      "latitude": 51.39325410812585,
+      "northings": 166087,
+      "eastings": 374961,
+      "admin_district": [
+        "Bath and North East Somerset",
+        "South Gloucestershire"
+      ],
+      "parish": [
+        "Bath and North East Somerset, unparished area",
+        "Batheaston",
+        "Bathford",
+        "Bitton",
+        "Charlcombe",
+        "Cold Ashton",
+        "Kelston",
+        "Marshfield",
+        "North Stoke",
+        "St. Catherine",
+        "Swainswick"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Bathavon North",
+        "Bathwick",
+        "Bitton & Oldland Common",
+        "Boyd Valley",
+        "Kingsmead",
+        "Lambridge",
+        "Lansdown",
+        "Newbridge",
+        "Walcot",
+        "Weston"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Bath",
+        "North East Somerset and Hanham",
+        "Thornbury and Yate"
+      ]
+    }
+  },
+  "BN1": {
+    "status": 200,
+    "result": {
+      "outcode": "BN1",
+      "longitude": -0.13937748321722634,
+      "latitude": 50.8426372216592,
+      "northings": 106440,
+      "eastings": 531094,
+      "admin_district": [
+        "Brighton and Hove",
+        "Lewes",
+        "Mid Sussex"
+      ],
+      "parish": [
+        "Brighton and Hove, unparished area",
+        "Falmer",
+        "Poynings",
+        "Westmeston"
+      ],
+      "admin_county": [
+        "East Sussex",
+        "West Sussex"
+      ],
+      "admin_ward": [
+        "Brunswick & Adelaide",
+        "Coldean & Stanmer",
+        "Ditchling & Westmeston",
+        "Downland Villages",
+        "Goldsmid",
+        "Hangleton & Knoll",
+        "Hollingdean & Fiveways",
+        "Kemptown",
+        "Kingston",
+        "Patcham & Hollingbury",
+        "Preston Park",
+        "Regency",
+        "Round Hill",
+        "Westdene & Hove Park",
+        "West Hill & North Laine"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Brighton Kemptown and Peacehaven",
+        "Brighton Pavilion",
+        "Hove and Portslade",
+        "Lewes",
+        "Mid Sussex"
+      ]
+    }
+  },
+  "BS1": {
+    "status": 200,
+    "result": {
+      "outcode": "BS1",
+      "longitude": -2.5938588941469525,
+      "latitude": 51.453226997509354,
+      "northings": 172862,
+      "eastings": 358832,
+      "admin_district": [
+        "Bristol, City of"
+      ],
+      "parish": [
+        "Bristol, City of, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Ashley",
+        "Central",
+        "Cotham",
+        "Hotwells and Harbourside",
+        "Lawrence Hill"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Bristol Central",
+        "Bristol East"
+      ]
+    }
+  },
+  "CB1": {
+    "status": 200,
+    "result": {
+      "outcode": "CB1",
+      "longitude": 0.14145723488773806,
+      "latitude": 52.195212696890934,
+      "northings": 257380,
+      "eastings": 546463,
+      "admin_district": [
+        "Cambridge",
+        "South Cambridgeshire"
+      ],
+      "parish": [
+        "Cambourne",
+        "Cambridge, unparished area",
+        "Fen Ditton",
+        "Fulbourn",
+        "Teversham"
+      ],
+      "admin_county": [
+        "Cambridgeshire"
+      ],
+      "admin_ward": [
+        "Abbey",
+        "Cambourne",
+        "Cherry Hinton",
+        "Coleridge",
+        "Fen Ditton & Fulbourn",
+        "Market",
+        "Petersfield",
+        "Queen Edith's",
+        "Romsey"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Cambridge",
+        "South Cambridgeshire",
+        "St Neots and Mid Cambridgeshire"
+      ]
+    }
+  },
+  "CF10": {
+    "status": 200,
+    "result": {
+      "outcode": "CF10",
+      "longitude": -3.1731399112519796,
+      "latitude": 51.47472581458,
+      "northings": 175738,
+      "eastings": 318620,
+      "admin_district": [
+        "Cardiff"
+      ],
+      "parish": [
+        "Adamsdown",
+        "Butetown",
+        "Castle",
+        "Cathays",
+        "Grangetown",
+        "Splott"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Adamsdown",
+        "Butetown",
+        "Cathays",
+        "Grangetown",
+        "Splott"
+      ],
+      "country": [
+        "Wales"
+      ],
+      "parliamentary_constituency": [
+        "Cardiff East",
+        "Cardiff South and Penarth"
+      ]
+    }
+  },
+  "E1": {
+    "status": 200,
+    "result": {
+      "outcode": "E1",
+      "longitude": -0.05937800394996713,
+      "latitude": 51.517384188940106,
+      "northings": 181614,
+      "eastings": 534746,
+      "admin_district": [
+        "City of London",
+        "Hackney",
+        "Tower Hamlets"
+      ],
+      "parish": [
+        "City of London, unparished area",
+        "Hackney, unparished area",
+        "Tower Hamlets, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Aldgate",
+        "Bethnal Green East",
+        "Bethnal Green West",
+        "Bishopsgate",
+        "Bow West",
+        "Hoxton East & Shoreditch",
+        "Portsoken",
+        "Shadwell",
+        "Spitalfields & Banglatown",
+        "St Dunstan's",
+        "Stepney Green",
+        "Tower",
+        "Weavers",
+        "Whitechapel"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Bethnal Green and Stepney",
+        "Cities of London and Westminster",
+        "Hackney South and Shoreditch",
+        "Stratford and Bow"
+      ]
+    }
+  },
+  "EH1": {
+    "status": 200,
+    "result": {
+      "outcode": "EH1",
+      "longitude": -3.192790975232198,
+      "latitude": 55.95078974303399,
+      "northings": 673727,
+      "eastings": 325612,
+      "admin_district": [
+        "City of Edinburgh"
+      ],
+      "parish": [],
+      "admin_county": [],
+      "admin_ward": [
+        "City Centre",
+        "Corstorphine/Murrayfield",
+        "Leith"
+      ],
+      "country": [
+        "Scotland"
+      ],
+      "parliamentary_constituency": [
+        "Edinburgh East and Musselburgh",
+        "Edinburgh North and Leith",
+        "Edinburgh South West",
+        "Edinburgh West"
+      ]
+    }
+  },
+  "EX1": {
+    "status": 200,
+    "result": {
+      "outcode": "EX1",
+      "longitude": -3.496690230337073,
+      "latitude": 50.72887600112354,
+      "northings": 93210,
+      "eastings": 294463,
+      "admin_district": [
+        "East Devon",
+        "Exeter"
+      ],
+      "parish": [
+        "Broad Clyst",
+        "Exeter, unparished area"
+      ],
+      "admin_county": [
+        "Devon"
+      ],
+      "admin_ward": [
+        "Broadclyst",
+        "Heavitree",
+        "Mincinglake and Whipton",
+        "Newtown and St Leonard's",
+        "Pennsylvania",
+        "Pinhoe",
+        "Priory",
+        "St David's",
+        "St Loyes"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Exeter",
+        "Exmouth and Exeter East"
+      ]
+    }
+  },
+  "G1": {
+    "status": 200,
+    "result": {
+      "outcode": "G1",
+      "longitude": -4.248812731578948,
+      "latitude": 55.858846739473705,
+      "northings": 665139,
+      "eastings": 259342,
+      "admin_district": [
+        "Glasgow City"
+      ],
+      "parish": [],
+      "admin_county": [],
+      "admin_ward": [
+        "Anderston/City/Yorkhill",
+        "Calton"
+      ],
+      "country": [
+        "Scotland"
+      ],
+      "parliamentary_constituency": [
+        "Glasgow East",
+        "Glasgow North",
+        "Glasgow North East"
+      ]
+    }
+  },
+  "LS1": {
+    "status": 200,
+    "result": {
+      "outcode": "LS1",
+      "longitude": -1.5511766520076506,
+      "latitude": 53.79766601338445,
+      "northings": 433576,
+      "eastings": 429661,
+      "admin_district": [
+        "Leeds"
+      ],
+      "parish": [
+        "Leeds, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Beeston & Holbeck",
+        "Hunslet & Riverside",
+        "Little London & Woodhouse"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Leeds Central and Headingley",
+        "Leeds South"
+      ]
+    }
+  },
+  "M1": {
+    "status": 200,
+    "result": {
+      "outcode": "M1",
+      "longitude": -2.236148905109487,
+      "latitude": 53.47754279927005,
+      "northings": 397893,
+      "eastings": 384424,
+      "admin_district": [
+        "Manchester"
+      ],
+      "parish": [
+        "Manchester, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Ardwick",
+        "Deansgate",
+        "Hulme",
+        "Piccadilly"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Manchester Central",
+        "Manchester Rusholme"
+      ]
+    }
+  },
+  "N1": {
+    "status": 200,
+    "result": {
+      "outcode": "N1",
+      "longitude": -0.09698344862264983,
+      "latitude": 51.53776568473989,
+      "northings": 183812,
+      "eastings": 532078,
+      "admin_district": [
+        "Camden",
+        "Hackney",
+        "Islington"
+      ],
+      "parish": [
+        "Camden, unparished area",
+        "Hackney, unparished area",
+        "Islington, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Barnsbury",
+        "Caledonian",
+        "Canonbury",
+        "Clerkenwell",
+        "De Beauvoir",
+        "Haggerston",
+        "Highbury",
+        "Hoxton East & Shoreditch",
+        "Hoxton West",
+        "King's Cross",
+        "Laycock",
+        "Mildmay",
+        "St Mary's & St James'",
+        "St Peter's & Canalside"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Hackney South and Shoreditch",
+        "Holborn and St Pancras",
+        "Islington North",
+        "Islington South and Finsbury"
+      ]
+    }
+  },
+  "NE1": {
+    "status": 200,
+    "result": {
+      "outcode": "NE1",
+      "longitude": -1.6115526641791045,
+      "latitude": 54.972421477611924,
+      "northings": 564269,
+      "eastings": 424965,
+      "admin_district": [
+        "Newcastle upon Tyne"
+      ],
+      "parish": [
+        "Newcastle upon Tyne, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Arthur's Hill",
+        "Monument",
+        "Ouseburn"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Newcastle upon Tyne Central and West",
+        "Newcastle upon Tyne East and Wallsend"
+      ]
+    }
+  },
+  "NG1": {
+    "status": 200,
+    "result": {
+      "outcode": "NG1",
+      "longitude": -1.1484459204892967,
+      "latitude": 52.95478264984716,
+      "northings": 340049,
+      "eastings": 457306,
+      "admin_district": [
+        "Nottingham"
+      ],
+      "parish": [
+        "Nottingham, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Castle",
+        "Hyson Green & Arboretum",
+        "Mapperley",
+        "St. Ann's"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Nottingham East"
+      ]
+    }
+  },
+  "NR1": {
+    "status": 200,
+    "result": {
+      "outcode": "NR1",
+      "longitude": 1.306820242355606,
+      "latitude": 52.62655572819933,
+      "northings": 308331,
+      "eastings": 623901,
+      "admin_district": [
+        "Broadland",
+        "Norwich",
+        "South Norfolk"
+      ],
+      "parish": [
+        "Caistor St Edmund and Bixley",
+        "Norwich, unparished area",
+        "Sprowston",
+        "Thorpe St. Andrew"
+      ],
+      "admin_county": [
+        "Norfolk"
+      ],
+      "admin_ward": [
+        "Catton Grove",
+        "Crome",
+        "Lakenham",
+        "Mancroft",
+        "Poringland, Framinghams & Trowse",
+        "Sewell",
+        "Sprowston East",
+        "Thorpe Hamlet",
+        "Thorpe St Andrew South East",
+        "Town Close"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Norwich North",
+        "Norwich South",
+        "South Norfolk"
+      ]
+    }
+  },
+  "NW1": {
+    "status": 200,
+    "result": {
+      "outcode": "NW1",
+      "longitude": -0.14385346473779384,
+      "latitude": 51.53340897950579,
+      "northings": 183244,
+      "eastings": 528840,
+      "admin_district": [
+        "Camden",
+        "Westminster"
+      ],
+      "parish": [
+        "Camden, unparished area",
+        "Westminster, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Bloomsbury",
+        "Camden Square",
+        "Camden Town",
+        "Church Street",
+        "Haverstock",
+        "Hyde Park",
+        "Kentish Town South",
+        "King's Cross",
+        "Marylebone",
+        "Primrose Hill",
+        "Regent's Park",
+        "St Pancras & Somers Town",
+        "West End"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Cities of London and Westminster",
+        "Holborn and St Pancras",
+        "Queen's Park and Maida Vale"
+      ]
+    }
+  },
+  "NW3": {
+    "status": 200,
+    "result": {
+      "outcode": "NW3",
+      "longitude": -0.17254494157814856,
+      "latitude": 51.552347588770914,
+      "northings": 185300,
+      "eastings": 526797,
+      "admin_district": [
+        "Barnet",
+        "Camden"
+      ],
+      "parish": [
+        "Barnet, unparished area",
+        "Camden, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Belsize",
+        "Childs Hill",
+        "Fortune Green",
+        "Frognal",
+        "Garden Suburb",
+        "Gospel Oak",
+        "Hampstead Town",
+        "Haverstock",
+        "Highgate",
+        "Primrose Hill",
+        "South Hampstead",
+        "West Hampstead"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Finchley and Golders Green",
+        "Hampstead and Highgate",
+        "Holborn and St Pancras"
+      ]
+    }
+  },
+  "OX1": {
+    "status": 200,
+    "result": {
+      "outcode": "OX1",
+      "longitude": -1.2613172184179418,
+      "latitude": 51.744978179456915,
+      "northings": 205399,
+      "eastings": 451095,
+      "admin_district": [
+        "Oxford",
+        "Vale of White Horse"
+      ],
+      "parish": [
+        "Botley and North Hinksey",
+        "Cumnor",
+        "Kennington",
+        "Oxford, unparished area",
+        "South Hinksey",
+        "Sunningwell",
+        "Wootton"
+      ],
+      "admin_county": [
+        "Oxfordshire"
+      ],
+      "admin_ward": [
+        "Botley & Sunningwell",
+        "Carfax & Jericho",
+        "Cumnor",
+        "Hinksey Park",
+        "Holywell",
+        "Kennington & Radley",
+        "Osney & St Thomas",
+        "Walton Manor",
+        "Wootton"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Oxford East",
+        "Oxford West and Abingdon"
+      ]
+    }
+  },
+  "RG1": {
+    "status": 200,
+    "result": {
+      "outcode": "RG1",
+      "longitude": -0.9698105454545459,
+      "latitude": 51.4517004082934,
+      "northings": 173027,
+      "eastings": 471680,
+      "admin_district": [
+        "Reading",
+        "Wokingham"
+      ],
+      "parish": [
+        "Earley",
+        "Reading, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Abbey",
+        "Battle",
+        "Coley",
+        "Katesgrove",
+        "Maiden Erlegh & Whitegates",
+        "Park",
+        "Redlands",
+        "Thames",
+        "Whitley"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Earley and Woodley",
+        "Reading Central"
+      ]
+    }
+  },
+  "S1": {
+    "status": 200,
+    "result": {
+      "outcode": "S1",
+      "longitude": -1.4713355868725897,
+      "latitude": 53.37999746332045,
+      "northings": 387144,
+      "eastings": 435265,
+      "admin_district": [
+        "Sheffield"
+      ],
+      "parish": [
+        "Sheffield, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "City",
+        "Walkley"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Sheffield Central"
+      ]
+    }
+  },
+  "SE10": {
+    "status": 200,
+    "result": {
+      "outcode": "SE10",
+      "longitude": 0.0006862624703087844,
+      "latitude": 51.48487307363422,
+      "northings": 178111,
+      "eastings": 539012,
+      "admin_district": [
+        "Greenwich",
+        "Lewisham"
+      ],
+      "parish": [
+        "Greenwich, unparished area",
+        "Lewisham, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Blackheath",
+        "Blackheath Westcombe",
+        "East Greenwich",
+        "Greenwich Creekside",
+        "Greenwich Park",
+        "Greenwich Peninsula"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Greenwich and Woolwich",
+        "Lewisham North"
+      ]
+    }
+  },
+  "SW19": {
+    "status": 200,
+    "result": {
+      "outcode": "SW19",
+      "longitude": -0.20281255099577547,
+      "latitude": 51.42416964996961,
+      "northings": 170994,
+      "eastings": 525049,
+      "admin_district": [
+        "Merton",
+        "Wandsworth"
+      ],
+      "parish": [
+        "Merton, unparished area",
+        "Wandsworth, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Abbey",
+        "Colliers Wood",
+        "Cricket Green",
+        "Hillside",
+        "Lavender Fields",
+        "Merton Park",
+        "Village",
+        "Wandle",
+        "West Hill",
+        "Wimbledon Park",
+        "Wimbledon Town & Dundonald"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Mitcham and Morden",
+        "Putney",
+        "Wimbledon"
+      ]
+    }
+  },
+  "SW2": {
+    "status": 200,
+    "result": {
+      "outcode": "SW2",
+      "longitude": -0.11979437644787662,
+      "latitude": 51.44928993243246,
+      "northings": 173932,
+      "eastings": 530748,
+      "admin_district": [
+        "Lambeth"
+      ],
+      "parish": [
+        "Lambeth, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Brixton Acre Lane",
+        "Brixton Rush Common",
+        "Brixton Windrush",
+        "Clapham Park",
+        "Herne Hill & Loughborough Junction",
+        "St Martin's",
+        "Streatham Hill East",
+        "Streatham Hill West & Thornton",
+        "Streatham St Leonard's",
+        "West Dulwich"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Clapham and Brixton Hill",
+        "Dulwich and West Norwood",
+        "Streatham and Croydon North"
+      ]
+    }
+  },
+  "SW4": {
+    "status": 200,
+    "result": {
+      "outcode": "SW4",
+      "longitude": -0.1364711991388589,
+      "latitude": 51.46097627341225,
+      "northings": 175202,
+      "eastings": 529557,
+      "admin_district": [
+        "Lambeth",
+        "Wandsworth"
+      ],
+      "parish": [
+        "Lambeth, unparished area",
+        "Wandsworth, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Balham",
+        "Brixton Acre Lane",
+        "Clapham Common & Abbeville",
+        "Clapham East",
+        "Clapham Park",
+        "Clapham Town",
+        "Lavender",
+        "Northcote",
+        "Stockwell West & Larkhall"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Battersea",
+        "Clapham and Brixton Hill",
+        "Vauxhall and Camberwell Green"
+      ]
+    }
+  },
+  "TW9": {
+    "status": 200,
+    "result": {
+      "outcode": "TW9",
+      "longitude": -0.2923847633333336,
+      "latitude": 51.469610704999965,
+      "northings": 175898,
+      "eastings": 518704,
+      "admin_district": [
+        "Richmond upon Thames"
+      ],
+      "parish": [
+        "Richmond upon Thames, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Kew",
+        "North Richmond",
+        "South Richmond"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Richmond Park"
+      ]
+    }
+  },
+  "W5": {
+    "status": 200,
+    "result": {
+      "outcode": "W5",
+      "longitude": -0.30218478282329686,
+      "latitude": 51.51340603455089,
+      "northings": 180753,
+      "eastings": 517910,
+      "admin_district": [
+        "Ealing",
+        "Hounslow"
+      ],
+      "parish": [
+        "Ealing, unparished area",
+        "Hounslow, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Brentford East",
+        "Brentford West",
+        "Chiswick Gunnersbury",
+        "Ealing Broadway",
+        "Ealing Common",
+        "Hanger Hill",
+        "Northfield",
+        "Pitshanger",
+        "Walpole"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Brentford and Isleworth",
+        "Ealing Central and Acton",
+        "Ealing North",
+        "Ealing Southall",
+        "Hammersmith and Chiswick"
+      ]
+    }
+  },
+  "W8": {
+    "status": 200,
+    "result": {
+      "outcode": "W8",
+      "longitude": -0.19424533817126252,
+      "latitude": 51.50119413062418,
+      "northings": 179574,
+      "eastings": 525433,
+      "admin_district": [
+        "Kensington and Chelsea"
+      ],
+      "parish": [
+        "Kensington and Chelsea, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Abingdon",
+        "Campden",
+        "Holland",
+        "Queen's Gate"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "Kensington and Bayswater"
+      ]
+    }
+  },
+  "WC1": {
+    "status": 404,
+    "error": "Outcode not found"
+  },
+  "YO1": {
+    "status": 200,
+    "result": {
+      "outcode": "YO1",
+      "longitude": -1.0826162870159457,
+      "latitude": 53.95862216628717,
+      "northings": 451780,
+      "eastings": 460293,
+      "admin_district": [
+        "York"
+      ],
+      "parish": [
+        "York, unparished area"
+      ],
+      "admin_county": [],
+      "admin_ward": [
+        "Guildhall",
+        "Micklegate"
+      ],
+      "country": [
+        "England"
+      ],
+      "parliamentary_constituency": [
+        "York Central"
+      ]
+    }
+  }
+}

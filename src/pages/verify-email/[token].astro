@@ -1,0 +1,107 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import { lookupResetToken } from "../../services/password-reset.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+
+/**
+ * "Confirm your email address" — what the free-first-year application's email
+ * links to.
+ *
+ * 🛑 IT LOOKS UP, IT DOES NOT CONSUME. The confirmation is a POST behind the
+ * button below, exactly as `/welcome/<token>` sets a password behind a POST. A
+ * GET that spent the token would be spent by the first mail gateway that
+ * prefetches the link — Outlook's Safe Links does — and the applicant would open
+ * their own email to be told it had already been used.
+ *
+ * 🛑 NO STATE DEAD-ENDS, the same rule the welcome page keeps: an expired link
+ * still says who it was for, so the recovery is one button rather than a form,
+ * and a spent one sends them to sign in rather than to an error.
+ *
+ * Works with no JavaScript: everything here is a plain form POST.
+ */
+export const prerender = false;
+
+const { token = "" } = Astro.params;
+// A live reset or welcome token presented here is not this page's business, and
+// answering anything but "we don't recognise this" would let this URL report on
+// the state of a token for a different door.
+const lookup = await lookupResetToken(token, ["verify"]);
+const state = lookup.state;
+const firstName = lookup.member?.name.split(" ")[0] ?? "";
+const failed = Astro.url.searchParams.get("error") != null;
+---
+
+<SiteLayout noindex title={`Confirm your email address${TITLE_SUFFIX}`} active="">
+  <section class="mx-auto flex max-w-[460px] flex-col px-6 py-16">
+    {
+      state === "live" && (
+        <>
+          <h1 class="text-heading">Confirm your email address</h1>
+          <p class="mt-2 text-small text-foreground-muted">
+            {firstName ? `${firstName}, this` : "This"} confirms {lookup.member?.email} is yours. The office then checks
+            your application and emails you when your membership starts.
+          </p>
+
+          {failed && (
+            <p class="notice notice-danger mt-5 text-caption">
+              That didn’t work. Please try again, or ask the office.
+            </p>
+          )}
+
+          <form method="POST" action="/api/account/verify-email" class="mt-8">
+            <input type="hidden" name="token" value={token} />
+            <button type="submit" class="btn btn-primary w-full">Confirm my email address</button>
+          </form>
+        </>
+      )
+    }
+
+    {
+      state === "expired" && (
+        <>
+          <h1 class="text-heading">This link has expired</h1>
+          <p class="mt-2 text-small text-foreground-muted">
+            {firstName ? `${firstName}, we` : "We"} can send {lookup.member?.email} a new one.
+          </p>
+          {/* To the address the token names, never to a typed one — the rule
+              `resendWelcome` sets out: a form that emails wherever it is told is
+              an enumeration oracle at best. */}
+          <form method="POST" action="/api/account/verify-email/resend" class="mt-8">
+            <input type="hidden" name="token" value={token} />
+            <button type="submit" class="btn btn-primary w-full">Send me a new link</button>
+          </form>
+        </>
+      )
+    }
+
+    {
+      state === "used" && (
+        <>
+          <h1 class="text-heading">Confirmed already</h1>
+          <p class="mt-2 text-small text-foreground-muted">
+            {lookup.member?.email} is confirmed. The office emails you when your membership starts.
+          </p>
+          <div class="mt-8 flex flex-col gap-3">
+            <a href="/sign-in" class="btn btn-primary w-full text-center">Sign in</a>
+            <a href="/forgot-password" class="pm-control -my-3 self-start text-caption text-primary underline pointer-fine:my-0">I’ve forgotten my password →</a>
+          </div>
+        </>
+      )
+    }
+
+    {
+      state === "unknown" && (
+        <>
+          <h1 class="text-heading">We don’t recognise this link</h1>
+          <p class="mt-2 text-small text-foreground-muted">
+            It may have been copied incompletely, which email programs do to long links.
+          </p>
+          <div class="mt-8 flex flex-col gap-3">
+            <a href="/sign-in" class="btn btn-primary w-full text-center">Sign in</a>
+            <a href="/membership" class="pm-control -my-3 self-start text-caption text-primary underline pointer-fine:my-0">Membership options →</a>
+          </div>
+        </>
+      )
+    }
+  </section>
+</SiteLayout>

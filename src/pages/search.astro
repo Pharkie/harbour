@@ -1,0 +1,295 @@
+---
+import SiteLayout from "../layouts/SiteLayout.astro";
+import PageHead from "../components/site/PageHead.astro";
+import FacetGroup from "../components/site/FacetGroup.astro";
+import FilterSheet from "../components/site/FilterSheet.astro";
+import { NEWSLETTER } from "../lib/modules.js";
+import { GROUP_LIMIT, availableSources, parsePageParam, SEARCH_SOURCES, SEARCH_SOURCE_LABELS, SOURCE_PAGE_SIZE, parseSources, type SearchSource } from "../lib/site-search.js";
+import { searchSiteEvents, searchSitePages } from "../services/site-search.js";
+import { hasReadAccess, searchArticlesFaceted, type Facet } from "../services/journal.js";
+import { NEWSLETTER_RESULT_LIMIT, searchNewsletterIssues } from "../services/newsletter-archive.js";
+import { canReadMembersOnly } from "../services/site-media.js";
+import { isCurrentMember } from "../services/membership-check.js";
+import { offlineSections } from "../services/settings.js";
+import { pathIsOffline } from "../lib/site-sections.js";
+import { memberGateHref } from "../lib/member-gate.js";
+import { accessLabel } from "../lib/membership-access.js";
+import { sectionLabel } from "../lib/journal-sections.js";
+import { shortDate } from "../lib/format.js";
+
+// Site-wide search: one box, one results page, four sources, each its own short
+// group. Query-string driven (shareable, no JavaScript needed), with the
+// journal archive's own filter bar (FilterSheet + FacetGroup) for the source
+// and, when only Journal articles is chosen, the journal's own facets.
+//
+// The access flag decides what may be QUOTED, never what matches: a members'
+// issue or paywalled article can match, but its extract is shown only to
+// someone who may open it. Find a Therapist keeps its own search and its own
+// privacy rules, so it is one line pointing there. Never people or admin data.
+export const prerender = false;
+
+const sp = Astro.url.searchParams;
+const q = (sp.get("q") ?? "").trim().slice(0, 200);
+// A section taken offline is neither listed nor quoted here.
+const offline = await offlineSections();
+const available = availableSources(offline);
+const chosen = parseSources(sp.getAll("source")).filter((s) => available.includes(s));
+const only: SearchSource | null = chosen.length === 1 ? chosen[0]! : null;
+const shown = (s: SearchSource) => chosen.length === 0 || chosen.includes(s);
+const selSection = only === "journal" ? sp.getAll("section") : [];
+const selDecade = only === "journal" ? sp.getAll("decade") : [];
+const selAccess = only === "journal" ? sp.getAll("access") : [];
+const journalFacetsOn = selSection.length + selDecade.length + selAccess.length;
+const page = parsePageParam(sp.get("page"));
+const limitFor = (s: SearchSource) => (only === s ? SOURCE_PAGE_SIZE : GROUP_LIMIT);
+const offsetFor = (s: SearchSource) => (only === s ? (page - 1) * SOURCE_PAGE_SIZE : 0);
+
+const actor = Astro.locals.actor;
+const signedIn = Boolean(actor?.id);
+const member = q && signedIn ? await isCurrentMember(actor) : false;
+const gatedHref = memberGateHref(signedIn, `${Astro.url.pathname}${Astro.url.search}`);
+
+const empty = { hits: [], total: 0 };
+const [pages, evs, journal, circular] = q
+  ? await Promise.all([
+      searchSitePages(q, { limit: shown("pages") ? limitFor("pages") : 0, offset: offsetFor("pages") }),
+      searchSiteEvents(q, { limit: shown("events") ? limitFor("events") : 0, offset: offsetFor("events") }),
+      available.includes("journal")
+        ? searchArticlesFaceted({
+            q,
+            sections: selSection,
+            decades: selDecade,
+            access: selAccess,
+            limit: shown("journal") ? limitFor("journal") : 1,
+            offset: offsetFor("journal"),
+            canReadPaywalled: await hasReadAccess(actor, null, null),
+          })
+        : Promise.resolve(null),
+      available.includes("circular") ? searchNewsletterIssues(q, { canOpen: await canReadMembersOnly(actor) }) : Promise.resolve(empty),
+    ])
+  : [empty, empty, null, empty];
+const canOpenCircular = q && available.includes("circular") ? await canReadMembersOnly(actor) : false;
+
+// The journal's count beside its source name ignores its own facets, so ticking
+// Type does not make "Journal articles" look smaller than it is.
+const journalAll = journal && journalFacetsOn > 0 ? (await searchArticlesFaceted({ q, limit: 1 })).total : (journal?.total ?? 0);
+const counts: Record<SearchSource, number> = { pages: pages.total, events: evs.total, journal: journalAll, circular: circular.total };
+const sourceOptions = available.map((s) => ({ value: s, label: SEARCH_SOURCE_LABELS[s], count: counts[s], selected: chosen.includes(s) }));
+
+const journalGroups: [string, string, Facet[], (v: string) => string][] = only === "journal" && journal
+  ? [
+      ["Type", "section", journal.facets.section, sectionLabel],
+      ["Decade", "decade", journal.facets.decade, (v) => v],
+      ["Access", "access", journal.facets.access, (v) => accessLabel(v !== "open", member)],
+    ]
+  : [];
+const journalFacetGroups = journalGroups
+  .map(([legend, name, items, label]) => ({
+    legend,
+    name,
+    options: items.filter((f) => f.count > 0 || f.selected).map((f) => ({ value: f.value, label: label(f.value), count: f.count, selected: f.selected })),
+  }))
+  .filter((g) => g.options.some((o) => o.selected) || g.options.length >= 2);
+
+const total = SEARCH_SOURCES.filter((s) => available.includes(s) && shown(s)).reduce((n, s) => n + (s === "journal" && journalFacetsOn ? (journal?.total ?? 0) : counts[s]), 0);
+const activeCount = chosen.length + journalFacetsOn;
+const baseParams = (extra: Record<string, string> = {}) => {
+  const p = new URLSearchParams();
+  if (q) p.set("q", q);
+  for (const [k, v] of Object.entries(extra)) p.set(k, v);
+  return `/search?${p.toString()}`;
+};
+const clearHref = baseParams();
+const moreHref = (s: SearchSource) => baseParams({ source: s });
+const pageHref = (n: number) => {
+  const p = new URLSearchParams(sp);
+  p.set("page", String(n));
+  return `/search?${p.toString()}`;
+};
+// The journal's pages follow its FILTERED count, not the count beside its name.
+const onlyCount = only === "journal" ? (journal?.total ?? 0) : only ? counts[only] : 0;
+const pageCount = only ? Math.max(1, Math.ceil(onlyCount / SOURCE_PAGE_SIZE)) : 1;
+if (page > pageCount) return Astro.redirect(pageHref(pageCount));
+const therapistsOn = !pathIsOffline("/find-a-therapist", offline);
+const noneFound = Boolean(q) && total === 0;
+const hasFilterBar = Boolean(q) && sourceOptions.filter((o) => o.count > 0 || o.selected).length > 1;
+---
+
+<SiteLayout title={q ? `Search: ${q}` : "Search"} description="Search the whole site." noindex>
+  <PageHead>
+    <Fragment slot="heading">
+      <h1 class="max-w-[26ch] text-[2rem] leading-[1.12] text-brand-text lg:text-[2.5rem]">Search</h1>
+    </Fragment>
+  </PageHead>
+
+  <form method="get" action="/search" id="search-form">
+    <div class="mx-5 flex flex-col gap-3 pb-6 sm:flex-row sm:items-center md:mx-6 lg:mx-11 lg:pb-8">
+      <input name="q" value={q} type="search" autofocus={!q} aria-label="Search the site" class="field min-w-0 w-full flex-1" />
+      <button type="submit" class="btn btn-primary shrink-0">Search</button>
+    </div>
+
+    {
+      q && (
+        <section class="grid grid-cols-1 gap-8 px-5 py-8 md:px-6 lg:grid-cols-[200px_1fr] lg:px-11 xl:grid-cols-[220px_1fr] xl:gap-10">
+          {hasFilterBar && (
+            <FilterSheet id="search-filters" activeCount={activeCount} clearHref={clearHref} clearCount={activeCount} submitLabel={`Show ${total} ${total === 1 ? "result" : "results"}`}>
+              <FacetGroup legend="Source" name="source" options={sourceOptions} />
+              {journalFacetGroups.map((g) => <FacetGroup legend={g.legend} name={g.name} options={g.options} />)}
+            </FilterSheet>
+          )}
+
+          <div class:list={["min-w-0", !hasFilterBar && "lg:col-span-2"]}>
+            {noneFound ? (
+              <p class="py-6 text-body text-foreground-muted">
+                Nothing found for “{q}”.{" "}
+                {activeCount > 0 && <a href={clearHref} class="text-primary no-underline">Clear filters</a>}
+              </p>
+            ) : (
+              <>
+                <h2 class="kicker pb-1">{total} {total === 1 ? "result" : "results"} for “{q}”</h2>
+
+                {shown("pages") && pages.total > 0 && (
+                  <section class="mt-8 first:mt-2" data-group="pages">
+                    <h3 class="kicker pb-1">{SEARCH_SOURCE_LABELS.pages} · {pages.total}</h3>
+                    <ul class="m-0 list-none p-0">
+                      {pages.hits.map((h) => (
+                        <li data-row class="list-row">
+                          <a href={h.href} class="group block min-w-0 py-4 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary">
+                            <span class="block font-serif text-[1.0625rem] font-semibold leading-[1.35] text-foreground group-hover:underline lg:text-[1.125rem]">{h.title}</span>
+                            {h.snippet.length > 0 && (
+                              <span class="mt-1.5 block text-small leading-[1.5] text-foreground-muted">
+                                …{h.snippet.map((p) => (p.hit ? <mark class="search-match">{p.text}</mark> : <span>{p.text}</span>))}…
+                              </span>
+                            )}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                    {only !== "pages" && pages.total > pages.hits.length && <a href={moreHref("pages")} class="pm-control text-caption text-primary no-underline">All {pages.total} pages</a>}
+                  </section>
+                )}
+
+                {shown("events") && evs.total > 0 && (
+                  <section class="mt-8 first:mt-2" data-group="events">
+                    <h3 class="kicker pb-1">{SEARCH_SOURCE_LABELS.events} · {evs.total}</h3>
+                    <ul class="m-0 list-none p-0">
+                      {evs.hits.map((h) => (
+                        <li data-row class="list-row">
+                          <a href={h.href} class="group block min-w-0 py-4 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary">
+                            <span class="block font-serif text-[1.0625rem] font-semibold leading-[1.35] text-foreground group-hover:underline lg:text-[1.125rem]">{h.title}</span>
+                            <span class="mt-1 block font-sans text-[0.9375rem] leading-[1.4] text-foreground-muted">
+                              {shortDate(h.startsAt)}
+                              {h.location && <> · {h.location}</>}
+                              {h.cancelled ? <> · Cancelled</> : !h.upcoming && <> · Past</>}
+                            </span>
+                            {h.snippet.length > 0 && (
+                              <span class="mt-1.5 block text-small leading-[1.5] text-foreground-muted">
+                                …{h.snippet.map((p) => (p.hit ? <mark class="search-match">{p.text}</mark> : <span>{p.text}</span>))}…
+                              </span>
+                            )}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                    {only !== "events" && evs.total > evs.hits.length && <a href={moreHref("events")} class="pm-control text-caption text-primary no-underline">All {evs.total} events</a>}
+                  </section>
+                )}
+
+                {shown("journal") && journal && journal.total > 0 && (
+                  <section class="mt-8 first:mt-2" data-group="journal">
+                    <h3 class="kicker pb-1">{SEARCH_SOURCE_LABELS.journal} · {journal.total}</h3>
+                    <ul class="m-0 list-none p-0">
+                      {journal.entries.map((h) => (
+                        <li data-row class="list-row flex items-start justify-between gap-4">
+                          <a href={`/journal/${h.slug}`} class="group block min-w-0 py-4 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary">
+                            <span class="block font-serif text-[1.0625rem] font-semibold leading-[1.35] text-foreground group-hover:underline lg:text-[1.125rem]">{h.title}</span>
+                            <span class="mt-1 block font-sans text-[0.9375rem] leading-[1.4] text-foreground-muted">
+                              {h.byline}
+                              {h.byline && <span class="max-sm:hidden"> · </span>}
+                              <span class="max-sm:block sm:whitespace-nowrap">{h.ref}</span>
+                            </span>
+                            {h.snippet.length > 0 && (
+                              <span class="mt-1.5 block text-small leading-[1.5] text-foreground-muted">
+                                …{h.snippet.map((p) => (p.hit ? <mark class="search-match">{p.text}</mark> : <span>{p.text}</span>))}…
+                              </span>
+                            )}
+                          </a>
+                          <span class:list={["tag mt-4 shrink-0 whitespace-nowrap", h.access === "open" && "tag-primary"]}>{accessLabel(h.access !== "open", member)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    {only !== "journal" && journal.total > journal.entries.length && <a href={moreHref("journal")} class="pm-control text-caption text-primary no-underline">All {journal.total} articles</a>}
+                  </section>
+                )}
+
+                {shown("circular") && circular.total > 0 && (
+                  <section class="mt-8 first:mt-2" data-group="circular">
+                    <h3 class="kicker pb-1">{SEARCH_SOURCE_LABELS.circular} · {circular.total}</h3>
+                    <ul class="m-0 list-none p-0">
+                      {circular.hits.map((h) => (
+                        <li data-row class="list-row flex items-start justify-between gap-4">
+                          {/* The link goes where the tag says: a reader who may
+                              not open the issue is sent to the member gate, never
+                              at a PDF address that answers with a redirect. */}
+                          <a
+                            href={h.membersOnly && !canOpenCircular ? gatedHref : h.url}
+                            {...(h.membersOnly && !canOpenCircular ? {} : { target: "_blank", rel: "noopener" })}
+                            class="group block min-w-0 py-4 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+                          >
+                            <span class="block font-serif text-[1.0625rem] font-semibold leading-[1.35] text-foreground group-hover:underline lg:text-[1.125rem]">{h.title}</span>
+                            <span class="mt-1 block font-sans text-[0.9375rem] leading-[1.4] text-foreground-muted">
+                              {h.page ? `Page ${h.page} of ${h.pageCount}` : `${h.pageCount} ${h.pageCount === 1 ? "page" : "pages"}`}
+                            </span>
+                            {h.snippet.length > 0 && (
+                              <span class="mt-1.5 block text-small leading-[1.5] text-foreground-muted">
+                                …{h.snippet.map((p) => (p.hit ? <mark class="search-match">{p.text}</mark> : <span>{p.text}</span>))}…
+                              </span>
+                            )}
+                          </a>
+                          {h.membersOnly && <span class="tag mt-4 shrink-0 whitespace-nowrap">{accessLabel(true, member)}</span>}
+                        </li>
+                      ))}
+                    </ul>
+                    {circular.total > NEWSLETTER_RESULT_LIMIT && (
+                      <a href={NEWSLETTER.path} class="pm-control text-caption text-primary no-underline">All issues</a>
+                    )}
+                  </section>
+                )}
+
+                {only && pageCount > 1 && (
+                  <div class="mt-6 flex items-center justify-center gap-3 text-caption">
+                    {page > 1 ? <a href={pageHref(page - 1)} class="btn btn-ghost no-underline">‹ Prev</a> : <span class="btn btn-ghost opacity-40">‹ Prev</span>}
+                    <span class="mono text-caption text-foreground-subtle">{page} / {pageCount}</span>
+                    {page < pageCount ? <a href={pageHref(page + 1)} class="btn btn-ghost no-underline">Next ›</a> : <span class="btn btn-ghost opacity-40">Next ›</span>}
+                  </div>
+                )}
+              </>
+            )}
+
+            {therapistsOn && (
+              <p class="mt-10 text-caption text-foreground-muted">
+                Looking for a therapist? <a href="/find-a-therapist" class="text-primary no-underline">Find a Therapist</a>
+              </p>
+            )}
+          </div>
+        </section>
+      )
+    }
+  </form>
+</SiteLayout>
+
+<script>
+  // Ticking a filter with the pointer re-runs the search; a keyboard user ticks
+  // several and presses the primary (as on the journal archive).
+  const form = document.getElementById("search-form") as HTMLFormElement | null;
+  let pointerAt = 0;
+  form?.addEventListener("pointerdown", () => {
+    pointerAt = Date.now();
+  });
+  form?.addEventListener("change", (e) => {
+    if (Date.now() - pointerAt > 500) return;
+    const t = e.target as HTMLElement;
+    if (t instanceof HTMLInputElement && t.type === "search") return;
+    form.requestSubmit();
+  });
+</script>

@@ -1,0 +1,29 @@
+---
+/**
+ * A year with no renewal that cannot be started. `?year=` is just a number in
+ * the address bar: only the year just finished and the one in progress, in
+ * the member's round, can be started; an earlier year is not a renewal anyone
+ * can make here.
+ */
+import { currentRegistrationYear, periodLabel, submittableRegistrationYear, type UkcpRound } from "../../../lib/registration-cycle.js";
+
+interface Props {
+  year: number;
+  /** The member's UKCP round. */
+  round: UkcpRound;
+}
+const { year, round } = Astro.props;
+const periodOf = (y: number) => periodLabel(y, round);
+---
+
+<div class="rounded border border-border bg-background p-7">
+  <h2 class="font-serif text-subhead">Nothing to renew for {periodOf(year)}</h2>
+  <p class="mt-2 text-small leading-[1.6] text-foreground-muted">
+    You have no renewal on file for that period, and renewals can only be started for
+    {" "}{periodOf(submittableRegistrationYear(round))} or {periodOf(currentRegistrationYear(round))}.
+  </p>
+  <div class="mt-5 flex flex-wrap gap-3">
+    <a href={`/account/accreditation?year=${submittableRegistrationYear(round)}`} class="btn btn-primary no-underline">Go to your {periodOf(submittableRegistrationYear(round))} renewal</a>
+    <a href="/account" class="btn btn-secondary no-underline">Back to your account</a>
+  </div>
+</div>

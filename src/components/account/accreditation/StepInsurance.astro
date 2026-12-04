@@ -1,0 +1,79 @@
+---
+/** Wizard step 3: professional indemnity insurance, its certificate, and on a five-year whether it covers online work. */
+import StepNext from "../StepNext.astro";
+import type { AccreditationView } from "../../../services/accreditation-view.js";
+import type { FiveYearView } from "../../../lib/reaccreditation.js";
+
+interface Props {
+  view: AccreditationView;
+  /** The five-year's own parts; null on an annual renewal. */
+  fiveYear: FiveYearView | null;
+  nextLabel: string;
+}
+const { view, fiveYear, nextLabel } = Astro.props;
+---
+
+<div role="tabpanel" id="tab-panel-3" aria-labelledby="tab-btn-3" data-tab-panel="3" class="wizard-step-hidden">
+  <h2 class="font-serif text-lede">Professional indemnity insurance</h2>
+  <form method="POST" action="/api/account/accreditation" data-autosave>
+    <input type="hidden" name="action" value="save-insurance" />
+    <input type="hidden" name="submissionId" value={view.id} />
+    <input type="hidden" name="year" value={view.year} />
+    <div class="mt-4 grid gap-4 sm:grid-cols-3">
+      <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Insurer</span><input class="field" name="insuranceProvider" value={view.insurance.provider ?? ""} /></label>
+      <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Policy number</span><input class="field" name="insurancePolicyNo" value={view.insurance.policyNo ?? ""} /></label>
+      <label class="flex flex-col justify-between gap-1.5"><span class="field-label">Expiry date</span><input class="field" type="date" name="insuranceExpiry" value={view.insurance.expiry ?? ""} /></label>
+    </div>
+    {/* The five-year re-accreditation's one extra insurance
+        question, answered yes or no as the declarations are,
+        with the same visible proxy carrying the focus ring. */}
+    {fiveYear && (
+      <div class="mt-5">
+        <p class="text-small" id="online-cover-q">Does the cover include online work?</p>
+        <div class="mt-2 flex gap-2" role="radiogroup" aria-labelledby="online-cover-q">
+          <label class="cursor-pointer">
+            <input type="radio" name="insuranceCoversOnline" value="yes" checked={fiveYear.insuranceCoversOnline === true} class="peer sr-only" />
+            <span class="inline-block rounded border border-[var(--border-control)] px-5 py-1.5 text-caption hover:border-primary peer-checked:border-primary peer-checked:bg-accent peer-checked:text-primary peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary">Yes</span>
+          </label>
+          <label class="cursor-pointer">
+            <input type="radio" name="insuranceCoversOnline" value="no" checked={fiveYear.insuranceCoversOnline === false} class="peer sr-only" />
+            <span class="inline-block rounded border border-[var(--border-control)] px-5 py-1.5 text-caption hover:border-primary peer-checked:border-primary peer-checked:bg-accent peer-checked:text-primary peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary">No</span>
+          </label>
+        </div>
+      </div>
+    )}
+    <button type="submit" class="btn btn-secondary mt-4">Save insurance</button>
+  </form>
+  {/* The certificate is an attached file (proof of cover), not a checkbox. */}
+  <div class="mt-4 rounded border border-border bg-surface p-4">
+    <p class="kicker">Insurance certificate</p>
+    {view.insurance.evidenceFile ? (
+      <span class="mt-1.5 flex flex-wrap items-center gap-2 text-caption">
+        <a href={view.insurance.evidenceFile.url} target="_blank" rel="noreferrer" class="pm-control text-primary underline-offset-2 hover:underline">📎 {view.insurance.evidenceFile.name}</a>
+        <form method="POST" action="/api/account/accreditation/insurance-evidence" class="inline">
+          <input type="hidden" name="action" value="remove" />
+          <input type="hidden" name="submissionId" value={view.id} />
+          <input type="hidden" name="year" value={view.year} />
+          <button type="submit" class="pm-control text-foreground-subtle underline-offset-2 hover:text-primary hover:underline">remove</button>
+        </form>
+      </span>
+    ) : (
+      <form method="POST" action="/api/account/accreditation/insurance-evidence" enctype="multipart/form-data" data-file-drop class="file-drop mt-1.5 flex flex-wrap items-center gap-2 p-2.5">
+        <input type="hidden" name="submissionId" value={view.id} />
+        <input type="hidden" name="year" value={view.year} />
+        <input type="file" name="insuranceCertificate" aria-label="Insurance certificate" accept="application/pdf,image/jpeg,image/png,image/webp" required class="max-w-full py-2 text-caption text-foreground-muted pointer-fine:py-0 file:mr-2 file:cursor-pointer file:rounded file:border file:border-border file:bg-surface file:px-2.5 file:py-1 file:text-caption file:text-foreground" />
+        <button type="submit" class="btn btn-secondary px-2.5 py-1 text-caption">Attach certificate</button>
+      </form>
+    )}
+  </div>
+
+  <StepNext to={4} label={nextLabel} />
+</div>
+
+<script>
+  // This step's upload boxes take a dropped file. Idempotent, so the page's
+  // own call and the other steps' are harmless.
+  import { enableFileDrops } from "../../../lib/file-drop";
+
+  enableFileDrops();
+</script>

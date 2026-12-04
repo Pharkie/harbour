@@ -1,0 +1,21 @@
+---
+// Umami web analytics: the organisation's own self-hosted, cookieless
+// instance, set in the site configuration (`UMAMI` in src/lib/org.ts). One
+// script tag per page; the website ID is chosen by request hostname so the
+// public site and the admin report as two SEPARATE Umami properties.
+// A listed host still served by another site (an apex before cut-over,
+// docs/cut-over.md §10) never reaches this component.
+// Any other host (localhost, a dev/preview subdomain, a bare IP) matches nothing
+// and gets no tag → no tracking off the real hostnames. The website IDs are
+// public by design (they appear in the page HTML). The script's cross-origin
+// load is allowlisted in script-src via astro.config's csp.scriptDirective.
+import { UMAMI } from "../../lib/org.js";
+
+const websiteId = UMAMI ? UMAMI.websiteIds[Astro.url.hostname] : undefined;
+---
+
+{
+  UMAMI && websiteId && (
+    <script is:inline defer src={UMAMI.umamiScriptUrl} data-website-id={websiteId}></script>
+  )
+}

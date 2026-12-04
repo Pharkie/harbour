@@ -1,0 +1,22 @@
+---
+// A page or a thing the address does not find (ds/patterns.html, "The pages
+// she did not draw"): one thing alone, so a narrow centred column. The kicker
+// is neutral like every kicker; the heading is ink; the one way back is Large.
+// The caller draws the layout and sets the 404 status where it owns one.
+interface Props {
+  /** The status the page answers with; 404 unless the caller says otherwise. */
+  kicker?: string;
+  heading: string;
+  line?: string;
+  href: string;
+  action: string;
+}
+const { kicker = "404", heading, line, href, action } = Astro.props;
+---
+
+<section class="mx-auto w-full max-w-[40rem] px-5 py-16 text-center md:px-8 lg:py-24">
+  <p class="kicker">{kicker}</p>
+  <h1 class="mt-3 text-[2rem] leading-[1.12] lg:text-[2.5rem]">{heading}</h1>
+  {line && <p class="mt-4 text-body leading-[1.6] text-foreground">{line}</p>}
+  <a href={href} class="btn btn-primary btn-lg mt-8 no-underline max-md:w-full">{action}</a>
+</section>

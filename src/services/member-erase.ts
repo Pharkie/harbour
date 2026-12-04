@@ -1,0 +1,436 @@
+import { createHash } from "node:crypto";
+
+import { and, count, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+
+import { db } from "../db/client.js";
+import {
+  accreditationAdminItems,
+  apiKeyHolds,
+  accreditationSubmissions,
+  contributions,
+  cpdEntries,
+  emailRecipients,
+  emailSuppressions,
+  equalityPrompts,
+  erasedPeople,
+  eventTickets,
+  eventWaitingList,
+  memberCommunications,
+  memberNotes,
+  members,
+  memberships,
+  appSettings,
+  supervisionArrangements,
+} from "../db/schema/index.js";
+import { countOf } from "../lib/format.js";
+import { assertSection, type Actor } from "./authz.js";
+import { MEMBER_LINKS, splitRef } from "./member-links.js";
+import { recordAudit } from "./audit.js";
+import { deleteMemberProposals, memberProposalHoldings } from "./event-proposals.js";
+import { revokeTicketRegistration } from "./event-zoom.js";
+import { deleteObject } from "./storage.js";
+import { assertMayEndStaffLogin } from "./staff-logins.js";
+import { liveMembership } from "./membership-check.js";
+import { nameOf } from "../lib/member-name.js";
+
+// Erasing ONE member record (design Rev B §25).
+//
+// 🛑 ONE RECORD AT A TIME, AND THE CAP IS ONE. There is deliberately no bulk
+// erase, in the interface or here: this function takes a single id and must
+// never take an array. Bigger jobs are logged by the office and run against the
+// database by a developer, with what was run recorded in Activity. The one
+// person's merged duplicates go with them: they are the same person.
+//
+// 🛑 THERE IS NO RESTORE WINDOW: a record kept for thirty days has not been
+// erased. Archive is the reversible action; erase is today and final. The
+// export taken before the erase is the only way back.
+
+/**
+ * What an erasure actually does to this person's records — counted, not
+ * assumed.
+ *
+ * "Are you sure?" adds a click and no information. The office is usually acting
+ * on an erasure request and has to be able to tell the member the truth, so the
+ * truth is the dialog's content.
+ *
+ * The two columns follow the FOREIGN KEYS, which already encode the answer:
+ * `on delete cascade` goes with the person, `on delete set null` stays as an
+ * anonymised row. That is worth knowing because it means the inventory cannot
+ * drift from what the database will actually do — if somebody adds a table, the
+ * FK they choose IS the retention decision.
+ */
+export type EraseInventory = {
+  /** Gone today, with the record. */
+  deleted: { label: string; count: number | null }[];
+  /** Kept, anonymised, each with the reason ON the line — not in a help page
+   *  nobody opens at that moment. */
+  kept: { label: string; count: number; reason: string }[];
+  /** True when something is kept, which is nearly always. We cannot promise
+   *  total erasure, so the dialog must not imply it. */
+  partial: boolean;
+};
+
+/**
+ * Every storage key this person's records point at: the photograph, insurance
+ * certificates, five-year reflections, CPD evidence, supervision confirmations
+ * and the files the Registration Officer attached to their renewals. 🛑 Collected BEFORE the
+ * row delete: the cascade destroys the only index to these files, so a key
+ * missed here is a file orphaned forever.
+ */
+async function storageKeysFor(memberId: string): Promise<string[]> {
+  const [person] = await db.select({ avatarPath: members.avatarPath, speakerPhotoPath: members.speakerPhotoPath }).from(members).where(eq(members.id, memberId)).limit(1);
+  const subs = await db
+    .select({ id: accreditationSubmissions.id, key: accreditationSubmissions.insuranceEvidenceKey, reflectionKey: accreditationSubmissions.reflectionKey })
+    .from(accreditationSubmissions)
+    .where(eq(accreditationSubmissions.memberId, memberId));
+  const subIds = subs.map((s) => s.id);
+  const [cpd, sup, officerFiles] = subIds.length
+    ? await Promise.all([
+        db.select({ key: cpdEntries.evidenceKey }).from(cpdEntries).where(inArray(cpdEntries.submissionId, subIds)),
+        db.select({ key: supervisionArrangements.confirmationKey }).from(supervisionArrangements).where(inArray(supervisionArrangements.submissionId, subIds)),
+        db.select({ key: accreditationAdminItems.fileKey }).from(accreditationAdminItems).where(inArray(accreditationAdminItems.submissionId, subIds)),
+      ])
+    : [[], [], []];
+  // Files attached to their conference proposals. They hang off the proposal's
+  // form answers, which carry no member id at all — the one place a file of
+  // theirs is not reachable from a member-keyed row.
+  const { fileKeys: proposalFiles } = await memberProposalHoldings(memberId);
+  return [person?.avatarPath, person?.speakerPhotoPath, ...subs.flatMap((s) => [s.key, s.reflectionKey]), ...cpd.map((r) => r.key), ...sup.map((r) => r.key), ...officerFiles.map((r) => r.key), ...proposalFiles].filter((k): k is string => Boolean(k));
+}
+
+export async function eraseInventory(actor: Actor, memberId: string): Promise<EraseInventory | null> {
+  assertSection(actor, "people", "write");
+  const [person] = await db.select({ id: members.id, email: members.email }).from(members).where(eq(members.id, memberId)).limit(1);
+  if (!person) return null;
+  // Every record the erase takes: the person and the duplicates merged into them.
+  const duplicates = await mergedInto(memberId);
+  const ids = [memberId, ...duplicates.map((d) => d.id)];
+
+  // Each row the erase keeps anonymised (`on delete set null`) is counted from
+  // services/member-links.ts, which names the line the dialog shows for it; the
+  // rest are counted here.
+  const n = async (rows: Promise<{ n: number }[]>): Promise<number> => (await rows)[0]?.n ?? 0;
+  const keptLinks = Object.entries(MEMBER_LINKS).flatMap(([ref, l]) => ("kept" in l && l.kept ? [{ ref: splitRef(ref), kept: l.kept }] : []));
+  const keptCounts = Promise.all(
+    keptLinks.map(({ ref: [table, column] }) =>
+      db.execute<{ n: number }>(sql`select count(*)::int as n from ${sql.identifier(table)} where ${sql.identifier(column)} in (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})`).then((r) => Number(r[0]?.n ?? 0)),
+    ),
+  );
+  const [linked, notes, comms, files, suppressed, equalityAnswered, proposals, waiting] = await Promise.all([
+    keptCounts,
+    n(db.select({ n: count() }).from(memberNotes).where(inArray(memberNotes.memberId, ids))),
+    n(db.select({ n: count() }).from(memberCommunications).where(inArray(memberCommunications.memberId, ids))),
+    // Counted from the same collector the erase uses, over the same records,
+    // so the dialog cannot promise a file the erase won't take (or stay silent
+    // about one it will).
+    Promise.all(ids.map(storageKeysFor)).then((k) => k.flat().length),
+    n(db.select({ n: count() }).from(emailSuppressions).where(eq(emailSuppressions.email, person.email))),
+    // 🛑 THE PROMPT ROW, NOT THE ANSWERS — and it is on the KEPT list rather
+    // than the deleted one for a reason the office is asked to say out loud.
+    // The prompt row is deleted with the record like any member-linked row; the
+    // ANSWERS cannot be, because equality_responses holds no member id and
+    // there is nothing to find. The form states that price before submission,
+    // and the dialog has to state it too, or the office promises an erasure it
+    // cannot perform.
+    n(
+      db
+        .select({ n: count() })
+        .from(equalityPrompts)
+        .where(and(inArray(equalityPrompts.memberId, ids), eq(equalityPrompts.state, "responded"))),
+    ),
+    // Their conference proposals, answers and all. Deleted, not kept: a
+    // proposal is their own words about themselves.
+    Promise.all(ids.map(memberProposalHoldings)).then((h) => h.reduce((sum, x) => sum + x.count, 0)),
+    // Their requests to be emailed when a place comes up at an event: ON DELETE
+    // CASCADE, so they go with the record, and the dialog says so.
+    n(db.select({ n: count() }).from(eventWaitingList).where(inArray(eventWaitingList.memberId, ids))),
+  ]);
+
+  // Read straight off the settings row rather than through getSettings(),
+  // which is superadmin-gated and reshapes the config for the Settings screen.
+  // Seeing the inventory is a people:write action, not an admin one.
+  const [cfg] = await db.select({ years: appSettings.retentionYears }).from(appSettings).limit(1);
+  const years = cfg?.years ?? 6;
+
+  const kept = [
+    ...keptLinks.map(({ kept: k }, i) => ({ label: countOf(linked[i]!, ...k.label), count: linked[i]!, reason: k.reason(years) })),
+    // The one address we keep, and the office should be able to say why: it is
+    // what stops us mailing someone who bounced or complained.
+    { label: countOf(suppressed, "do-not-email record"), count: suppressed, reason: "The only thing that stops us emailing them again" },
+    {
+      label: countOf(equalityAnswered, "equality monitoring response"),
+      count: equalityAnswered,
+      reason: "Separated from the record when they were sent, so there is no row to delete. They were told this before answering.",
+    },
+  ].filter((k) => k.count > 0);
+
+  return {
+    deleted: [
+      { label: "Profile, contact details, photo", count: null },
+      { label: "Public Find a therapist listing", count: null },
+      { label: "Sign-in and password", count: null },
+      { label: countOf(notes, "office note"), count: notes },
+      { label: countOf(comms, "email record"), count: comms },
+      { label: countOf(proposals, "conference proposal"), count: proposals },
+      { label: countOf(waiting, "request to be emailed when an event place comes up", "requests to be emailed when an event place comes up"), count: waiting },
+      // Named separately from the profile line: these are the uploaded FILES
+      // (photograph, insurance certificates, CPD evidence, supervision
+      // confirmations), which the erase removes from storage.
+      { label: countOf(files, "uploaded file"), count: files },
+      // The duplicates merged into them go too: the same person, so the same erasure.
+      ...(duplicates.length
+        ? [{ label: `${countOf(duplicates.length, "merged record")}: ${duplicates.map((d) => nameOf(d) || "(no name)").join(", ")}`, count: null }]
+        : []),
+    ],
+    kept,
+    partial: kept.length > 0,
+  };
+}
+
+/** `storage`: a file could not be deleted, so nothing was erased.
+ *  `still_a_member`: the membership is live (or a join is in flight). */
+export type EraseResult = { ok: true } | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "still_a_member" };
+
+/**
+ * The one definition of an erased person's email fingerprint.
+ *
+ * SHA-256 of the trimmed, lower-cased address, hex. Exported because the WP
+ * importer has to compute the same value from the snapshot side
+ * (`scripts/migrate/import-wp-members-write.ts`) — two hashes of two different
+ * normalisations would mean the tombstone never matches and the whole guard
+ * fails open, which is the failure mode it exists to prevent. The importer
+ * already lower-cases and trims before mapping, so both sides hash the same
+ * string; this function does it again anyway rather than trusting a caller.
+ */
+export const emailFingerprint = (email: string): string => createHash("sha256").update(email.trim().toLowerCase()).digest("hex");
+
+/**
+ * Erase one record, for good.
+ *
+ * THE GATE IS THE PERSON'S NAME, matched case-insensitively and trimmed. Being
+ * pedantic about capitals tests typing accuracy, not intent — and the point of
+ * the gate is that the destructive action cannot be reached by return-key
+ * reflex, which a trimmed case-insensitive match still guarantees.
+ */
+export async function eraseMember(actor: Actor, memberId: string, typedName: string): Promise<EraseResult> {
+  assertSection(actor, "people", "write");
+  await assertMayEndStaffLogin(actor, memberId, "erase");
+  const [person] = await db
+    // email + sourceRef are read here, while the row still exists, for the
+    // tombstone written below — after the delete there is nothing left to read.
+    .select({ id: members.id, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, email: members.email, sourceRef: members.sourceRef })
+    .from(members)
+    .where(eq(members.id, memberId))
+    .limit(1);
+  if (!person) return { ok: false, reason: "not_found" };
+
+  const expected = nameOf(person).toLowerCase().replace(/\s+/g, " ");
+  if (typedName.trim().toLowerCase().replace(/\s+/g, " ") !== expected) return { ok: false, reason: "name_mismatch" };
+
+  // 🛑 EVERY RECORD THAT WAS THIS PERSON. A merge keeps the duplicate as a
+  // soft-deleted row with its name, phone and address (services/member-merge.ts),
+  // pointing at the survivor through `merged_into_id`. Each one, and anything
+  // merged into it in turn, is erased below by the same steps as the person.
+  const duplicates = await mergedInto(memberId);
+  const records = [person, ...duplicates];
+
+  // 🛑 NOT WHILE THE MEMBERSHIP IS LIVE, the rule archiving keeps
+  // (member-archive.ts) and the same question. Erasure leaves Stripe alone, so
+  // a person erased mid-term would leave their subscription charging a card
+  // with no member behind it. A request logged on a live member is archived
+  // once the membership ends (erasure-requests.ts), ready to erase then.
+  const live = await db
+    .select({ id: memberships.id })
+    .from(memberships)
+    .where(and(inArray(memberships.memberId, records.map((r) => r.id)), or(eq(memberships.status, "pending"), liveMembership(new Date()))))
+    .limit(1);
+  if (live[0]) return { ok: false, reason: "still_a_member" };
+
+  // Collect the storage keys BEFORE anything is deleted — the cascade takes the
+  // rows that name these files with it, and an unnamed file cannot be found
+  // again. A failure here aborts the erase with the record still intact rather
+  // than half-done.
+  const keys = (await Promise.all(records.map((r) => storageKeysFor(r.id)))).flat();
+  // And their conference proposals' submissions, for the same reason: the
+  // answers hold no member id, so the cascade from `members` cannot find them.
+  const submissionIds = (await Promise.all(records.map((r) => memberProposalHoldings(r.id)))).flatMap((p) => p.submissionIds);
+
+  // 🛑 THE FILES FIRST, AND A REFUSAL STOPS THE ERASE. The dialog tells the
+  // office these files are deleted today, and they go to the member with that.
+  // So each must leave R2 AND the box's backup copy (`everywhere`), and if
+  // storage refuses one, nothing below runs: the record stays whole, the office
+  // is told, and trying again is safe because a file already gone counts as
+  // deleted. The other order would erase the person and leave a file of theirs
+  // behind with nobody to say so.
+  const removed = await Promise.all(keys.map((k) => deleteObject(k, { everywhere: true })));
+  if (removed.includes(false)) return { ok: false, reason: "storage" };
+
+  // Audit before any row changes, and deliberately: `audit_log.subject_id` is
+  // `on delete set null`, so the row survives the person and keeps
+  // `subject_label`. Writing it afterwards would work too, but writing it first
+  // means a failure between the two leaves evidence that an erasure was
+  // attempted rather than silence.
+  await recordAudit({
+    actor,
+    action: "member.deleted",
+    subjectId: memberId,
+    subjectLabel: nameOf(person),
+    detail: { erased: true, restorable: false, files: keys.length, ...(duplicates.length ? { mergedRecords: duplicates.length } : {}) },
+  });
+
+  for (const record of records) await eraseRecord(record, record === person);
+  // Their proposals' answers: deleting the submission takes the answers and the
+  // proposal with it (event_proposals.submission_id is CASCADE).
+  await deleteMemberProposals(submissionIds);
+  // One row each. The cascades do the rest, and the `set null` columns leave
+  // the anonymised rows the inventory promised.
+  await db.delete(members).where(inArray(members.id, records.map((r) => r.id)));
+  return { ok: true };
+}
+
+type ErasedRecord = { id: string; email: string; sourceRef: string | null; fullName: string | null; firstName: string | null; lastName: string | null };
+
+/**
+ * Every record merged into this one, and into those, at any depth: the soft-
+ * deleted duplicates a merge leaves behind.
+ */
+async function mergedInto(memberId: string): Promise<ErasedRecord[]> {
+  // Only soft-deleted rows: a live record is never a merged duplicate, whatever
+  // pointer it carries, and the descent stops at one.
+  type Row = { id: string; email: string; source_ref: string | null; full_name: string | null; first_name: string | null; last_name: string | null };
+  const rows = await db.execute<Row>(sql`
+    with recursive dup as (
+      select id, email, source_ref, full_name, first_name, last_name from members
+      where merged_into_id = ${memberId} and deleted_at is not null
+      union
+      select m.id, m.email, m.source_ref, m.full_name, m.first_name, m.last_name from members m
+      join dup on m.merged_into_id = dup.id
+      where m.deleted_at is not null
+    )
+    select * from dup`);
+  return rows.map((r) => ({ id: r.id, email: r.email, sourceRef: r.source_ref, fullName: r.full_name, firstName: r.first_name, lastName: r.last_name }));
+}
+
+/** The rows the cascade from `members` would leave holding this record's person. */
+async function eraseRecord(person: ErasedRecord, isPerson: boolean): Promise<void> {
+  const memberId = person.id;
+
+  // The address, scrubbed from the rows the FKs keep. `email_recipients` is
+  // `set null` on member_id but carries `email` NOT NULL, so without this the
+  // person's address and their open/click history outlive the erasure with no
+  // member attached.
+  //
+  // `email_suppressions` is keyed BY address and is the one place an address is
+  // deliberately kept: re-mailing someone who hard-bounced or complained is
+  // worse for them than holding the string, and it is the only record that
+  // could stop it. Deleting it would silently re-enable delivery to an address
+  // that asked us to stop, so it stays, and the inventory says so.
+  await db.update(emailRecipients).set({ email: "" }).where(eq(emailRecipients.memberId, memberId));
+
+  // THEIR SEATS, on the same principle: the row stays, the person goes.
+  // `event_tickets.member_id` is `set null`, which keeps the seat as the count
+  // the retention policy promises ("event attendance, permanently, as a number
+  // only"), but the seat carries its own copy of who was in it: the name and
+  // email typed at booking, access needs (health information), dietary notes
+  // (which can say as much), a Zoom join link and whatever the office typed
+  // when cancelling it. 🛑 These must be scrubbed:
+  // `bookingRecipient` (services/events.ts) falls back to the seat's address
+  // when there is no person, so cancelling the event would write to somebody
+  // who asked to be forgotten.
+  //
+  // Every place THEY are in. A place booked for somebody else carries that
+  // person (`member_id` is the person in the place) and goes with that person's
+  // own erasure. A place with no person on it (guest places from before
+  // migration 20260928T153340) has only the payment to say whose booking it
+  // was, so it goes with the booker: the guest's name was something they told us.
+  //
+  // What stays is what makes it a count: the event, the ticket type, the
+  // payment it points at, attended, cancelled_at.
+  //
+  // Zoom holds the registration under their address as well, so that is
+  // revoked first, while the address can still be read. Best-effort, and a
+  // no-op while Zoom is dormant.
+  const registered = await db
+    .select({ id: eventTickets.id })
+    .from(eventTickets)
+    .where(and(eq(eventTickets.memberId, memberId), isNotNull(eventTickets.zoomRegistrantId)));
+  for (const seat of registered) await revokeTicketRegistration(seat.id);
+  const theirPayments = db.select({ id: contributions.id }).from(contributions).where(eq(contributions.memberId, memberId));
+  await db
+    .update(eventTickets)
+    .set({ attendeeName: null, attendeeEmail: null, accessNeeds: null, dietaryRequirements: null, zoomRegistrantId: null, zoomJoinUrl: null, cancellationReason: null })
+    .where(or(eq(eventTickets.memberId, memberId), and(isNull(eventTickets.memberId), inArray(eventTickets.contributionId, theirPayments))));
+
+  // Their payments keep the amount and the date, not the person. A payment
+  // brought over from WordPress can carry the payer's name and address in its
+  // metadata (scripts/migrate/import-wp-payments-write.ts), and the refund
+  // reason the office typed there, which can name them; the payments list
+  // shows `donorName` whenever no person is attached, which after this erase
+  // is always. Those keys go; the fund and the WordPress ids stay. The import
+  // writes none of them back for an erased payer (it asks the tombstone below).
+  await db
+    .update(contributions)
+    .set({ metadata: sql`${contributions.metadata} - array['donorName', 'donorEmail', 'message', 'wpRefundReason']::text[]` })
+    .where(and(eq(contributions.memberId, memberId), sql`jsonb_typeof(${contributions.metadata}) = 'object'`));
+
+  // An API key's held request names the person it would act on (their name in
+  // `target`, record details in `facts`) and carries their id in `target_ids`,
+  // with no FK to cascade. The hold stays as the key's history; who it was about
+  // goes, with the arguments Allow would run and what a run answered, and one
+  // still waiting is void: there is nobody left for it to act on. A run's
+  // answer naming them otherwise goes with every answer after a week
+  // (services/api-key-guard.ts).
+  // The record of agents' changes (services/agent-record.ts) keeps what Undo
+  // would put back: it goes, with their name and the key's words.
+  await (await import("./agent-record.js")).eraseFromAgentRecord(memberId);
+
+  await db
+    .update(apiKeyHolds)
+    .set({
+      target: "An erased person",
+      request: null,
+      line: null,
+      facts: null,
+      snapshot: null,
+      args: null,
+      result: null,
+      targetIds: sql`array_remove(${apiKeyHolds.targetIds}, ${memberId})`,
+      status: sql`case when ${apiKeyHolds.status} in ('pending', 'released') then 'void' else ${apiKeyHolds.status} end`,
+    })
+    .where(sql`${apiKeyHolds.targetIds} @> array[${memberId}]::text[]`);
+
+  // 🛑 THE TOMBSTONE, written before the delete because that is the last moment
+  // the address and the WP row id exist to be read. Without it the cut-over
+  // re-import from a fresh WordPress snapshot (docs/cut-over.md §2) matches nothing,
+  // falls through to INSERT, and re-creates this person whole. A hard delete
+  // alone does not survive a source system that still holds the person.
+  //
+  // A fingerprint, not the address: see migration 0121. `onConflictDoUpdate`
+  // because the same address can be erased twice (they rejoined, then asked
+  // again), and one tombstone per address keeps the importer's check a set test.
+  // A merged duplicate's address was replaced at the merge, so only its
+  // WordPress id (if it had one) can still match a re-import.
+  if (!isPerson && !person.sourceRef) return withdraw(memberId);
+  await db
+    .insert(erasedPeople)
+    .values({ emailSha256: emailFingerprint(person.email), sourceRef: person.sourceRef, erasedAt: new Date() })
+    .onConflictDoUpdate({
+      target: erasedPeople.emailSha256,
+      // Only ever SET a source_ref, never clear one: the second erase is
+      // usually a Harbour-created record with no ref at all, and blanking the
+      // first erase's `wp:user:<id>` would drop the key that matches a WP row
+      // whose address has since changed. The email hash matches either way.
+      set: { erasedAt: new Date(), ...(person.sourceRef ? { sourceRef: person.sourceRef } : {}) },
+    });
+
+  await withdraw(memberId);
+}
+
+/**
+ * Their keys end first, taking their scheduled emails off the schedule and
+ * stopping any send of theirs still going, before the cascade deletes them.
+ */
+async function withdraw(memberId: string): Promise<void> {
+  const { withdrawAiAccess } = await import("./api-keys.js");
+  await withdrawAiAccess(db, memberId);
+}

@@ -1,0 +1,66 @@
+# harbour-pipeline — the journal's content pipeline, as a service.
+#
+# 🛑 WHY A SEPARATE IMAGE FROM THE APP, since this is where somebody will ask.
+# Two reasons, and the second is the one that decided it:
+#
+#   1. Cadence. The app image is rebuilt and redeployed on every commit; the
+#      pipeline changes a few times a year. Bundling them would reinstall
+#      PyMuPDF on every app deploy for nothing.
+#   2. Blast radius. This container parses an UPLOADED PDF with a library that
+#      has a real CVE history. It holds no DATABASE_URL, no session secret, no
+#      email keys and no Stripe keys — the app holds those. Putting Python in
+#      the app image would put that parser in the same process as every
+#      credential Harbour has.
+#
+#
+# Debian rather than Alpine, deliberately: PyMuPDF publishes a musllinux wheel
+# so Alpine WOULD work, but every other wheel in the chain is manylinux, and a
+# source build on a small host is slow and heavy. `slim` is the smallest base
+# that stays on glibc.
+FROM python:3.15-slim
+
+# 🛑 The requirements are PINNED for a reason recorded in requirements.txt: the
+# PDF text layer is the input, and a PyMuPDF change moves character coordinates
+# that pipe1d's layout model is tuned to. Do not float them.
+WORKDIR /opt/pipeline
+COPY scripts/pipeline/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
+
+# bash, because split_issue.sh is the stage driver and python:slim has no bash.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends bash \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY scripts/pipeline/ ./
+
+# Unprivileged.
+#
+# 🛑 10001 IS A SHARED NUMBER — THE APP IMAGE USES THE SAME ONE. Both containers
+# mount `harbour-pipeline-work` (this one at /work, the app at /data/pipeline)
+# and both write into each build directory, and the kernel compares uid NUMBERS,
+# not names. Change this uid and you must change Dockerfile's to match, or the
+# first upload fails with EACCES on the box and nowhere else.
+#
+# Order alone does not make the volume work. This container creates each build
+# directory (POST /builds/<id>/prepare) and the app writes into it afterwards,
+# which only a root app could do in a directory owned by another uid. The app
+# is unprivileged, so the matching uid is what lets it write.
+#
+# NOTHING IN THIS IMAGE CHOWNS THE VOLUME. deploy/deploy-steps.sh does, on every
+# deploy: it chowns /data/pipeline (the app's view of this same volume) to
+# 10001 along with the app's uploads volume.
+RUN useradd --create-home --uid 10001 pipeline \
+  && mkdir -p /work \
+  && chown -R pipeline:pipeline /opt/pipeline /work
+USER pipeline
+
+ENV HARBOUR_PIPELINE_WORK=/work \
+    HARBOUR_PIPELINE_PORT=8099 \
+    PYTHONUNBUFFERED=1
+
+EXPOSE 8099
+
+# 🛑 No CMD default for the token. server.py EXITS if HARBOUR_PIPELINE_TOKEN is
+# unset rather than starting open, because a container network is shared with
+# whatever else runs on it: "internal network" is not a boundary here.
+CMD ["python", "server.py"]

@@ -1,0 +1,47 @@
+---
+import SiteLayout from "../layouts/SiteLayout.astro";
+import CommitteeSection from "../components/site/CommitteeSection.astro";
+import PageHead from "../components/site/PageHead.astro";
+import { getCommittee } from "../services/committee.js";
+import { TITLE_SUFFIX } from "../lib/site-blocks.js";
+import { ORG_NAME, ORG_SHORT_NAME } from "../lib/org.js";
+
+// The Committee — admin-managed (Harbour People → Committee). Each role's
+// holders link to member records where set, which brings in the headshot and a
+// click-through to their Find-a-therapist profile when they're listed.
+const { exec, subcommittee } = await getCommittee();
+// The journal's editorial board is not here: it is publication, not
+// committee, work, and has its own page under /journal.
+---
+
+<SiteLayout
+  title={`Committee${TITLE_SUFFIX}`}
+  active="About"
+  description={`Meet the elected committee of the ${ORG_NAME}: the members who steer the Society’s journal, events and professional activities.`}
+>
+  {/* In About's section, so its head is About's: the icon, the heading in
+      the designer's red, the lead, the rule (PageHead). The lead is real body copy, how
+      the Committee is elected and that it is unpaid, sitting in the head. */}
+  <PageHead
+    heading="The Committee"
+    lead="Committee members are elected by the membership at the Annual General Meeting and serve for three years. They oversee and carry out the Society’s work, meeting monthly. Members give their time and expertise on a voluntary basis and receive no remuneration. The Committee also meets once a year for an away-day."
+  />
+
+  {/* 🛑 THE CONFERENCE IS THE EXCEPTION, and the page has to carry it:
+      "complimentary access to events" flat would be a promise the Society
+      does not make, because the annual conference is excluded. Saying it here
+      is cheaper than a committee member discovering it at the till. */}
+  <CommitteeSection
+    legend="Executive Committee"
+    blurb={`Elected by the membership and accountable to the AGM; the trustees of the Society. They have complimentary access to ${ORG_SHORT_NAME} events, except the annual conference, as a small thank you.`}
+    positions={exec}
+  />
+
+  <CommitteeSection
+    legend="Subcommittees & volunteer roles"
+    blurb="Appointed by the Executive Committee to carry out specific areas of the Society’s work."
+    positions={subcommittee}
+  />
+
+  {/* The editorial board is publication work, on its own page under /journal. */}
+</SiteLayout>

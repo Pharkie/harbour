@@ -1,0 +1,33 @@
+---
+// A labelled list of tick-boxes, drawn like "Registered with" and "Member of"
+// (RegistersField.astro): the field label, then plain rows in two columns.
+import FieldLabel from "./FieldLabel.astro";
+
+interface Props {
+  label: string;
+  /** Per-option checkbox name prefix, e.g. "trained-in:" -> name="trained-in:Gestalt". */
+  prefix: string;
+  options: string[];
+  selected: string[];
+  /** id of the <form> these belong to, when they sit outside it. */
+  form?: string;
+}
+const { label, prefix, options, selected, form } = Astro.props;
+const held = new Set(selected);
+---
+
+<div class="flex flex-col gap-2">
+  <FieldLabel label={label} />
+  <ul class="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+    {
+      options.map((o) => (
+        <li class="flex min-h-11 items-center text-caption pointer-fine:min-h-9">
+          <label class="flex items-center gap-2">
+            <input type="checkbox" name={`${prefix}${o}`} checked={held.has(o)} form={form} />
+            <span>{o}</span>
+          </label>
+        </li>
+      ))
+    }
+  </ul>
+</div>

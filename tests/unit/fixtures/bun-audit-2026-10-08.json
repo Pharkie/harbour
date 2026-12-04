@@ -1,0 +1,143 @@
+{
+  "baseline-browser-mapping": [
+    {
+      "id": 1193686,
+      "url": "https://github.com/advisories/GHSA-w5vr-8v7q-w6rv",
+      "title": "baseline-browser-mapping process termination on invalid input causes denial of service",
+      "severity": "moderate",
+      "vulnerable_versions": ">=2.0.0 <2.11.0"
+    }
+  ],
+  "brace-expansion": [
+    {
+      "id": 1240107,
+      "url": "https://github.com/advisories/GHSA-qhr7-859c-m2p7",
+      "title": "brace-expansion: DoS via uncontrolled recursion on nested brace groups causing stack exhaustion",
+      "severity": "high",
+      "vulnerable_versions": ">=4.0.0 <5.0.11"
+    },
+    {
+      "id": 1240108,
+      "url": "https://github.com/advisories/GHSA-6j4f-fj2g-mc7p",
+      "title": "brace-expansion: DoS via uncontrolled recursion in parseCommaParts causing stack exhaustion",
+      "severity": "high",
+      "vulnerable_versions": "<1.1.19"
+    },
+    {
+      "id": 1240111,
+      "url": "https://github.com/advisories/GHSA-6j4f-fj2g-mc7p",
+      "title": "brace-expansion: DoS via uncontrolled recursion in parseCommaParts causing stack exhaustion",
+      "severity": "high",
+      "vulnerable_versions": ">=4.0.0 <5.0.10"
+    },
+    {
+      "id": 1240100,
+      "url": "https://github.com/advisories/GHSA-q2hr-2g5m-vwhr",
+      "title": "brace-expansion: Quadratic-time expansion of the `{a},b}` rewrite causes CPU denial of service",
+      "severity": "moderate",
+      "vulnerable_versions": "<1.1.21"
+    },
+    {
+      "id": 1240103,
+      "url": "https://github.com/advisories/GHSA-q2hr-2g5m-vwhr",
+      "title": "brace-expansion: Quadratic-time expansion of the `{a},b}` rewrite causes CPU denial of service",
+      "severity": "moderate",
+      "vulnerable_versions": ">=4.0.0 <5.0.12"
+    },
+    {
+      "id": 1240104,
+      "url": "https://github.com/advisories/GHSA-qhr7-859c-m2p7",
+      "title": "brace-expansion: DoS via uncontrolled recursion on nested brace groups causing stack exhaustion",
+      "severity": "high",
+      "vulnerable_versions": "<1.1.20"
+    }
+  ],
+  "http-cache-semantics": [
+    {
+      "id": 1240991,
+      "url": "https://github.com/advisories/GHSA-ch52-4w7c-c8xp",
+      "title": "http-cache-semantics max-stale handling can disclose cross-user cached responses",
+      "severity": "high",
+      "vulnerable_versions": "<=4.2.0"
+    }
+  ],
+  "undici": [
+    {
+      "id": 1239932,
+      "url": "https://github.com/advisories/GHSA-3wwx-pv8p-q78v",
+      "title": "undici vulnerable to Denial of Service via unhandled error in WebSocket permessage-deflate decompression",
+      "severity": "moderate",
+      "vulnerable_versions": ">=8.1.0 <8.10.2"
+    },
+    {
+      "id": 1240035,
+      "url": "https://github.com/advisories/GHSA-pmjh-fq2x-6v4x",
+      "title": "undici vulnerable to Denial of Service via orphaned RetryHandler response body",
+      "severity": "moderate",
+      "vulnerable_versions": ">=8.0.0 <8.10.2"
+    },
+    {
+      "id": 1240037,
+      "url": "https://github.com/advisories/GHSA-r53p-7pc4-xj5r",
+      "title": "undici vulnerable to downstream response splitting via retry interceptor",
+      "severity": "low",
+      "vulnerable_versions": ">=8.0.0 <8.10.2"
+    },
+    {
+      "id": 1240040,
+      "url": "https://github.com/advisories/GHSA-rfgv-xxqx-mfg5",
+      "title": "undici vulnerable to Denial of Service via unrequested WebSocket subprotocol",
+      "severity": "high",
+      "vulnerable_versions": ">=8.0.0 <8.10.2"
+    },
+    {
+      "id": 1240043,
+      "url": "https://github.com/advisories/GHSA-3xpg-4rpp-hhhm",
+      "title": "undici vulnerable to Denial of Service via unbounded decompression of compressed responses",
+      "severity": "moderate",
+      "vulnerable_versions": ">=8.0.0 <8.10.2"
+    },
+    {
+      "id": 1240045,
+      "url": "https://github.com/advisories/GHSA-2jfj-6hjv-fm6j",
+      "title": "undici vulnerable to cross-user cookie disclosure via Set-Cookie caching in shared caches",
+      "severity": "moderate",
+      "vulnerable_versions": ">=8.0.0 <8.10.2"
+    },
+    {
+      "id": 1240047,
+      "url": "https://github.com/advisories/GHSA-2gqq-gqf2-x968",
+      "title": "undici vulnerable to response truncation via oversized chunked responses in the dump interceptor",
+      "severity": "low",
+      "vulnerable_versions": ">=8.0.0 <8.10.2"
+    },
+    {
+      "id": 1240049,
+      "url": "https://github.com/advisories/GHSA-w293-vg96-wgc3",
+      "title": "undici vulnerable to TLS certificate validation bypass via dropped connect options in BalancedPool",
+      "severity": "high",
+      "vulnerable_versions": ">=8.0.0 <8.10.2"
+    },
+    {
+      "id": 1240051,
+      "url": "https://github.com/advisories/GHSA-8436-99hf-9mmv",
+      "title": "undici vulnerable to caching and replay of unsafe HTTP method responses",
+      "severity": "low",
+      "vulnerable_versions": ">=8.0.0 <8.10.2"
+    },
+    {
+      "id": 1240053,
+      "url": "https://github.com/advisories/GHSA-vp8m-p9jh-q5pm",
+      "title": "undici vulnerable to cross-origin cache poisoning via missing origin isolation in interceptors",
+      "severity": "high",
+      "vulnerable_versions": ">=8.10.0 <8.10.2"
+    },
+    {
+      "id": 1240054,
+      "url": "https://github.com/advisories/GHSA-rx4f-c7p8-82vq",
+      "title": "undici vulnerable to Denial of Service via WebSocketStream unclean close",
+      "severity": "moderate",
+      "vulnerable_versions": ">=8.0.0 <8.10.2"
+    }
+  ]
+}

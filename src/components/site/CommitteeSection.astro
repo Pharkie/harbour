@@ -1,0 +1,92 @@
+---
+import Avatar from "./Avatar.astro";
+import type { CommitteePositionView } from "../../services/committee.js";
+
+// One committee group (Executive / Subcommittees): a grid of roles, each showing
+// its holder(s) — headshot + name, linked to the Find-a-therapist profile when
+// the member is listed — plus the role mailbox.
+//
+// TWO columns, not three, until 2xl — and the mailbox WRAPS rather than
+// truncating. Three columns gave 277px cells at a 1280 viewport, and the
+// addresses need 289–367px: eleven of the sixteen rendered as
+// "publications@<the Society's domain>…", which is the one kind of text where
+// clipping destroys the whole value of the line. Two columns give 431px, which
+// fits every address the Society has. `break-words` is the backstop for a longer
+// one, a narrow phone, or a large text size: a wrapped address is still an
+// address, an elided one is not.
+interface Props {
+  legend: string;
+  blurb: string;
+  positions: CommitteePositionView[];
+}
+const { legend, blurb, positions } = Astro.props;
+
+const nameParts = (n: string) => {
+  const i = n.lastIndexOf(" ");
+  return i > 0 ? { first: n.slice(0, i), last: n.slice(i + 1) } : { first: n, last: "" };
+};
+---
+
+<section class="mx-5 py-9 md:mx-6 lg:mx-11 lg:py-12">
+  {/* A section head on an About page: Lora in the designer's red (ds/patterns.html). */}
+  <h2 class="text-[1.5rem] leading-[1.2] text-brand-text lg:text-[1.875rem]">{legend}</h2>
+  <p class="mb-6 mt-3 text-[1.0625rem] leading-[1.6] text-foreground lg:text-[1.125rem]">{blurb}</p>
+  <ul class="grid list-none grid-cols-1 gap-x-8 gap-y-7 p-0 sm:grid-cols-2 2xl:grid-cols-3">
+    {
+      positions.map((pos) => (
+        <li class="flex flex-col gap-2.5">
+          <div class="mono text-kicker uppercase tracking-[0.1em] text-foreground-subtle">{pos.title}</div>
+          {pos.holders.length > 0 ? (
+            <ul class="flex list-none flex-col gap-2 p-0">
+              {pos.holders.map((h) => (
+                <li class="flex items-center gap-3">
+                  <Avatar
+                    first={nameParts(h.name).first}
+                    last={nameParts(h.name).last}
+                    seed={h.memberId ?? h.name}
+                    size={40}
+                    photoUrl={h.hasPhoto && h.memberId ? `/api/members/${h.memberId}/photo` : undefined}
+                  />
+                  <span class="flex min-w-0 flex-col">
+                    {/* The name is a 44px tap target the width of its words;
+                        `-my-3` hands the extra back, so the name and its term
+                        sit where they did beside the avatar. With a mouse
+                        (`pointer-fine:`) it keeps its drawn line. */}
+                    {h.slug ? (
+                      <a
+                        href={`/find-a-therapist/${h.slug}`}
+                        class="pm-control -my-3 self-start font-serif text-small font-semibold leading-tight text-foreground no-underline hover:text-primary hover:underline pointer-fine:my-0"
+                      >
+                        {h.name}
+                      </a>
+                    ) : (
+                      <span class="font-serif text-small font-semibold leading-tight">{h.name}</span>
+                    )}
+                    {h.term && <span class="mt-0.5 text-caption text-foreground-subtle">{h.term}</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <span class="text-caption text-foreground-subtle">Contact via the mailbox.</span>
+          )}
+          {/* A 44px tap target: the padding reaches a one-line address out to
+              44px and the negative margin gives it back, so nothing moves. A
+              long address wraps at phone width, so this is padding rather than
+              `.pm-control`'s min-height, which would pull a two-line address
+              over its neighbours. It reaches 8px up and the rest down, so it
+              stays clear of the name's tap area above it. With a mouse
+              (`pointer-fine:`) it is its drawn line. */}
+          {pos.mailbox && (
+            <a
+              href={`mailto:${pos.mailbox}`}
+              class="mono -mt-2 -mb-[calc(36px_-_1lh)] max-w-full self-start break-words pt-2 pb-[calc(36px_-_1lh)] text-caption text-foreground-subtle no-underline hover:text-primary hover:underline pointer-fine:my-0 pointer-fine:py-0"
+            >
+              {pos.mailbox}
+            </a>
+          )}
+        </li>
+      ))
+    }
+  </ul>
+</section>

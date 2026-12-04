@@ -1,0 +1,84 @@
+---
+import SiteLayout from "../layouts/SiteLayout.astro";
+import { unsubscribeToken, verifyUnsubscribe } from "../services/unsubscribe.js";
+import { recordUnsubscribe } from "../services/campaigns.js";
+import { optOutCategory } from "../services/email-prefs.js";
+import { emailCategoryLabel, isEmailCategory } from "../lib/email-prefs.js";
+import { TITLE_SUFFIX } from "../lib/site-blocks.js";
+
+// One-click unsubscribe. The link carries the member id + an HMAC token, and
+// optionally a category (`c`): with one, we opt them out of just that category;
+// without, we flip the marketing master switch off. Idempotent. When a category
+// link succeeds we also offer an "all marketing" link (its own master token).
+export const prerender = false;
+
+const m = Astro.url.searchParams.get("m") ?? "";
+const t = Astro.url.searchParams.get("t") ?? "";
+const c = Astro.url.searchParams.get("c") ?? "";
+
+let ok = false;
+let name: string | undefined;
+let category: string | null = null; // the category we unsubscribed from, if any
+let allUrl: string | undefined; // "unsubscribe from all marketing" (from a category page)
+
+if (m && t) {
+  if (c && isEmailCategory(c) && verifyUnsubscribe(m, t, c)) {
+    const r = await optOutCategory(m, c);
+    ok = r.ok;
+    name = r.name;
+    category = ok ? c : null;
+    if (ok) allUrl = `/unsubscribe?m=${m}&t=${unsubscribeToken(m)}`;
+  } else if (!c && verifyUnsubscribe(m, t)) {
+    const r = await recordUnsubscribe(m);
+    ok = r.ok;
+    name = r.name;
+  }
+}
+---
+
+<SiteLayout noindex title={`Unsubscribe${TITLE_SUFFIX}`}>
+  <section class="mx-auto max-w-[560px] px-6 py-20 text-center">
+    {
+      ok ? (
+        <>
+          <p class="kicker">Unsubscribed</p>
+          {category ? (
+            <>
+              <h1 class="mt-3 text-subhead">You’re unsubscribed from {emailCategoryLabel(category).toLowerCase()}{name ? `, ${name}` : ""}.</h1>
+              <p class="mt-3 text-small leading-relaxed text-foreground-muted">
+                You won’t get these emails any more. You’ll still receive other Society mail you’re
+                subscribed to, and essential account messages (renewals, receipts, password resets).
+                Manage every category from <a href="/account/details" class="text-primary no-underline hover:underline">your account</a>.
+              </p>
+              {allUrl && (
+                <p class="mt-4 text-caption text-foreground-muted">
+                  Prefer to stop all news and updates? <a href={allUrl} class="text-primary no-underline hover:underline">Unsubscribe from everything</a>.
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              <h1 class="mt-3 text-subhead">You’re unsubscribed{name ? `, ${name}` : ""}.</h1>
+              <p class="mt-3 text-small leading-relaxed text-foreground-muted">
+                You’ll no longer receive news and updates from us. You’ll still get essential account
+                messages (renewals, receipts, password resets). Changed your mind? Turn them back
+                on in <a href="/account/details#email-prefs" class="text-primary no-underline hover:underline">your account</a>.
+              </p>
+            </>
+          )}
+          <a href="/" class="btn btn-primary mt-6 no-underline">Back to the site</a>
+        </>
+      ) : (
+        <>
+          <p class="kicker">Link not valid</p>
+          <h1 class="mt-3 text-subhead">We couldn’t process that</h1>
+          <p class="mt-3 text-small leading-relaxed text-foreground-muted">
+            This unsubscribe link is invalid or has expired. Please use the link in a recent email,
+            or contact the office to update your preferences.
+          </p>
+          <a href="/contact" class="btn btn-secondary mt-6 no-underline">Contact the office</a>
+        </>
+      )
+    }
+  </section>
+</SiteLayout>

@@ -1,0 +1,263 @@
+---
+import SiteLayout from "../layouts/SiteLayout.astro";
+import BrandShape from "../components/site/BrandShape.astro";
+import { happeningNow, nextEvents } from "../services/events.js";
+import { nudgesFor } from "../services/event-nudges.js";
+import { isCurrentMember } from "../services/membership-check.js";
+import { offlineSections } from "../services/settings.js";
+import { pathIsOffline } from "../lib/site-sections.js";
+import { chromeLinkIsLive } from "../lib/site-routes.js";
+import { listIssues } from "../services/journal.js";
+import { eventDays } from "../lib/format.js";
+import { noPlaceFor } from "../lib/event-waiting-list.js";
+import { THERAPIST_SEARCH_PLACEHOLDER, THERAPIST_SEARCH_ARIA } from "../lib/directory-search.js";
+import { getDraftPageFields, getPageFields, livePagePaths } from "../services/site-pages.js";
+import { fieldText } from "../lib/site-fields.js";
+import { roleCan } from "../lib/capabilities.js";
+import { structuredData } from "../lib/structured-data.js";
+import { BURSARY_NAME, JOURNAL_TITLE, ORG_CHARITY_NUMBER, ORG_FOUNDED_YEAR, ORG_NAME, ORG_SHORT_NAME } from "../lib/org.js";
+
+// THE HOMEPAGE AS THE DESIGN DREW IT (pages 1 and 4),
+// not the old layout restyled. Four bands, the
+// pattern in ds/patterns.html, "The website, as the design drew it": the welcome with
+// the brand shape; three door cards; the bursary appeal over a tinted photo;
+// and the sign-up band, which SiteLayout ends every page on.
+export const prerender = false;
+
+// THE WORDS ARE THE SOCIETY'S; THE COMPOSITION IS NOT. The welcome band's
+// heading and paragraph are NAMED FIELDS (lib/site-fields.ts), each falling
+// back to the copy that shipped, so an unset one is never a hole. The cards
+// and the appeal carry live figures and stay in code.
+const previewing = Astro.url.searchParams.get("preview") === "1" && roleCan(Astro.locals.actor, "website", "read");
+const stored = previewing ? await getDraftPageFields(Astro.locals.actor, "") : await getPageFields("");
+const t = (key: string): string => fieldText("", stored, key);
+// The headline keeps a line break the editor typed: the design breaks it after
+// "Welcome to the".
+const headingLines = t("heroHeading").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+// 🛑 A CARD FOR A SECTION TAKEN OFFLINE IS NOT DRAWN, and a link to a page
+// taken off the site goes elsewhere: a door into a 503 or a 404 is a dead end
+// the visitor blames themselves for.
+const offline = await offlineSections();
+const livePaths = await livePagePaths();
+const directoryOff = pathIsOffline("/find-a-therapist", offline);
+const eventsOff = pathIsOffline("/events", offline);
+const journalOff = pathIsOffline("/journal", offline);
+const approachHref = chromeLinkIsLive("/about/existential-approach", livePaths) ? "/about/existential-approach" : "/about";
+const bursaryLive = chromeLinkIsLive("/bursary", livePaths);
+
+// The next event, real: its days and title, and the one line the card has
+// room for. A full event says so (the booking panel's own rule,
+// lib/event-waiting-list.ts `noPlaceFor`), so every surface that describes the
+// event says the same thing at the same moment; otherwise the panel's first
+// nudge (lib/event-nudges.ts), if it has one.
+const { next } = eventsOff ? { next: null } : await nextEvents();
+const viewerIsMember = await isCurrentMember(Astro.locals.actor);
+const nextFull = next ? noPlaceFor(next, viewerIsMember) : false;
+const nextNudge = next && next.bookingOpen && !nextFull ? ((await nudgesFor([next], new Date(), viewerIsMember)).get(next.id)?.[0] ?? null) : null;
+
+// An online event running right now is foregrounded above everything else, and
+// the strip goes the moment the meeting ends.
+const live = eventsOff ? null : await happeningNow();
+
+// The journal's size, counted, never typed (the handover's data canon): every
+// published piece in every published issue, as /journal/issues counts it.
+const pieces = journalOff ? 0 : (await listIssues()).reduce((n, i) => n + i.articleCount, 0);
+
+// The Society itself, for the search engines. `url` is the request's origin, so
+// this block differs between the beta and production and its hash cannot be in
+// the build-time script-src — the response carries it (lib/structured-data.ts).
+const orgLd = structuredData({
+  "@context": "https://schema.org",
+  "@type": "Organization",
+  name: ORG_NAME,
+  url: Astro.url.origin,
+  ...(ORG_FOUNDED_YEAR ? { foundingDate: String(ORG_FOUNDED_YEAR) } : {}),
+  ...(ORG_CHARITY_NUMBER
+    ? {
+        nonprofitStatus: "https://schema.org/CharitableIncorporatedOrganization",
+        identifier: { "@type": "PropertyValue", propertyID: "UK charity number", value: ORG_CHARITY_NUMBER },
+      }
+    : {}),
+});
+Astro.csp?.insertScriptHash(orgLd.hash);
+
+// The door cards' shared frame: a door a third of the card (shorter on a
+// phone), a sand body, the heading centred, the one button at the foot so the
+// buttons sit level across the row. The body's 12% margins (a percentage of the
+// CARD's width) leave its contents 76% of the card, so the three Large buttons,
+// each the body's full width, share one width as the design draws them.
+const DOOR = "flex h-[140px] items-center justify-center overflow-hidden md:h-[200px] lg:h-[225px]";
+const BODY = "ground-sand flex flex-1 flex-col px-6 pb-8 pt-6 md:px-[12%]";
+const HEADING = "text-center font-serif text-[1.625rem] font-semibold leading-[1.2] text-action md:text-[1.75rem]";
+// The cards' Large buttons, full width, 16px either side: in sentence case
+// the longest label (the journal's title) keeps one line at every width.
+const CARD_BUTTON = "btn btn-primary btn-lg w-full px-4 no-underline";
+const FOOT = "mt-auto flex justify-center pt-8";
+---
+
+<SiteLayout
+  title={`${ORG_NAME}: existential psychotherapy in the UK`}
+  active=""
+  description={`The ${ORG_SHORT_NAME} is the UK professional body for existential psychotherapy: a therapist register, the ${JOURNAL_TITLE} journal, events and training${ORG_FOUNDED_YEAR ? ` since ${ORG_FOUNDED_YEAR}` : ""}.`}
+>
+  <Fragment slot="head">
+    <script type="application/ld+json" set:html={orgLd.json} is:inline />
+  </Fragment>
+
+  {/* ── Happening now: only while an ONLINE event is running ── */}
+  {
+    live && (
+      <section class="bg-accent">
+        <a href={`/events/${live.slug}`} class="site-wrap flex flex-wrap items-center gap-x-3 gap-y-1 py-3 no-underline">
+          <span class="inline-flex items-center gap-1.5">
+            <span class="relative flex h-2 w-2">
+              <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-75" />
+              <span class="relative inline-flex h-2 w-2 rounded-full bg-primary" />
+            </span>
+            <span class="kicker">Happening now</span>
+          </span>
+          <span class="text-small text-foreground">{live.title}</span>
+          {live.attendanceLabel && <span class="text-caption text-foreground-muted">{live.attendanceLabel}</span>}
+        </a>
+      </section>
+    )
+  }
+
+  {/* ── The welcome band ──
+      TWO LAYOUTS, AT 768px AND 1024px, as for the whole page.
+      While the cards are one column (below 1024px) the welcome is the first
+      block of that column: a sand panel in the page's margins, its words set
+      in as a door card's body, so its edges and its text line up with the
+      cards under it. From 1024px it is the full band the design draws, with the
+      shape beside the words. */}
+  <section class="ground-sand max-lg:bg-surface">
+    <div class="site-wrap max-lg:pt-4 md:max-lg:pt-8">
+      <div class="ground-sand grid items-center gap-6 px-6 py-10 md:px-[12%] md:py-16 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:gap-16 lg:bg-transparent lg:px-0 lg:py-28">
+        <div class="order-2 lg:order-1">
+          <h1 class="font-serif text-[2rem] font-semibold leading-[1.15] text-action md:text-[2.5rem]">
+            {headingLines.map((line, i) => (i === 0 ? line : <Fragment><br />{line}</Fragment>))}
+          </h1>
+          <p class="mt-5 max-w-[62ch] text-body text-foreground md:text-[1.125rem] md:leading-[1.55]">{t("heroLead")}</p>
+          {/* Under 768px the button is the panel's width less a card body's
+              inset; in sentence case its label keeps one line at 375px. */}
+          <a href={approachHref} class="btn btn-primary btn-lg mt-8 w-full no-underline md:mt-10 md:w-auto">Read about existential therapy</a>
+        </div>
+        <BrandShape of="welcome" id="shape-welcome" class="order-1 w-[120px] md:w-[200px] lg:order-2 lg:w-full lg:max-w-[374px] lg:justify-self-center" />
+      </div>
+    </div>
+  </section>
+
+  {/* ── Three door cards ── */}
+  <section class="bg-surface">
+    {/* In one column the gap above the first card is the cards' own gap, so
+        the welcome panel reads as the column's first block. */}
+    <div class="site-wrap grid grid-cols-1 gap-8 pb-12 pt-8 md:pb-20 lg:auto-cols-fr lg:grid-flow-col lg:gap-16 lg:py-24">
+      {
+        !directoryOff && (
+          <div class="flex flex-col">
+            <div class:list={[DOOR, "ground-coral-wash"]}>
+              <BrandShape of="therapist" id="shape-therapist" class="w-[50%] md:w-[66%]" />
+            </div>
+            <div class={BODY}>
+              <h2 class={HEADING}>Find a therapist</h2>
+              <p class="mt-5 text-body text-foreground">Find a therapist who suits your needs, in person or online.</p>
+              {/* GET to /find-a-therapist?q=…, so the directory's own search box
+                  (name, place or topic) takes it up. An empty search is the
+                  whole directory. */}
+              <form action="/find-a-therapist" method="get" class="mt-auto flex flex-col pt-6">
+                <input
+                  type="text"
+                  name="q"
+                  class="field w-full"
+                  placeholder={THERAPIST_SEARCH_PLACEHOLDER}
+                  aria-label={THERAPIST_SEARCH_ARIA}
+                  enterkeyhint="search"
+                />
+                <div class="flex justify-center pt-6">
+                  <button type="submit" class={CARD_BUTTON}>Search</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )
+      }
+
+      {
+        !eventsOff && (
+          <article class="flex flex-col">
+            <div class:list={[DOOR, "ground-teal-wash"]}>
+              <BrandShape of="events" id="shape-events" class="w-[43%] md:w-[53%]" />
+            </div>
+            <div class={BODY}>
+              {next ? (
+                <Fragment>
+                  <h2 class={HEADING}>Next event</h2>
+                  <p class="mono mt-5 text-small text-foreground-muted">{eventDays(next.startsAt, next.endsAt)}</p>
+                  <h3 class="mt-1 text-pretty text-body font-semibold leading-snug">
+                    <a href={`/events/${next.slug}`} class="text-foreground no-underline hover:text-action">
+                      {next.title}
+                    </a>
+                  </h3>
+                  {nextFull ? (
+                    <p class="mt-2 text-small text-foreground-muted">No places available</p>
+                  ) : (
+                    nextNudge && <p class="mt-2 text-small text-foreground">{nextNudge}</p>
+                  )}
+                </Fragment>
+              ) : (
+                <Fragment>
+                  <h2 class={HEADING}>Events</h2>
+                  <p class="mt-5 text-body text-foreground">CPD events, discussion groups, conferences and symposia, the Open Forum and the Annual General Meeting.</p>
+                </Fragment>
+              )}
+              <div class={FOOT}>
+                <a href="/events" class={CARD_BUTTON}>See our events</a>
+              </div>
+            </div>
+          </article>
+        )
+      }
+
+      {
+        !journalOff && (
+          <div class="flex flex-col">
+            {/* On a phone the photograph keeps its own shape, so the journal
+                is seen whole rather than cut to a strip. */}
+            <div class="ground-sand aspect-[1812/1153] overflow-hidden p-1 md:aspect-auto md:h-[200px] lg:h-[225px]">
+              <img src="/photos/journal-on-green.jpg" alt="" width="1812" height="1153" loading="lazy" class="h-full w-full object-cover" />
+            </div>
+            <div class={BODY}>
+              <h2 class={HEADING}>Read our journal online</h2>
+              <p class="mt-5 text-body text-foreground">
+                Our journal, <i>{JOURNAL_TITLE}</i>, is online with {pieces.toLocaleString("en-GB")} articles and book reviews.
+              </p>
+              <div class={FOOT}>
+                <a href="/journal" class={CARD_BUTTON}>{JOURNAL_TITLE}</a>
+              </div>
+            </div>
+          </div>
+        )
+      }
+    </div>
+  </section>
+
+  {/* ── The appeal: the bursary fund, over the tinted books ── */}
+  {
+    bursaryLive && (
+      <section class="relative isolate overflow-hidden">
+        <img src="/photos/open-books.jpg" alt="" width="2400" height="1600" loading="lazy" class="absolute inset-0 -z-10 h-full w-full object-cover" />
+        <div class="appeal-tint absolute inset-0 -z-10" aria-hidden="true"></div>
+        <div class="site-wrap py-14 md:py-20 lg:py-24">
+          <h2 class="max-w-[22ch] font-serif text-[2rem] font-semibold leading-[1.15] text-action md:text-[2.5rem]">Help us grow the field of existential therapy</h2>
+          <p class="mt-5 max-w-[72ch] text-body text-foreground md:text-[1.125rem] md:leading-[1.55]">
+            Our {BURSARY_NAME} Fund supports students of existential psychotherapy in financial need. A donation of any size helps a student continue their training.
+          </p>
+          {/* It names the fund because it goes to the fund's page; the header's
+              Donate goes to the general one. */}
+          <a href="/bursary" class="btn btn-primary btn-lg mt-8 w-full no-underline md:mt-10 md:w-auto">Donate to the bursary fund</a>
+        </div>
+      </section>
+    )
+  }
+</SiteLayout>

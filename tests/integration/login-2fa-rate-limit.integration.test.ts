@@ -1,0 +1,97 @@
+import * as OTPAuth from "otpauth";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+
+const hasDb = await testDbAvailable();
+
+/**
+ * THE SECOND FACTOR IS LIMITED PER ACCOUNT, NOT ONLY PER ADDRESS.
+ *
+ * Whoever reaches the code step already holds the password, and a fresh
+ * challenge costs them one more password POST. A limit keyed on the IP alone is
+ * spread across as many addresses as they can rent, so the count that matters
+ * is the account's: ten wrong codes in fifteen minutes, from anywhere, and the
+ * step refuses until the window passes, the right code included.
+ */
+describe.skipIf(!hasDb)("two-factor sign-in step, per-account limit (integration)", () => {
+  let db: Awaited<ReturnType<typeof getTestDb>>;
+  let tf: typeof import("../../src/services/two-factor.js");
+  let schema: typeof import("../../src/db/schema/index.js");
+  let route: typeof import("../../src/pages/api/auth/login-2fa.js");
+
+  const who = { id: "00000000-0000-4000-8000-0000000002fa", role: "member" as const };
+  const totp = (secret: string) =>
+    new OTPAuth.TOTP({ issuer: "x", label: "x", algorithm: "SHA1", digits: 6, period: 30, secret: OTPAuth.Secret.fromBase32(secret) }).generate();
+
+  beforeAll(async () => {
+    db = await getTestDb();
+    tf = await import("../../src/services/two-factor.js");
+    schema = await import("../../src/db/schema/index.js");
+    route = await import("../../src/pages/api/auth/login-2fa.js");
+  });
+  afterAll(async () => resetDb());
+
+  let secret: string;
+  let challenge: string;
+  beforeEach(async () => {
+    await resetDb();
+    await db.insert(schema.members).values({ id: who.id, email: "iris.mendel@example.org", firstName: "Iris", lastName: "Mendel" });
+    ({ secret } = await tf.startEnrolment(who));
+    await tf.confirmEnrolment(who, totp(secret));
+    challenge = await tf.createLoginChallenge(who.id);
+  });
+
+  /** One POST of the code step, from `ip`; answers where it sends the browser. */
+  const submit = async (code: string, ip: string): Promise<string> => {
+    const url = new URL("http://localhost/api/auth/login-2fa");
+    const request = new Request(url, { method: "POST", body: new URLSearchParams({ code }), headers: { "content-type": "application/x-www-form-urlencoded" } });
+    const res = await route.POST({
+      request,
+      url,
+      clientAddress: ip,
+      cookies: { get: (name: string) => (name === tf.CHALLENGE_COOKIE ? { value: challenge } : undefined), set: () => {}, delete: () => {}, has: () => false },
+      redirect: (to: string, status = 302) => new Response(null, { status, headers: { location: to } }),
+    } as never);
+    return res.headers.get("location") ?? "";
+  };
+
+  it("refuses the right code once the account has had ten wrong ones, from ten different addresses", async () => {
+    for (let i = 1; i <= 10; i++) expect(await submit("000000", `203.0.113.${i}`)).toContain("error=1");
+    // A fresh address the IP limit has never seen: only the account's count stops it.
+    expect(await submit(totp(secret), "198.51.100.7")).toContain("error=rate");
+  });
+
+  it("signs in with the right code under the limit, and forgets the wrong ones", async () => {
+    for (let i = 1; i <= 3; i++) await submit("000000", `203.0.113.${i}`);
+    expect(await submit(totp(secret), "198.51.100.7")).toBe("/account");
+    expect(await db.select().from(schema.rateLimits)).not.toContainEqual(expect.objectContaining({ key: `2fa-member:${who.id}` }));
+  });
+
+  /** What a counter stands at now (0 when it has no row). */
+  const countOf = async (key: string): Promise<number> =>
+    (await db.select().from(schema.rateLimits)).find((r) => r.key === key)?.count ?? 0;
+
+  it("a locked-out member retrying does not fill the address their colleagues share", async () => {
+    for (let i = 1; i <= 10; i++) await submit("000000", `203.0.113.${i}`);
+    for (let i = 0; i < 12; i++) expect(await submit("000000", "192.0.2.50")).toContain("error=rate");
+    expect(await countOf("2fa:192.0.2.50")).toBe(0);
+  });
+
+  it("a blocked address does not fill the member's own count", async () => {
+    await db.insert(schema.rateLimits).values({ key: "2fa:192.0.2.60", count: 10 });
+    for (let i = 0; i < 12; i++) expect(await submit("000000", "192.0.2.60")).toContain("error=rate");
+    expect(await countOf(`2fa-member:${who.id}`)).toBe(0);
+  });
+
+  it("step-up codes give back the other count too, in both directions", async () => {
+    await db.insert(schema.rateLimits).values({ key: `2fa-member:${who.id}`, count: 10 });
+    await expect(tf.verifyStepUp(who, "000000", { ip: "192.0.2.70", purpose: "api_key_roll" })).rejects.toMatchObject({ code: "rate_limited" });
+    expect(await countOf("2fa:192.0.2.70")).toBe(0);
+
+    await db.delete(schema.rateLimits);
+    await db.insert(schema.rateLimits).values({ key: "2fa:192.0.2.71", count: 10 });
+    await expect(tf.verifyStepUp(who, "000000", { ip: "192.0.2.71", purpose: "api_key_roll" })).rejects.toMatchObject({ code: "rate_limited" });
+    expect(await countOf(`2fa-member:${who.id}`)).toBe(0);
+  });
+});

@@ -1,0 +1,95 @@
+---
+import ContactSender from "../ContactSender.astro";
+import { recipientName, type RecipientKey } from "../../../lib/contact-topics.js";
+import { contactStatusMessage } from "../../../lib/contact-status.js";
+import { getOfficeEmail } from "../../../services/settings.js";
+
+/**
+ * "Send us a message" — a contact form the Society can put on any page.
+ *
+ * 🛑 NO ADDRESS IS RENDERED. The form carries a recipient KEY; the relay looks
+ * the mailbox up on the server. A page that printed membership@… would have it
+ * harvested inside a week, and the Society would be unable to change the address
+ * without editing every page that names it.
+ *
+ * It posts to /api/contact — the SAME relay as /contact, with the same honeypot,
+ * the same per-IP limit and the same log. A second contact pathway would mean a
+ * second set of spam defences, and the second one is always the weaker.
+ *
+ * No JavaScript: a plain form POST that redirects back to this page with a
+ * status, exactly as the mailing-list signup does.
+ */
+interface Props {
+  recipient: RecipientKey;
+  /** This page's own address, so the reader comes back to where they were. */
+  slug: string;
+}
+const { recipient, slug } = Astro.props;
+
+// The banner wording is shared with /contact so both branches of the
+// confirmation are testable in one place.
+//
+// 🛑 ONLY THE FORM THAT WAS USED ANSWERS. A page may carry two of these — "write
+// to Membership" and "write to the journal" — and a banner keyed on `status`
+// alone would appear on both, so writing to one would tell the reader their
+// message to the other had gone as well. The relay puts the recipient in the
+// query for exactly this.
+const params = Astro.url.searchParams;
+const mine = params.get("to") === recipient;
+const banner = mine ? contactStatusMessage(params.get("status"), { officeEmail: await getOfficeEmail() }) : null;
+const to = recipientName(recipient);
+const member = Astro.locals.member;
+---
+
+{/* The id carries the recipient, so two blocks on one page are two anchors
+    rather than a duplicate id the browser resolves to whichever came first. */}
+<div id={`send-a-message-${recipient}`} class="not-prose my-8 border border-border bg-surface p-6">
+  <form method="POST" action="/api/contact" class="flex flex-col gap-4">
+    <input type="hidden" name="recipient" value={recipient} />
+    <input type="hidden" name="next" value={`/${slug}`} />
+    {
+      banner && (
+        <p
+          class:list={["notice text-caption", banner.ok ? "notice-success" : "notice-danger"]}
+          role="status"
+        >
+          {banner.text}
+        </p>
+      )
+    }
+    {/* Named, not addressed. The reader is told WHO reads it, which is the part
+        that decides whether they write — and it is the recipient's role, so it
+        stays true when the person holding it changes. */}
+    <div class="font-serif text-body font-semibold leading-tight">Send a message to {to}</div>
+    {
+      member ? (
+        <ContactSender member={member} />
+      ) : (
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <label class="flex flex-col gap-1.5">
+            <span class="field-label">Your name</span>
+            <input class="field" name="name" required autocomplete="name" />
+          </label>
+          <label class="flex flex-col gap-1.5">
+            <span class="field-label">Email</span>
+            <input class="field" type="email" name="email" required autocomplete="email" />
+          </label>
+        </div>
+      )
+    }
+    <label class="flex flex-col gap-1.5">
+      <span class="field-label">Message</span>
+      <textarea class="field min-h-32" name="message" required></textarea>
+    </label>
+    {/* Honeypot: hidden from people, tempting to bots. Off-screen and
+        aria-hidden, never tab-reachable. A filled value is treated as spam by
+        the handler — the same field name and the same treatment as /contact,
+        because two spellings would be two things to keep in step. */}
+    <div class="absolute left-[-9999px]" aria-hidden="true">
+      <label>Company<input name="company" tabindex="-1" autocomplete="off" /></label>
+    </div>
+    <div>
+      <button type="submit" class="btn btn-primary">Send message</button>
+    </div>
+  </form>
+</div>

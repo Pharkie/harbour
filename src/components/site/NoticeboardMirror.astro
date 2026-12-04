@@ -1,0 +1,30 @@
+---
+// Put inside a form that draws the Newsletter and Noticeboard boxes.
+// Noticeboard follows Newsletter until the member changes it themselves, so the
+// page shows that: while they have not touched Noticeboard, it mirrors
+// Newsletter, and the form says so with a hidden `noticeboard_touched` field
+// ("1" once they touch it). The server records a Noticeboard choice only then.
+// Without JS the field is absent and the server compares the posted box with
+// what was drawn. Only the boxes marked `data-follows` mirror: a member who has
+// already chosen Noticeboard keeps their own answer on screen.
+---
+
+<script>
+  for (const form of document.querySelectorAll<HTMLFormElement>("form")) {
+    const news = form.querySelector<HTMLInputElement>('input[name="cat:newsletter"]');
+    const board = form.querySelector<HTMLInputElement>('input[name="cat:noticeboard"]');
+    if (!news || !board) continue;
+    const touched = document.createElement("input");
+    touched.type = "hidden";
+    touched.name = "noticeboard_touched";
+    touched.value = "0";
+    form.append(touched);
+    const following = board.dataset.follows === "1";
+    news.addEventListener("change", () => {
+      if (following && touched.value === "0") board.checked = news.checked;
+    });
+    board.addEventListener("change", () => {
+      touched.value = "1";
+    });
+  }
+</script>

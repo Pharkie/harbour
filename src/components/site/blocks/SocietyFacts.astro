@@ -1,0 +1,46 @@
+---
+import { moduleOn } from "../../../lib/modules.js";
+import { JOURNAL_TITLE, ORG_CHARITY_NUMBER, ORG_FOUNDED_LINE } from "../../../lib/org.js";
+import { activeMemberCount } from "../../../services/members.js";
+
+/**
+ * The Society at a glance: a reference block to scan, not a sentence to read.
+ *
+ * 🛑 THE WORDING IS NOT EDITABLE, deliberately, and each line has a reason.
+ *
+ * "Members" means ACTIVE members, not everyone who has ever been one, and it is
+ * COUNTED rather than typed — the canon forbids typing a figure.
+ *
+ * The register row says "members who choose to be listed publicly" because
+ * the Society accredits TRAININGS: an individual's accreditation is
+ * UKCP/BACP/other and awarded elsewhere, and many listings record none. A
+ * listing shows its own; a summary must not award one to all of them.
+ *
+ * The charity number is why this panel exists as an embed at all: it belongs on
+ * the page a stranger reads to decide whether the Society is real.
+ *
+ * Set in the body's type, unboxed (ds/patterns.html, "facts placed in the
+ * body"): the term in 600 beside its detail, the terms in one column, no rule
+ * and no mono labels, so it sits in a section page's body as text does.
+ */
+const memberCount = await activeMemberCount();
+
+const FACTS: [string, string][] = [
+  ...(ORG_FOUNDED_LINE ? ([["Founded", ORG_FOUNDED_LINE]] as [string, string][]) : []),
+  ["Members", `${memberCount.toLocaleString("en-GB")}, UK and abroad`],
+  ...(ORG_CHARITY_NUMBER ? ([["Registered charity", `No. ${ORG_CHARITY_NUMBER}`]] as [string, string][]) : []),
+  ...(moduleOn("journal") ? ([["Journal", `${JOURNAL_TITLE}, since 1990`]] as [string, string][]) : []),
+  ["Register", "Members who choose to be listed publicly"],
+];
+---
+
+<dl class="not-prose my-8 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-[1.0625rem] leading-[1.6] first:mt-0 sm:gap-x-10 lg:text-[1.125rem]">
+  {
+    FACTS.map(([term, detail]) => (
+      <>
+        <dt class="font-semibold text-foreground">{term}</dt>
+        <dd class="m-0 text-foreground">{detail}</dd>
+      </>
+    ))
+  }
+</dl>

@@ -1,0 +1,120 @@
+---
+import { db } from "../../../db/client.js";
+import { sql } from "drizzle-orm";
+import { moduleOn } from "../../../lib/modules.js";
+import { JOURNAL_TITLE } from "../../../lib/org.js";
+
+interface Props {
+  /** The step after this one in this member's order (`nextWalkableStep`): the
+   *  card step for a member who owes a card, details for everybody else. */
+  nextHref: string;
+}
+const { nextHref } = Astro.props;
+
+/**
+ * Step 1. The one place in the flow where selling is the job: the member has
+ * just set a password and does not yet know what it bought them. So it is the
+ * one step with an intro under its heading, and the five things
+ * are laid out as a welcome, not a form: an editorial ink rule and a line icon
+ * each, the website leading across the full width on a desktop.
+ *
+ * The counts are read from the database rather than typed, for the same reason
+ * the email's are: the archive grows, and a number in a welcome flow that is
+ * quietly wrong is worse than no number.
+ */
+// The journal's section only where the journal runs (lib/modules.ts).
+const journal = moduleOn("journal");
+const rows = journal
+  ? await db.execute<{ articles: number; issues: number }>(
+      sql`select (select count(*) from journal_articles) as articles,
+                 (select count(*) from journal_issues) as issues`,
+    )
+  : [];
+const c = rows[0];
+const n = (v: unknown): string => Number(v ?? 0).toLocaleString("en-GB");
+
+// Line icons drawn for this screen (24 px grid, 1.5 stroke, in ink): a page,
+// an open book, a map pin, a calendar, a person. Constants, never member text.
+const ICONS = {
+  website: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M6.5 6.5h.01M9 6.5h.01"/>',
+  journal: '<path d="M12 7.5v12.5"/><path d="M3 5h5.5A3.5 3.5 0 0 1 12 8.5 3.5 3.5 0 0 1 15.5 5H21v13h-5.5a3.5 3.5 0 0 0-3.5 2 3.5 3.5 0 0 0-3.5-2H3z"/>',
+  directory: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>',
+  events: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+  account: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+} as const;
+const glyph = (k: keyof typeof ICONS): string =>
+  `<svg class="size-6 shrink-0 text-foreground-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k]}</svg>`;
+const item = "border-t-2 border-foreground pt-5";
+---
+
+<p class="mt-4 max-w-[52ch] text-lede text-foreground-muted">
+  We’re excited to share the new home of the Society with you. Here is what’s new.
+</p>
+
+<div class="mt-10 grid gap-x-10 gap-y-9 md:grid-cols-2">
+  {/* The website leads: it is what they are looking at and the change they
+      will notice first, and the journal and Find a therapist live in it. */}
+  <section class={`${item} md:col-span-2`}>
+    <h2 class="flex items-center gap-3 font-serif text-subhead">
+      <Fragment set:html={glyph("website")} />
+      A refreshed website
+    </h2>
+    <p class="mt-2 text-body text-foreground-muted">
+      Redesigned, with our new look, and everything in one place instead of two.
+    </p>
+  </section>
+  {
+    journal && (
+      <section class={item}>
+        <h2 class="flex items-center gap-3 font-serif text-subhead">
+          <Fragment set:html={glyph("journal")} />
+          Full access to the journal
+        </h2>
+        <p class="mt-2 text-body text-foreground-muted">
+          Every issue of <em>{JOURNAL_TITLE}</em> from 1990 to this year: {n(c?.articles)} articles across {n(c?.issues)} issues,
+          searchable and free to read while your membership is current.
+        </p>
+      </section>
+    )
+  }
+  <section class={item}>
+    <h2 class="flex items-center gap-3 font-serif text-subhead">
+      <Fragment set:html={glyph("directory")} />
+      Find a therapist
+    </h2>
+    <p class="mt-2 text-body text-foreground-muted">
+      Our public listing of members who see clients. You choose whether to be part of it on a later step.
+    </p>
+  </section>
+  <section class={item}>
+    <h2 class="flex items-center gap-3 font-serif text-subhead">
+      <Fragment set:html={glyph("events")} />
+      Events and CPD
+    </h2>
+    <p class="mt-2 text-body text-foreground-muted">
+      Book and pay for a place, then collect your certificate of attendance afterwards.
+    </p>
+  </section>
+  <section class={item}>
+    <h2 class="flex items-center gap-3 font-serif text-subhead">
+      <Fragment set:html={glyph("account")} />
+      One account
+    </h2>
+    <p class="mt-2 text-body text-foreground-muted">
+      Your membership, payments and listing, all under the password you have just set.
+    </p>
+  </section>
+</div>
+
+{/* 🛑 No way out to /account: the required-action funnel refuses that
+    navigation and bounces the member straight back into the journey.
+
+    "Continue", not the other steps' "Confirm and continue": this screen has
+    nothing to confirm. The closing line says what comes next. */}
+<p class="mt-10 max-w-[52ch] text-lede text-foreground-muted">
+  We’ll now take you through a few short steps to set up your new account.
+</p>
+<div class="mt-6 flex flex-wrap items-center gap-3">
+  <a href={nextHref} class="btn btn-primary">Continue</a>
+</div>
+

@@ -1,0 +1,117 @@
+---
+import OnboardingShell from "../OnboardingShell.astro";
+import StepWelcome from "./StepWelcome.astro";
+import StepDetails from "./StepDetails.astro";
+import StepTraining from "./StepTraining.astro";
+import StepCard from "./StepCard.astro";
+import StepRenewal from "./StepRenewal.astro";
+import StepEmail from "./StepEmail.astro";
+import StepListing from "./StepListing.astro";
+import StepListingAbout from "./StepListingAbout.astro";
+import StepListingWhere from "./StepListingWhere.astro";
+import StepDone from "./StepDone.astro";
+import { EQUALITY_PAGE_LEDE } from "../../../lib/equality-monitoring.js";
+import { ORG_SHORT_NAME } from "../../../lib/org.js";
+import type { WizardResolution } from "../../../services/member-wizard.js";
+import type { DetailsDraft } from "../../../lib/details-draft.js";
+import type { Actor } from "../../../services/authz.js";
+
+/**
+ * The body of one wizard step, in either mode.
+ *
+ * 🛑 One file for both modes, because two copies drift: every prop passed
+ * twice, every new step added twice, and a forgotten one becomes a step that
+ * exists in one mode and not the other. The canonical list already refuses to
+ * let a step exist in the rail and not the pages; this is the same discipline
+ * one layer down.
+ *
+ * The two pages above it (`welcome/step/[step].astro`, `renew/step/[step].astro`)
+ * do nothing but authenticate, obey the resolver's redirect, and render this.
+ */
+interface Props {
+  /** The resolver's answer, already narrowed to the render case. */
+  view: Extract<WizardResolution, { kind: "render" }>;
+  actor: Actor;
+  memberId: string;
+  /** The funnel's return target, if this member was intercepted on their way
+   *  somewhere. Read from the cookie by the page — see lib/required-actions.ts. */
+  returnTo?: string | null;
+  /** The annual round's opening lines on its first screen: what this is and
+   *  when (lib/renewal-notice.ts). */
+  intro?: string;
+  /** What a refused details step typed, drawn in place of the saved record. */
+  draft?: DetailsDraft | null;
+}
+const { view, actor, memberId, returnTo = null, intro, draft = null } = Astro.props;
+const { shape, step, title, card, renewal, studentCheck, studentAnswer, nextHref, backHref, saved, completed, askEquality, error, errorFields, completedAt, gaps } =
+  view;
+const mode = shape.mode ?? "welcome";
+---
+
+{/* `lede` is rare in the wizard. Every numbered step's control stands on its
+    own with nothing under the heading, except two: the annual round's first
+    screen, which says what the renewal is and when (`intro`), and the
+    membership survey, which is not a step, arrives after the Submit, and says
+    why it is being asked. Through the frame's own `lede` rather than the step body, so it sits
+    under the heading by construction. */}
+<OnboardingShell
+  step={step}
+  shape={shape}
+  title={step === "welcome" ? `Welcome to the new ${ORG_SHORT_NAME} website and membership platform` : title}
+  lede={askEquality ? EQUALITY_PAGE_LEDE : intro}
+  backHref={backHref}
+  completed={completed}
+  interstitial={askEquality}
+>
+  {/* One button per step. Every step arrives pre-filled from the record, so a
+      second, quieter control would differ only in throwing the member's edits
+      away. Moving on without saving is what the rail is for.
+
+      `nextHref` serves the screens with somewhere to go and nothing to save
+      (the welcome screen, a card just confirmed, a renewal just confirmed, a
+      training question this member's tier does not ask): each draws a link to
+      the next step.
+
+      🛑 A step body must not write a wizard URL of its own: a literal
+      `/welcome/step/…` drops a member walking the annual round into the
+      cut-over journey mid-flow, and a literal next step skips whatever this
+      member's order puts before it (the card step, for a member who owes a
+      card). `OnboardingShell` states the rule for the rail; this is the same
+      rule for the step bodies. */}
+  {step === "welcome" && <StepWelcome nextHref={nextHref} />}
+  {step === "details" && <StepDetails saved={saved} actor={actor} error={error} errorFields={errorFields} mode={mode} draft={draft} />}
+  {step === "training" && <StepTraining check={studentCheck} answer={studentAnswer} error={error} nextHref={nextHref} mode={mode} />}
+  {/* 🛑 ONE STEP, TWO SCREENS, AND THE RECORD PICKS. `renewal` is non-null only
+      in the annual round and only for a member who owes nothing today — the
+      confirmation case. Everybody else (the whole cut-over, and an overdue
+      member in either mode) gets the ask. Splitting them into two STEPS would
+      have put a hole in the rail; splitting the screen keeps one number, one
+      label and one place in the journey. */}
+  {step === "card" && renewal && (
+    <StepRenewal
+      renewal={renewal}
+      prompt={card.prompt}
+      failed={card.failed}
+      limited={card.limited}
+      saved={card.saved}
+      nextHref={nextHref}
+    />
+  )}
+  {step === "card" && !renewal && (
+    <StepCard
+      prompt={card.prompt}
+      failed={card.failed}
+      limited={card.limited}
+      renewalFailed={card.renewalFailed}
+      saved={card.saved}
+      renewed={card.renewed}
+      nextHref={nextHref}
+      mode={mode}
+    />
+  )}
+  {step === "email" && <StepEmail actor={actor} mode={mode} />}
+  {step === "listing" && <StepListing memberId={memberId} actor={actor} error={error} mode={mode} />}
+  {step === "listing-about" && <StepListingAbout memberId={memberId} actor={actor} error={error} mode={mode} />}
+  {step === "listing-where" && <StepListingWhere memberId={memberId} actor={actor} error={error} mode={mode} />}
+  {step === "done" && <StepDone completed={completedAt} askEquality={askEquality} gaps={gaps} error={error} mode={mode} returnTo={returnTo} />}
+</OnboardingShell>

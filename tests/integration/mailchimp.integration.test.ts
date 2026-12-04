@@ -1,0 +1,306 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+
+import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+
+const hasDb = await testDbAvailable();
+
+// The inbound half is what makes this integration SAFE: an unsubscribe made inside
+// Mailchimp must land in Harbour's own consent record, or the two systems drift and
+// Harbour eventually emails someone who opted out. These pin that, and the two
+// refusals that stop the webhook doing damage.
+describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
+  let db: Awaited<ReturnType<typeof getTestDb>>;
+  let sync: typeof import("../../src/services/mailchimp-sync.js");
+  let ext: typeof import("../../src/services/extensions.js");
+  let schema: typeof import("../../src/db/schema/index.js");
+
+  const admin = { id: "00000000-0000-0000-0000-0000000000f1", role: "superadmin" as const };
+
+  beforeAll(async () => {
+    db = await getTestDb();
+    sync = await import("../../src/services/mailchimp-sync.js");
+    ext = await import("../../src/services/extensions.js");
+    schema = await import("../../src/db/schema/index.js");
+  });
+  afterAll(async () => resetDb());
+  beforeEach(async () => {
+    await resetDb();
+    // extension_settings.updated_by is a real FK, so the acting admin must exist.
+    await db.insert(schema.members).values({ id: admin.id, email: "ext-admin@example.com", firstName: "Ext", lastName: "Admin" });
+  });
+
+  const aMember = async (email: string, optIn = true) => {
+    const [m] = await db.insert(schema.members).values({ email, firstName: "Test", lastName: "Person", marketingOptIn: optIn }).returning();
+    return m!;
+  };
+
+  it("an unsubscribe in Mailchimp opts them out of the NEWSLETTER, not everything", async () => {
+    const m = await aMember("unsub@example.com");
+    const res = await sync.applyMailchimpEvent({ type: "unsubscribe", data: { email: "unsub@example.com" } });
+    expect(res.applied).toBe("unsubscribed-newsletter");
+
+    const prefs = await import("../../src/services/email-prefs.js");
+    const after = (await prefs.getMemberMarketing(admin, m.id))?.categories ?? null;
+    expect(after).not.toBeNull();
+    if (!after) return;
+    expect(after.newsletter).toBe(false);
+    // They left a newsletter — that is not a statement that they no longer want to
+    // hear about events or announcements, so those must survive.
+    expect(after.announcements).toBe(true);
+    expect(after["event-reminders"]).toBe(true);
+
+    // And the master switch stays ON — throwing it would discard consent they
+    // never withdrew.
+    const [row] = await db.select().from(schema.members).where(eq(schema.members.id, m.id));
+    expect(row!.marketingOptIn).toBe(true);
+  });
+
+  it("a Mailchimp 'cleaned' address is suppressed, so Harbour's own sends skip it too", async () => {
+    await aMember("bounced@example.com");
+    const res = await sync.applyMailchimpEvent({ type: "cleaned", data: { email: "bounced@example.com", reason: "hard" } });
+    expect(res.applied).toBe("suppressed");
+
+    const rows = await db.select().from(schema.emailSuppressions).where(eq(schema.emailSuppressions.email, "bounced@example.com"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.reason).toBe("bounce");
+  });
+
+  it("a Mailchimp 'subscribe' does NOT grant consent in Harbour", async () => {
+    // Consent is granted in Harbour. A signup inside Mailchimp must never silently
+    // flip our master switch on for someone who opted out with us.
+    const m = await aMember("optedout@example.com", false);
+    const res = await sync.applyMailchimpEvent({ type: "subscribe", data: { email: "optedout@example.com" } });
+    expect(res.applied).toMatch(/^ignored:/);
+
+    const [after] = await db.select().from(schema.members).where(eq(schema.members.id, m.id));
+    expect(after!.marketingOptIn).toBe(false); // untouched
+  });
+
+  it("REFUSES to rewrite the sign-in email from a webhook, and flags it instead", async () => {
+    // members.email IS the login. This endpoint is authenticated by a secret in the
+    // URL (Mailchimp can't send custom headers), so following an email change would
+    // let anyone holding that URL repoint a member's login at an address they
+    // control and then use "forgot password" to take the account. It also inverts
+    // the architecture: Mailchimp is a PROJECTION of Harbour, not an authority on
+    // identity. So it records a note for staff and changes nothing.
+    const m = await aMember("old@example.com");
+    const res = await sync.applyMailchimpEvent({ type: "upemail", data: { old_email: "old@example.com", new_email: "new@example.com" } });
+    expect(res.applied).toBe("flagged:email-change");
+
+    const [after] = await db.select().from(schema.members).where(eq(schema.members.id, m.id));
+    expect(after!.email).toBe("old@example.com"); // untouched
+
+    const notes = await db.select().from(schema.memberNotes).where(eq(schema.memberNotes.memberId, m.id));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]!.body).toContain("new@example.com");
+    // The note has to say what to DO, and warn about the sync consequence.
+    expect(notes[0]!.body).toMatch(/only ever changed here, by staff/i);
+    expect(notes[0]!.body).toMatch(/two contacts/i);
+  });
+
+  it("ignores an event for an address we don't know", async () => {
+    const res = await sync.applyMailchimpEvent({ type: "unsubscribe", data: { email: "stranger@example.com" } });
+    expect(res.applied).toBe("ignored:unknown-email");
+  });
+
+  it("refuses to switch the extension on while its API key is missing", async () => {
+    // Otherwise it would look enabled in the admin while doing nothing at all.
+    //
+    // Asserted on the REFUSAL, not on how the missing credential is named: that
+    // wording depends on whether this box can store credentials at rest, which is
+    // a process-wide env var another test file in the same worker may already have
+    // set (`isolate` gives each file a fresh module registry, not a fresh
+    // process.env). Both namings are pinned in extension-secrets.integration.test.ts,
+    // which controls that variable deliberately. What belongs here is that a
+    // missing key stops the switch, and that the API still reports it by name.
+    await expect(ext.setExtensionEnabled(admin, "mailchimp", true)).rejects.toThrow(/must be set before Mailchimp can be turned on/);
+    const status = await ext.extensionStatus("mailchimp");
+    expect(status!.enabled).toBe(false);
+    expect(status!.configured).toBe(false);
+    expect(status!.missingEnv).toContain("MAILCHIMP_API_KEY");
+  });
+
+  it("stores non-secret settings, ignoring keys the registry doesn't declare", async () => {
+    await ext.setExtensionSettings(admin, "mailchimp", { audienceId: "abc123", campaignsFrom: "2026-09-01", rogueField: "nope" });
+    const cfg = await ext.extensionConfig("mailchimp");
+    expect(cfg.audienceId).toBe("abc123");
+    expect(cfg.campaignsFrom).toBe("2026-09-01");
+    expect(cfg.rogueField).toBeUndefined();
+  });
+
+  it("the sync no-ops while the extension is off, rather than half-running", async () => {
+    await aMember("someone@example.com");
+    const res = await sync.syncMailchimpAudience();
+    expect(res.skipped).toBe(true);
+    expect(res.synced).toBe(0);
+  });
+
+  it("imports NO campaigns while the cut-over date is unset", async () => {
+    // Campaign sends are recorded against members from cut-over onwards only.
+    // An unset date is ambiguous, and the safe reading of an ambiguous boundary
+    // is to import nothing — a skipped run shows up in the admin, whereas rows
+    // written across the boundary have to be deleted by hand afterwards.
+    // The key is captured at import time and the rest of this file needs it ABSENT,
+    // so stub it and re-import just for this test. Without a working key the import
+    // would bail at the dormant check and never reach the cut-over gate, and the
+    // test would pass for entirely the wrong reason.
+    vi.resetModules();
+    // One dash only: the datacentre is `split("-")[1]`, so "a-b-us17" would parse as "b".
+    vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
+    const live = await import("../../src/services/mailchimp-sync.js");
+
+    await db.insert(schema.extensionSettings).values({ key: "mailchimp", enabled: true, settings: { audienceId: "abc123" }, updatedBy: admin.id });
+
+    const res = await live.importMailchimpCampaigns();
+    expect(res.skipped).toBe(true);
+    expect(res.campaigns).toBe(0);
+    expect(res.rows).toBe(0);
+
+    // And it says WHY, rather than looking like a quiet success. This assertion is
+    // the point of the test: it proves we stopped at the cut-over gate specifically.
+    const status = await ext.extensionStatus("mailchimp");
+    expect(status!.lastError).toMatch(/cut-over date/i);
+
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("a campaign imports once: a second run skips it before fetching its recipients", async () => {
+    vi.resetModules();
+    vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
+    const sent = { id: "mc-autumn", title: "Autumn bulletin", subject: "News and opportunities", sentAt: "2026-09-10T09:00:00Z" };
+    const earlier = { id: "mc-summer", title: "Summer bulletin", subject: "Summer news", sentAt: "2026-08-01T09:00:00Z" };
+    const campaignRecipients = vi.fn(async (_campaignId: string) => ({ ok: true as const, emails: ["Reader.One@example.com", "reader.two@example.com", "not-a-member@example.com"] }));
+    vi.doMock("../../src/services/mailchimp.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../../src/services/mailchimp.js")>()),
+      listSentCampaigns: async () => ({ ok: true as const, campaigns: [sent, earlier] }),
+      campaignRecipients,
+    }));
+    try {
+      const live = await import("../../src/services/mailchimp-sync.js");
+      await db.insert(schema.extensionSettings).values({ key: "mailchimp", enabled: true, settings: { audienceId: "abc123", campaignsFrom: "2026-09-01" }, updatedBy: admin.id });
+      const one = await aMember("reader.one@example.com");
+      const two = await aMember("reader.two@example.com");
+
+      const first = await live.importMailchimpCampaigns();
+      expect(first).toEqual({ campaigns: 1, rows: 2, skipped: false });
+
+      const second = await live.importMailchimpCampaigns();
+      expect(second).toEqual({ campaigns: 0, rows: 0, skipped: false });
+      // Only the post-cut-over campaign was ever fetched, and only by the first run.
+      expect(campaignRecipients).toHaveBeenCalledTimes(1);
+      expect(campaignRecipients).toHaveBeenCalledWith("mc-autumn");
+
+      const imported = await db.select().from(schema.mailchimpCampaigns);
+      expect(imported.map((r) => [r.id, r.recipientsImported])).toEqual([["mc-autumn", 2]]);
+      const timeline = await db
+        .select({ memberId: schema.memberCommunications.memberId, subject: schema.memberCommunications.subject })
+        .from(schema.memberCommunications)
+        .where(eq(schema.memberCommunications.externalRef, "mailchimp:mc-autumn"));
+      expect(timeline.map((r) => r.memberId).sort()).toEqual([one.id, two.id].sort());
+      expect(timeline.every((r) => r.subject === "News and opportunities")).toBe(true);
+    } finally {
+      vi.doUnmock("../../src/services/mailchimp.js");
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
+  it("nightly opt-out reconciliation refuses any audience that isn't the LIVE one", async () => {
+    // Consent truth only flows back from the live audience. The test audience holds
+    // throwaway state — including a deliberately-unsubscribed contact for a real
+    // person — so reconciling from it would write fiction into real consent records
+    // the moment someone re-enabled the add-on for a demo.
+    vi.resetModules();
+    vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
+    const live = await import("../../src/services/mailchimp-sync.js");
+    await db.insert(schema.extensionSettings).values({ key: "mailchimp", enabled: true, settings: { audienceId: "db4666701c" }, updatedBy: admin.id });
+
+    const res = await live.nightlyReconcileOptOuts();
+    expect(res.skipped).toBe(true);
+    expect(res.applied).toBe(0);
+
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  // A hard rule: only production writes to the office's working list. Enforced in
+  // code, not just documented, because a doc line is too easy to miss mid-task.
+  //
+  // Each case switches the add-on ON, pointed at the live audience, with a working
+  // key and the API client mocked, so the ONLY thing between the sync and a write
+  // is the guard. Arranged any thinner (the add-on off, say), the sync no-ops for
+  // its own reasons and a refusal case passes with the guard deleted.
+  describe("the live audience", () => {
+    const LIVE = "0447d7df88";
+
+    async function armedSync(harbourEnv: string | undefined) {
+      vi.resetModules();
+      vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
+      vi.stubEnv("HARBOUR_ENV", harbourEnv);
+      const upsertMember = vi.fn(async (_audienceId: string, _m: { email: string }) => ({ ok: true as const }));
+      vi.doMock("../../src/services/mailchimp.js", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("../../src/services/mailchimp.js")>()),
+        upsertMember,
+        setMemberTags: vi.fn(async () => ({ ok: true as const })),
+        archiveMember: vi.fn(async () => ({ ok: true as const })),
+        listAudienceEmails: vi.fn(async () => ({ ok: true as const, contacts: [], total: 0 })),
+      }));
+      const live = await import("../../src/services/mailchimp-sync.js");
+      await db.insert(schema.extensionSettings).values({ key: "mailchimp", enabled: true, settings: { audienceId: LIVE }, updatedBy: admin.id });
+      return { live, upsertMember };
+    }
+
+    afterEach(() => {
+      vi.doUnmock("../../src/services/mailchimp.js");
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    });
+
+    it("is the real audience id", () => {
+      expect(sync.LIVE_AUDIENCE_ID).toBe(LIVE);
+    });
+
+    it.each([
+      ["the committee beta", "preview"],
+      ["HARBOUR_ENV unset", undefined],
+      ["a developer's machine", "development"],
+    ])("REFUSES the nightly sync and the per-member update on %s", async (_where, harbourEnv) => {
+      const m = await aMember("live-guard@example.com");
+      const { live, upsertMember } = await armedSync(harbourEnv);
+
+      const res = await live.syncMailchimpAudience();
+      expect(res).toEqual({ synced: 0, archived: 0, failed: 0, skipped: true });
+      // And it says why, so the admin shows a refusal rather than a quiet success.
+      expect((await ext.extensionStatus("mailchimp"))!.lastError).toMatch(/only production writes to the live Mailchimp audience/);
+
+      await live.syncMailchimpMember(m.id);
+      expect(upsertMember).not.toHaveBeenCalled();
+    });
+
+    it("off production, a run that passes confirmedLiveWrite deliberately still writes", async () => {
+      await aMember("live-guard@example.com");
+      const { live, upsertMember } = await armedSync("preview");
+
+      const res = await live.syncMailchimpAudience({ confirmedLiveWrite: true });
+      expect(res.skipped).toBe(false);
+      expect(upsertMember).toHaveBeenCalledWith(LIVE, expect.objectContaining({ email: "live-guard@example.com" }));
+    });
+
+    it("ALLOWS the nightly sync and the per-member update in production, with no flag", async () => {
+      const m = await aMember("live-guard@example.com");
+      const { live, upsertMember } = await armedSync("production");
+
+      const res = await live.syncMailchimpAudience();
+      expect(res.skipped).toBe(false);
+      expect(res.synced).toBeGreaterThanOrEqual(1);
+      expect(upsertMember).toHaveBeenCalledWith(LIVE, expect.objectContaining({ email: "live-guard@example.com" }));
+
+      upsertMember.mockClear();
+      await live.syncMailchimpMember(m.id);
+      expect(upsertMember).toHaveBeenCalledTimes(1);
+      expect(upsertMember).toHaveBeenCalledWith(LIVE, expect.objectContaining({ email: "live-guard@example.com" }));
+    });
+  });
+});

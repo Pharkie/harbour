@@ -1,0 +1,28 @@
+---
+import { ACCESS_BOX, buyIssueLabel } from "../../lib/membership-access.js";
+import { pounds } from "../../lib/format.js";
+
+// The whole-issue purchase, drawn inside the access box (MembershipAccess's
+// slot) under Join and Sign in, as one thing with it.
+interface Props {
+  issue: { id: string; articleCount: number; pricePennies: number };
+  /** Where the purchase comes back to. */
+  back: string;
+  /** The office address, when the last purchase could not be started. */
+  failedEmail: string | null;
+}
+const { issue, back, failedEmail } = Astro.props;
+---
+
+<p class="mt-6 max-w-[60ch] text-body leading-[1.6] text-foreground">{ACCESS_BOX.purchase}</p>
+{
+  failedEmail && (
+    <p class="mt-2 max-w-[60ch] text-caption text-danger">
+      That purchase couldn’t be started. Please try again, or email <a href={`mailto:${failedEmail}`} class="underline">{failedEmail}</a>.
+    </p>
+  )
+}
+<form method="POST" action={`/api/journal/issues/${issue.id}/purchase`} class="mt-4">
+  <input type="hidden" name="back" value={back} />
+  <button type="submit" class="btn btn-secondary">{buyIssueLabel(issue.articleCount, pounds(issue.pricePennies))}</button>
+</form>

@@ -1,0 +1,71 @@
+---
+import ContactSender from "./ContactSender.astro";
+import { CONTACT_TOPICS } from "../../lib/contact-topics.js";
+import { contactStatusMessage } from "../../lib/contact-status.js";
+import { getOfficeEmail } from "../../services/settings.js";
+
+// The Contact page's form, as the `contact-form` block (lib/site-blocks.ts). The
+// form POSTs to /api/contact, which relays the message to the office mailbox for
+// the chosen topic (reply-to the visitor). Works without JS.
+//
+// A page may send someone here for one topic ("/for-contributors" points a
+// reviewer at "Book and film reviews"), so `?topic=` arrives preselected. It is
+// matched against the real labels and ignored otherwise: an unknown or stale
+// value leaves the first option chosen, a general enquiry, rather than routing
+// on a string nothing offers.
+const topics = CONTACT_TOPICS.map((t) => t.label);
+const chosenTopic = topics.find((t) => t === Astro.url.searchParams.get("topic")) ?? null;
+// Post-submit status, read from the redirect the handler sends back. The wording
+// lives in lib/contact-status.ts so both branches of the confirmation are testable.
+const status = Astro.url.searchParams.get("status");
+const officeEmail = await getOfficeEmail();
+const banner = contactStatusMessage(status, { officeEmail });
+const member = Astro.locals.member;
+---
+
+<form id="contact-form" method="POST" action="/api/contact" class="flex max-w-[44rem] flex-col gap-4">
+  {
+    banner && (
+      <p
+        class:list={["notice text-caption", banner.ok ? "notice-success" : "notice-danger"]}
+        role="status"
+      >
+        {banner.text}
+      </p>
+    )
+  }
+  {
+    member ? (
+      <ContactSender member={member} />
+    ) : (
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <label class="flex flex-col gap-1.5">
+          <span class="field-label">Your name</span>
+          <input class="field" name="name" required autocomplete="name" />
+        </label>
+        <label class="flex flex-col gap-1.5">
+          <span class="field-label">Email</span>
+          <input class="field" type="email" name="email" required autocomplete="email" />
+        </label>
+      </div>
+    )
+  }
+  <label class="flex flex-col gap-1.5">
+    <span class="field-label">Topic</span>
+    <select class="field" name="topic">
+      {topics.map((t) => <option selected={t === chosenTopic}>{t}</option>)}
+    </select>
+  </label>
+  <label class="flex flex-col gap-1.5">
+    <span class="field-label">Message</span>
+    <textarea class="field min-h-40" name="message" required></textarea>
+  </label>
+  {/* Honeypot: hidden from people, tempting to bots. Off-screen + aria-hidden,
+      never tab-reachable. A filled value is treated as spam by the handler. */}
+  <div class="absolute left-[-9999px]" aria-hidden="true">
+    <label>Company<input name="company" tabindex="-1" autocomplete="off" /></label>
+  </div>
+  <div>
+    <button type="submit" class="btn btn-primary">Send message</button>
+  </div>
+</form>

@@ -1,0 +1,207 @@
+import { and, eq } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+
+/**
+ * 🛑 A MEMBERSHIP PAYMENT REACHES THE MONEY LIST.
+ *
+ * Every membership's money arrives as a paid Stripe invoice
+ * (`invoice.payment_succeeded` → `renew_membership`), and Payments, the Sales
+ * report and a person's Payments total read only `contributions`. So the
+ * settlement writes one `subscription` row per paid invoice, and these tests
+ * hold the four ways that goes wrong: a redelivery counted twice, a first
+ * invoice that overtakes its Checkout Session left unrecorded, a refused
+ * membership taking its money off the books, and a Dashboard refund that never
+ * nets off.
+ *
+ * Stripe is live and faked, because the payment intent that a refund names is
+ * asked of Stripe (`invoicePayments.list`); without a key the row is written
+ * with none, which stripe-settlement.integration.test.ts holds.
+ */
+
+/** Invoice id → the payment intent that paid it. Absent: Stripe is unreachable. */
+const paidBy = new Map<string, string>();
+
+vi.mock("stripe", () => {
+  class FakeStripeError extends Error {}
+  class FakeStripe {
+    static errors = { StripeError: FakeStripeError };
+    invoicePayments = {
+      list: async (params: { invoice?: string; status?: string }) => {
+        const pi = params.invoice ? paidBy.get(params.invoice) : undefined;
+        if (!pi) throw new FakeStripeError("Stripe is having a bad night");
+        return { data: params.status === "paid" ? [{ payment: { type: "payment_intent", payment_intent: pi } }] : [] };
+      },
+    };
+    // Read by the best-effort card capture and activation tidy-up, both of
+    // which swallow a refusal; nothing here is about them.
+    subscriptions = {
+      retrieve: async () => {
+        throw new FakeStripeError("not faked");
+      },
+    };
+  }
+  return { default: FakeStripe };
+});
+
+const hasDb = await testDbAvailable();
+
+describe.skipIf(!hasDb)("membership payments in the money ledger (integration)", () => {
+  let db: Awaited<ReturnType<typeof getTestDb>>;
+  let schema: typeof import("../../src/db/schema/index.js");
+  let stripe: typeof import("../../src/services/stripe.js");
+  let reports: typeof import("../../src/services/reports.js");
+  let donations: typeof import("../../src/services/donations.js");
+  let members: typeof import("../../src/services/members.js");
+  let tierId: string;
+  let n = 0;
+  const superadmin = { id: "00000000-0000-4000-8000-00000000a11d", role: "superadmin" } as never;
+
+  beforeAll(async () => {
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_harbour_fake");
+    db = await getTestDb();
+    schema = await import("../../src/db/schema/index.js");
+    stripe = await import("../../src/services/stripe.js");
+    reports = await import("../../src/services/reports.js");
+    donations = await import("../../src/services/donations.js");
+    members = await import("../../src/services/members.js");
+  });
+
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await resetDb();
+  });
+
+  beforeEach(async () => {
+    await resetDb();
+    paidBy.clear();
+    const [t] = await db
+      .insert(schema.membershipTiers)
+      .values({ slug: "uk-member", name: "UK member", pricePennies: 5000, billingInterval: "year", stripePriceId: "price_uk" })
+      .returning({ id: schema.membershipTiers.id });
+    tierId = t!.id;
+  });
+
+  async function aMember(opts: { subscriptionId?: string | null; filingState?: "member" | "archived" } = {}) {
+    const [m] = await db
+      .insert(schema.members)
+      .values({ email: `payer-${n++}@example.org`, firstName: "Ruth", lastName: "Aldous", filingState: opts.filingState ?? "member" })
+      .returning({ id: schema.members.id });
+    if (opts.subscriptionId !== null) {
+      await db.insert(schema.memberships).values({ memberId: m!.id, tierId, status: "active", renewalType: "auto", stripeSubscriptionId: opts.subscriptionId ?? `sub_${n}`, startedAt: new Date("2025-07-01T00:00:00Z") });
+    }
+    return m!.id;
+  }
+
+  const renewal = (o: { subscriptionId: string; invoiceId: string; amount?: number; billingReason?: string; paidAt?: Date; memberId?: string; customerId?: string }) => ({
+    kind: "renew_membership" as const,
+    subscriptionId: o.subscriptionId,
+    currentPeriodEnd: new Date("2027-07-01T00:00:00Z"),
+    invoiceId: o.invoiceId,
+    billingReason: o.billingReason ?? "subscription_cycle",
+    amountPaidPennies: o.amount ?? 5000,
+    customerId: o.customerId ?? null,
+    subscriptionMemberId: o.memberId ?? null,
+    subscriptionTierId: o.memberId ? tierId : null,
+    occurredAt: new Date("2026-07-01T09:00:00Z"),
+    paidAt: o.paidAt ?? new Date("2026-07-01T10:00:00Z"),
+  });
+
+  const ledger = (invoiceId: string) =>
+    db.select().from(schema.contributions).where(and(eq(schema.contributions.type, "subscription"), eq(schema.contributions.stripeInvoiceId, invoiceId)));
+
+  it("a paid renewal is one Membership payment, dated when it was paid, and a redelivery adds nothing", async () => {
+    const member = await aMember({ subscriptionId: "sub_ruth" });
+    paidBy.set("in_ruth_2026", "pi_ruth_2026");
+
+    await stripe.applySettlement(renewal({ subscriptionId: "sub_ruth", invoiceId: "in_ruth_2026", paidAt: new Date("2026-07-03T14:00:00Z") }));
+    await stripe.applySettlement(renewal({ subscriptionId: "sub_ruth", invoiceId: "in_ruth_2026", paidAt: new Date("2026-07-03T14:00:00Z") }));
+
+    const rows = await ledger("in_ruth_2026");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ memberId: member, amountPennies: 5000, status: "succeeded", source: "stripe", stripePaymentIntentId: "pi_ruth_2026" });
+    expect(rows[0]!.createdAt.toISOString()).toBe("2026-07-03T14:00:00.000Z");
+
+    // Next year's invoice is a second payment, not a duplicate of the first.
+    await stripe.applySettlement(renewal({ subscriptionId: "sub_ruth", invoiceId: "in_ruth_2027", paidAt: new Date("2027-07-03T14:00:00Z") }));
+    const all = await db.select().from(schema.contributions).where(eq(schema.contributions.memberId, member));
+    expect(all).toHaveLength(2);
+  });
+
+  it("the unique index holds even if two deliveries both get past the read", async () => {
+    await aMember({ subscriptionId: "sub_race" });
+    await Promise.all([
+      stripe.applySettlement(renewal({ subscriptionId: "sub_race", invoiceId: "in_race" })),
+      stripe.applySettlement(renewal({ subscriptionId: "sub_race", invoiceId: "in_race" })),
+    ]);
+    expect(await ledger("in_race")).toHaveLength(1);
+  });
+
+  it("a first invoice that overtakes its Checkout Session is recorded once, against the joiner", async () => {
+    // A joiner: a pending membership from the join form, no subscription yet.
+    const [m] = await db.insert(schema.members).values({ email: "joiner@example.org", firstName: "Tom", lastName: "Reyes" }).returning({ id: schema.members.id });
+    await db.insert(schema.memberships).values({ memberId: m!.id, tierId, status: "pending" });
+    paidBy.set("in_join", "pi_join");
+
+    await stripe.applySettlement(renewal({ subscriptionId: "sub_join", invoiceId: "in_join", billingReason: "subscription_create", memberId: m!.id, customerId: "cus_join" }));
+    // …then the session it overtook.
+    await stripe.applySettlement({ kind: "activate_membership", subscriptionId: "sub_join", customerId: "cus_join", memberId: m!.id, tierId, rejoinMemberId: null, rejoinMarketingOptIn: false, occurredAt: new Date("2026-07-01T08:59:00Z") });
+
+    const rows = await db.select().from(schema.contributions).where(eq(schema.contributions.memberId, m!.id));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ type: "subscription", amountPennies: 5000, stripeInvoiceId: "in_join", stripePaymentIntentId: "pi_join" });
+  });
+
+  it("an invoice that took nothing writes nothing: a free first year, a card saved ahead of the renewal", async () => {
+    await aMember({ subscriptionId: "sub_free" });
+    await stripe.applySettlement(renewal({ subscriptionId: "sub_free", invoiceId: "in_free", amount: 0, billingReason: "subscription_create" }));
+    expect(await ledger("in_free")).toHaveLength(0);
+  });
+
+  it("🛑 a membership refused to an archived person still has its money on the books", async () => {
+    const member = await aMember({ subscriptionId: "sub_stale", filingState: "archived" });
+    await stripe.applySettlement(renewal({ subscriptionId: "sub_stale", invoiceId: "in_stale" }));
+
+    const rows = await ledger("in_stale");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.memberId).toBe(member);
+    // The membership itself was refused, as before, and filed for the office.
+    const audit = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "membership.archived_payment"));
+    expect(audit).toHaveLength(1);
+  });
+
+  it("an unreachable Stripe costs the row its payment intent, not the row", async () => {
+    await aMember({ subscriptionId: "sub_dark" });
+    await stripe.applySettlement(renewal({ subscriptionId: "sub_dark", invoiceId: "in_dark" }));
+    const rows = await ledger("in_dark");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.stripePaymentIntentId).toBeNull();
+  });
+
+  it("a refund issued in the Stripe Dashboard nets off the membership payment", async () => {
+    await aMember({ subscriptionId: "sub_back" });
+    paidBy.set("in_back", "pi_back");
+    await stripe.applySettlement(renewal({ subscriptionId: "sub_back", invoiceId: "in_back" }));
+
+    await stripe.applySettlement({ kind: "record_refund", paymentIntentId: "pi_back", refundedPennies: 5000, refundId: "re_back" });
+
+    const [row] = await ledger("in_back");
+    expect(row).toMatchObject({ status: "refunded", refundAmountPennies: 5000, stripeRefundId: "re_back" });
+  });
+
+  it("Payments, the Sales report and the person's own payments all show it", async () => {
+    const member = await aMember({ subscriptionId: "sub_seen" });
+    await stripe.applySettlement(renewal({ subscriptionId: "sub_seen", invoiceId: "in_seen", amount: 6000, paidAt: new Date("2026-07-10T12:00:00Z") }));
+
+    const list = await donations.listContributions(superadmin);
+    expect(list.filter((r) => r.kind === "membership").map((r) => r.amountPennies)).toEqual([6000]);
+
+    const sales = await reports.runReport(superadmin, "sales", { period: { from: "2026-07-01", to: "2026-07-31" }, now: new Date("2026-07-26T00:00:00Z") });
+    const allMonths = sales.rows.find((r) => r.cells[0] === "Membership subscriptions" && r.cells[1] === "All months");
+    expect(allMonths?.cells.slice(2)).toEqual([1, 6000, 0, 6000]);
+
+    const own = await members.paymentsByMemberForAdmin(superadmin, member);
+    expect(own.map((p) => [p.label, p.amountPennies])).toEqual([["Membership", 6000]]);
+  });
+});

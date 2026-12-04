@@ -1,0 +1,10 @@
+#!/bin/bash
+# The report-only public check on `git push`, run by the dispatcher
+# setup-hooks.sh installs, after the public backstop (docs/open-source-split.md).
+# It prints what the push adds to public paths and never blocks: what keeps
+# private material out of the public repo is the credential, `bun run
+# public:publish` being the only thing holding the public repo's deploy key.
+ROOT="$(git rev-parse --show-toplevel)"
+command -v bun >/dev/null 2>&1 || exit 0
+bun --no-env-file "$ROOT/scripts/dev/public-pre-push.ts" "$@" || true
+exit 0

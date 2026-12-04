@@ -1,0 +1,19 @@
+# Versions are what the pipeline is actually run with, not floors. Pinned
+# because the PDF text layer is the input: a PyMuPDF change moves character
+# coordinates, and pipe1d's layout model is tuned to them.
+pymupdf==1.28.0          # fitz -- reading and splitting the issue PDF (AGPL-3.0, or commercial)
+beautifulsoup4==4.15.0   # postprocess and the HTML galley
+requests==2.34.2         # Crossref
+
+# Tests only.
+pytest==9.1.1
+
+# Not required. pipe4_extract_citations --sheet exports the extracted
+# references to a Google Sheet for review; the import is inside the function,
+# so every other mode runs without it.
+# gspread
+
+# Not required. correct_print_words --scanned reads each scanned page a second
+# time with Apple's Vision (macOS only); the import is inside vision_lines, so
+# every other mode runs without it.
+# pyobjc-framework-Vision

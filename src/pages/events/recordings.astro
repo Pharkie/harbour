@@ -1,0 +1,62 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import EventsTabs from "../../components/site/EventsTabs.astro";
+import PageHead from "../../components/site/PageHead.astro";
+import { listEvents } from "../../services/events.js";
+import { recordingArchive } from "../../services/event-recordings.js";
+import { eventCategoryLabel, eventDays } from "../../lib/format.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+import { ORG_SHORT_NAME } from "../../lib/org.js";
+
+// The recordings archive: every recording this reader is allowed to watch, most
+// recent event first.
+//
+// 🛑 The list is filtered in the SERVICE, against their role and their
+// membership. Nothing on this page decides anything — it cannot
+// render a link it was never given, which is the point.
+export const prerender = false;
+
+const archive = await recordingArchive(Astro.locals.actor);
+const total = archive.reduce((n, e) => n + e.recordings.length, 0);
+const { upcoming, past } = await listEvents();
+---
+
+<SiteLayout
+  title={`Event recordings${TITLE_SUFFIX}`}
+  active="Events"
+  description={`Recordings of past ${ORG_SHORT_NAME} webinars, symposia and conferences.`}
+>
+  <PageHead heading="Recordings" flush>
+    <EventsTabs active="recordings" upcomingCount={upcoming.length} pastCount={past.length} recordingCount={total} />
+  </PageHead>
+
+  <section class="mx-auto w-full max-w-[1326px] px-5 pb-12 md:px-8 lg:px-12">
+    {archive.length === 0 && <p class="py-8 text-body text-foreground">Nothing here yet.</p>}
+    {/* One grid, each row a subgrid of it, so the date column is as wide as
+        its longest date and every title starts in line, as on Past. */}
+    <ul class="m-0 grid list-none grid-cols-1 p-0 sm:grid-cols-[max-content_minmax(0,1fr)] sm:gap-x-6">
+      {archive.map((e) => (
+        <li class="list-row col-span-full grid grid-cols-subgrid items-baseline gap-y-1 py-5">
+          <span class="whitespace-nowrap text-small text-foreground-muted">{eventDays(e.startsAt, e.endsAt)}</span>
+          <div class="min-w-0">
+            <a href={`/events/${e.slug}`} class="pm-control font-serif text-[1.125rem] font-semibold leading-snug text-foreground no-underline hover:text-primary">{e.title}</a>
+            {e.category && <span class="tag ml-2 align-middle">{eventCategoryLabel(e.category)}</span>}
+            <ul class="mt-2 flex flex-col gap-2">
+              {e.recordings.map((r) => (
+                <li>
+                  <a href={r.url} target="_blank" rel="noopener" class="pm-control text-small text-primary no-underline hover:underline">
+                    {r.label} ↗
+                  </a>
+                  {r.host && <span class="ml-2 text-caption text-foreground-muted">{r.host}</span>}
+                  {/* The passcode travels with the link it opens; it reached
+                      this page only because the service admitted this reader. */}
+                  {r.accessNote && <span class="mt-0.5 block text-caption text-foreground-muted">{r.accessNote}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </li>
+      ))}
+    </ul>
+  </section>
+</SiteLayout>

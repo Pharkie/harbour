@@ -1,0 +1,275 @@
+import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+
+// Storage reads STORAGE_DIR once, at module load: point it at scratch before
+// any service is imported, so stored files can be looked for (and missed).
+const STORAGE = mkdtempSync(join(tmpdir(), "harbour-proposals-"));
+process.env.STORAGE_DIR = STORAGE;
+
+const hasDb = await testDbAvailable();
+
+/**
+ * PROPOSING A SESSION (docs/conference-proposals.md): what the database
+ * keeps when somebody proposes, what the receipt says, who can add a guest
+ * proposal to a membership, and that an erasure and an export both reach a
+ * proposal whose answers hold no member id.
+ */
+describe.skipIf(!hasDb)("proposing a session (integration)", () => {
+  let db: Awaited<ReturnType<typeof getTestDb>>;
+  let schema: typeof import("../../src/db/schema/index.js");
+  let svc: typeof import("../../src/services/event-proposals.js");
+  let forms: typeof import("../../src/services/forms.js");
+  let events: typeof import("../../src/services/events.js");
+  let drizzle: typeof import("drizzle-orm");
+  let format: typeof import("../../src/lib/format.js");
+
+  const admin = { id: "00000000-0000-0000-0000-0000000000f3", role: "events_admin" as const };
+  let member: { id: string; role: "member" };
+  let other: { id: string; role: "member" };
+
+  beforeAll(async () => {
+    db = await getTestDb();
+    schema = await import("../../src/db/schema/index.js");
+    svc = await import("../../src/services/event-proposals.js");
+    forms = await import("../../src/services/forms.js");
+    events = await import("../../src/services/events.js");
+    drizzle = await import("drizzle-orm");
+    format = await import("../../src/lib/format.js");
+  });
+  afterAll(async () => resetDb());
+  beforeEach(async () => {
+    await resetDb();
+    await db.insert(schema.members).values({ id: admin.id, email: "events@example.org", firstName: "Ben", lastName: "Organiser" });
+    const [m] = await db.insert(schema.members).values({ email: "ruth@example.org", firstName: "Ruth", lastName: "Adebayo" }).returning({ id: schema.members.id });
+    const [o] = await db.insert(schema.members).values({ email: "tom@example.org", firstName: "Tom", lastName: "Whitfield" }).returning({ id: schema.members.id });
+    member = { id: m!.id, role: "member" };
+    other = { id: o!.id, role: "member" };
+  });
+
+  const day = (offset: number, from = new Date()) => format.londonDayKey(new Date(from.getTime() + offset * 86_400_000));
+
+  /** A published conference with a call open for a week, and three questions. */
+  async function arrange() {
+    const ev = await events.createEvent(admin, { title: "Annual Conference 2027" });
+    await db.update(schema.events).set({ published: true, startsAt: new Date(Date.now() + 60 * 86_400_000) }).where(drizzle.eq(schema.events.id, ev.id));
+    const { formId } = await svc.ensureEventProposalForm(admin, ev.id);
+    await forms.addQuestion(admin, formId, { kind: "long_text", label: "Programme biography", required: true });
+    await forms.addQuestion(admin, formId, { kind: "one_choice", label: "Ideal format", required: true, choices: [{ label: "45 minutes" }, { label: "90 minutes" }] });
+    const f = await forms.addQuestion(admin, formId, { kind: "file", label: "Supporting paper", fileTypes: ["pdf"], maxFiles: 2 });
+    await svc.setProposalsCloseOn(admin, ev.id, day(7));
+    const [bio, format_, paper] = f.questions as [(typeof f.questions)[number], (typeof f.questions)[number], (typeof f.questions)[number]];
+    const [slug] = await db.select({ slug: schema.events.slug }).from(schema.events).where(drizzle.eq(schema.events.id, ev.id));
+    return { eventId: ev.id, slug: slug!.slug, formId, bio, format: format_, paper };
+  }
+
+  const pdf = (name = "paper.pdf") => new File([new TextEncoder().encode("%PDF-1.7\nhello")], name, { type: "application/pdf" });
+
+  type Arranged = Awaited<ReturnType<typeof arrange>>;
+  /** The post a filled form makes, as FormData would give it. */
+  function post(a: Arranged, over: Record<string, (string | File)[]> = {}) {
+    const entries: Record<string, (string | File)[]> = {
+      title: ["The silence between us"],
+      summary: ["Silence, read as a conversation of its own."],
+      sessionKind: ["workshop"],
+      [`q_${a.bio.id}`]: ["Ruth is an existential psychotherapist in Leeds."],
+      [`q_${a.format.id}`]: [a.format.choices[0]!.id],
+      [`q_${a.paper.id}`]: [pdf()],
+      ...over,
+    };
+    return (name: string) => entries[name] ?? [];
+  }
+  const guest = { name: ["Ruth Adebayo"], email: ["Ruth.Adebayo@Example.org"] };
+
+  /** Files stored for one form. Storage outlives resetDb, so a test looks
+   *  only at its own form's folder. */
+  const stored = (formId: string) => (existsSync(join(STORAGE, "forms", formId)) ? readdirSync(join(STORAGE, "forms", formId)) : []);
+  const proposalRow = async (id: string) => (await db.select().from(schema.eventProposals).where(drizzle.eq(schema.eventProposals.id, id)))[0];
+
+  it("keeps a guest's core on the proposal and their answers, file and all, in the submission", async () => {
+    const a = await arrange();
+    const r = await svc.submitProposal({ eventId: a.eventId, actor: null, getAll: post(a, guest) });
+    if (!r.ok) throw new Error(JSON.stringify(r));
+
+    const p = await proposalRow(r.proposalId);
+    expect(p).toMatchObject({ memberId: null, guestName: "Ruth Adebayo", guestEmail: "ruth.adebayo@example.org", title: "The silence between us", sessionKind: "workshop" });
+    const answers = await forms.readSubmission(p!.submissionId);
+    expect(answers.map((x) => x.label)).toEqual(["Programme biography", "Ideal format", "Supporting paper"]);
+    const file = answers[2]!.value as { files: { key: string; name: string; type: string }[] };
+    expect(file.files).toEqual([expect.objectContaining({ name: "paper.pdf", type: "application/pdf" })]);
+    expect(file.files[0]!.key).toMatch(new RegExp(`^forms/${a.formId}/[0-9a-f-]{36}\\.pdf$`));
+    expect(existsSync(join(STORAGE, file.files[0]!.key)), "the file is in storage").toBe(true);
+  });
+
+  it("proposes a signed-in member as their own record, never as what they typed", async () => {
+    const a = await arrange();
+    const r = await svc.submitProposal({ eventId: a.eventId, actor: member, getAll: post(a, { name: ["Somebody Else"], email: ["else@example.org"] }) });
+    if (!r.ok) throw new Error(JSON.stringify(r));
+    expect(await proposalRow(r.proposalId)).toMatchObject({ memberId: member.id, guestName: null, guestEmail: null });
+  });
+
+  it("refuses the whole post, field by field, and stores nothing, when anything is wrong", async () => {
+    const a = await arrange();
+    const disguised = new File([new TextEncoder().encode("<html><script>alert(1)</script>")], "paper.pdf", { type: "application/pdf" });
+    const r = await svc.submitProposal({ eventId: a.eventId, actor: null, getAll: post(a, { ...guest, email: ["not-an-address"], [`q_${a.bio.id}`]: [""], [`q_${a.paper.id}`]: [disguised] }) });
+    expect(r).toEqual({
+      ok: false,
+      reason: "invalid",
+      errors: { email: "That doesn’t look like an email address.", [`q_${a.bio.id}`]: "Answer this question.", [`q_${a.paper.id}`]: "Upload PDF only." },
+    });
+    expect(await db.select().from(schema.eventProposals)).toHaveLength(0);
+    expect(await db.select().from(schema.formSubmissions)).toHaveLength(0);
+    expect(stored(a.formId), "no file kept from a refused post").toEqual([]);
+  });
+
+  it("closes itself after its last day, and shows nothing before it has one", async () => {
+    const a = await arrange();
+    // Two days on from the closing day's 7, not one: across the autumn clock
+    // change, 24 hours from just after midnight is still the same London day.
+    const after = new Date(Date.now() + 9 * 86_400_000);
+    expect(await svc.submitProposal({ eventId: a.eventId, actor: member, getAll: post(a) }, after)).toEqual({ ok: false, reason: "closed" });
+    expect((await svc.publicCall(a.slug, after))?.state).toBe("closed");
+    expect((await svc.publicCall(a.slug))?.state).toBe("open");
+    expect((await svc.proposalPostGate(a.eventId))?.maxBytes).toBe(2 * 30 * 1024 * 1024 + 1024 * 1024);
+
+    await svc.setProposalsCloseOn(admin, a.eventId, null);
+    expect(await svc.publicCall(a.slug), "no closing day, no call").toBeNull();
+    await expect(svc.setProposalsCloseOn(admin, a.eventId, "2027-02-30")).rejects.toThrow("Choose a date.");
+    await expect(svc.setProposalsCloseOn(other, a.eventId, day(3))).rejects.toThrow();
+  });
+
+  it("tells a guest from an address that is nobody's only that it arrived", async () => {
+    const a = await arrange();
+    const stranger = await svc.submitProposal({ eventId: a.eventId, actor: null, getAll: post(a, { name: ["Anya Kowalczyk"], email: ["anya@example.org"] }) });
+    if (!stranger.ok) throw new Error(JSON.stringify(stranger));
+    const plain = await svc.sendProposalReceipt(stranger.proposalId);
+    expect(plain).toMatchObject({ key: "proposal-received-guest", to: "anya@example.org", sent: false, subject: "Your proposal for Annual Conference 2027" });
+    expect(plain!.claimUrl).toBeUndefined();
+    expect(plain!.text).toContain("We’ve received your proposal for Annual Conference 2027.");
+    // 🛑 Nothing the guest typed: the form is public and the address is typed,
+    // so a copy would be the Society sending anybody's words to anybody.
+    for (const typed of ["Anya", "The silence between us", "Silence, read as", "Ruth is an existential", "45 minutes", "paper.pdf", "Programme biography"]) {
+      expect(plain!.text, typed).not.toContain(typed);
+      expect(plain!.html, typed).not.toContain(typed);
+    }
+    // The service footer names no account, because a guest has none.
+    expect(plain!.text, "a guest's receipt mentions no account").not.toMatch(/account/i);
+    expect(await db.select().from(schema.eventProposalClaims), "no link for an address nobody holds").toHaveLength(0);
+  });
+
+  it("sends a member a copy of every answer", async () => {
+    const a = await arrange();
+    const mine = await svc.submitProposal({ eventId: a.eventId, actor: member, getAll: post(a) });
+    if (!mine.ok) throw new Error(JSON.stringify(mine));
+    const receipt = await svc.sendProposalReceipt(mine.proposalId);
+    expect(receipt).toMatchObject({ key: "proposal-received", to: "ruth@example.org" });
+    expect(receipt!.text).toContain("Dear Ruth,\n\nHere is a copy of your proposal.");
+    for (const line of ["Summary\nSilence, read as a conversation of its own.", "Programme biography\nRuth is an existential psychotherapist in Leeds.", "Ideal format\n45 minutes", "Supporting paper\npaper.pdf"]) {
+      expect(receipt!.text).toContain(line);
+    }
+  });
+
+  it("greets a guest from a member's address who types a title by the first name after it", async () => {
+    const a = await arrange();
+    const dr = await svc.submitProposal({ eventId: a.eventId, actor: null, getAll: post(a, { name: ["Dr Ruth Adebayo"], email: ["ruth@example.org"] }) });
+    if (!dr.ok) throw new Error(JSON.stringify(dr));
+    const receipt = await svc.sendProposalReceipt(dr.proposalId);
+    expect(receipt!.key).toBe("proposal-received-claim");
+    expect(receipt!.text).toContain("Dear Ruth,\n\n");
+  });
+
+  it("adds a guest proposal to a membership only for the member signed in, through the receipt's link, once", async () => {
+    const a = await arrange();
+    const r = await svc.submitProposal({ eventId: a.eventId, actor: null, getAll: post(a, { name: ["Ruth A"], email: ["RUTH@example.org"] }) });
+    if (!r.ok) throw new Error(JSON.stringify(r));
+    expect(await proposalRow(r.proposalId), "the address alone links nothing").toMatchObject({ memberId: null, guestEmail: "ruth@example.org" });
+
+    const receipt = await svc.sendProposalReceipt(r.proposalId);
+    expect(receipt!.key).toBe("proposal-received-claim");
+    expect(receipt!.text).toContain("Add this proposal to my membership: ");
+    const token = receipt!.claimUrl!.split("/proposals/claim/")[1]!;
+
+    expect(await svc.claimProposal(null, token)).toMatchObject({ state: "sign_in", title: "The silence between us" });
+    expect(await svc.claimProposal(other, token)).toMatchObject({ state: "other_account" });
+    expect(await proposalRow(r.proposalId), "a different account links nothing").toMatchObject({ memberId: null });
+
+    expect(await svc.claimProposal(member, token)).toMatchObject({ state: "claimed", eventTitle: "Annual Conference 2027" });
+    expect(await proposalRow(r.proposalId)).toMatchObject({ memberId: member.id, guestName: null, guestEmail: null });
+    expect(await svc.claimProposal(member, token), "their own second visit").toMatchObject({ state: "claimed" });
+    expect(await svc.claimProposal(other, token), "spent for anybody else").toEqual({ state: "invalid" });
+    expect(await svc.claimProposal(member, "not-a-token")).toEqual({ state: "invalid" });
+  });
+
+  it("lets a receipt's link expire", async () => {
+    const a = await arrange();
+    const r = await svc.submitProposal({ eventId: a.eventId, actor: null, getAll: post(a, { name: ["Ruth"], email: ["ruth@example.org"] }) });
+    if (!r.ok) throw new Error(JSON.stringify(r));
+    const token = (await svc.sendProposalReceipt(r.proposalId))!.claimUrl!.split("/proposals/claim/")[1]!;
+    expect(await svc.claimProposal(member, token, new Date(Date.now() + svc.CLAIM_TTL_MS + 60_000))).toEqual({ state: "invalid" });
+    expect(await proposalRow(r.proposalId)).toMatchObject({ memberId: null });
+  });
+
+  it("an erasure takes a member's proposals, their answers and their files, and leaves a guest's alone", async () => {
+    const a = await arrange();
+    const mine = await svc.submitProposal({ eventId: a.eventId, actor: member, getAll: post(a) });
+    const theirs = await svc.submitProposal({ eventId: a.eventId, actor: null, getAll: post(a, guest) });
+    if (!mine.ok || !theirs.ok) throw new Error("arrange");
+    const { submissionId } = (await proposalRow(mine.proposalId))!;
+    const [myFile] = (await forms.readSubmission(submissionId)).flatMap((x) => ("files" in x.value ? x.value.files : []));
+
+    const erase = await import("../../src/services/member-erase.js");
+    const superadmin = { id: admin.id, role: "superadmin" as const };
+    const inventory = await erase.eraseInventory(superadmin, member.id);
+    expect(inventory!.deleted).toContainEqual({ label: "1 conference proposal", count: 1 });
+    expect(inventory!.deleted).toContainEqual({ label: "1 uploaded file", count: 1 });
+
+    expect(await erase.eraseMember(superadmin, member.id, "Ruth Adebayo")).toEqual({ ok: true });
+    expect(await proposalRow(mine.proposalId)).toBeUndefined();
+    expect(await forms.readSubmission(submissionId), "the answers went with it").toEqual([]);
+    expect(existsSync(join(STORAGE, myFile!.key)), "and the file").toBe(false);
+    expect(await proposalRow(theirs.proposalId), "a guest's proposal is nobody's record to erase").toBeDefined();
+  });
+
+  it("a member's export carries each proposal with every answer as it was given", async () => {
+    const a = await arrange();
+    const r = await svc.submitProposal({ eventId: a.eventId, actor: member, getAll: post(a) });
+    if (!r.ok) throw new Error(JSON.stringify(r));
+    // A later reword does not change what they answered.
+    await forms.updateQuestion(admin, a.formId, a.bio.id, { kind: "long_text", label: "Your biography", required: true });
+
+    const { exportMemberRecord } = await import("../../src/services/member-export.js");
+    const file = await exportMemberRecord({ id: admin.id, role: "superadmin" }, member.id);
+    const data = JSON.parse(file!.json) as { proposals: { event: string; title: string; sessionKind: string; answers: { question: string; answer: string }[] }[] };
+    expect(data.proposals).toEqual([
+      expect.objectContaining({
+        event: "Annual Conference 2027",
+        title: "The silence between us",
+        sessionKind: "workshop",
+        answers: [
+          { question: "Programme biography", kind: "long_text", answer: "Ruth is an existential psychotherapist in Leeds." },
+          { question: "Ideal format", kind: "one_choice", answer: "45 minutes" },
+          { question: "Supporting paper", kind: "file", answer: "paper.pdf" },
+        ],
+      }),
+    ]);
+  });
+
+  it("an event with proposals cannot be deleted, and deleting the proposal takes its answers and files", async () => {
+    const a = await arrange();
+    const r = await svc.submitProposal({ eventId: a.eventId, actor: null, getAll: post(a, guest) });
+    if (!r.ok) throw new Error(JSON.stringify(r));
+    await db.update(schema.events).set({ published: false }).where(drizzle.eq(schema.events.id, a.eventId));
+    expect(await events.deleteEvent(admin, a.eventId)).toEqual({ ok: false, reason: "has_proposals" });
+
+    await expect(svc.deleteProposal(other, a.eventId, r.proposalId)).rejects.toThrow();
+    expect(stored(a.formId)).toHaveLength(1);
+    expect(await svc.deleteProposal(admin, a.eventId, r.proposalId)).toBe(true);
+    expect(stored(a.formId)).toEqual([]);
+    expect(await db.select().from(schema.formSubmissions)).toHaveLength(0);
+    expect(await events.deleteEvent(admin, a.eventId)).toEqual({ ok: true });
+  });
+});

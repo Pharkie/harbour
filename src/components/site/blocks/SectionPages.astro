@@ -1,0 +1,53 @@
+---
+import { longDayKey } from "../../../lib/format.js";
+import type { SectionPageLink } from "../../../services/site-nav-read.js";
+
+// THE PAGES UNDER THIS ONE, from the navigation tree.
+//
+// 🛑 IT EXISTS SO A HUB PAGE KEEPS NO SECOND COPY OF THE NAVIGATION. Links
+// typed into a hub's body drift from the rail beside it, and plain `href`s
+// neither follow a move nor go quiet when their page is hidden. The hub keeps
+// its prose and the list comes from the tree (docs/site-navigation.md,
+// decision 9).
+//
+// The same shape as `DocumentList`: a live query the page places rather than a
+// list somebody maintains. The listing is passed in, because only the renderer
+// knows which page this is.
+//
+// 🛑 NO HEADING OF ITS OWN. A page that wants one types it, in the words it
+// wants, immediately above — which is what a heading is for. A block that
+// supplied "In this section" would put a word on the page that nobody chose and
+// that no editor could change (docs/copy-style.md).
+//
+// A DATED page carries its date above its name, and the list arrives with the
+// dated ones first, newest at the top (`newestFirst`, lib/page-date.ts). That
+// is the whole of the News section: About › News places this block, and its
+// pages are dated.
+
+interface Props {
+  pages: SectionPageLink[];
+}
+const { pages } = Astro.props;
+const rowClass = "list-row group flex flex-col gap-0.5 py-3.5 no-underline";
+---
+
+{
+  pages.length > 0 && (
+    <div class="not-prose my-6 flex flex-col">
+      {pages.map((page) => (
+        <a href={page.href} class={rowClass}>
+          {page.date && (
+            <span class="kicker">
+              <time datetime={page.date}>{longDayKey(page.date)}</time>
+            </span>
+          )}
+          <span class="font-serif text-small font-semibold text-foreground group-hover:text-primary">{page.label}</span>
+          {/* The page's own description, where it has one. Not written here and
+              not invented: a summary this block composed would be a second
+              description of the page, after its heading. */}
+          {page.summary && <span class="text-caption text-foreground-subtle">{page.summary}</span>}
+        </a>
+      ))}
+    </div>
+  )
+}

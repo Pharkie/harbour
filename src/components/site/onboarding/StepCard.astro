@@ -1,0 +1,164 @@
+---
+import type { WizardMode } from "../../../lib/onboarding-steps.js";
+import { CARD_PAGE_COULD_NOT_OPEN, CARD_PAGE_LIMITED, CARDS_OPEN_AT_LAUNCH, PAYMENT_COULD_NOT_START } from "../../../lib/payment-refusal.js";
+import type { CardPrompt, SavedCard } from "../../../services/membership.js";
+import { cardsOpenAtLaunch } from "../../../services/stripe-client.js";
+
+/**
+ * The payment step's ask: the one moment the whole membership passes through a
+ * screen that can ask for a card.
+ *
+ * 🛑 Every member the WordPress import creates arrives with no card. Their
+ * membership is `manual`, with no Stripe subscription, so nothing renews it: it
+ * runs to `current_period_end` and stops.
+ *
+ * 🛑 In the cut-over it is not shown to everyone, and the gate is
+ * `ownCardPrompt`. A member who already has a card, and a member on a granted
+ * free year, have nothing to add, and the free year is deliberate
+ * (docs/membership-tiers.md decision 4), so asking would be the Society billing
+ * for something it gave away.
+ *
+ * The three facts are stated because they are what the member is being asked to
+ * agree to: which membership, what it costs, and when. Nothing under the
+ * buttons but the answer to a press (docs/copy-style.md).
+ */
+interface Props {
+  prompt: CardPrompt;
+  /** Stripe was asked and refused. */
+  failed: boolean;
+  /** The card button was pressed past its hourly cap. */
+  limited: boolean;
+  /** The RENEWAL was pressed — money, not a card — and Stripe would not open the
+   *  Checkout Session. Its own flag rather than `failed` because the two asks on
+   *  this screen need different words: nobody wonders whether adding a card took
+   *  their money, and everybody wonders that about a renewal. */
+  renewalFailed: boolean;
+  /** They came back from Stripe with a card saved. */
+  saved: SavedCard | null;
+  /** They came back from Stripe having RENEWED (the overdue branch). */
+  renewed: SavedCard | null;
+  /** This member's next step — the "Continue" link a saved or renewed card
+   *  offers, which has somewhere to go and nothing left to save. */
+  nextHref: string;
+  /** Which mode this step is being walked in. It picks the form's hidden
+   *  `mode`, and — for the renewal button beside it — which screen the member
+   *  comes back to from Stripe (`JoinInput.returnTo`, a closed set of three). */
+  mode?: WizardMode;
+}
+const { prompt, failed, limited, renewalFailed, saved, renewed, nextHref, mode = "welcome" } = Astro.props;
+const rate = `${prompt.price}${prompt.interval ? ` a ${prompt.interval}` : ""}`;
+// 🛑 BEFORE CUT-OVER THE KEY IS A TEST KEY, and a card added now could never be
+// charged: the welcome says when cards open and lets them past, with no form
+//. Both modes: no card button anywhere before launch.
+const beforeLaunch = cardsOpenAtLaunch();
+---
+
+<div class="mt-8 max-w-[560px]">
+  {/* 🛑 THE ASK'S THREE FACTS GO WITH THE ASK. Once the card is saved the
+      question has been answered, and `ownCardPrompt` correctly stops describing
+      a membership that no longer awaits one — so these rows would render empty
+      beside the confirmation. The confirmation states what is true now. */}
+  {
+    !saved && !renewed && (
+      <dl class="flex flex-col gap-2 border-y border-border py-3.5">
+        <div class="flex items-baseline justify-between gap-3.5">
+          <dt class="text-caption text-foreground-subtle">Membership</dt>
+          <dd class="m-0 text-right text-small">{prompt.tierName}</dd>
+        </div>
+        <div class="flex items-baseline justify-between gap-3.5">
+          <dt class="text-caption text-foreground-subtle">Rate</dt>
+          <dd class="m-0 text-right text-small">{rate}</dd>
+        </div>
+        {prompt.renewsOn && (
+          <div class="flex items-baseline justify-between gap-3.5">
+            {/* The same date points two ways. For a member still inside their
+                year it is when the Society will renew them; for one whose year
+                has run out it is the day it ran out, and calling that "Renews"
+                beside a "Renew now" button is the card arguing with itself. */}
+            <dt class="text-caption text-foreground-subtle">{prompt.overdue ? "Ran out" : "Renews"}</dt>
+            <dd class="m-0 text-right text-small">{prompt.renewsOn}</dd>
+          </div>
+        )}
+      </dl>
+    )
+  }
+
+  {
+    beforeLaunch && !saved && !renewed ? (
+      <>
+        <p class="mt-7 max-w-[52ch] text-small leading-normal">{CARDS_OPEN_AT_LAUNCH}</p>
+        <div class="mt-5 flex flex-wrap items-center gap-3">
+          <a href={nextHref} class="btn btn-primary no-underline">
+            Continue
+          </a>
+        </div>
+      </>
+    ) : renewed ? (
+      /* Came back from a renewal rather than a card capture: they have paid this
+         year, and the renewal date follows from the webhook. Same shape and the same
+         Continue as the card confirmation beside it, because it is the same step
+         finishing. */
+      <>
+        <p class="mt-7 max-w-[52ch] text-small leading-normal">
+          Your renewal is paid.
+          {renewed.renewsOn ? ` Your membership renews automatically on ${renewed.renewsOn}.` : " Your membership updates as soon as the payment is confirmed."}
+        </p>
+        <div class="mt-5 flex flex-wrap items-center gap-3">
+          <a href={nextHref} class="btn btn-primary no-underline">
+            Continue
+          </a>
+        </div>
+      </>
+    ) : saved ? (
+      /* 🛑 THE TWO FACTS, AND THE SECOND ONLY WHEN IT IS TRUE. The card is on
+         file either way; "renews automatically on <date>" is a promise about a
+         Stripe subscription, and `renewsOn` is null exactly when the settlement
+         could not start one (services/stripe.ts, `start_autorenewal`). */
+      <>
+        <p class="mt-7 max-w-[52ch] text-small leading-normal">
+          Your card ending {saved.last4} is saved.
+          {saved.renewsOn && ` Your membership renews automatically on ${saved.renewsOn}.`}
+        </p>
+        <div class="mt-5 flex flex-wrap items-center gap-3">
+          <a href={nextHref} class="btn btn-primary no-underline">
+            Continue
+          </a>
+        </div>
+      </>
+    ) : (
+      /* 🛑 Two asks, and which one is a fact about their date. A member still
+         inside the year they paid for is asked for a card, which is saved and starts
+         a subscription on their existing renewal date. A member whose year has
+         already run out has no such date to anchor to, and what they owe is this
+         year's fee, so they are asked to renew, down the same path as any signed-in
+         renewal. `prompt.overdue` is the shared predicate the account card reads
+         too, so one person is never offered two different buttons. */
+      <form method="POST" action={prompt.overdue ? "/api/membership/join" : "/api/welcome/card"} class="mt-7 flex flex-wrap items-center gap-3">
+        {prompt.overdue && <input type="hidden" name="tierSlug" value={prompt.tierSlug} />}
+        {/* 🛑 The renewal comes back to this step, where its Continue is waiting,
+            as the card button beside it does. Without `from` it would end on
+            /account, out of the wizard. */}
+        {prompt.overdue && <input type="hidden" name="from" value={mode === "renew" ? "renew-card" : "welcome-card"} />}
+        {!prompt.overdue && <input type="hidden" name="mode" value={mode} />}
+        <button type="submit" class="btn btn-primary">
+          {prompt.overdue ? "Renew now" : "Add a payment card"}
+        </button>
+
+      </form>
+    )
+  }
+
+  {/* 🛑 Nothing for `?cards=no-price`, a tier with no Stripe Price. Only a
+      payments-off beta or dev has one, and no member sees either, so the
+      refusal stays server-side and the step says nothing.
+
+      🛑 Names what did not open, and does not send the member to the office for
+      a Stripe hiccup that fixes itself. Same words on /account, where the same
+      button lives. */}
+  {failed && <p class="mt-3.5 max-w-[52ch] text-caption leading-normal text-danger">{CARD_PAGE_COULD_NOT_OPEN}</p>}
+  {limited && <p class="mt-3.5 max-w-[52ch] text-caption leading-normal text-danger">{CARD_PAGE_LIMITED}</p>}
+
+  {/* The renewal's own refusal — see the prop. Same words as /join and the
+      account card (src/lib/payment-refusal.ts). */}
+  {renewalFailed && <p class="mt-3.5 max-w-[52ch] text-caption leading-normal text-danger">{PAYMENT_COULD_NOT_START}</p>}
+</div>

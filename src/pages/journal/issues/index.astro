@@ -1,0 +1,202 @@
+---
+import SiteLayout from "../../../layouts/SiteLayout.astro";
+import PageHead from "../../../components/site/PageHead.astro";
+import { archiveStartYear, listIssues } from "../../../services/journal.js";
+import { monthYearKey } from "../../../lib/format.js";
+import { JOURNAL_TITLE } from "../../../lib/org.js";
+
+// The issue archive — row-cards, three across, newest first.
+//
+// No covers (design source ds/patterns.html, "The Journal's front page and an
+// issue"): there is no per-issue cover colour and no scan, and a placeholder
+// named nothing the row does not. Three a row, each a row-card: the volume
+// line doing the identifying, the cover date in serif as the title, and the
+// piece count beneath.
+//
+// Everything countable on this page comes from the query below — the number of
+// issues, the number of pieces, the year the archive starts. A number typed
+// into a sentence has no way of being wrong out loud.
+export const prerender = false;
+
+const sp = Astro.url.searchParams;
+const all = await listIssues();
+
+// Decades present in the archive, newest first, derived from the issues rather
+// than listed: 1990s..2020s is right today and wrong the moment it isn't.
+const decadeOf = (y: number) => `${Math.floor(y / 10) * 10}s`;
+const decades: string[] = [];
+for (const i of all) {
+  const y = i.publishedAt?.getUTCFullYear();
+  if (y == null) continue;
+  const d = decadeOf(y);
+  if (!decades.includes(d)) decades.push(d);
+}
+
+const decade = sp.get("decade");
+const activeDecade = decade && decades.includes(decade) ? decade : null;
+const issues = activeDecade
+  ? all.filter((i) => {
+      const y = i.publishedAt?.getUTCFullYear();
+      return y != null && decadeOf(y) === activeDecade;
+    })
+  : all;
+
+// Eight rows to start: more issues rather than a shorter page, because a
+// row-card is short. The "show all" state is a URL,
+// not a click handler, so it survives no-JS and can be linked to.
+const PER_ROW = 3;
+const INITIAL = PER_ROW * 8;
+const showAll = sp.get("show") === "all" || issues.length <= INITIAL;
+const shown = showAll ? issues : issues.slice(0, INITIAL);
+const remaining = issues.length - shown.length;
+
+const startYear = await archiveStartYear();
+const totalPieces = all.reduce((n, i) => n + i.articleCount, 0);
+
+// The span of what's on screen, for the rule above the shelf.
+const years = shown.map((i) => i.publishedAt?.getUTCFullYear()).filter((y): y is number => y != null);
+const span = years.length
+  ? Math.min(...years) === Math.max(...years)
+    ? `${years[0]}`
+    : `${Math.min(...years)} – ${Math.max(...years)}`
+  : "";
+
+// Which entries open a new year. The phone layout groups by year — the year
+// headers give it its rhythm — and the headers are `sm:hidden`, so one DOM
+// serves both layouts rather than rendering the list twice and doubling
+// every link on the page.
+const yearOf = (d: Date | null | undefined) => d?.getUTCFullYear() ?? null;
+const opensYear = (i: number) => i === 0 || yearOf(shown[i]?.publishedAt) !== yearOf(shown[i - 1]?.publishedAt);
+
+const monthYear = (d: Date | null | undefined) =>
+  d ? monthYearKey(d.toISOString().slice(0, 10), "long") : "";
+
+// Filtering is a URL on this page; searching hands off to /journal, which is
+// where article search lives. Two different jobs, not one control doing both.
+const decadeHref = (d: string | null) => (d ? `/journal/issues?decade=${d}` : "/journal/issues");
+const moreParams = new URLSearchParams(sp);
+moreParams.set("show", "all");
+---
+
+<SiteLayout
+  title={`All issues · ${JOURNAL_TITLE}`}
+  active="Journal"
+  description={`Every issue of ${JOURNAL_TITLE}: ${all.length} issues${startYear ? ` from ${startYear} to today` : ""}, with tables of contents.`}
+>
+  {/* The year is DERIVED. Production holds every issue from Vol. 1 No. 1
+      (1990), so it reads "Every issue since 1990" there; another year on a dev
+      machine is the seed's data, not the copy overclaiming. Null-safe on
+      purpose: an empty archive says "Every issue" rather than printing a year
+      it doesn't have. */}
+  <PageHead
+    heading={startYear ? `Every issue since ${startYear}` : "Every issue"}
+    lead={`${all.length} issues, twice a year, ${totalPieces} articles. Members read and download any issue in full; open-access articles are free to everyone.`}
+  />
+
+  <div class="grid items-center gap-4 mx-5 py-5 md:mx-6 md:grid-cols-[1fr_auto] lg:mx-11">
+    <form method="GET" action="/journal" class="relative min-w-0">
+      <label for="archive-q" class="sr-only">Search the archive</label>
+      <span class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-foreground-subtle" aria-hidden="true">⌕</span>
+      <input
+        id="archive-q"
+        type="search"
+        name="q"
+        class="field w-full pl-9"
+        placeholder="Search the full text of every article"
+      />
+    </form>
+    {/* Scrolls rather than wraps on a phone: five decades on two rows
+        would read as two rows of navigation. A decade is a figure, so its
+        button keeps its case (ds/typography.html, button case): 2020s, not
+        2020S. */}
+    <div class="pm-scroll -mx-4 flex items-center gap-2 px-5 md:mx-0 md:flex-wrap md:px-0">
+      <span class="kicker mr-1 shrink-0">Decade</span>
+      <a
+        href={decadeHref(null)}
+        aria-current={activeDecade === null ? "true" : undefined}
+        class:list={["btn btn-sm pm-control shrink-0 normal-case tracking-normal no-underline", activeDecade === null ? "btn-ghost border-action text-action" : "btn-tertiary"]}
+      >
+        All
+      </a>
+      {decades.map((d) => (
+        <a
+          href={decadeHref(d)}
+          aria-current={activeDecade === d ? "true" : undefined}
+          class:list={["btn btn-sm pm-control shrink-0 normal-case tracking-normal no-underline", activeDecade === d ? "btn-ghost border-action text-action" : "btn-tertiary"]}
+        >
+          {d}
+        </a>
+      ))}
+    </div>
+  </div>
+
+  <section class="px-5 py-7 md:px-6 md:pb-10 lg:px-11">
+    <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 pb-1">
+      <p class="kicker">
+        {span}{span && " · "}newest first
+      </p>
+      <p class="kicker">
+        Showing {shown.length} of {issues.length}
+      </p>
+    </div>
+
+    {/* ONE list, TWO layouts (design Rev B, §10). On desktop it is three
+        row-cards a row. On a phone the volume number does the identifying on
+        its own and the year headers carry the rhythm. Both come out of the same
+        markup — rendering the list twice would double every link on the page
+        and hand a crawler two copies of the archive. */}
+    <ul class="mt-5 grid list-none grid-cols-1 gap-x-8 p-0 sm:grid-cols-2 lg:grid-cols-3">
+      {shown.map((iss, i) => (
+        <>
+          {opensYear(i) && (
+            <li class="col-span-full mt-6 pb-1 first:mt-0 sm:hidden">
+              <span class="kicker">
+                {yearOf(iss.publishedAt) ?? "Undated"}
+              </span>
+            </li>
+          )}
+          <li class="list-cell">
+            <a href={`/journal/issues/${iss.slug}`} class="group flex min-h-[44px] items-center gap-4 py-3.5 no-underline sm:items-start sm:py-4">
+              {/* The volume, doing the identifying alone. Phone only. */}
+              <span class="w-[62px] shrink-0 font-serif text-[1.3125rem] font-semibold leading-none tracking-[-0.02em] text-foreground sm:hidden">
+                {iss.volume}.{iss.number}
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="kicker hidden sm:block">
+                  Vol. {iss.volume} · No. {iss.number}
+                </span>
+                <span class="flex flex-wrap items-baseline gap-2 sm:mt-1 sm:block">
+                  <span class="font-serif text-body font-semibold leading-tight text-foreground group-hover:underline sm:text-[1.1875rem]">
+                    {monthYear(iss.publishedAt)}
+                  </span>
+                  {i === 0 && !activeDecade && <span class="tag tag-primary sm:hidden">Current issue</span>}
+                </span>
+                {/* Inline with the count on desktop, not under it: on its own line
+                    the tag would make its card taller than the two beside it, and the
+                    hairlines across that row would stop lining up. */}
+                <span class="mt-1 flex flex-wrap items-center gap-2 text-caption text-foreground-subtle">
+                  <span class="sm:hidden">{iss.articleCount} articles · Vol. {iss.volume} no. {iss.number}</span>
+                  <span class="hidden sm:inline">{iss.articleCount} articles</span>
+                  {i === 0 && !activeDecade && <span class="tag tag-primary hidden sm:inline-flex">Current issue</span>}
+                </span>
+              </span>
+              <span class="shrink-0 text-foreground-subtle sm:hidden" aria-hidden="true">›</span>
+            </a>
+          </li>
+        </>
+      ))}
+    </ul>
+
+    {/* Only reachable with an empty archive: an unrecognised ?decade falls back
+        to All, and a decade in the list always has at least one issue in it. */}
+    {issues.length === 0 && <p class="mt-6 text-body text-foreground-muted">No issues published yet.</p>}
+
+    {remaining > 0 && (
+      <div class="mt-8">
+        <a href={`/journal/issues?${moreParams.toString()}`} class="btn btn-ghost pm-control no-underline">
+          Load older issues ({remaining})
+        </a>
+      </div>
+    )}
+  </section>
+</SiteLayout>

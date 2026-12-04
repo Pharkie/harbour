@@ -1,0 +1,1315 @@
+import type Stripe from "stripe";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+
+import { db } from "../db/client.js";
+import { baseUrl } from "../lib/env.js";
+import { UUID_RE } from "../lib/ids.js";
+import { accreditationSubmissions, auditLog, contributions, giftAidDeclarations, members, membershipPeriods, memberships, membershipTiers } from "../db/schema/index.js";
+import { nameOf } from "../lib/member-name.js";
+
+import { recordAudit } from "./audit.js";
+import { currentMembershipFirst } from "./membership-check.js";
+import { NO_PENDING_MOVE, renewalTierId } from "./pending-tier-columns.js";
+import { getStripe, isStripeConfigured } from "./stripe-client.js";
+import { ONE_PAYMENT, onePaymentOf, refundSecondPayment, refundSecondPaymentLine, repeatPurchaseOf, secondFeePaymentOf } from "./stripe-refunds.js";
+import { asString, idOf, subscriptionPeriodEnd, type Settlement } from "./stripe-settlement-plan.js";
+import { cancelMandates, fileSupersededMandate, invoicePaymentIntent, isStaleActivation, recordActivationOn, refundSecondSubscription, refuseIfSuperseded, secondSubscriptionOf, subscriptionHolder, supersededMandateIds } from "./stripe-mandates.js";
+import { sendCardUpdateReminder, sendMembershipRenewalReceipt, sendMembershipWelcome, sendRenewalConfirmationAsk } from "./stripe-settlement-emails.js";
+
+// ── Settlement: the applier ──────────────────────────────────────────────────
+// `applySettlement` writes what `planSettlement` (stripe-settlement-plan.ts)
+// decided, one function per settlement kind. Idempotent: a re-delivered event
+// is safe.
+
+
+/**
+ * Has the Society recorded a membership run for this person before now?
+ *
+ * The register (`membership_periods`) is written by the nightly reconciler and
+ * by the WordPress import, and by no settlement — so it answers a question about
+ * the world BEFORE the payment being settled, which is exactly what "is this a
+ * renewal or somebody's first membership" needs and what the row's own columns
+ * can no longer tell apart once `activate_membership` has run.
+ */
+async function hasEarlierMembershipRun(memberId: string): Promise<boolean> {
+  const [p] = await db.select({ id: membershipPeriods.id }).from(membershipPeriods).where(eq(membershipPeriods.memberId, memberId)).limit(1);
+  return Boolean(p);
+}
+
+/**
+ * The member's name for an audit entry's `subjectLabel`.
+ *
+ * `audit_log.subject_id` is `on delete set null`, so an entry written without a
+ * label reads as an act performed on nobody once that person is erased.
+ */
+async function memberLabel(memberId: string): Promise<string | null> {
+  const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, email: members.email }).from(members).where(eq(members.id, memberId)).limit(1);
+  if (!m) return null;
+  return nameOf(m) || m.email;
+}
+
+/**
+ * 🛑 A WEBHOOK MAY NOT MAKE AN ARCHIVED PERSON A MEMBER AGAIN.
+ *
+ * Archiving is a human filing decision (out of the directory, out of every
+ * mailing, sign-in disabled), and `archiveMember` refuses while any live
+ * membership exists, so `archived` and `active` should never be true of the
+ * same person. Three settlements write `status: "active"` keyed on a Stripe
+ * subscription id alone, so a late `invoice.paid` on an archived person's
+ * uncancelled subscription would make them a member again, journal paywall,
+ * members-only archive and recordings included.
+ *
+ * NOTHING IS SWALLOWED: Stripe holds the payment, and every `contributions` row
+ * is still written. Only the MEMBERSHIP GRANT is refused, with an audit entry
+ * naming the person so the office can act. Refused rather than un-archived
+ * because reinstating carries a consent rule (member-archive.ts), and an
+ * archived person cannot sign in, so this is a stale mandate, not a rejoin.
+ */
+async function refuseIfArchived(memberId: string | null, effect: string): Promise<boolean> {
+  if (!memberId) return false;
+  const [m] = await db
+    .select({ filingState: members.filingState, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName })
+    .from(members)
+    .where(eq(members.id, memberId))
+    .limit(1);
+  if (m?.filingState !== "archived") return false;
+  // No actor: a webhook did this, as with `membership.lapsed` from the nightly
+  // sweep. `subjectLabel` as well as `subjectId`, because `audit_log.subject_id`
+  // is `on delete set null`: without the name, erasing this person later would
+  // leave an entry about nobody.
+  await recordAudit({
+    actor: null,
+    action: "membership.archived_payment",
+    subjectId: memberId,
+    subjectLabel: nameOf(m),
+    detail: { effect },
+  });
+  return true;
+}
+
+/**
+ * 🛑 THE ONE DELIBERATE JOURNEY THAT UN-ARCHIVES SOMEBODY: an archived person
+ * may rejoin, and this tells that apart from a stale mandate without weakening
+ * `refuseIfArchived`. They are different Stripe objects:
+ *
+ *   STALE MANDATE  an old subscription nobody cancelled fires
+ *                  `invoice.payment_succeeded` or `customer.subscription.updated`
+ *                  → `renew_membership` / `resume_membership`. Those settlements
+ *                  have no marker, cannot have one, and STILL REFUSE.
+ *
+ *   REJOIN         the person filled in the join form, so the server created a
+ *                  NEW Checkout Session with this member's id in its metadata
+ *                  (createMembershipCheckout). Only `checkout.session.completed`
+ *                  carries it, and only our own server can write it.
+ *
+ * Two agreement checks; the SECOND does the real work. The marker and
+ * `memberId` are written together, so comparing them only catches a future
+ * refactor. The check against the DATABASE matters: if this subscription is
+ * already somebody's, the session is not a fresh rejoin. A genuine rejoin's
+ * subscription belongs to no membership row yet, because the join flow wrote
+ * nothing before the payment.
+ *
+ * Consents are NOT restored: `reinstateMemberForRejoin` shares the write with
+ * the staff path so §29 cannot be half-applied. The only consent is the tick
+ * from the form, stamped today.
+ *
+ * Called BEFORE `refuseIfArchived`, so the guard passes on its own terms. A
+ * non-rejoin, or a mismatched marker, reaches the guard unchanged.
+ */
+async function reinstateIfRejoining(s: Extract<Settlement, { kind: "activate_membership" }>): Promise<void> {
+  if (!s.rejoinMemberId) return;
+  if (s.memberId && s.memberId !== s.rejoinMemberId) return;
+  const alreadyHeld = await subscriptionHolder(s.subscriptionId);
+  if (alreadyHeld && alreadyHeld !== s.rejoinMemberId) return;
+
+  // The tier by NAME. An id in the trail is a lookup the office cannot do —
+  // `member.tier_changed` records "UK member", not a UUID, and this entry is
+  // read by the same people in the same list.
+  let tier: string | null = null;
+  if (s.tierId) {
+    const [t] = await db.select({ name: membershipTiers.name }).from(membershipTiers).where(eq(membershipTiers.id, s.tierId)).limit(1);
+    tier = t?.name ?? null;
+  }
+  const { reinstateMemberForRejoin } = await import("./member-archive.js");
+  const res = await reinstateMemberForRejoin(s.rejoinMemberId, { tier, subscriptionId: s.subscriptionId });
+  if (!res.ok) return;
+  // The form's tick, stamped today. Nothing was restored — see §29.
+  const { setRejoinMarketing } = await import("./email-prefs.js");
+  await setRejoinMarketing(s.rejoinMemberId, s.rejoinMarketingOptIn);
+  // The old mandate is NOT cancelled here. `activate_membership` does it for
+  // every activation, rejoin or not — see `supersededMandateIds`.
+}
+
+
+/**
+ * The three columns that carry "this renewal is waiting to be confirmed", as one
+ * patch, so no settlement can clear two of them and leave the third.
+ *
+ * 🛑 THE URL IS THE HALF THAT MATTERS. A row keeping `payment_action_url`
+ * after the flag has gone is a live link to somebody's invoice sitting in a
+ * table for ever; a row keeping the flag with no URL is an ask with no way to
+ * answer it. They go together or not at all.
+ */
+const CLEAR_PAYMENT_ACTION = { paymentActionRequiredAt: null, paymentActionInvoiceId: null, paymentActionUrl: null } as const;
+
+/** What `applySettlement` reports: the settlement's kind and the rows it changed. */
+type Applied = { applied: Settlement["kind"]; changed: number };
+
+/** Apply a settlement to the DB. Idempotent: re-delivered events are safe. */
+export async function applySettlement(s: Settlement): Promise<Applied> {
+  switch (s.kind) {
+    case "settle_contribution":
+      return applySettleContribution(s);
+    case "activate_membership":
+      return applyActivateMembership(s);
+    case "start_autorenewal":
+      return applyStartAutorenewal(s);
+    case "renew_membership":
+      return applyRenewMembership(s);
+    case "cancel_membership":
+      return applyCancelMembership(s);
+    case "resume_membership":
+      return applyResumeMembership(s);
+    case "invoice_no_longer_open":
+      return applyInvoiceNoLongerOpen(s);
+    case "payment_failed":
+      return applyPaymentFailed(s);
+    case "payment_action_required":
+      return applyPaymentActionRequired(s);
+    case "record_refund":
+      return applyRecordRefund(s);
+    case "record_card":
+      return applyRecordCard(s);
+    case "release_expired_booking":
+      return applyReleaseExpiredBooking(s);
+    case "ignore":
+      return { applied: s.kind, changed: 0 };
+  }
+}
+
+/** `applySettlement` for a `settle_contribution` settlement. */
+async function applySettleContribution(s: Extract<Settlement, { kind: "settle_contribution" }>): Promise<Applied> {
+  // Only flip a row not yet settled, so a re-delivered webhook is a no-op.
+  // 🛑 NOR ONE REFUNDED SINCE: the success page opened again, or Stripe
+  // redelivering, would otherwise mark money already given back as taken.
+  const unsettled = inArray(contributions.status, ["pending", "failed"]);
+  const rows = await db
+    .update(contributions)
+    .set({ status: "succeeded", stripePaymentIntentId: s.paymentIntentId, stripeInvoiceId: s.invoiceId })
+    .where(and(eq(contributions.id, s.contributionId), unsettled))
+    .returning({ id: contributions.id });
+
+  // Companions ride the same payment (a donation added to a booking). Flipped
+  // by the same conditional update, so a redelivery is a no-op for them too.
+  // The follow-on effects below belong to the PRIMARY contribution only — a
+  // donation doesn't need its own guest-account linkage or fee marking.
+  for (const extra of s.alsoContributionIds ?? []) {
+    await db
+      .update(contributions)
+      .set({ status: "succeeded", stripePaymentIntentId: s.paymentIntentId, stripeInvoiceId: s.invoiceId })
+      .where(and(eq(contributions.id, extra), unsettled));
+  }
+
+  // The follow-on effects (guest-account linkage, fee marking) are driven by
+  // the contribution's CURRENT state, not by whether *this* delivery flipped
+  // it: the flip commits on its own, so a retry after a partial failure must
+  // still complete them. Each step is a no-op once applied, with a conditional
+  // UPDATE as the once-only gate.
+  const [c] = await db
+    .select({ memberId: contributions.memberId, status: contributions.status, type: contributions.type, metadata: contributions.metadata, paymentIntentId: contributions.stripePaymentIntentId, amountPennies: contributions.amountPennies })
+    .from(contributions)
+    .where(eq(contributions.id, s.contributionId))
+    .limit(1);
+
+  // 🛑 ONE THING PAID TWICE: a second Session for a UKCP fee or a journal
+  // purchase already settled by another payment (two Stripe pages open for
+  // one line, which a second press now prevents, `closeEarlierCheckout`).
+  // The line stays as the first payment left it, refunded since or not;
+  // the second is recorded and refunded.
+  if ((c?.status === "succeeded" || c?.status === "refunded") && onePaymentOf(c) && s.paymentIntentId && c.paymentIntentId && s.paymentIntentId !== c.paymentIntentId) {
+    await refundSecondPayment({ ...c, id: s.contributionId }, s.paymentIntentId, s.amountTotalPennies ?? c.amountPennies);
+    return { applied: s.kind, changed: 0 };
+  }
+
+  if (c?.status === "succeeded") {
+    // Guest payment: materialise the account from the payment email and
+    // attach it. A journal purchase then invites them to set a password
+    // ("access anytime"). find-or-create is idempotent; the link only fires
+    // while still unlinked (the returning row is the gate), so the invite
+    // email goes out exactly once even under concurrent deliveries or a retry.
+    //
+    // 🛑 THE INVITE IS FOR A PURCHASE TO READ, NOT FOR A GIFT. A signed-out
+    // donation is linked to its person like any guest payment, but there is
+    // nothing to come back and read, and issuing the token deletes the
+    // person's outstanding links (`issueSetPasswordToken`): a member who
+    // gives signed out would lose an unused welcome or reset link. Nor for
+    // a purchase given back as a repeat (below).
+    const journalPurchase = c.type === "article_purchase" || c.type === "issue_purchase";
+    const recordingPurchase = c.type === "event_ticket" && c.metadata?.recording === true;
+    let invite: { memberId: string; email: string } | null = null;
+    if (!c.memberId && s.customerEmail) {
+      const { findOrCreateMemberByEmail } = await import("./members.js");
+      const buyer = await findOrCreateMemberByEmail(s.customerEmail, s.customerName);
+      // 🛑 WHETHER THIS PAYMENT MADE THE ACCOUNT rides on the row, in the
+      // same UPDATE that links it, because it is what the success page asks
+      // before signing a browser in (`claimCheckoutSession`). Only here is
+      // it known, and the webhook may get here before the browser does.
+      const linked = await db
+        .update(contributions)
+        .set({
+          memberId: buyer.id,
+          ...(buyer.created ? { metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || '{"buyerAccountCreated": true}'::jsonb` } : {}),
+        })
+        .where(and(eq(contributions.id, s.contributionId), isNull(contributions.memberId)))
+        .returning({ id: contributions.id });
+      if (linked[0] && journalPurchase) invite = { memberId: buyer.id, email: s.customerEmail };
+    }
+
+    // 🛑 A JOURNAL PURCHASE ITS BUYER ALREADY HOLDS: two signed-out tabs
+    // paid for one article, say, settling to one account. Given back, with
+    // no receipt and no invite: the purchase it repeats has both.
+    // The same for a recording bought twice (services/event-recording-sales.ts).
+    if ((journalPurchase || recordingPurchase) && (await repeatPurchaseOf(s.contributionId))) {
+      const [payer] = await db.select({ memberId: contributions.memberId }).from(contributions).where(eq(contributions.id, s.contributionId)).limit(1);
+      await refundSecondPaymentLine(s.contributionId, payer?.memberId ?? null, onePaymentOf(c)?.what ?? "one item");
+      return { applied: s.kind, changed: rows.length };
+    }
+
+    if (invite) {
+      const { issueSetPasswordToken } = await import("./password-reset.js");
+      const { sendSystemEmail } = await import("./system-emails.js");
+      const path = await issueSetPasswordToken(invite.memberId);
+      await sendSystemEmail("purchase-access", invite.email, { ctaUrl: `${baseUrl()}${path}` });
+    }
+
+    // A signed-out donor's Gift Aid declaration names the same person the
+    // gift now does, so it is on their record with the gift. Read off the
+    // row rather than this delivery's link, so a retry completes it; a no-op
+    // once set, and for a declaration that already names someone.
+    if (c.type === "donation") {
+      const [payer] = await db.select({ memberId: contributions.memberId }).from(contributions).where(eq(contributions.id, s.contributionId)).limit(1);
+      if (payer?.memberId) {
+        await db
+          .update(giftAidDeclarations)
+          .set({ memberId: payer.memberId })
+          .where(and(eq(giftAidDeclarations.contributionId, s.contributionId), isNull(giftAidDeclarations.memberId)));
+      }
+    }
+
+    // A settled UKCP fee also marks the linked renewal's fee paid (the
+    // submission id rides in the contribution metadata). Guarded on
+    // feePaid=false so a re-delivery is a true no-op (feePaidAt stays stable).
+    //
+    // 🛑 AND THE PAYMENT IS WHAT SUBMITS IT: the member's Pay button only
+    // opens Checkout, so a draft goes to the Registration Officer, with its
+    // receipt, here and nowhere else. Read off the row like the steps
+    // above, so a retry completes it; once only (`submitPaidAccreditation`).
+    const subId = c.type === "registration_fee" ? (c.metadata as Record<string, unknown> | null)?.submissionId : null;
+    // 🛑 A FEE ALREADY PAID by another line (the office's record, or another
+    // page): this payment is on the ledger and given back, with no receipt
+    // (`secondFeePaymentOf`).
+    if (typeof subId === "string" && (await secondFeePaymentOf(s.contributionId))) {
+      await refundSecondPaymentLine(s.contributionId, c.memberId, ONE_PAYMENT.registration_fee?.what ?? "one UKCP fee");
+      return { applied: s.kind, changed: rows.length };
+    }
+    if (typeof subId === "string") {
+      await db
+        .update(accreditationSubmissions)
+        .set({ feePaid: true, feePaidAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(accreditationSubmissions.id, subId), eq(accreditationSubmissions.feePaid, false)));
+      const { submitPaidAccreditation } = await import("./accreditation.js");
+      await submitPaidAccreditation(subId);
+    }
+
+    // 🛑 THE PAYER'S OWN COPY, AND THE ONLY ONE THEY GET: Stripe's receipts
+    // are off, so this confirms a ticket and receipts a gift or purchase.
+    // After the guest linkage above, which gives a guest the member row the
+    // email is logged against. Once per row whichever of the webhook and the
+    // success page runs first; a mail fault never fails the settlement.
+    const { sendSettlementEmails } = await import("./payment-emails.js");
+    await sendSettlementEmails([s.contributionId, ...(s.alsoContributionIds ?? [])]);
+  }
+  return { applied: s.kind, changed: rows.length };
+}
+
+/** `applySettlement` for a `activate_membership` settlement. */
+async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_membership" }>): Promise<Applied> {
+  const holder = s.memberId ?? (await subscriptionHolder(s.subscriptionId));
+  await reinstateIfRejoining(s);
+  if (await refuseIfArchived(holder, s.kind)) return { applied: s.kind, changed: 0 };
+  // The member's NEWEST row, else the row holding this subscription.
+  //
+  // 🛑 NOT `currentMembershipFirst`, the order every "their membership"
+  // read uses. This is the one read that wants the row a join WROTE: a
+  // lapsed member renewing has their old lapsed row and the pending row the
+  // join just made, and that order puts the unpaid pending row last, so it
+  // would activate the old row and leave the pending one behind. The join
+  // writes no new row beside an active or pending one
+  // (`ensureMembershipRow`), so the newest row is the one being paid for.
+  const cols = { id: memberships.id, status: memberships.status, startedAt: memberships.startedAt, stripeSubscriptionId: memberships.stripeSubscriptionId, pendingTierId: memberships.pendingTierId, currentPeriodEnd: memberships.currentPeriodEnd };
+  const existing = s.memberId
+    ? await db.select(cols).from(memberships).where(eq(memberships.memberId, s.memberId)).orderBy(desc(memberships.createdAt)).limit(1)
+    : await db.select(cols).from(memberships).where(eq(memberships.stripeSubscriptionId, s.subscriptionId)).limit(1);
+  // 🛑 ONE MEMBERSHIP PAID FOR TWICE: two Stripe pages open at once (two
+  // tabs, pressed before either was paid), both paid. The one that settled
+  // first is the membership; this one is ended and its payment given back
+  // (`secondSubscriptionOf`). Before the staleness check, which would refuse
+  // a second join's Session without ending its subscription, and before the
+  // supersede below, which would end the FIRST, paid, with nothing refunded.
+  const second = existing[0] && holder ? await secondSubscriptionOf(existing[0], s.subscriptionId) : null;
+  if (second && holder) {
+    await refundSecondSubscription(holder, existing[0]!.stripeSubscriptionId!, second);
+    return { applied: s.kind, changed: 0 };
+  }
+  // 🛑 A REPLAYED OLD SESSION STOPS HERE — see `isStaleActivation`. Before the
+  // supersede read below, because the whole harm of a replay is what that read
+  // then hands to `cancelMandates`: the member's LIVE mandate.
+  if (existing[0] && isStaleActivation(existing[0], s)) {
+    if (holder) await fileSupersededMandate(holder, s.subscriptionId, { effect: s.kind, reason: "checkout session older than the membership it would replace" });
+    return { applied: s.kind, changed: 0 };
+  }
+  // 🛑 READ BEFORE THE WRITE BELOW, which stamps the new subscription id over
+  // the row and so erases the very id we are about to end. Acted on after, so
+  // a Stripe failure cannot cost somebody the membership they just paid for.
+  const superseded = await supersededMandateIds(holder, s.subscriptionId);
+  if (existing[0]) {
+    // The tier comes from the Checkout Session, so it is what they bought (a
+    // rejoiner may come back on a different rate).
+    //
+    // `renewalType: "auto"`, as the INSERT below writes: there is a live
+    // subscription, and `autoRenews` (services/account.ts) reads this.
+    //
+    // 🛑 `started_at` IS KEPT WHENEVER THERE IS ONE, stamped only where it is
+    // missing. People's list and the member's timeline draw "Joined" from it
+    // (services/members.ts), and a WordPress-imported row has no subscription
+    // id, so re-stamping on a subscription change would make a founding member
+    // read "Joined today". It is also `isStaleActivation`'s floor, so a
+    // redelivery must not move it.
+    //
+    // 🛑 ONLY IF THE ROW STILL HOLDS WHAT WAS READ. Two activations at once
+    // (both pages of a double payment, say) would otherwise both write, and
+    // the loser's subscription would go on billing with no row naming it.
+    // The loser decides again on what the row holds now.
+    const startNow = !existing[0].startedAt;
+    const held = existing[0].stripeSubscriptionId;
+    // 🛑 A STAFF MOVE THAT WAS WAITING FOR THIS RENEWAL: "Renew now" bought the
+    // waiting tier (`startJoin`), so the move is applied below, as a move, with
+    // its history row, rather than written here as a bare tier. A Session for
+    // any other tier supersedes the move. Applied only when the year it waited
+    // for is over: an activation for a period still running (a card captured
+    // ahead of the renewal, adopted early) leaves the move for the renewal.
+    const forPending = existing[0].pendingTierId != null && s.tierId === existing[0].pendingTierId;
+    const periodAhead = existing[0].currentPeriodEnd != null && existing[0].currentPeriodEnd.getTime() > Date.now();
+    const pendingPaid = forPending && !periodAhead;
+    const tierCols = forPending
+      ? {}
+      : { ...(s.tierId ? { tierId: s.tierId } : {}), ...(existing[0].pendingTierId && s.tierId ? NO_PENDING_MOVE : {}) };
+    const written = await db
+      .update(memberships)
+      .set({ status: "active", stripeSubscriptionId: s.subscriptionId, renewalType: "auto", updatedAt: new Date(), ...(startNow ? { startedAt: new Date() } : {}), ...tierCols })
+      .where(and(eq(memberships.id, existing[0].id), held ? eq(memberships.stripeSubscriptionId, held) : isNull(memberships.stripeSubscriptionId)))
+      .returning({ id: memberships.id });
+    if (!written.length) return applySettlement(s);
+    if (pendingPaid) {
+      const { applyPendingTierMove } = await import("./pending-tier-move.js");
+      await applyPendingTierMove(existing[0].id);
+    }
+    await recordActivationOn(holder, s);
+    if (holder) await cancelMandates(holder, superseded, "activation");
+    await completeActivation(s.subscriptionId, holder);
+    // 🛑 NOT A WELCOME FOR A MEMBERSHIP THAT ALREADY EXISTED. A row with a
+    // start date is a renewal (every migrated member's first "Renew now"),
+    // and "Welcome to the <short name>" is guarded only by `alreadySent`. Nothing
+    // is sent in its place: the renewal receipt is `renew_membership`'s job
+    // and fires only on `subscription_cycle`.
+    if (startNow) await sendMembershipWelcome(s.memberId);
+    return { applied: s.kind, changed: 1 };
+  }
+  if (s.memberId && s.tierId) {
+    // Their first membership row, so a contact (a rejoining archived
+    // contact, whom the reinstate above filed back as one) is filed `member`.
+    const memberId = s.memberId;
+    const row = { memberId, tierId: s.tierId, status: "active" as const, renewalType: "auto" as const, stripeSubscriptionId: s.subscriptionId, startedAt: new Date() };
+    const { fileAsMember } = await import("./member-archive.js");
+    await db.transaction(async (tx) => {
+      await tx.insert(memberships).values(row);
+      await fileAsMember(tx, memberId);
+    });
+    await recordActivationOn(holder, s);
+    if (holder) await cancelMandates(holder, superseded, "activation");
+    await completeActivation(s.subscriptionId, holder);
+    await sendMembershipWelcome(s.memberId);
+    return { applied: s.kind, changed: 1 };
+  }
+  // Nothing was recorded, so nothing was superseded: an activation that
+  // wrote no membership row has not replaced anybody's mandate.
+  return { applied: s.kind, changed: 0 };
+}
+
+/** `applySettlement` for a `start_autorenewal` settlement. */
+async function applyStartAutorenewal(s: Extract<Settlement, { kind: "start_autorenewal" }>): Promise<Applied> {
+  // Every id below belongs to a member; without one there is no membership
+  // to attach a card to and nothing this settlement can honestly do.
+  if (!s.memberId) return { applied: s.kind, changed: 0 };
+  if (await refuseIfArchived(s.memberId, s.kind)) return { applied: s.kind, changed: 0 };
+
+  // 🛑 WHOSE CUSTOMER THE MEMBERSHIP IS ON IS READ BEFORE ANYTHING IS
+  // WRITTEN. `createCardSetupCheckout` mints a NEW Stripe Customer per
+  // attempt, so two tabs make two customers; stamping whichever arrived last
+  // would point the member at a customer with a card and no subscription
+  // while the first went on billing them, and the Billing Portal would open
+  // on the wrong one.
+  //
+  // A PaymentMethod saved by a SetupIntent belongs to the customer it was
+  // saved on and cannot be re-attached to another, so the loser is filed and
+  // stopped. Never re-pointed.
+  const [holderRow] = await db.select({ customer: members.stripeCustomerId }).from(members).where(eq(members.id, s.memberId)).limit(1);
+  if (holderRow?.customer && holderRow.customer !== s.customerId) {
+    await recordAudit({
+      actor: null,
+      action: "membership.autorenewal_not_started",
+      subjectId: s.memberId,
+      subjectLabel: await memberLabel(s.memberId),
+      detail: { reason: "a second card-setup session; the membership is already on another Stripe customer", customerId: holderRow.customer, ignoredCustomerId: s.customerId },
+    });
+    return { applied: s.kind, changed: 0 };
+  }
+
+  // The SetupIntent is where the saved card actually is. Expanded, because
+  // the brand and last four are what the account dashboard's payment line
+  // and `awaitsCard` both read — a bare retrieve hands back an id string.
+  const intent = await getStripe().setupIntents.retrieve(s.setupIntentId, { expand: ["payment_method"] });
+  const pm = intent.payment_method;
+  const paymentMethodId = idOf(pm);
+  const card = pm && typeof pm === "object" ? pm.card : null;
+  if (!paymentMethodId) return { applied: s.kind, changed: 0 };
+
+  // 🛑 STAMPED ONLY WHERE IT IS STILL NULL. The guard above has established
+  // that any stored id is this same customer, and the conditional write is
+  // the second lock: two deliveries racing each other cannot interleave into
+  // a re-point, because the loser's UPDATE matches no row. It survives every
+  // failure below, so a retry — Stripe's, or the member's own second press —
+  // finds the customer rather than minting one.
+  await db
+    .update(members)
+    .set({ stripeCustomerId: s.customerId, updatedAt: new Date() })
+    .where(and(eq(members.id, s.memberId), isNull(members.stripeCustomerId)));
+  // The default for everything billed to this customer afterwards, which is
+  // what makes the subscription below collectable without naming the card
+  // again at every renewal.
+  await getStripe().customers.update(s.customerId, { invoice_settings: { default_payment_method: paymentMethodId } });
+
+  // `currentMembershipFirst`, the order `ownBillableMembership` and
+  // `ownCardPrompt` both use, so the row the card is attached to is the row
+  // the member was shown when they were asked for it.
+  const [ms] = await db
+    .select({
+      id: memberships.id,
+      tierId: sql<string>`${renewalTierId}`,
+      sub: memberships.stripeSubscriptionId,
+      periodEnd: memberships.currentPeriodEnd,
+      priceId: membershipTiers.stripePriceId,
+    })
+    .from(memberships)
+    // 🛑 A staff move waiting for the renewal prices the subscription: the
+    // first invoice IS that renewal (pending-tier-move.ts `renewalTierId`).
+    .innerJoin(membershipTiers, eq(membershipTiers.id, renewalTierId))
+    .where(eq(memberships.memberId, s.memberId))
+    .orderBy(currentMembershipFirst())
+    .limit(1);
+  if (!ms) return { applied: s.kind, changed: 0 };
+
+  // The expiry rides with the brand and the four digits, from the same
+  // object: the expiring-card notice needs it.
+  const cardCols = card ? { cardBrand: card.brand, cardLast4: card.last4, cardExpMonth: card.exp_month, cardExpYear: card.exp_year } : {};
+
+  // 🛑 A SECOND SUBSCRIPTION WOULD BILL THE MEMBER TWICE, so a row that
+  // already has one takes the card and stops. That covers the redelivery
+  // Stripe makes of every event, the success redirect racing the webhook,
+  // and a member who presses the button in two tabs.
+  if (ms.sub) {
+    await db.update(memberships).set({ ...cardCols, updatedAt: new Date() }).where(eq(memberships.id, ms.id));
+    return { applied: s.kind, changed: 0 };
+  }
+
+  // Seconds since the epoch, which is what `billing_cycle_anchor` takes.
+  // Only a FUTURE date: Stripe refuses a past anchor, and the alternative —
+  // creating the subscription with no anchor — bills the member today, which
+  // is the one thing this flow promises will not happen.
+  const anchor = ms.periodEnd && ms.periodEnd.getTime() > Date.now() ? Math.floor(ms.periodEnd.getTime() / 1000) : null;
+  if (!ms.priceId || !anchor) {
+    // The card IS saved, but nothing will collect on it, so this is filed for
+    // somebody to act on. Both reasons are races: `ownCardCaptureUrl` refuses
+    // a priceless tier and an OVERDUE member (who is offered "Renew now")
+    // before Stripe is called, so arriving here means the office cleared the
+    // Price, or the renewal date passed, between the ask and the answer.
+    await db.update(memberships).set({ ...cardCols, updatedAt: new Date() }).where(eq(memberships.id, ms.id));
+    await recordAudit({
+      actor: null,
+      action: "membership.autorenewal_not_started",
+      subjectId: s.memberId,
+      subjectLabel: await memberLabel(s.memberId),
+      detail: { reason: !ms.priceId ? "the tier has no Stripe Price" : "the renewal date has already passed", customerId: s.customerId },
+    });
+    return { applied: s.kind, changed: 0 };
+  }
+
+  // 🛑 THE CARD IS RECORDED BEFORE THE SUBSCRIPTION IS ASKED FOR, so a
+  // Stripe refusal below leaves a row that says what is true — the card IS
+  // on file — rather than one that denies it. The webhook 500s on that
+  // refusal and Stripe retries for three days, which is the recovery; the
+  // member's own page meanwhile states the card and promises no renewal.
+  await db.update(memberships).set({ ...cardCols, updatedAt: new Date() }).where(eq(memberships.id, ms.id));
+
+  // 🛑 `proration_behavior: "none"` WITH THE FUTURE ANCHOR: the first invoice
+  // falls on the day the membership already paid for runs out; without
+  // `"none"` Stripe would raise a pro-rata invoice today.
+  //
+  // The IDEMPOTENCY KEY makes the retry safe: a create whose response was
+  // lost is answered with the original subscription, not a second one (two
+  // charges a year for ever). Keyed on the SetupIntent, one per capture.
+  //
+  // 🛑 A REFUSAL IS FILED BEFORE IT IS RE-THROWN. The throw makes the webhook
+  // 500 and Stripe retry for three days; if every retry fails (the Price
+  // archived, the card unusable for subscriptions, the customer deleted), the
+  // audit row is the office's only signal. Written once per setup session,
+  // not per retry: the dedupe reads this settlement's own entries.
+  let sub: Stripe.Subscription;
+  try {
+    sub = await getStripe().subscriptions.create(
+      {
+        customer: s.customerId,
+        items: [{ price: ms.priceId }],
+        default_payment_method: paymentMethodId,
+        billing_cycle_anchor: anchor,
+        proration_behavior: "none",
+        metadata: { memberId: s.memberId, tierId: ms.tierId },
+      },
+      { idempotencyKey: `card-setup-${s.setupIntentId}` },
+    );
+  } catch (err) {
+    const already = await db
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .where(and(eq(auditLog.action, "membership.autorenewal_not_started"), eq(auditLog.subjectId, s.memberId), sql`${auditLog.detail} ->> 'setupIntentId' = ${s.setupIntentId}`))
+      .limit(1);
+    if (!already.length) {
+      await recordAudit({
+        actor: null,
+        action: "membership.autorenewal_not_started",
+        subjectId: s.memberId,
+        subjectLabel: await memberLabel(s.memberId),
+        detail: { reason: `Stripe refused the subscription: ${err instanceof Error ? err.message : String(err)}`, setupIntentId: s.setupIntentId, customerId: s.customerId },
+      });
+    }
+    throw err;
+  }
+
+  await db
+    .update(memberships)
+    .set({ stripeSubscriptionId: sub.id, renewalType: "auto", updatedAt: new Date() })
+    .where(eq(memberships.id, ms.id));
+  await recordAudit({
+    actor: null,
+    action: "membership.autorenewal_started",
+    subjectId: s.memberId,
+    subjectLabel: await memberLabel(s.memberId),
+    detail: { subscriptionId: sub.id, firstBilledOn: ms.periodEnd!.toISOString(), card: card ? `${card.brand} ····${card.last4}` : null },
+  });
+  return { applied: s.kind, changed: 1 };
+}
+
+/** `applySettlement` for a `renew_membership` settlement. */
+async function applyRenewMembership(s: Extract<Settlement, { kind: "renew_membership" }>): Promise<Applied> {
+  // 🛑 THE FIRST INVOICE CAN ARRIVE BEFORE THE CHECKOUT SESSION THAT CAUSED
+  // IT. Stripe generates `invoice.payment_succeeded` first (the session
+  // completes because the invoice paid) and delivery is not ordered. Every
+  // write below matches on `memberships.stripe_subscription_id`, which only
+  // `activate_membership` stamps (null on a WordPress-imported row, last
+  // year's id on a rejoin), so the invoice would match nothing, and a 200 on
+  // `changed: 0` means Stripe never retries: an old renewal date, no card, no
+  // receipt, then a lapse.
+  //
+  // So an unmatched FIRST invoice adopts its subscription. The ids come from
+  // `subscription_data.metadata` (`invoiceSubscriptionMetadata`), minted by
+  // this server over the same verified signature, and it runs the REAL
+  // `activate_membership`, so the start date, superseded mandates, staleness
+  // floor and welcome are the ones that path gets right.
+  //
+  // 🛑 SCOPED TO `subscription_create`, the ordering window. A later cycle's
+  // invoice for a subscription no row carries is a lost id, and re-pointing a
+  // membership on the strength of it is not this code's claim to make.
+  //
+  // 🛑 A REJOIN IS LEFT TO THE SESSION. Only the session carries
+  // `rejoinMemberId`, so an archived member's adoption is refused by
+  // `refuseIfArchived`, this settles nothing, and the session does the whole
+  // job when it lands (renewal date and receipt via `completeActivation`).
+  let renewHolder = await subscriptionHolder(s.subscriptionId);
+  if (!renewHolder && s.billingReason === "subscription_create") {
+    const adoptee = await memberForInvoice(s.subscriptionMemberId ?? null, s.customerId ?? null);
+    if (adoptee) {
+      await applySettlement({
+        kind: "activate_membership",
+        subscriptionId: s.subscriptionId,
+        customerId: s.customerId ?? null,
+        memberId: adoptee,
+        tierId: s.subscriptionTierId ?? null,
+        rejoinMemberId: null,
+        rejoinMarketingOptIn: false,
+        occurredAt: s.occurredAt ?? null,
+      });
+      renewHolder = await subscriptionHolder(s.subscriptionId);
+    }
+  }
+  // Before the two refusals below: they refuse the membership, never the
+  // money, which is in the Society's account either way.
+  await recordMembershipPayment(s, renewHolder);
+  if (await refuseIfArchived(renewHolder, s.kind)) return { applied: s.kind, changed: 0 };
+  // The backstop. Returns 0 rather than throwing, which is what stops Stripe
+  // redelivering an invoice that can never settle — see `isSupersededMandate`.
+  if (await refuseIfSuperseded(renewHolder, s.subscriptionId, s.kind)) return { applied: s.kind, changed: 0 };
+  // A successful charge clears any prior failure flag and re-confirms active.
+  //
+  // 🛑 AND IT CLEARS THE CONFIRM-YOUR-RENEWAL ASK, whichever invoice paid: the
+  // subscription has collected, so nothing on it is outstanding, and "Confirm
+  // your renewal" against a paid invoice can only confuse.
+  //
+  // 🛑 THE RENEWAL DATE ONLY MOVES FORWARD. An earlier period's invoice paid
+  // late, after a later one, carries the earlier period's end; written as it
+  // comes, the lapse sweep could then lapse somebody who has paid. `greatest`
+  // ignores a NULL, so a first date still lands.
+  //
+  // 🛑 A MEMBERSHIP SET TO END STAYS ENDING. Auto-renewal turned off leaves
+  // the row `cancelled` with Stripe's cancel at the period end; an earlier
+  // invoice paid late does not undo that. Made `active`, the record would
+  // read live, and the `deleted` event at the period end would overwrite
+  // the end date with the day they asked. Only a payment for a period past
+  // that end (the cancel cleared below) brings it back.
+  const ending = s.currentPeriodEnd
+    ? sql`${memberships.status} = 'cancelled' and ${memberships.cancelAt} >= ${s.currentPeriodEnd.toISOString()}::timestamptz`
+    : sql`${memberships.status} = 'cancelled' and ${memberships.cancelAt} is not null`;
+  const rows = await db
+    .update(memberships)
+    .set({
+      status: sql`case when ${ending} then ${memberships.status} else 'active' end`,
+      currentPeriodEnd: s.currentPeriodEnd
+        ? sql`greatest(${memberships.currentPeriodEnd}, ${s.currentPeriodEnd.toISOString()}::timestamptz)`
+        : undefined,
+      paymentFailedAt: null,
+      ...CLEAR_PAYMENT_ACTION,
+      updatedAt: new Date(),
+    })
+    .where(eq(memberships.stripeSubscriptionId, s.subscriptionId))
+    .returning({ id: memberships.id, memberId: memberships.memberId });
+  // 🛑 AN END DATE BEFORE THE PERIOD JUST PAID FOR IS NOT STRIPE'S. Stripe
+  // cancels at a period end, so a cancel it still holds is never earlier
+  // than the end of a period it has just collected; left in place, the
+  // record would say "Ends" on a membership somebody has just paid for. One
+  // Stripe holds is at or after that period end, so it stays.
+  if (s.currentPeriodEnd) {
+    await db
+      .update(memberships)
+      .set({ cancelAt: null, updatedAt: new Date() })
+      .where(and(eq(memberships.stripeSubscriptionId, s.subscriptionId), lt(memberships.cancelAt, s.currentPeriodEnd)));
+  }
+  // A staff tier change that was waiting for this renewal date applies now the
+  // date has moved (pending-tier-move.ts). Best-effort: the nightly job catches
+  // it, and the money is already settled.
+  if (rows.length && s.currentPeriodEnd) {
+    try {
+      const { applyDueTierMoves } = await import("./pending-tier-move.js");
+      await applyDueTierMoves({ subscriptionId: s.subscriptionId });
+    } catch (e) {
+      console.error("[settlement] pending tier move not applied", e);
+    }
+  }
+  await captureSubscriptionCard(s.subscriptionId);
+  // The receipt fires on a true renewal cycle, and on the FIRST invoice of a
+  // membership that already existed ("Renew now" by a long-standing member,
+  // whose welcome is suppressed). A first-time joiner gets the welcome.
+  //
+  // The test is the register: has the Society ever recorded a membership run
+  // for this person? `isFirstTimeMember` cannot be asked here, because its
+  // second clause finds the row `activate_membership` has just made.
+  // `membership_periods` is written by the nightly reconciler and the import,
+  // never by a settlement, so it still describes the world before this
+  // payment. A member the reconciler has not reached gets no receipt.
+  const renewedHolder = rows[0]?.memberId;
+  const firstInvoiceOfAnOldMembership =
+    s.billingReason === "subscription_create" && renewedHolder != null && (await hasEarlierMembershipRun(renewedHolder));
+  if (rows.length && (s.billingReason === "subscription_cycle" || firstInvoiceOfAnOldMembership)) {
+    await sendMembershipRenewalReceipt(s.subscriptionId, s.invoiceId, s.currentPeriodEnd, s.amountPaidPennies);
+  }
+  return { applied: s.kind, changed: rows.length };
+}
+
+/**
+ * 🛑 IS THIS SUBSCRIPTION EVENT OLDER THAN ONE ALREADY APPLIED? Stripe does not
+ * deliver in order, and a redelivery keeps its original `created`, so a
+ * `customer.subscription.updated` held back by a failed delivery can land after
+ * the member has turned auto-renewal off and turn it back on in the record (or
+ * the reverse, so no notice goes before the charge).
+ *
+ * Stamps the row with the event's time in the same write that asks, so two
+ * deliveries cannot both pass. Equal seconds pass (Stripe's `created` is whole
+ * seconds), and so does a settlement with no time (one built by hand).
+ */
+async function staleSubscriptionEvent(subscriptionId: string, occurredAt: Date | null | undefined): Promise<boolean> {
+  if (!occurredAt) return false;
+  const at = occurredAt.toISOString();
+  const stamped = await db
+    .update(memberships)
+    .set({ stripeSubscriptionEventAt: occurredAt })
+    .where(
+      and(
+        eq(memberships.stripeSubscriptionId, subscriptionId),
+        or(isNull(memberships.stripeSubscriptionEventAt), sql`${memberships.stripeSubscriptionEventAt} <= ${at}::timestamptz`),
+      ),
+    )
+    .returning({ id: memberships.id });
+  if (stamped.length) return false;
+  const [held] = await db.select({ id: memberships.id }).from(memberships).where(eq(memberships.stripeSubscriptionId, subscriptionId)).limit(1);
+  return Boolean(held);
+}
+
+/** `applySettlement` for a `cancel_membership` settlement. */
+async function applyCancelMembership(s: Extract<Settlement, { kind: "cancel_membership" }>): Promise<Applied> {
+  if (await staleSubscriptionEvent(s.subscriptionId, s.occurredAt)) return { applied: s.kind, changed: 0 };
+  // 🛑 NEVER AN END DATE PAST WHAT WAS PAID FOR. On a failing renewal Stripe
+  // has already moved its period on a year (`unpaid`), while
+  // `current_period_end` moves only when a payment lands. Taken as Stripe
+  // sends it, auto-renewal turned off during the failure would make the
+  // member Active for a year nobody paid for, and the `deleted` event below
+  // could not correct it (the row is already `cancelled`).
+  const cancelAt =
+    s.cancelAt == null
+      ? undefined
+      : s.unpaid
+        ? sql`least(${s.cancelAt.toISOString()}::timestamptz, ${memberships.currentPeriodEnd})`
+        : s.cancelAt;
+  // 🛑 ONLY A MEMBERSHIP THAT HAS NOT ALREADY ENDED. Every mandate Harbour
+  // itself ends (at archive, at lapse, at an activation superseding an old
+  // one) makes Stripe send `customer.subscription.deleted` back here.
+  // Unguarded, it would rewrite a row just filed `lapsed` as `cancelled`,
+  // recording a membership that ran out of time as one the member ended;
+  // `deriveEnded` (lib/member-status.ts) and the CSV exports carry that
+  // distinction and could not tell.
+  //
+  // It also settles the double delivery a genuine cancellation makes:
+  // `customer.subscription.updated` with `cancel_at_period_end` writes
+  // `cancelled` with `cancelAt` at the end of the period paid for, and the
+  // later `deleted` event's `canceled_at` (the day they ASKED) must not
+  // overwrite it.
+  const rows = await db
+    .update(memberships)
+    .set({ status: "cancelled", cancelAt, ...CLEAR_PAYMENT_ACTION, updatedAt: new Date() })
+    .where(and(eq(memberships.stripeSubscriptionId, s.subscriptionId), inArray(memberships.status, ["active", "pending"])))
+    .returning({ id: memberships.id });
+  // 🛑 AND THE ASK GOES EVEN WHEN THE STATUS WRITE DOES NOT. A row already
+  // `lapsed` or `cancelled` is the one most likely to carry a stalled
+  // renewal, and a cancelled subscription has no invoice anybody can pay.
+  await db
+    .update(memberships)
+    .set({ ...CLEAR_PAYMENT_ACTION, updatedAt: new Date() })
+    .where(and(eq(memberships.stripeSubscriptionId, s.subscriptionId), isNotNull(memberships.paymentActionRequiredAt)));
+  // 🛑 AND THE END LEAVES NO END DATE PAST THE PAID-THROUGH DATE. Once the
+  // subscription is gone nothing more will be paid on it, so a row ALREADY
+  // `cancelled` (auto-renewal turned off earlier) whose end date is later than
+  // `current_period_end`, written from an unpaid period before the cap above,
+  // comes down to what was paid for. A row this event has just cancelled keeps
+  // the day Stripe ended it, as before.
+  if (s.ended && rows.length === 0) {
+    await db
+      .update(memberships)
+      .set({ cancelAt: sql`${memberships.currentPeriodEnd}`, updatedAt: new Date() })
+      .where(
+        and(
+          eq(memberships.stripeSubscriptionId, s.subscriptionId),
+          eq(memberships.status, "cancelled"),
+          isNotNull(memberships.currentPeriodEnd),
+          sql`${memberships.cancelAt} > ${memberships.currentPeriodEnd}`,
+        ),
+      );
+  }
+  return { applied: s.kind, changed: rows.length };
+}
+
+/** `applySettlement` for a `resume_membership` settlement. */
+async function applyResumeMembership(s: Extract<Settlement, { kind: "resume_membership" }>): Promise<Applied> {
+  if (await staleSubscriptionEvent(s.subscriptionId, s.occurredAt)) return { applied: s.kind, changed: 0 };
+  const resumeHolder = await subscriptionHolder(s.subscriptionId);
+  if (await refuseIfArchived(resumeHolder, s.kind)) return { applied: s.kind, changed: 0 };
+  // Same backstop, same reason: this flips a row to `active` too, so a
+  // superseded row reaches the same unique index by a different event.
+  if (await refuseIfSuperseded(resumeHolder, s.subscriptionId, s.kind)) return { applied: s.kind, changed: 0 };
+
+  // 🛑 AN ASK ABOUT AN INVOICE THE SUBSCRIPTION HAS MOVED ON FROM IS OVER.
+  // `payment_action_required` keys the ask to one invoice id; a subscription
+  // now collecting on a DIFFERENT invoice would leave a button pointing at
+  // one nobody holds open, and the reminder jobs skip the member while it is
+  // set (renewal-reminders.ts). Scoped to "a different invoice", not the
+  // status: a 3D Secure renewal can sit open on a subscription Stripe still
+  // calls `active`.
+  if (s.latestInvoiceId) {
+    await db
+      .update(memberships)
+      .set({ ...CLEAR_PAYMENT_ACTION, updatedAt: new Date() })
+      .where(
+        and(
+          eq(memberships.stripeSubscriptionId, s.subscriptionId),
+          isNotNull(memberships.paymentActionRequiredAt),
+          or(isNull(memberships.paymentActionInvoiceId), ne(memberships.paymentActionInvoiceId, s.latestInvoiceId)),
+        ),
+      );
+  }
+
+  // 🛑 A STATUS CHANGE IS NOT A PAYMENT. `customer.subscription.updated`
+  // without `cancel_at_period_end` lands here whatever it was about (a price
+  // change, a quantity, a Dashboard edit, a dunning transition). Setting
+  // `active` unconditionally would revive a lapsed membership on a `past_due`
+  // subscription collecting nothing, reopening the directory, the journal and
+  // the members-only archive. Stripe's own status decides.
+  //
+  // A MISSING status makes no claim (every real Subscription carries one; this
+  // is the hand-built-event case) and re-activates.
+  const collecting = s.status == null || s.status === "active" || s.status === "trialing";
+  // Pending cancel reversed: clear cancelAt — which is true whatever the
+  // status says, because `cancel_at_period_end` is off either way.
+  const rows = await db
+    .update(memberships)
+    .set({ ...(collecting ? { status: "active" as const } : {}), cancelAt: null, updatedAt: new Date() })
+    .where(eq(memberships.stripeSubscriptionId, s.subscriptionId))
+    .returning({ id: memberships.id });
+  return { applied: s.kind, changed: rows.length };
+}
+
+/** `applySettlement` for a `invoice_no_longer_open` settlement. */
+async function applyInvoiceNoLongerOpen(s: Extract<Settlement, { kind: "invoice_no_longer_open" }>): Promise<Applied> {
+  // 🛑 THE ONE THING A VOID OR A WRITE-OFF HAS TO UNDO: the ask. No money
+  // moved, the status is Stripe's business and `current_period_end` is
+  // untouched, but "Confirm your renewal" against an unpayable invoice must
+  // go: the member cannot tell it is dead, and the reminder jobs stay silent
+  // while it is set.
+  //
+  // Scoped to the invoice the ask names: a void of another invoice on the
+  // same subscription (a proration, a one-off) says nothing about the renewal.
+  //
+  // No audit entry: nobody's membership status changes, and the void or
+  // write-off happened in the Stripe Dashboard, where it is already visible.
+  if (!s.invoiceId) return { applied: s.kind, changed: 0 };
+  const rows = await db
+    .update(memberships)
+    .set({ ...CLEAR_PAYMENT_ACTION, updatedAt: new Date() })
+    .where(and(eq(memberships.stripeSubscriptionId, s.subscriptionId), eq(memberships.paymentActionInvoiceId, s.invoiceId)))
+    .returning({ id: memberships.id });
+  return { applied: s.kind, changed: rows.length };
+}
+
+/** `applySettlement` for a `payment_failed` settlement. */
+async function applyPaymentFailed(s: Extract<Settlement, { kind: "payment_failed" }>): Promise<Applied> {
+  // 🛑 A FAILURE SUPERSEDES A CONFIRM-YOUR-RENEWAL ASK, in its own UPDATE
+  // because the one below is guarded. Stripe has said the payment FAILED,
+  // not that it is waiting, so the link would lead nowhere. Unguarded, so a
+  // member already flagged failing does not keep the stale link.
+  //
+  // 🛑 THE TWO EVENTS CAN BOTH FIRE FOR ONE INVOICE, and the last one wins:
+  // the member is left either "update your card" or the link that works.
+  await db
+    .update(memberships)
+    .set({ ...CLEAR_PAYMENT_ACTION, updatedAt: new Date() })
+    .where(and(eq(memberships.stripeSubscriptionId, s.subscriptionId), isNotNull(memberships.paymentActionRequiredAt)));
+  // Flag the first failure (Stripe keeps retrying; access continues during the
+  // grace window) and email the member to update their card — once per failure
+  // run, so re-tried invoices don't re-spam.
+  const rows = await db
+    .update(memberships)
+    .set({ paymentFailedAt: new Date(), updatedAt: new Date() })
+    .where(and(eq(memberships.stripeSubscriptionId, s.subscriptionId), isNull(memberships.paymentFailedAt)))
+    .returning({ memberId: memberships.memberId });
+  const hit = rows[0];
+  if (hit) await sendCardUpdateReminder(hit.memberId);
+  return { applied: s.kind, changed: rows.length };
+}
+
+/** `applySettlement` for a `payment_action_required` settlement. */
+async function applyPaymentActionRequired(s: Extract<Settlement, { kind: "payment_action_required" }>): Promise<Applied> {
+  // 🛑 IDEMPOTENT ON THE INVOICE ID, NOT ON "IS THE FLAG SET". Stripe
+  // re-sends this event on every retry that still needs the member, so a
+  // null-guard would be right by accident on the second delivery and wrong
+  // on next year's renewal — the flag would still be set from a stalled
+  // invoice that was later voided, and the new ask would be swallowed. The
+  // invoice id is what makes "the same ask" and "a new ask" different
+  // things, so it is what the UPDATE compares.
+  const rows = await db
+    .update(memberships)
+    .set({
+      paymentActionRequiredAt: new Date(),
+      paymentActionInvoiceId: s.invoiceId,
+      paymentActionUrl: s.hostedInvoiceUrl,
+      // Exclusive with the failure flag — see the schema note. The card
+      // works; the issuer is waiting for the member.
+      paymentFailedAt: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(memberships.stripeSubscriptionId, s.subscriptionId),
+        // A null stored id can only mean "no ask on record", so it always
+        // takes the write. An id that differs is a different invoice.
+        s.invoiceId
+          ? or(isNull(memberships.paymentActionInvoiceId), ne(memberships.paymentActionInvoiceId, s.invoiceId))
+          : isNull(memberships.paymentActionRequiredAt),
+      ),
+    )
+    .returning({ memberId: memberships.memberId });
+  const asked = rows[0];
+  if (!asked) return { applied: s.kind, changed: 0 };
+
+  // The office's record of it. No actor: a webhook did this (as with
+  // `membership.lapsed` and `membership.archived_payment`). `subjectLabel` as
+  // well as `subjectId` because `audit_log.subject_id` is `on delete set null`.
+  if (asked.memberId) {
+    await recordAudit({
+      actor: null,
+      action: "membership.renewal_needs_confirmation",
+      subjectId: asked.memberId,
+      subjectLabel: await memberLabel(asked.memberId),
+      // 🛑 NO URL IN THE TRAIL. The invoice id names it, and staff reach it
+      // through the Stripe Dashboard. `audit_log` is append-only, so a URL
+      // written there cannot be taken back.
+      detail: { subscriptionId: s.subscriptionId, invoiceId: s.invoiceId },
+    });
+  }
+  await sendRenewalConfirmationAsk(asked.memberId, s.invoiceId, s.hostedInvoiceUrl);
+  return { applied: s.kind, changed: rows.length };
+}
+
+/** `applySettlement` for a `record_refund` settlement. */
+async function applyRecordRefund(s: Extract<Settlement, { kind: "record_refund" }>): Promise<Applied> {
+  // Refunds issued outside Harbour (the Stripe dashboard). Stripe sends the
+  // running TOTAL refunded on the charge.
+  //
+  // 🛑 ONE PAYMENT CAN BE SEVERAL LEDGER LINES, SO THE REFUND IS ALLOCATED,
+  // NOT BROADCAST. `settle_contribution` stamps one payment intent on the
+  // primary contribution AND every companion (a donation added to a booking).
+  // Writing the charge total to every matching row would count a refund once
+  // per row, understating net income (services/reports.ts), and a partial
+  // refund of the gift would stamp `refunded_at` on the booking, the claim
+  // `refundContribution` reads, so the attendee's later refund would never be
+  // paid.
+  const sharing = await db
+    .select({ id: contributions.id, amountPennies: contributions.amountPennies, refundAmountPennies: contributions.refundAmountPennies, refundedAt: contributions.refundedAt })
+    .from(contributions)
+    .where(eq(contributions.stripePaymentIntentId, s.paymentIntentId));
+  if (!sharing.length) return { applied: s.kind, changed: 0 };
+
+  // 🛑 WHAT A ROW ALREADY CARRIES IS ALREADY ACCOUNTED FOR; only the part of
+  // the charge's running total that no row carries yet is new. That makes
+  // this idempotent (a redelivery finds nothing new, preserving the first
+  // delivery's `refunded_at`) and safe alongside Harbour's own refunds:
+  // `refundContribution` writes its amount on the row BEFORE calling Stripe,
+  // so the event that follows spreads none of it over the gift beside it. A
+  // second dashboard partial still lands: its increase is new.
+  const carried = (r: (typeof sharing)[number]) => r.refundAmountPennies ?? 0;
+  const room = (r: (typeof sharing)[number]) => r.amountPennies - carried(r);
+  const unattributed = s.refundedPennies - sharing.reduce((a, r) => a + carried(r), 0);
+  const pool = sharing.filter((r) => room(r) > 0);
+  const poolRoom = pool.reduce((a, r) => a + room(r), 0);
+  if (!pool.length || poolRoom <= 0 || unattributed <= 0) return { applied: s.kind, changed: 0 };
+  const spread = Math.min(unattributed, poolRoom);
+
+  // PRO-RATA: a charge-level refund says how much went back, never which of
+  // our rows it came off. Spreading it over what each row has left makes no
+  // claim it cannot support, and a partial covers no row in full, so it marks
+  // nothing `refunded` and claims nobody's `refunded_at`. The rounding
+  // remainder goes to the row with most left (id as the tie-break) so the
+  // pennies add up to what Stripe returned.
+  const shares = new Map(pool.map((r) => [r.id, Math.floor((spread * room(r)) / poolRoom)]));
+  const biggest = [...pool].sort((a, b) => room(b) - room(a) || a.id.localeCompare(b.id))[0]!;
+  shares.set(biggest.id, shares.get(biggest.id)! + (spread - [...shares.values()].reduce((a, v) => a + v, 0)));
+
+  let changed = 0;
+  let refundedNow = 0;
+  const refundedRows: string[] = [];
+  for (const r of pool) {
+    // Capped at what the row has left: a row can never be refunded more than
+    // it took, whatever arithmetic upstream produced.
+    const add = Math.min(shares.get(r.id) ?? 0, room(r));
+    if (add <= 0) continue;
+    const total = carried(r) + add;
+    const full = total >= r.amountPennies;
+    await db
+      .update(contributions)
+      .set({
+        // Only a row covered IN FULL is a refunded row. A partial keeps
+        // `succeeded` — which is honest, and costs the reports nothing,
+        // because gross counts `succeeded` and `refunded` alike and nets off
+        // `refund_amount_pennies` either way.
+        ...(full ? { status: "refunded" as const, refundedAt: sql`coalesce(${contributions.refundedAt}, now())` } : {}),
+        refundAmountPennies: total,
+        stripeRefundId: s.refundId,
+        // Clearing the note is the point: a row flagged "refund owed — needs
+        // attention in Stripe" has now HAD that attention, so it must drop off
+        // the Sales report's owed list instead of sitting there for ever.
+        refundNote: null,
+      })
+      .where(eq(contributions.id, r.id));
+    changed += 1;
+    refundedNow += add;
+    refundedRows.push(r.id);
+  }
+
+  // 🛑 THE PAYER HEARS ABOUT A DASHBOARD REFUND, AND ONLY A DASHBOARD ONE.
+  // Stripe's own refund email is off, so without this a refund the office
+  // issued for anything but a cancellation reaches nobody. Harbour's own
+  // refunds arrive already carried (above) and stop there, as does a row
+  // with `refunded_at` and no amount (an older Harbour claim); the
+  // cancellation email has already said what happened to the money. Read off
+  // `sharing`, before this settlement's writes. Keyed on the refund id, else
+  // the running total, which a replay repeats and a second partial changes.
+  const harbourOwn = pool.some((r) => r.refundedAt != null);
+  if (changed > 0 && refundedNow > 0 && !harbourOwn) {
+    try {
+      const { payerOf, sendRefundNotice } = await import("./payment-emails.js");
+      const payer = await payerOf(refundedRows);
+      if (payer) await sendRefundNotice({ memberId: payer, refundedPennies: refundedNow, contributionIds: refundedRows, ref: s.refundId ?? `${s.paymentIntentId}:${s.refundedPennies}` });
+    } catch {
+      // The ledger is right; the notice is best-effort, like every send here.
+    }
+  }
+  return { applied: s.kind, changed };
+}
+
+/** `applySettlement` for a `record_card` settlement. */
+async function applyRecordCard(s: Extract<Settlement, { kind: "record_card" }>): Promise<Applied> {
+  // The customer is the only handle the event carries.
+  //
+  // 🛑 A MISS IS THE ORDINARY CASE, NOT AN ERROR. `createCardSetupCheckout`
+  // mints a fresh Customer per attempt, so a migrated member's FIRST card
+  // attaches to a customer not yet stamped on them; this finds nobody, and
+  // `start_autorenewal` then stamps the customer and writes the card from the
+  // SetupIntent. The same silence keeps an abandoned two-tab customer's card
+  // off the row.
+  const [holder] = await db
+    .select({ id: members.id })
+    .from(members)
+    .where(and(eq(members.stripeCustomerId, s.customerId), isNull(members.deletedAt)))
+    .limit(1);
+  if (!holder) return { applied: s.kind, changed: 0 };
+
+  // `currentMembershipFirst`, the order `ownBillableMembership`,
+  // `ownCardPrompt` and `start_autorenewal` use, so the card lands on the row
+  // the account page draws.
+  //
+  // An archived member is not filtered out: their mandate is cancelled at
+  // archive, so the write is inert, and `refuseIfArchived` would file a
+  // payment alarm about a card, which is not a payment.
+  const [ms] = await db
+    .select({ id: memberships.id, sub: memberships.stripeSubscriptionId })
+    .from(memberships)
+    .where(eq(memberships.memberId, holder.id))
+    .orderBy(currentMembershipFirst())
+    .limit(1);
+  if (!ms) return { applied: s.kind, changed: 0 };
+
+  // 🛑 ONLY THE CARD THAT ACTUALLY COLLECTS. Both events fire for methods the
+  // Society does not bill: `attached` for a second, non-default card, and
+  // `automatically_updated` for a reissued card that can arrive AFTER the
+  // member has replaced it, overwriting the new card with the old. The
+  // account page would name a card the member does not recognise and the
+  // expiring-card notice would count down the wrong date.
+  //
+  // The subscription's `default_payment_method` is what Stripe will charge,
+  // so it decides, and only where there IS a subscription: a migrated
+  // member's first card is attached before anything collects on it (the
+  // setup-mode flow), and refusing it would leave their account page blank.
+  if (s.paymentMethodId && ms.sub) {
+    const isDefault = await isSubscriptionDefaultCard(ms.sub, s.paymentMethodId);
+    if (!isDefault) return { applied: s.kind, changed: 0 };
+  }
+
+  const rows = await db
+    .update(memberships)
+    .set({ cardBrand: s.brand, cardLast4: s.last4, cardExpMonth: s.expMonth, cardExpYear: s.expYear, updatedAt: new Date() })
+    .where(eq(memberships.id, ms.id))
+    .returning({ id: memberships.id });
+  return { applied: s.kind, changed: rows.length };
+}
+
+/** `applySettlement` for a `release_expired_booking` settlement. */
+async function applyReleaseExpiredBooking(s: Extract<Settlement, { kind: "release_expired_booking" }>): Promise<Applied> {
+  // Imported on demand: the release lives with the sweep that shares it, and
+  // that module imports this one.
+  const { releaseExpiredBooking } = await import("./event-seat-hold.js");
+  return { applied: s.kind, changed: await releaseExpiredBooking(s.contributionIds, { sessionId: s.sessionId, via: "webhook" }) };
+}
+
+
+/**
+ * 🛑 A MEMBERSHIP PAYMENT IS A LEDGER ROW, AS EVERY OTHER PAYMENT IS: one
+ * `subscription` contribution per paid invoice. A join's first invoice, a
+ * "Renew now", every automatic renewal and a 3D Secure renewal paid later on
+ * Stripe's page all reach Harbour as `invoice.payment_succeeded`, and Payments,
+ * the Sales report and a person's Payments total read only this ledger.
+ *
+ * Written whether or not `renew_membership` then refuses the membership (an
+ * archived person, a superseded mandate): those refusals file an audit entry so
+ * the office can refund, and the refund nets off this row. A £0 invoice (a free
+ * first year, a card saved ahead of the renewal date) took nothing and writes
+ * nothing.
+ *
+ * The invoice id is the once-only key, held by a partial unique index, so a
+ * redelivery or a first invoice racing its Checkout Session writes one row.
+ *
+ * Whose it is: the membership row carrying the subscription, else the
+ * invoice's own metadata or customer (`memberForInvoice`). Neither found is a
+ * subscription Harbour did not create, and its money is still recorded.
+ */
+async function recordMembershipPayment(s: Extract<Settlement, { kind: "renew_membership" }>, holder: string | null): Promise<void> {
+  if (!s.invoiceId || !s.amountPaidPennies || s.amountPaidPennies <= 0) return;
+  const [recorded] = await db
+    .select({ id: contributions.id })
+    .from(contributions)
+    .where(and(eq(contributions.type, "subscription"), eq(contributions.stripeInvoiceId, s.invoiceId)))
+    .limit(1);
+  if (recorded) return;
+  const memberId = holder ?? (await memberForInvoice(s.subscriptionMemberId ?? null, s.customerId ?? null));
+  await db
+    .insert(contributions)
+    .values({
+      memberId,
+      type: "subscription",
+      amountPennies: s.amountPaidPennies,
+      status: "succeeded",
+      source: "stripe",
+      stripeInvoiceId: s.invoiceId,
+      stripePaymentIntentId: await invoicePaymentIntent(s.invoiceId),
+      metadata: { subscriptionId: s.subscriptionId },
+      createdAt: s.paidAt ?? s.occurredAt ?? new Date(),
+    })
+    .onConflictDoNothing({ target: contributions.stripeInvoiceId, where: sql`type = 'subscription' and stripe_invoice_id is not null` });
+}
+
+/**
+ * Which member an unmatched invoice belongs to — its subscription's metadata
+ * first, the Stripe customer second.
+ *
+ * 🛑 BOTH ANSWERS ARE CHECKED AGAINST THE REGISTER. The metadata id is a string
+ * off an event payload: a non-UUID makes Postgres throw on the comparison, and
+ * a UUID naming nobody would violate the foreign key in `activate_membership`'s
+ * INSERT; either 500s the webhook, and Stripe retries for three days an event
+ * that can never settle.
+ */
+async function memberForInvoice(memberIdFromMetadata: string | null, customerId: string | null): Promise<string | null> {
+  if (memberIdFromMetadata && UUID_RE.test(memberIdFromMetadata)) {
+    const [named] = await db
+      .select({ id: members.id })
+      .from(members)
+      .where(and(eq(members.id, memberIdFromMetadata), isNull(members.deletedAt)))
+      .limit(1);
+    if (named) return named.id;
+  }
+  if (!customerId) return null;
+  const [row] = await db
+    .select({ id: members.id })
+    .from(members)
+    .where(and(eq(members.stripeCustomerId, customerId), isNull(members.deletedAt)))
+    .limit(1);
+  return row?.id ?? null;
+}
+
+/**
+ * Is this payment method the one the subscription will actually be charged on?
+ *
+ * A subscription with no `default_payment_method` of its own falls back to the
+ * CUSTOMER's `invoice_settings.default_payment_method` — Stripe's documented
+ * order, and the one `start_autorenewal` writes to — so both are checked before
+ * an answer is given. Unreachable Stripe answers `true`: this guard exists to
+ * stop a superseded card overwriting a current one, and a network fault is not
+ * evidence either way. Refusing then would drop the ordinary portal card change,
+ * which is the case the whole event was subscribed for.
+ */
+async function isSubscriptionDefaultCard(subscriptionId: string, paymentMethodId: string): Promise<boolean> {
+  if (!isStripeConfigured()) return true;
+  try {
+    const sub = await getStripe().subscriptions.retrieve(subscriptionId);
+    const onSub = idOf((sub as unknown as { default_payment_method?: unknown }).default_payment_method);
+    if (onSub) return onSub === paymentMethodId;
+    const customerId = idOf((sub as unknown as { customer?: unknown }).customer);
+    if (!customerId) return true;
+    const customer = await getStripe().customers.retrieve(customerId);
+    if ((customer as unknown as { deleted?: boolean }).deleted) return true;
+    const onCustomer = idOf((customer as unknown as { invoice_settings?: { default_payment_method?: unknown } }).invoice_settings?.default_payment_method);
+    return onCustomer ? onCustomer === paymentMethodId : true;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Finish an activation from the subscription itself: the renewal date, the
+ * card, and the receipt for a first invoice that is already paid.
+ *
+ * 🛑 `activate_membership` CANNOT RELY ON `invoice.payment_succeeded` FOR
+ * THESE. That event may arrive before this one, or be refused on a rejoin
+ * (only the session can un-archive), leaving an ACTIVE membership with an old
+ * renewal date, no card and no receipt.
+ *
+ * BEST-EFFORT: the invoice event remains the primary authority for all three,
+ * and settles correctly in either order. A Stripe hiccup here must not fail a
+ * settlement that has already recorded somebody's membership.
+ */
+async function completeActivation(subscriptionId: string, memberId: string | null): Promise<void> {
+  if (!isStripeConfigured()) return;
+  try {
+    const sub = await getStripe().subscriptions.retrieve(subscriptionId, { expand: ["default_payment_method", "latest_invoice"] });
+    const periodEnd = subscriptionPeriodEnd(sub);
+    const pm = sub.default_payment_method;
+    const card = pm && typeof pm === "object" ? pm.card : null;
+    const patch = {
+      ...(periodEnd ? { currentPeriodEnd: periodEnd } : {}),
+      ...(card ? { cardBrand: card.brand, cardLast4: card.last4, cardExpMonth: card.exp_month, cardExpYear: card.exp_year } : {}),
+    };
+    if (Object.keys(patch).length > 0) {
+      await db.update(memberships).set({ ...patch, updatedAt: new Date() }).where(eq(memberships.stripeSubscriptionId, subscriptionId));
+    }
+
+    // 🛑 THE SAME RULE `renew_membership` APPLIES: a FIRST invoice gets a
+    // receipt only where the Society has recorded a membership run for this
+    // person before (a migrated member pressing "Renew now"); a first-timer's
+    // money is acknowledged by the welcome. Keyed on the invoice id, so
+    // whichever of this and the invoice event runs first sends it
+    // (`sendMembershipRenewalReceipt`).
+    const inv = sub.latest_invoice;
+    if (!memberId || !inv || typeof inv !== "object") return;
+    const paid = (inv as unknown as { status?: unknown }).status === "paid";
+    const firstInvoice = asString((inv as unknown as { billing_reason?: unknown }).billing_reason) === "subscription_create";
+    if (!paid || !firstInvoice) return;
+    if (!(await hasEarlierMembershipRun(memberId))) return;
+    const amountPaid = typeof (inv as unknown as { amount_paid?: unknown }).amount_paid === "number" ? (inv as unknown as { amount_paid: number }).amount_paid : null;
+    await sendMembershipRenewalReceipt(subscriptionId, asString(inv.id), periodEnd, amountPaid);
+  } catch {
+    // See the note above: the invoice event is the primary authority for all of
+    // this, and a settlement that has recorded a membership must not fail here.
+  }
+}
+
+/** Read the subscription's default card (brand, last 4 and expiry) from Stripe and
+ *  store it on the membership — the dashboard's payment line, and the expiry the
+ *  card-expiring notice reads. No-op when Stripe is dormant or the card can't be
+ *  read — never blocks settlement. */
+async function captureSubscriptionCard(subscriptionId: string): Promise<void> {
+  if (!isStripeConfigured()) return;
+  try {
+    const sub = await getStripe().subscriptions.retrieve(subscriptionId, { expand: ["default_payment_method"] });
+    const pm = sub.default_payment_method;
+    const card = pm && typeof pm === "object" ? pm.card : null;
+    if (!card) return;
+    await db
+      .update(memberships)
+      .set({ cardBrand: card.brand, cardLast4: card.last4, cardExpMonth: card.exp_month, cardExpYear: card.exp_year, updatedAt: new Date() })
+      .where(eq(memberships.stripeSubscriptionId, subscriptionId));
+  } catch {
+    // Card capture is best-effort; a Stripe hiccup must not fail the webhook.
+  }
+}

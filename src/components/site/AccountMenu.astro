@@ -1,0 +1,62 @@
+---
+import { adminUrl } from "../../lib/admin-url.js";
+import { initialsOf } from "../../lib/avatar.js";
+import { isStaff } from "../../services/authz.js";
+
+/**
+ * The profile circle at the right of the site header, and the menu behind it —
+ * who you are, your account, Harbour admin if you are staff, and Sign out. The
+ * circle is the designer's: 48px, ink, the initials in Source Sans 600.
+ *
+ * 🛑 It lives here so the tunnel draws the same one: the wizard's chrome
+ * (`SiteLayout` with `chrome="tunnel"`) keeps exactly this control and drops
+ * everything around it. A copy in `TopNav` would drift at the next change.
+ *
+ * A `<details>`, like the mobile drawer next door, so it opens and closes with
+ * no JavaScript. `TopNav`'s outside-click / `Esc` listener is an enhancement on
+ * top and finds this element by `header details[open]`, so it keeps working
+ * wherever in the header the menu is drawn.
+ *
+ * Renders NOTHING when nobody is signed in — the signed-out header is the
+ * caller's business, because the two chromes answer it differently: the website
+ * offers "Sign in" and "Join the Society"; the tunnel offers neither.
+ */
+const me = Astro.locals.member;
+const meStaff = me ? isStaff(me) : false;
+const adminHref = adminUrl(Astro.url.hostname, me);
+// In the name as well as on the circle: the visible text has to be part of the
+// accessible name (WCAG 2.5.3, label in name).
+const initials = me ? initialsOf(me.firstName, me.lastName) : "";
+---
+
+{
+  me && (
+    <details class="relative">
+      <summary
+        class="relative flex h-12 w-12 cursor-pointer select-none list-none items-center justify-center rounded-full bg-foreground font-sans text-[1rem] font-semibold text-onfill [&::-webkit-details-marker]:hidden"
+        aria-label={`Your account menu, ${initials}`}
+      >
+        {initials}
+      </summary>
+      <div class="absolute right-0 top-14 z-50 w-56 overflow-hidden rounded-(--radius-lg) border border-border bg-background shadow-(--shadow-e2)">
+        {/* 🛑 The second line says "Staff" or nothing, never "Member": not everybody
+            with a login is a member of the Society. Its only job is to explain the
+            "Harbour admin" item below; the name above already says who is signed in,
+            and the drawer shows the name alone. */}
+        <div class="border-b border-border px-4 py-3">
+          <div class="text-small font-medium text-foreground">{me.name}</div>
+          {meStaff && <div class="text-caption text-foreground-subtle">Staff</div>}
+        </div>
+        {/* Each row a 44px tap target, as the drawer's rows are; with a mouse
+            (`pointer-fine:`) the row it was drawn as. */}
+        <a href="/account" class="flex min-h-11 items-center px-4 text-caption text-foreground no-underline hover:bg-surface pointer-fine:min-h-0 pointer-fine:py-2.5">Your account</a>
+        {meStaff && (
+          <a href={adminHref} class="flex min-h-11 items-center px-4 text-caption text-foreground no-underline hover:bg-surface pointer-fine:min-h-0 pointer-fine:py-2.5">Harbour admin</a>
+        )}
+        <form method="POST" action="/api/auth/logout" class="border-t border-border">
+          <button type="submit" class="flex min-h-11 w-full items-center px-4 text-left text-caption text-foreground hover:bg-surface pointer-fine:min-h-0 pointer-fine:py-2.5">Sign out</button>
+        </form>
+      </div>
+    </details>
+  )
+}

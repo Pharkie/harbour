@@ -1,0 +1,121 @@
+---
+// Find a Therapist's two lists, "Registered with" and "Member of", on the
+// member's own listing page and the welcome wizard's listing step. The admin
+// record draws the same lists in React (admin/RegistersFields.tsx); the rules
+// are lib/member-options.ts, and `registersFromForm` reads what this posts.
+//
+// 🛑 UKCP THROUGH THE SOCIETY IS SHOWN TICKED AND LOCKED: the Society holds it
+// (`ukcpRegistered`, staff-managed), so it is never asked. A disabled box posts
+// nothing, so a hidden field carries the tick; the server keeps it anyway.
+//
+// A row's number box (and the typed name's) shows only while it is ticked:
+// CSS alone, so the form works without scripting.
+import FieldLabel from "./FieldLabel.astro";
+import { ORG_SHORT_NAME } from "../../lib/org.js";
+import { LISTING_FIELD_LABELS } from "../../lib/directory-fields.js";
+import {
+  ANOTHER_REGISTER,
+  ANOTHER_REGISTER_LABEL,
+  MEMBER_OTHER_NAME,
+  MEMBER_TICK,
+  MEMBERSHIP_BODIES,
+  OTHER_MEMBERSHIP,
+  OTHER_MEMBERSHIP_LABEL,
+  REG_ANOTHER_NAME,
+  REG_NUMBER,
+  REG_TICK,
+  REGISTER_NUMBER_MAX,
+  BODY_NAME_MAX,
+  REGISTERS,
+  REGISTERS_SUBMITTED_FIELD,
+  throughSociety,
+  type MembershipEntry,
+  type RegisteredEntry,
+} from "../../lib/member-options.js";
+
+interface Props {
+  registeredWith: RegisteredEntry[];
+  memberOf: MembershipEntry[];
+  ukcpNumber: string;
+  ukcpRegistered: boolean;
+  /** id of the <form> these belong to, when they sit outside it. */
+  form?: string;
+}
+const { registeredWith, memberOf, ukcpNumber, form } = Astro.props;
+// Through the Society only where the UKCP module is on (lib/modules.ts).
+const ukcpRegistered = throughSociety(Astro.props.ukcpRegistered);
+const held = new Map(registeredWith.map((r) => [r.body, r]));
+const regRows = [...REGISTERS.map((r) => ({ key: r.key, label: r.label })), { key: ANOTHER_REGISTER, label: ANOTHER_REGISTER_LABEL }].map((r) => ({
+  ...r,
+  locked: r.key === "UKCP" && ukcpRegistered,
+  selected: held.has(r.key) || (r.key === "UKCP" && ukcpRegistered),
+  number: r.key === "UKCP" ? ukcpNumber : (held.get(r.key)?.number ?? ""),
+}));
+const heldOf = new Map(memberOf.map((m) => [m.body, m]));
+const memberRows = [...MEMBERSHIP_BODIES.map((m) => ({ key: m.key, label: m.label })), { key: OTHER_MEMBERSHIP, label: OTHER_MEMBERSHIP_LABEL }].map((m) => ({
+  ...m,
+  selected: heldOf.has(m.key),
+}));
+const anotherName = held.get(ANOTHER_REGISTER)?.name ?? "";
+const otherName = heldOf.get(OTHER_MEMBERSHIP)?.name ?? "";
+---
+
+<input type="hidden" name={REGISTERS_SUBMITTED_FIELD} value="1" form={form} />
+<div class="flex flex-col gap-2" data-registers>
+  <FieldLabel label={LISTING_FIELD_LABELS.registeredWith} />
+  <ul class="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+    {
+      regRows.map((r) => (
+        <li class:list={["reg-row flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 text-caption pointer-fine:min-h-9", r.key === ANOTHER_REGISTER && "sm:col-span-2"]}>
+          <label class="flex items-center gap-2">
+            {r.locked ? (
+              <>
+                <input type="checkbox" checked disabled />
+                <input type="hidden" name={`${REG_TICK}${r.key}`} value="on" form={form} />
+                <span>{r.label}, through the {ORG_SHORT_NAME}</span>
+              </>
+            ) : (
+              <>
+                <input type="checkbox" name={`${REG_TICK}${r.key}`} checked={r.selected} form={form} />
+                <span>{r.label}</span>
+              </>
+            )}
+          </label>
+          <span class="reg-extra flex flex-wrap gap-2">
+            {r.key === ANOTHER_REGISTER && (
+              <input class="field w-48" type="text" name={REG_ANOTHER_NAME} value={anotherName} maxlength={BODY_NAME_MAX} placeholder="Its name" aria-label="Name of the register or licence" form={form} />
+            )}
+            <input class="field w-32" type="text" name={`${REG_NUMBER}${r.key}`} value={r.number} maxlength={REGISTER_NUMBER_MAX} placeholder="Number" aria-label={`${r.key === ANOTHER_REGISTER ? "Its" : r.label} number`} form={form} />
+          </span>
+        </li>
+      ))
+    }
+  </ul>
+</div>
+
+<div class="flex flex-col gap-2" data-memberships>
+  <FieldLabel label={LISTING_FIELD_LABELS.memberOf} />
+  <ul class="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+    {
+      memberRows.map((m) => (
+        <li class="reg-row flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 text-caption pointer-fine:min-h-9">
+          <label class="flex items-center gap-2">
+            <input type="checkbox" name={`${MEMBER_TICK}${m.key}`} checked={m.selected} form={form} />
+            <span>{m.label}</span>
+          </label>
+          {m.key === OTHER_MEMBERSHIP && (
+            <span class="reg-extra">
+              <input class="field w-48" type="text" name={MEMBER_OTHER_NAME} value={otherName} maxlength={BODY_NAME_MAX} placeholder="Its name" aria-label="Name of the body" form={form} />
+            </span>
+          )}
+        </li>
+      ))
+    }
+  </ul>
+</div>
+
+<style>
+  .reg-row:not(:has(input[type="checkbox"]:checked)) .reg-extra {
+    display: none;
+  }
+</style>

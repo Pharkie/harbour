@@ -1,0 +1,47 @@
+---
+// "You are looking at a draft" — the full-width bar at the very top of the
+// window, above the site's own header. The failure it guards against is
+// somebody reading unpublished copy and believing it is live, which is worth
+// interrupting for; a note inside the prose column is easy to scroll past.
+//
+// AMBER, not blue. Marine is the action colour here and coral is the brand;
+// neither says "careful". The amber comes from `StateBand`, the shared
+// component in components/ActionRequired.tsx, so one place decides how the
+// tokens flip in dark mode.
+//
+// It passes `contentClassName` because it is the one band that does NOT run to
+// the window edges: its content sits on the site's 1240px grid, lined up with
+// the header above it. The admin's record bands are full-bleed.
+//
+// Sticky, because a warning you scroll away from is a warning for the first
+// screen only. z-40 clears the page but stays under the skip link (z-50).
+//
+// The sticky bar is the ONLY one on the public site, so nothing else needs
+// scroll-padding — and without it a browser scrolls a focused element or an
+// anchor target to y=0, straight underneath this. The `scroll-padding-top`
+// below is scoped to the preview, so the public site is unaffected. A plain
+// `<style>`, never `is:inline`: the production CSP allows only the styles Astro
+// processes and hashes. `:global` because the class sits on the StateBand
+// island, which a scoped selector would not reach.
+//
+// NOT role="status": that announces a region whose content CHANGES, and this
+// content is there from the moment the page exists, so assistive technology
+// never says it. A landmark with a name is what actually gets read — `label`
+// on StateBand does that.
+import { StateBand } from "../ActionRequired";
+---
+
+<style>
+  :global(html:has(.draft-preview-bar)) {
+    scroll-padding-top: 4.5rem;
+  }
+</style>
+
+<StateBand
+  className="draft-preview-bar sticky top-0 z-40"
+  contentClassName="mx-auto flex max-w-[1240px] items-center gap-3 px-6 py-3 md:px-12"
+  icon
+  label="Draft preview"
+>
+  <p class="text-small font-medium leading-snug">Draft preview. Not what the public sees.</p>
+</StateBand>

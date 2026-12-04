@@ -1,0 +1,66 @@
+---
+import { LISTING_OPT_IN_FIELD, LISTING_SUBMITTED_FIELD, type WizardMode } from "../../../lib/onboarding-steps.js";
+import StepError from "./StepError.astro";
+import { getOwnProfile } from "../../../services/account.js";
+import type { Actor } from "../../../services/authz.js";
+
+/**
+ * Step 4a. One question, answered like every other question in the wizard.
+ *
+ * 🛑 IT IS A DECISION, NOT THE START OF A FORM. Everything a listing needs lives
+ * on 4b and 4c, reached only by a yes. Hanging the §78 set under the question
+ * would make it look like a preamble, and a member who was going to say no
+ * would scroll past a page of somebody else's form to find the way out.
+ *
+ * 🛑 NO LISTING COUNT ON THIS PAGE. This process is what decides the count, so
+ * quoting one is circular. And no pitch: the member knows what a directory is
+ * for, and the question is one they can answer without being persuaded.
+ *
+ * 🛑 A RADIO AND A SAVE BUTTON, NOT TWO SUBMITS, like every other step: answer,
+ * then press the one button, "Confirm and continue". The answer does not
+ * navigate the instant it is clicked, a member already listed is not asked to
+ * apply for something they are in, and moving on without saving is the rail's
+ * job. The answer is not on a submit button either: see LISTING_SUBMITTED_FIELD.
+ */
+interface Props {
+  memberId: string;
+  actor: Actor;
+  error: string | null;
+
+  /** Which mode's forms these are — the hidden field every wizard POST carries
+   *  so the route knows where to send the member next. Defaults to the cut-over
+   *  in `wizardModeFrom`, so a form without it behaves exactly as it always did. */
+  mode?: WizardMode;
+}
+const { actor, error, mode = "welcome" } = Astro.props;
+const profile = await getOwnProfile(actor);
+// Pre-selected with what their record says today, so the control opens on the
+// truth and the member changes it or leaves it. There is no "not answered"
+// state to render: every member either is in the directory or is not.
+const listed = profile?.directoryOptIn ?? false;
+---
+
+<StepError error={error} mode={mode} />
+
+<form method="POST" action="/api/welcome/listing" class="mt-8 flex flex-col gap-6">
+  <input type="hidden" name="mode" value={mode} />
+  {/* Says the question was PUT. Without it an absent answer reads as "No", and
+      a no takes the whole of Find a therapist out of the member's journey. */}
+  <input type="hidden" name={LISTING_SUBMITTED_FIELD} value="1" />
+
+  <fieldset class="flex flex-col gap-3 border-0 p-0">
+    <legend class="sr-only">Include me in Find a therapist</legend>
+    <label class="flex items-center gap-3 rounded border border-border bg-surface px-4 py-3.5">
+      <input type="radio" name={LISTING_OPT_IN_FIELD} value="1" checked={listed} required />
+      <span class="text-small">Yes, include me</span>
+    </label>
+    <label class="flex items-center gap-3 rounded border border-border bg-surface px-4 py-3.5">
+      <input type="radio" name={LISTING_OPT_IN_FIELD} value="0" checked={!listed} />
+      <span class="text-small">No, keep me out of Find a therapist</span>
+    </label>
+  </fieldset>
+
+  <div class="flex flex-wrap items-center gap-3">
+    <button type="submit" class="btn btn-primary">Confirm and continue</button>
+  </div>
+</form>

@@ -1,0 +1,79 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import StepTraining from "../../components/site/onboarding/StepTraining.astro";
+import { ONBOARDING_STEPS } from "../../lib/onboarding-steps.js";
+import { getStudentCheck, ownStudentAnswer } from "../../services/membership.js";
+import { longDayKey, tierPrice } from "../../lib/format.js";
+import { paidToKey } from "../../lib/member-admin.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+
+/**
+ * "Are you still in training?": the account-page mount of the wizard's own step
+ * (`StepTraining`), never a second copy of it. A copy drifts in its words and
+ * loses the rules the step carries, above all `applyStudentTierMove`, without
+ * which a member who says they have finished still renews at the student rate.
+ *
+ * 🛑 What this page owns is "not yet". The wizard draws the step only when it
+ * is due (`onlyIfStudentCheckDue`), so the step has two branches: the question,
+ * and "your membership doesn't ask this". A student not due yet is a third
+ * case, reachable only here, and must not be told the question does not apply.
+ * `check.asked` is the tier's fact and `check.applicable` the timing's; the
+ * sentence below sits between them, and always has a date to name, because a
+ * membership with no end date is never `asked`.
+ *
+ * 🛑 The form posts to the wizard's route, `/api/welcome/training` (the one that
+ * calls `applyStudentTierMove`), and `returnTo` brings the member back here.
+ * That is the only difference between the two mounts: inside the round,
+ * answering leads on to payment, because a student who has finished renews onto
+ * the new tier in the same journey; here a member changing one answer must not
+ * land on the money. The answer, the tier move and the resume point are the
+ * same either way.
+ */
+export const prerender = false;
+
+const { actor, member } = Astro.locals;
+if (!member || !actor) return Astro.redirect(`/sign-in?next=${encodeURIComponent(Astro.url.pathname)}`);
+
+const check = await getStudentCheck(actor);
+const answer = await ownStudentAnswer(member.id);
+const error = Astro.url.searchParams.get("error");
+
+// The step's own title, read from the step list rather than typed, so the two
+// screens asking one question cannot ask it in different words.
+const title = ONBOARDING_STEPS.find((s) => s.key === "training")!.title;
+
+// "Runs to" names the last day paid for (`paidToKey`), the day before it renews.
+const runsTo = check.renewsOn ? longDayKey(paidToKey(check.renewsOn)!) : null;
+const freeUntil = check.freeUntil ? longDayKey(check.freeUntil) : null;
+const followOn = check.pricePennies != null ? tierPrice(check.pricePennies) : null;
+// 🛑 "Not yet" only while there is no answer to show: a member who answered in
+// the window and comes back after it closes sees what they told us, from the
+// step's own branch, not "we'll ask you nearer the time".
+const notYet = check.asked && !check.applicable && answer == null;
+---
+
+<SiteLayout noindex title={`${title}${TITLE_SUFFIX}`} active="">
+  <section class="mx-auto max-w-[680px] px-5 py-12">
+    <p class="kicker">Membership</p>
+    <h1 class="mt-2 text-heading md:text-heading">{title}</h1>
+
+    {
+      notYet ? (
+        <p class="mt-5 text-small leading-relaxed text-foreground-muted">
+          {freeUntil
+            ? `Your free year ends on ${freeUntil}${followOn ? `, and from then the ${check.currentTier} rate is ${followOn} a year` : ""}.`
+            : `Your membership runs to ${runsTo}.`}
+          {" "}We’ll ask you this nearer the time.
+          <a href="/account" class="ml-1 text-primary">Back to your account</a>.
+        </p>
+      ) : (
+        /* `mode="renew"`: this is the annual question, and the cut-over journey
+           is a one-off a member walks before they ever see an account page. */
+        <>
+          <StepTraining check={check} answer={answer} error={error} nextHref="/account" mode="renew" returnTo={Astro.url.pathname} />
+          {check.applicable && <p class="mt-6 text-small"><a href="/account" class="text-primary">Back to your account</a></p>}
+        </>
+      )
+    }
+  </section>
+</SiteLayout>

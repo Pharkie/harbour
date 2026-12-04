@@ -1,0 +1,76 @@
+import { describe, expect, it, vi } from "vitest";
+
+// The film is read from the uploads store; here, ten known bytes, and a poster.
+vi.mock("../../src/services/storage.js", () => ({
+  getObject: async (key: string) =>
+    key === "media/member-intro-r2.mp4" ? new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) : key === "media/member-intro-r2-poster.jpg" ? new Uint8Array([255, 216]) : null,
+}));
+const { memberFilmResponse, MEMBER_FILM, MEMBER_FILM_POSTER } = await import("../../src/services/member-film.js");
+const { GET } = await import("../../src/pages/media/[file].ts");
+
+const bytes = async (r: Response) => [...new Uint8Array(await r.arrayBuffer())];
+// the route as Astro calls it, with or without a signed-in member
+const get = (file: string, member: unknown, range?: string) =>
+  (GET as unknown as (c: unknown) => Promise<Response> | Response)({
+    params: { file },
+    locals: { member },
+    request: new Request(`http://x/media/${file}`, range ? { headers: { range } } : {}),
+  });
+
+describe("the member film's files (services/member-film.ts, pages/media/[file].ts)", () => {
+  it("names the round in the files", () => {
+    expect([MEMBER_FILM, MEMBER_FILM_POSTER]).toEqual(["member-intro-r2.mp4", "member-intro-r2-poster.jpg"]);
+  });
+
+  it("refuses a signed-out request, and a session that has expired (no member), with nothing a cache keeps", async () => {
+    for (const member of [undefined, null]) {
+      const r = await get(MEMBER_FILM, member);
+      expect(r.status).toBe(404);
+      expect(r.headers.get("cache-control")).toBe("no-store");
+    }
+    expect((await get(MEMBER_FILM, { id: "m" })).status).toBe(200);
+  });
+
+  it("answers a byte range, which Safari needs before it plays a video", async () => {
+    const r = await memberFilmResponse(MEMBER_FILM, "bytes=2-4");
+    expect(r.status).toBe(206);
+    expect(r.headers.get("content-range")).toBe("bytes 2-4/10");
+    expect(await bytes(r)).toEqual([2, 3, 4]);
+  });
+
+  it("answers an open range and a suffix range", async () => {
+    expect(await bytes(await memberFilmResponse(MEMBER_FILM, "bytes=7-"))).toEqual([7, 8, 9]);
+    expect(await bytes(await memberFilmResponse(MEMBER_FILM, "bytes=-2"))).toEqual([8, 9]);
+  });
+
+  it("sends the whole file without a range, and for a reversed one", async () => {
+    for (const range of [null, "bytes=5-2"]) {
+      const r = await memberFilmResponse(MEMBER_FILM, range);
+      expect(r.status).toBe(200);
+      expect(r.headers.get("accept-ranges")).toBe("bytes");
+      expect((await bytes(r)).length).toBe(10);
+    }
+  });
+
+  it("refuses a range it cannot meet with 416, its size, and no-store", async () => {
+    for (const range of ["bytes=20-30", "bytes=-0"]) {
+      const r = await memberFilmResponse(MEMBER_FILM, range);
+      expect(r.status).toBe(416);
+      expect(r.headers.get("content-range")).toBe("bytes */10");
+      expect(r.headers.get("cache-control")).toBe("no-store");
+    }
+  });
+
+  it("serves the poster as a JPEG", async () => {
+    const r = await memberFilmResponse(MEMBER_FILM_POSTER, null);
+    expect(r.headers.get("content-type")).toBe("image/jpeg");
+  });
+
+  it("serves nothing off its list, inherited names included, and a missing file is not cached", async () => {
+    for (const name of ["../.env", "constructor", "toString", "__proto__", "member-intro.mp4"]) {
+      const r = await memberFilmResponse(name, null);
+      expect(r.status, name).toBe(404);
+      expect(r.headers.get("cache-control")).toBe("no-store");
+    }
+  });
+});

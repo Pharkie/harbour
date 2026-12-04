@@ -1,0 +1,152 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import EventsTabs from "../../components/site/EventsTabs.astro";
+import PageHead from "../../components/site/PageHead.astro";
+import { listEvents } from "../../services/events.js";
+import { nudgesFor } from "../../services/event-nudges.js";
+import { isCurrentMember } from "../../services/membership-check.js";
+import { visibleRecordingCount } from "../../services/event-recordings.js";
+import { isEventLive } from "../../lib/event-live.js";
+import { membersOnlyTo } from "../../lib/event-price.js";
+import { MEMBERS_ONLY_LABEL } from "../../lib/members-only.js";
+import { noPlaceFor } from "../../lib/event-waiting-list.js";
+import { eventCategoryLabel, eventDateParts, eventDays, eventSpansDays, timeRange } from "../../lib/format.js";
+import { subscribeLinks } from "../../lib/calendar-subscribe.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+import { ORG_NAME, ORG_SHORT_NAME } from "../../lib/org.js";
+
+// Events listing → links to event detail. Reads published events from the DB
+// in-process during SSR (the layered convention). This is the Upcoming tab
+// (closest-to-now first); the Past tab is /events/past.
+export const prerender = false;
+
+// Subscribe destinations for the events feed. Built from the request origin so
+// the links are absolute and correct on localhost, the beta box and the eventual
+// public domain without a hard-coded host.
+const subscribe = subscribeLinks(Astro.url.origin, "/events.ics", `${ORG_SHORT_NAME} events`);
+
+const { upcoming, past } = await listEvents();
+// Each row's one line to encourage a booking (lib/event-nudges.ts), the same
+// first line the event's own panel leads with.
+const isMember = await isCurrentMember(Astro.locals.actor);
+const nudges = await nudgesFor(upcoming.filter((e) => e.bookingOpen), new Date(), isMember);
+// Per reader — the tab only appears for someone who has something to watch.
+const recordingCount = await visibleRecordingCount(Astro.locals.actor);
+const label = eventCategoryLabel;
+---
+
+<SiteLayout
+  title={`Events${TITLE_SUFFIX}`}
+  active="Events"
+  description={`Webinars, reading groups, workshops and the annual conference from the ${ORG_NAME}, open to members and the public.`}
+>
+  <PageHead heading="Events" flush>
+    {/* Subscribe, not download. A .ics download imports a snapshot that never
+        updates; these hand the calendar the URL so it re-reads it. The
+        download stays as the fallback for everything else. No line selling
+        what a subscription is.
+        Each link is a 44px target (`.pm-control`); `-my-3` hands the extra
+        height back, so a line of links is as tall as a line of text. A wrapped
+        line on a phone sits 44px below the one above (`gap-y-6`), so no two
+        targets overlap. With a mouse (`pointer-fine:`) each keeps its drawn
+        line, and a wrapped line sits 25px below the one above, so no 24px
+        circle on one link touches another's. */}
+    <div class="mt-5 flex flex-wrap items-baseline gap-x-4 gap-y-6 text-caption lg:mt-6 pointer-fine:gap-y-1.5">
+      <span class="text-foreground-muted">Subscribe to our events calendar:</span>
+      {subscribe.map((l) => (
+        <a href={l.href} target="_blank" rel="noopener" class="pm-control -my-3 text-primary no-underline hover:underline pointer-fine:my-0">{l.label}</a>
+      ))}
+      <a href="/events.ics" class="pm-control -my-3 text-foreground-subtle no-underline hover:text-primary hover:underline pointer-fine:my-0">Any other calendar (.ics)</a>
+    </div>
+    <EventsTabs active="upcoming" upcomingCount={upcoming.length} pastCount={past.length} recordingCount={recordingCount} />
+  </PageHead>
+
+  <section class="mx-auto w-full max-w-[1326px] px-5 pb-12 md:px-8 lg:px-12">
+    {
+      upcoming.length === 0 && (
+        <p class="py-8 text-body text-foreground">
+          Nothing scheduled just now. Sign up to the newsletter for announcements, or see the
+          <a href="/events/past" class="text-primary no-underline hover:underline"> past events</a> archive.
+        </p>
+      )
+    }
+    {/* A contents list (ds/patterns.html, "The pages she did not draw"): a
+        row per event, parted by space, the title in Lora 600. */}
+    <div>
+      {
+        upcoming.map((e) => {
+          const d = eventDateParts(e.startsAt);
+          return (
+            <a
+              href={`/events/${e.slug}`}
+              class="list-row group grid grid-cols-[76px_1fr_auto] items-start gap-4 px-2 py-6 no-underline transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary md:grid-cols-[88px_1fr_auto] md:gap-8"
+            >
+              {/* The month and year keep one line: the column is wide enough for
+                  "MMM YYYY" in mono at a phone's tighter tracking. Its rule
+                  runs the row's full height and meets the rows' rules (the
+                  line rule, ds/patterns.html): the block takes the row's
+                  padding as its own. */}
+              <div class="pr-3 text-center md:pr-4 md:text-left">
+                <div class="kicker">{d.dow}</div>
+                <div class="font-serif text-heading font-semibold leading-none md:text-title">{d.day}</div>
+                <div class="mono whitespace-nowrap text-kicker uppercase tracking-[0.1em] text-foreground-muted md:tracking-[0.14em]">
+                  {d.mon} {d.year}
+                </div>
+              </div>
+              <div>
+                {/* A category, not a state: the neutral tag. Gold is warning only. */}
+                <span class="tag">{label(e.category)}</span>
+                {!e.cancelled && isEventLive(e.startsAt, e.endsAt) && <span class="tag tag-good ml-2"><span class="animate-pulse">●</span> Live now</span>}
+                {/* 🛑 THE ONE FACT THAT DECIDES WHETHER THIS ROW IS WORTH
+                    OPENING. Same rule as the booking panel
+                    (lib/event-waiting-list.ts `noPlaceFor`): the room full, or
+                    every rate this reader may book at its own limit. Neutral tag,
+                    because being full is a state of the event and not a warning
+                    to the reader. No line encouraging a booking beside it, as on
+                    the panel.
+
+                    🛑 "No places available", not "Full". "Full" is one word doing
+                    two jobs — a full programme and a full room — and the homepage
+                    card and the account card say these same three words, so a
+                    reader meets one sentence about this event wherever they meet
+                    it. */}
+                {/* Who may come: a members' event says so on its row, before a
+                    visitor opens it to find out. Nothing about places or rates
+                    beside it, because none of them are this reader's. */}
+                {e.cancelled ? (
+                  <span class="tag tag-warn ml-2">Cancelled</span>
+                ) : membersOnlyTo(e.tiers, isMember) ? (
+                  <span class="tag ml-2">{MEMBERS_ONLY_LABEL}</span>
+                ) : noPlaceFor(e, isMember) ? (
+                  <span class="tag ml-2">No places available</span>
+                ) : (
+                  nudges.get(e.id)?.[0] && <span class="tag ml-2">{nudges.get(e.id)?.[0]}</span>
+                )}
+                <h2 class="mt-2 text-[1.25rem] leading-tight transition-colors group-hover:text-primary md:text-subhead">{e.title}</h2>
+                {/* The row's details in the body's type, sentence case: the date
+                    block beside it is the row's one mono figure
+                    (ds/patterns.html, "A list is a contents list"). */}
+                {/* Each part keeps its own line whole, and `text-pretty` keeps a
+                    last word ("Zoom") from standing alone on a phone. */}
+                <div class="mt-2 text-pretty text-small leading-snug text-foreground-muted">
+                  {/* The block beside this row shows the first day; a second day
+                      is said here or the row reads as one. */}
+                  {eventSpansDays(e.startsAt, e.endsAt) && <span class="whitespace-nowrap">{eventDays(e.startsAt, e.endsAt, { short: true })} · </span>}
+                  <span class="whitespace-nowrap">{timeRange(e.startsAt, e.endsAt)}</span> · {e.location}
+                </div>
+              </div>
+              {/* The whole row is the link, and the hover/focus highlight is
+                  what says so. A chevron carries that at every width, the same
+                  way the directory rows do. No "Details &amp; booking" button:
+                  it would restate the row already chosen, read as a second,
+                  narrower target inside a row that is the target, and lengthen
+                  the link's accessible name, which is every word in this row. */}
+              <span class="self-center text-lede text-foreground-subtle" aria-hidden="true">›</span>
+            </a>
+          );
+        })
+      }
+    </div>
+  </section>
+
+</SiteLayout>

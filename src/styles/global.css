@@ -1,0 +1,1793 @@
+@import "tailwindcss";
+
+/* ============================================================
+   The Society's design system, on the brand identity document (rev 2,
+   28 Sep 2026) and the designer's web pages of 14 Oct. Ported from the design source,
+   docs/design-source/styles/tokens.css, which is the contract: the ramps,
+   the semantic layer, the dark theme and the buttons are its values.
+
+   THE RAMPS AND THE SEMANTIC LAYER ARE THE CONTRACT. Components read the
+   SEMANTIC names only — never a raw ramp step. Dark mode works precisely
+   because every component reads a semantic token; a hard-coded hex breaks it
+   silently, which is why there is no exception to this.
+
+   Two rules that look like taste and are not:
+     · CORAL IS IDENTITY, NEVER INTERACTIVE. The mark, the brand shape, a red
+       heading. Every button, link and control is teal (--action), and no
+       link, button, tab or selected row in either product is coral. The
+       current item in the public menu is marked by weight, not colour: 600
+       in ink, with aria-current (TopNav.astro; ds/colour.html, "the current
+       menu item is weight").
+     · COLOUR CARRIES FUNCTION, NOT SUBJECT. There are no section colours (the
+       journal is a section of the site like any other). The --accent-* names below are neutral and retire screen by
+       screen; a kicker is --text-subtle.
+
+   styles/sea-tokens.css in the design source is the same names and values,
+   kept as a fuller reference for tokens no screen needs yet — not ported.
+   ============================================================ */
+
+/* ---------- The faces, self-hosted (ds/typography.html, "Loading") ----------
+   THREE FACES: Lora for headings, Source Sans 3 for everything
+   read or operated (buttons and menus included), JetBrains Mono for values
+   (dates, figures, kickers). Variable
+   files, Latin and Latin Extended, served at /fonts (Lora and Source Sans 3
+   from the overlay, site/sea/public/fonts) with their OFL
+   licences beside them. Nothing on any page fetches a font from anyone else:
+   the privacy notice says so, and tests/unit/privacy-policy-processors.test.ts
+   holds every place a page is drawn to it.
+
+   🛑 WEIGHTS STOP AT 600, AND THE RANGES BELOW ARE
+   WHERE THAT IS ENFORCED. A face declared 400–600 answers a request for 700
+   with its 600 instance, so a stray `font-bold` or a bare <strong> renders at
+   the ceiling instead of past it. JetBrains Mono stops at 500: it has no
+   600 use. A range must also START at the lowest weight a page asks for:
+   a face declared 500–600 draws 400 at 500. The articles' Latin-Extended names (German and French titles, Polish
+   and Czech authors) take the second file of each pair. */
+@font-face {
+  font-family: "Lora"; font-style: normal; font-weight: 400 600; font-display: swap;
+  src: url("/fonts/lora-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Lora"; font-style: normal; font-weight: 400 600; font-display: swap;
+  src: url("/fonts/lora-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Lora"; font-style: italic; font-weight: 400 600; font-display: swap;
+  src: url("/fonts/lora-latin-wght-italic.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Lora"; font-style: italic; font-weight: 400 600; font-display: swap;
+  src: url("/fonts/lora-latin-ext-wght-italic.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Source Sans 3"; font-style: normal; font-weight: 300 600; font-display: swap;
+  src: url("/fonts/source-sans-3-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Source Sans 3"; font-style: normal; font-weight: 300 600; font-display: swap;
+  src: url("/fonts/source-sans-3-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Source Sans 3"; font-style: italic; font-weight: 300 600; font-display: swap;
+  src: url("/fonts/source-sans-3-latin-wght-italic.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Source Sans 3"; font-style: italic; font-weight: 300 600; font-display: swap;
+  src: url("/fonts/source-sans-3-latin-ext-wght-italic.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "JetBrains Mono"; font-style: normal; font-weight: 400 500; font-display: swap;
+  src: url("/fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "JetBrains Mono"; font-style: normal; font-weight: 400 500; font-display: swap;
+  src: url("/fonts/jetbrains-mono-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@theme {
+  /* Lora for headings, Source Sans 3 for body and interface, JetBrains Mono for
+     labels, figures and IDs (the face rule, ds/typography.html). Faces above.
+
+     These live in @theme because Tailwind generates font-serif/-sans/-mono
+     from them. The COLOUR ramps deliberately do not — see the note
+     below.
+
+     `font-serif` is the HEADING face now. Public body copy moves to
+     Source Sans 3; a screen that still sets a paragraph in `font-serif` shows
+     it in Lora until its own redesign PR moves it (the design source records
+     the same transitional state, ds/typography.html, "Not yet met"). */
+  --font-serif: "Lora", Georgia, "Times New Roman", serif;
+  --font-sans: "Source Sans 3", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* ---------- THE TYPE SCALES (ds/typography.html) ----------
+     Two named scales replacing the forty-two ad-hoc sizes the audit counted:
+     EDITORIAL, nine steps, for the public site; DENSE, six steps, for Harbour,
+     where size hierarchy competes with data density and density wins.
+
+     In rem, never px — the spec is explicit ("All sizes are in rem so they
+     scale with browser text-size preference; nothing is in px"). Tailwind
+     generates text-display … text-kicker and text-ui-page … text-ui-mono from
+     these, each carrying its own line-height, so a step cannot be half-applied.
+
+     12px/.75rem is the floor in both products, with one exception: the kicker,
+     which is mono, uppercase, letterspaced, and never carries information that
+     isn't available elsewhere. No step exists without a stated purpose, so
+     don't add one here to solve a single screen. */
+  --text-display: 4.5rem;      --text-display--line-height: 1.02;
+  --text-display--letter-spacing: -0.022em;   /* serif 600 */
+  --text-title: 3rem;          --text-title--line-height: 1.06;
+  --text-title--letter-spacing: -0.02em;      /* serif 600 */
+  --text-heading: 2rem;        --text-heading--line-height: 1.14;
+  --text-heading--letter-spacing: -0.015em;   /* serif 600 */
+  --text-subhead: 1.5rem;      --text-subhead--line-height: 1.25;
+  --text-subhead--letter-spacing: -0.01em;    /* serif 600 */
+  --text-lede: 1.25rem;        --text-lede--line-height: 1.55;   /* sans 400 */
+  --text-body: 1.0625rem;      --text-body--line-height: 1.6;    /* sans 400 — 17px */
+  --text-small: 0.9375rem;     --text-small--line-height: 1.5;   /* sans 400 */
+  --text-caption: 0.8125rem;   --text-caption--line-height: 1.45;/* sans 400 */
+  --text-kicker: 0.6875rem;    --text-kicker--line-height: 1.2;
+  --text-kicker--letter-spacing: 0.14em;      /* mono 500, caps */
+
+  --text-ui-page: 1.375rem;    --text-ui-page--line-height: 1.2;  /* serif 600 */
+  --text-ui-section: 1.0625rem;--text-ui-section--line-height: 1.3;/* serif 600 */
+  --text-ui: 0.875rem;         --text-ui--line-height: 1.45;      /* sans 400 — default */
+  --text-ui-sm: 0.8125rem;     --text-ui-sm--line-height: 1.4;    /* sans 400 */
+  --text-ui-xs: 0.75rem;       --text-ui-xs--line-height: 1.35;   /* sans 500 */
+  --text-ui-mono: 0.8125rem;   --text-ui-mono--line-height: 1.4;  /* mono 400, tnum */
+}
+
+/* ============================================================
+   RAMPS + SEMANTIC LAYER — the design source's values, unprefixed.
+
+   Ramps are NOT exposed as Tailwind colour utilities, and that is deliberate
+   rather than an oversight: a `bg-teal-700` class in a component is exactly
+   the hard-coded step the dark theme cannot reach. Only the semantic layer gets
+   utilities (the bridge below), so the rule is enforced by what exists rather
+   than by everyone remembering it.
+   ============================================================ */
+:root {
+  /* ---------- Neutrals (warm, H70) ----------
+     The brand document's neutrals sit at their nearest steps: 25 #f7f6f4 (the
+     off-white page ground), 200 #e2dbd5, 300 #dfd6ca (the sand the design lays bands
+     in), 500 #968c80, 850 #2c2722 (her ink, and Harbour's dark page). */
+  --ink-0: #ffffff;
+  --ink-25: #f7f6f4;
+  --ink-50: #f7f2ed;
+  --ink-100: #f1eae2;
+  --ink-200: #e2dbd5;
+  --ink-300: #dfd6ca;
+  --ink-400: #b9b0a6;
+  --ink-500: #968c80;
+  --ink-600: #706861;
+  --ink-700: #5b554e;
+  --ink-800: #3b3630;
+  --ink-850: #2c2722;
+  --ink-900: #24201b;
+  --ink-950: #16120f;
+
+  /* ---------- Brand and accent hues ----------
+     Coral: the designer's 100 and 300–700; 50, 200, 800, 900 derived on the ladder.
+     Teal: the designer's 100–600; 50 and 700–900 derived at #459396's hue and chroma.
+     Gold (warning) is built from #e2ca3b at 300, a fill under dark text.
+     Yellow #e9e224 is for grounds and accents, never a status. */
+  --coral-50: #fff4f4;   --coral-100: #fce6e6; --coral-200: #facfd0;
+  --coral-300: #f7b9bb;  --coral-400: #f08587; --coral-500: #ea5153;
+  --coral-600: #dd252b;  --coral-700: #b0111a; --coral-800: #970411; --coral-900: #78000a;
+  --teal-50: #f1f9f9;    --teal-100: #e6f4f4;  --teal-150: #cee8ea; --teal-200: #bde1e4;
+  --teal-300: #8bced1;   --teal-400: #55bdc0;  --teal-500: #00a0a5;
+  --teal-600: #459396;   --teal-700: #1c7073;  --teal-800: #095b5e; --teal-900: #014749;
+  --yellow-50: #fbfbc9;  --yellow-100: #f5f398; --yellow-200: #e9e224;
+  --yellow-300: #d2cb02; --yellow-400: #b5af02; --yellow-500: #979201;
+  --yellow-600: #807c01; --yellow-700: #6a6701; --yellow-800: #555200; --yellow-900: #423f00;
+  --gold-50: #fdf8db;    --gold-100: #f7eebc;  --gold-200: #eddd87;
+  --gold-300: #e2ca3b;   --gold-400: #c1aa01;  --gold-500: #a28e01;
+  --gold-600: #897801;   --gold-700: #726400;  --gold-800: #5b4f00; --gold-900: #473d00;
+  --sage-50: #effaf1;    --sage-100: #dff3e3;  --sage-200: #c5e5cc;
+  --sage-300: #a4d2af;   --sage-400: #7dba8d;  --sage-500: #58a06d;
+  --sage-600: #438959;   --sage-700: #307346;  --sage-800: #205d36; --sage-900: #144927;
+  --plum-50: #fff3f8;    --plum-100: #ffe4ef;  --plum-200: #ffcae0;
+  --plum-300: #f7aacb;   --plum-400: #e786b2;  --plum-500: #d06297;
+  --plum-600: #b74d81;   --plum-700: #9c3a6c;  --plum-800: #812a57; --plum-900: #671c43;
+  /* Retired hues. Marine and amber keep their names only so anything that
+     reads a step directly follows the role: marine = teal, amber = gold, step
+     for step (the design source keeps them the same way). New code reads the
+     semantic layer. */
+  --marine-50: #f1f9f9;  --marine-100: #e6f4f4; --marine-200: #bde1e4;
+  --marine-300: #8bced1; --marine-400: #55bdc0; --marine-500: #00a0a5;
+  --marine-600: #459396; --marine-700: #1c7073; --marine-800: #095b5e; --marine-900: #014749;
+  --amber-50: #fdf8db;   --amber-100: #f7eebc; --amber-200: #eddd87;
+  --amber-300: #e2ca3b;  --amber-400: #c1aa01; --amber-500: #a28e01;
+  --amber-600: #897801;  --amber-700: #726400; --amber-800: #5b4f00; --amber-900: #473d00;
+
+  /* ---------- Semantic layer — the only thing screens should read ---------- */
+  --bg-page: var(--ink-25);
+  --bg-sunken: var(--ink-100);
+  --bg-surface: var(--ink-0);
+  /* A surface that must read as RECESSED against --bg-surface in BOTH themes
+     (design §53): 1.19:1 light, 1.12:1 dark (ds/tokens.html). --bg-sunken has
+     the same values today and measures the same against --bg-surface, but it
+     names a page-level ground with nothing surface-coloured adjacent. Use
+     --bg-recessed for anything sitting directly against --bg-surface. */
+  --bg-recessed: var(--ink-100);
+  --bg-inset: var(--ink-50);
+  /* A tint must step off the page by 1.15:1 (a wash) or 1.25:1 (a tag or
+     notice tint), with 4.5:1 text on it (design-source ds/colour.html, "Rule:
+     a tint must be seen"). Hover ink-200 1.27 on the page; selected teal-150
+     1.19, and a selected row also carries its edge. */
+  --bg-hover: var(--ink-200);
+  --bg-selected: var(--teal-150);
+  --tag-bg: var(--ink-200);
+  --tag-coral: var(--coral-200);
+  --tag-sage: var(--sage-200);
+  --tag-gold: var(--gold-200);
+  --tag-teal: var(--teal-200);
+  --border-subtle: var(--ink-200);
+  --border-default: var(--ink-300);
+  --border-strong: var(--ink-400);
+  /* The rule that parts a section page's columns and parts: ink-600, 5.0:1
+     (design-source ds/patterns.html, "A section with a side menu"). */
+  --border-section: var(--ink-600);
+  /* The outline of a control that has no fill (.btn-ghost, .field). The rest of the
+     border ramp is for rules and cards and sits under 2:1; an outline that IS
+     the button's shape needs 3:1 to read as one (3.06 on the page, 3.30 on a
+     surface; 3.72 on Harbour's dark panel, where it is the same grey). */
+  --border-control: var(--ink-500);
+  --text-primary: var(--ink-850);
+  --text-secondary: var(--ink-800);
+  --text-muted: var(--ink-700);
+  --text-subtle: var(--ink-600);
+  --text-disabled: var(--ink-500);
+  --text-onfill: var(--ink-0);
+  /* Coral is identity: the mark, the brand shape. --brand-text is coral-700
+     #b0111a, the red the design sets About and Journal headings and their side menus
+     in (kept as she drew them); 6.61:1 on the page. The same hue
+     is --danger. */
+  --brand: var(--coral-500);
+  --brand-text: var(--coral-700);
+  --brand-wash: var(--coral-50);
+  /* Teal-700 #1c7073 for link text and solid buttons; #459396 (teal-600) for
+     non-text roles only, the focus ring and --action-edge. */
+  --action: var(--teal-700);
+  --action-hover: var(--teal-800);
+  --action-active: var(--teal-900);
+  --action-wash: var(--teal-150);
+  /* A search match: the brand yellow under ink. Ink on it 13.63. */
+  --search-match-bg: var(--yellow-200);
+  --search-match-text: var(--ink-950);
+  --action-visited: var(--plum-800);
+  --action-edge: var(--teal-600);
+  --focus-ring: var(--teal-600);
+  --focus-halo: var(--teal-200);
+  /* Chart series, for a chart of two to four (src/components/charts, docs/charts.md).
+     A lone series is --action. Run through the dataviz palette validator on
+     --bg-surface: lightness, chroma, colour-blind and normal-vision separation
+     and 3:1 contrast all pass. The red is last, so a chart of two or three
+     series never draws one in it: red reads as a warning. Not for status. */
+  --chart-1: var(--teal-500);
+  --chart-2: var(--gold-500);
+  --chart-3: #6250d6;
+  --chart-4: var(--coral-600);
+  /* Success is sage green; paid stays green. */
+  --success: var(--sage-700);
+  --success-bg: var(--sage-200);
+  /* Warning is gold. --warning-bg stays a TINT, as each -bg here is (the notice
+     band in components/ActionRequired.tsx sits on it); the gold FILL under dark
+     text that the design draws for the warning tag is `.tag-warn`, below. */
+  --warning: var(--gold-800);
+  --warning-bg: var(--gold-200);
+  --text-onstatus: var(--ink-850);
+  /* Failure is coral-700 #b0111a (16 Sep question 8, agreed). */
+  --danger: var(--coral-700);
+  --danger-bg: var(--coral-200);
+  --info: var(--teal-700);
+  --info-bg: var(--teal-200);
+
+  /* Application chrome — the Harbour header and bulk bars. Identical in both
+     themes: the chrome is always dark, so it anchors the tool in either mode. */
+  --chrome: var(--ink-950);
+  --chrome-fg: #f4efe7;
+  --chrome-dim: rgb(244 239 231 / 0.6);
+  --chrome-line: rgb(244 239 231 / 0.16);
+  --chrome-field: rgb(244 239 231 / 0.08);
+  /* An irreversible action's word on chrome (the bulk bar's Delete): coral as
+     text on a dark ground, fixed like the rest, because --danger is coral-700
+     in the light theme and measures 2.61:1 on the bar. 7.46:1 here. */
+  --chrome-danger: #f08587;
+  /* A SECOND chrome tone for a sub-bar of screen-level navigation sitting
+     directly under the chrome header (design §62). Two full --chrome bars
+     stacked read as two headers competing; this one says "chrome, but
+     subordinate". Never for panels, never for content, and never two --chrome
+     bars stacked. --chrome-fg / -dim / -field work on it unchanged.
+     🛑 On chrome, the action colour is --teal-400, NOT --action: chrome is
+     dark in both themes and light-theme --action is teal-700, which is
+     unreadable on it. */
+  --chrome-2: #2e2823;
+  --chrome-2-line: rgb(244 239 231 / 0.22);
+
+  /* Section accents: RETIRED. The design rules section colours out ("colour
+     carries function, not subject"; the journal has no colours of its own,
+     agreed 7 Oct), so every accent is the kicker's own --text-subtle and every
+     section rule the ink of a thick editorial rule. The names stay until the
+     screens that read them are redrawn. */
+  --accent-therapy: var(--text-subtle);
+  --accent-therapy-rule: var(--text-primary);
+  --accent-directory: var(--text-subtle);
+  --accent-directory-rule: var(--text-primary);
+  --accent-events: var(--text-subtle);
+  --accent-events-rule: var(--text-primary);
+  --accent-journal: var(--text-subtle);
+  --accent-journal-rule: var(--text-primary);
+  --accent-membership: var(--text-subtle);
+  --accent-membership-rule: var(--text-primary);
+
+  /* Radius / elevation / motion */
+  --radius-xs: 2px;
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+  --radius-full: 9999px;
+  /* ds/space.html, Elevation: e2 a dropdown, popover or tooltip, e3 a dialog.
+     Nothing in the page has a shadow. The spec's e4 is a drag preview's, and
+     Harbour draws none, so it is not declared. */
+  --shadow-e2: 0 1px 3px rgb(59 54 48 / 0.08), 0 4px 12px rgb(59 54 48 / 0.05);
+  --shadow-e3: 0 2px 6px rgb(59 54 48 / 0.1), 0 12px 32px rgb(59 54 48 / 0.09);
+  /* ink-950 at 42% (§23). A variable, not a literal, so the dark block can take
+     it to 60% — at 42% over a dark page the dialog stops reading as lifted. */
+  --dialog-scrim: rgb(22 18 15 / 0.42);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ---------- Control sizes (ds/space.html, Density) ----------
+   One set for both products: a Default button and a field are 44px at every
+   width, a Small button 44px unless the pointer is a mouse and then 36px. A
+   dense part steps down only with a mouse, never by width, with its own
+   `pointer-fine:` utility (`inputRowCls`, the facet rows), never by
+   re-pointing these. Harbour's button label is a step smaller (`.admin-shell`, `.harbour`,
+   below). */
+:root {
+  --control-h: 44px;
+  --control-h-sm: 36px;
+  --btn-font: 0.9375rem;
+}
+
+/* ============================================================
+   TAILWIND BRIDGE — the SEMANTIC layer as utilities, and only it.
+
+   `@theme inline` so each utility resolves to the var at runtime rather than
+   being frozen at build time; that is what lets .theme-dark re-point --action
+   and have every `text-action` follow.
+
+   The second half keeps the names the existing ~400 component usages already
+   read — bg-background, text-foreground, text-primary — pointing at their
+   semantic equivalents, so the build picks up the new palette in one step
+   instead of being broken until every screen is rewritten. Those aliases retire
+   screen by screen; nothing new should use them.
+   ============================================================ */
+@theme inline {
+  --color-page: var(--bg-page);
+  --color-sunken: var(--bg-sunken);
+  --color-recessed: var(--bg-recessed);
+  --color-surface: var(--bg-surface);
+  --color-inset: var(--bg-inset);
+  --color-selected: var(--bg-selected);
+  --color-hover: var(--bg-hover);
+  --color-subtle: var(--border-subtle);
+  --color-default: var(--border-default);
+  --color-strong: var(--border-strong);
+  --color-section: var(--border-section);
+  --color-action: var(--action);
+  --color-action-hover: var(--action-hover);
+  --color-action-wash: var(--action-wash);
+  --color-brand: var(--brand);
+  --color-brand-text: var(--brand-text);
+  --color-brand-wash: var(--brand-wash);
+  --color-chrome: var(--chrome);
+  --color-chrome-fg: var(--chrome-fg);
+  /* Text by its semantic name: `text-text-primary`, `text-text-secondary`,
+     `text-text-muted`, `text-text-subtle`, the four steps of ds/tokens.html.
+     The utility repeats the token's own name because `text-primary` is
+     already the legacy alias for the action colour (below). New code reads
+     these, not `text-foreground*`. */
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+  --color-text-subtle: var(--text-subtle);
+  /* Text on a teal, sage or coral FILL. White in light; in Harbour's dark
+     theme the fills go light (#8bced1) and this goes ink, so `text-white` on
+     `bg-primary` measures 1.8:1 there and `text-onfill` 8.34:1. */
+  --color-onfill: var(--text-onfill);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+  --color-accent-therapy: var(--accent-therapy);
+  --color-accent-directory: var(--accent-directory);
+  --color-accent-events: var(--accent-events);
+  --color-accent-journal: var(--accent-journal);
+  --color-accent-membership: var(--accent-membership);
+  /* The lighter rule weight of each accent. The artboards draw a section's 3px
+     rule in the -500 step, not the -700 the label is set in, so the rule reads
+     as the subject and the text still passes contrast. */
+  --color-accent-therapy-rule: var(--accent-therapy-rule);
+  --color-accent-directory-rule: var(--accent-directory-rule);
+  --color-accent-events-rule: var(--accent-events-rule);
+  --color-accent-journal-rule: var(--accent-journal-rule);
+  --color-accent-membership-rule: var(--accent-membership-rule);
+
+  /* --- Legacy names, mapped onto the semantic layer. Nothing new here. --- */
+  --color-background: var(--bg-page);
+  --color-foreground: var(--text-primary);
+  --color-foreground-muted: var(--text-secondary);
+  --color-foreground-subtle: var(--text-subtle);
+  --color-border: var(--border-subtle);
+  --color-input: var(--bg-surface);
+  --color-primary: var(--action);
+  --color-primary-strong: var(--action-hover);
+  --color-primary-dark: var(--action-active);
+  --color-accent: var(--action-wash);
+  --color-danger-tint: var(--danger-bg);
+  /* The sibling of danger-tint, and the same reason: `--warning-bg` is declared
+     in both palettes but no Tailwind token exposed it, so `bg-warning-tint`
+     emitted NOTHING — silent in CSS, in the DOM and in every test. Added with
+     its first user (the uploaded-rendition mark), having checked the token did
+     not already exist, which is the check the note below records. */
+  --color-warning-tint: var(--warning-bg);
+  /* The other two notice tints (ds/space.html, "Notice / callout": the hue's
+     tint with a 3px rule in the hue down its left, one shape in every hue). */
+  --color-success-tint: var(--success-bg);
+  --color-info-tint: var(--info-bg);
+  /* 🛑 THE ADMIN'S VOCABULARY IS good/bad/warn, and only `good` was ever
+     declared. `text-bad` is on twenty error messages and `text-warn` on three
+     — including every Status component in the admin and the "unsaved edits"
+     warning — and Tailwind emits nothing for a colour it has no token for, so
+     all twenty-three rendered in the inherited body colour. An error message
+     that is not red is not an error message, and nothing failed: an undefined
+     utility is silent in CSS, in the DOM and in every test that asserts on
+     text. Found 2026-08-24 while adding the danger zone, by checking the token
+     existed before using it — the same check that found `btn-danger`.
+     Aliases rather than a rename across twenty-three call sites: good/bad/warn
+     IS the vocabulary here, and `--color-good` already reads this way. */
+  --color-good: var(--success);
+  --color-bad: var(--danger);
+  --color-warn: var(--warning);
+  --color-bad-wash: var(--danger-bg);
+}
+
+@layer base {
+  /* 🛑 The scrollbar is part of the layout, so reserve its gutter ALWAYS.
+     Without this, a short page (Contact) has no scrollbar and every long page
+     does, so the viewport is ~15px wider on short pages and the centred header
+     and sections shift sideways on every navigation between them — the "nav
+     goes wider then narrower" judder. `stable` keeps
+     the gutter reserved whether or not the bar is drawn, so page width is one
+     number everywhere. (Overlay-scrollbar platforms — macOS default, iOS —
+     reserve nothing and are unaffected either way.) */
+  html {
+    scrollbar-gutter: stable;
+  }
+  body {
+    background: var(--bg-page);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    line-height: 1.5;
+    letter-spacing: -0.005em;
+    font-feature-settings: "ss01", "kern";
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+  h1, h2, h3, h4 {
+    font-family: var(--font-serif);
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    line-height: 1.14;
+    color: var(--text-primary);
+  }
+  a { color: inherit; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+  hr { border: 0; border-top: 1px solid var(--border-subtle); margin: 0; }
+  /* Weights stop at 600. The browser's own `bolder` takes a 400 run to 700. */
+  b, strong { font-weight: 600; }
+  /* Native tick-boxes and radios take the action colour in both themes and
+     both products (ds/components.html), not the browser's blue; in dark,
+     --action is the light teal, so they never render as bright white squares. */
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--action); }
+}
+
+@layer components {
+  /* A STANDALONE LINK HAS TO DECLARE ITSELF (design Rev B, §13).
+   *
+   * A stylesheet can raise every button, field and row to the touch target,
+   * because it can see what they are. It cannot see the difference between a
+   * bare <a> that is a control — Sign out, Change order, All 174 — and a bare
+   * <a> that is a word inside a sentence. They are the same element.
+   *
+   * So the control says so. `.pm-control` on the public site, `.hm-control` in
+   * Harbour, both 44px, and `.pm-control` keeps its drawn size with a mouse
+   * (below). LINKS INSIDE RUNNING TEXT MUST NOT TAKE IT: their target
+   * is the line height, and padding them out would break the paragraph they sit
+   * in. That distinction is the whole point of the class, and the design's own
+   * artboards got it wrong twice before it was named, so it wants applying
+   * deliberately rather than by find-and-replace. */
+  /* A chip row scrolls sideways rather than wrapping: five decades wrapped to
+     two rows at 390px and read as two rows of navigation. Scrollbar hidden —
+     the partial chip at the edge is the affordance. */
+  .pm-scroll {
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .pm-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .pm-control,
+  .hm-control {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  /* A short label ("← Back", "↓ PDF", "Talk ↗") is 44px wide with a finger
+     too. Its words keep their place at the start of the box: several of
+     these links are full-width rows, which centring would move. */
+  .pm-control { min-width: 44px; }
+  /* WITH A MOUSE, A WEBSITE LINK KEEPS ITS DRAWN SIZE (ds/principles.html):
+     44px is for a finger, and with a mouse the link need only pass WCAG
+     2.5.8, 24px or a 24px circle on it meeting no other target
+     (tests/e2e/tap-targets.spec.ts measures it).
+     `pointer: fine` is the browser saying its MAIN pointer is a mouse or a
+     trackpad, so 44px stays wherever it says anything else, or nothing.
+     - Not `any-pointer: coarse`: a laptop with a touch screen reports one,
+       and would take a phone's sizes under its trackpad at desktop width.
+     - Not a width: a narrow window with a mouse is still a mouse, and a
+       tablet held sideways is 1180px wide and still a finger.
+     A margin that hands the 44px box's extra height back (`-my-3`) is undone
+     beside it with `pointer-fine:my-0`; tests/unit/pm-control-pointer.test.ts
+     holds every one to that. `.hm-control` is 44px at every pointer, and the
+     dense Harbour links that carry it drop that with a mouse on the element
+     (`pointer-fine:min-h-0`, ds/space.html). Every dense part takes the same
+     rule: 44px by default, its dense size under `pointer-fine:`, never a width
+     (tests/unit/pm-control-pointer.test.ts). A `.btn` carrying the class keeps
+     its own height, which is declared later in this layer. */
+  @media (pointer: fine) {
+    .pm-control { min-height: auto; min-width: auto; }
+  }
+  /* A CHECKBOX OR A RADIO IS PRESSED BY ITS LABEL, so the label is the target:
+     44px tall with a finger, its drawn height with a mouse. Any height a
+     utility gives a label wins over this, since utilities are a later layer. */
+  label:has(input:is([type="checkbox"], [type="radio"])) { min-height: 44px; min-width: 44px; }
+  @media (pointer: fine) {
+    label:has(input:is([type="checkbox"], [type="radio"])) { min-height: auto; min-width: auto; }
+  }
+
+  .mono { font-family: var(--font-mono); letter-spacing: 0; }
+  /* 🛑 Hand-written rules read the SEMANTIC variables, never the --color-*
+     aliases: an alias is declared on :root, so it resolves there, against the
+     LIGHT palette, and Harbour's dark theme cannot reach it (the kicker
+     measured #706861 on the #3a342e panel, 2.1:1). See .prose-page below. */
+  .kicker {
+    font-family: var(--font-mono);
+    font-size: var(--text-kicker);
+    line-height: var(--text-kicker--line-height);
+    letter-spacing: var(--text-kicker--letter-spacing);
+    font-weight: 500;
+    text-transform: uppercase;
+    color: var(--text-subtle);
+  }
+  /* A table's column header (ds/patterns.html, Tables): sans 12px 600,
+     sentence case. Never the kicker: a column head is read, not decoded. */
+  .col-head {
+    font-family: var(--font-sans);
+    font-size: var(--text-ui-xs);
+    line-height: var(--text-ui-xs--line-height);
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--text-muted);
+  }
+
+  /* ---------- Wrapping (ds/typography.html) ----------
+     Headings balanced, body text pretty, so no page writes
+     `style="text-wrap:balance"` by hand. */
+  :is(h1, h2, h3, h4) { text-wrap: balance; }
+  .prose p, .lede { text-wrap: pretty; }
+
+  /* Any column of money or counts. Named so a table can opt in explicitly
+     rather than relying on a font feature nobody remembers to set. */
+  .tnum { font-variant-numeric: tabular-nums; }
+
+  /* ---------- Buttons — variant encodes CONSEQUENCE, not subject.
+     Max one primary per screen region.
+
+     the designer's button, in both products: SQUARE, Source Sans 3 600, teal; the main
+     action filled, the rest outlined (agreed 7 Oct). SENTENCE CASE EVERYWHERE,
+     the website included: no capitals, no tracking.
+     The label size is --btn-font: 15px, and 14px in Harbour (below). The rule
+     is the design system's: docs/design-source/ds/components.html, Buttons.
+
+     🛑 A LABEL WRAPS RATHER THAN SPILLS. A website button sized by its column
+     can still meet a long label. The control's height is a MINIMUM, the label may
+     take a second line, balanced, and a single-line button is the height it
+     always was. The 8px of padding above and below is what a WRAPPED label
+     sits in: a single line never reaches it (the minimum height is taller), so
+     it changes nothing else. --------- */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    font-family: var(--font-sans); font-weight: 600; font-size: var(--btn-font); line-height: 1.15;
+    text-align: center; text-wrap: balance;
+    min-height: var(--control-h); padding: 0.5rem 20px;
+    border-radius: 0; border: 1px solid transparent;
+    cursor: pointer; background: none; color: inherit;
+    transition: background .14s var(--ease-standard), border-color .14s, color .14s;
+  }
+  /* 44px unless the pointer is a mouse (ds/space.html, Density): with a mouse
+     a Small button is its 36px token. Not a width: a tablet held sideways is
+     a finger at desktop width. `height: auto` so a label that wraps grows the
+     button rather than spilling out of it. */
+  .btn-sm { min-height: 44px; height: auto; padding: 6px 12px; font-size: 0.75rem; }
+  @media (pointer: fine) {
+    .btn-sm { min-height: var(--control-h-sm); padding-block: 0.5rem; }
+  }
+  /* 🛑 DISABLED IS THIS ONE RULE, FOR EVERY VARIANT (ds/components.html,
+     Specification: "40% opacity, cursor: not-allowed"): the variant's own
+     colours, faded once. A variant never repaints itself for `:disabled` as
+     well, because the opacity then fades the repaint: a sunken fill and subtle
+     label under 40% measured 1.6:1 in the typed-confirm dialogs. */
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+
+  /* LARGE IS THE WEBSITE'S SIZE (ds/components.html, "the website's size is
+     Large"): a band's or a card's one action, and the header's Join the Society or
+     Donate from 1280px: 48px tall with a 16px label : smaller,
+     after the Guardian's 36 to 44px and 17px). A button in a form or in a row
+     with a field stays Default, the field's height. Harbour never uses it. */
+  .btn-lg { min-height: 3rem; padding: 0.625rem 1.5rem; font-size: 1rem; }
+  @media (max-width: 767px) {
+    .btn-lg { padding-inline: 1rem; }
+  }
+
+  /* THE AMOUNT LADDER (ds/components.html, "Amount choice: the segmented set").
+     One row of equal cells, however many the ladder has. The column count rides
+     in on a custom property because it is data, not a breakpoint — a Tailwind
+     class can't interpolate `repeat(N, …)`, and an inline style can't carry the
+     media query the stacked shape below needs. */
+  .amount-ladder {
+    display: grid;
+    gap: 6px;
+    grid-template-columns: repeat(var(--ladder-cells), minmax(0, 1fr));
+  }
+
+  /* THE STACKED SHAPE, for a ladder whose labels don't fit a 64px cell. A
+     segmented set never wraps — a wrapped one reads as two rows of navigation —
+     so instead of five squeezed cells it becomes a two-column grid of the SAME
+     cells in the SAME order, 56px tall, with the odd one out full width.
+     `:last-child:nth-child(odd)` is exactly "there was an odd one out": with
+     five cells the fifth spans both columns, with four the fourth doesn't.
+     Only below `sm`, because from there up all five fit on one line. */
+  @media (max-width: 639px) {
+    .amount-ladder-stacked { grid-template-columns: 1fr 1fr; }
+    .amount-ladder-stacked > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  }
+
+  /* TEAL, never coral. Coral is the Society's colour and reads as an error at
+     button size: it sits a few degrees from the red this palette uses for
+     refusals. White on teal-700 measures 5.81:1. */
+  .btn-primary { background: var(--action); color: #fff; }
+  .btn-primary:hover:not(:disabled) { background: var(--action-hover); }
+  .btn-primary:active:not(:disabled) { background: var(--action-active); }
+
+  /* The TERTIARY outline: Cancel, Close, paging, a utility (Copy citation),
+     a choice cell. On the website every other action that is not the main one
+     is .btn-secondary, the teal outline. */
+  .btn-ghost { background: transparent; color: var(--text-primary); border-color: var(--border-control); }
+  .btn-ghost:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--text-subtle); }
+  .btn-ghost:active:not(:disabled) { background: var(--bg-sunken); }
+
+  .btn-tertiary { background: transparent; color: var(--text-secondary); }
+  .btn-tertiary:hover:not(:disabled) { background: var(--bg-sunken); }
+
+  /* The action a screen REGION exists to perform, when that region is not the
+     screen's one primary (design §57): the member record's per-tab "Edit…",
+     "Record a payment…", "Archive…".
+
+     OUTLINED IN TEAL, because only the main action is filled (agreed with the designer,
+     7 Oct). It sits beside .btn-ghost all over the record, so the two are told
+     apart by colour: GHOST IS A NEUTRAL OUTLINE WITH INK TEXT; SECONDARY IS A
+     TEAL OUTLINE WITH TEAL TEXT, and it washes teal under the pointer.
+
+     No .theme-dark override: every token here flips. */
+  .btn-secondary { background: transparent; color: var(--action); border-color: var(--action); }
+  .btn-secondary:hover:not(:disabled) { background: var(--action-wash); border-color: var(--action-hover); color: var(--action-hover); }
+  .btn-secondary:active:not(:disabled) { background: var(--bg-selected); }
+
+  .btn-destructive { background: transparent; color: var(--danger); border-color: var(--coral-300); }
+  .btn-destructive:hover:not(:disabled) { background: var(--coral-50); border-color: var(--coral-400); }
+
+  /* The CONFIRMING action inside a destructive dialog, and nowhere else (design
+     Rev B §23). The DS is deliberate that solid destructive is a dialog-only
+     treatment: a filled coral button loose on a page competes with the primary
+     action and starts to read as "the button", which is the last thing an
+     irreversible action should look like.
+     coral-700 #b0111a ground, white text: 7.14:1. */
+  .btn-destructive-solid { background: var(--coral-700); color: #fff; border-color: transparent; }
+  .btn-destructive-solid:hover:not(:disabled) { background: var(--coral-800); }
+  .btn-destructive-solid:active:not(:disabled) { background: var(--coral-900); }
+  /* Disabled is the RESTING state of this button until the typed name or
+     number matches (ds/patterns.html, Destructive), and it is `.btn:disabled`
+     above, nothing more. */
+
+  /* ── Dialog (design Rev B §23) ────────────────────────────────────────────
+     Harbour's ONLY dialog pattern. Behaviour lives in admin/Dialog.tsx; this is
+     the surface. Nothing else in either product opens one, so this defines it.
+
+     Widths are the three the spec names and no others: a dialog wide enough for
+     a review table used for a yes/no question reads as more consequential than
+     it is, and one too narrow for its inventory hides the thing the reader is
+     supposed to weigh. NEVER full-screen on desktop. */
+  .dialog-scrim {
+    position: fixed; inset: 0; z-index: 60;
+    display: flex; align-items: center; justify-content: center;
+    padding: 16px;
+    background: var(--dialog-scrim);
+  }
+  .dialog-surface {
+    display: flex; flex-direction: column;
+    width: 100%; max-height: min(85vh, 720px);
+    background: var(--bg-surface);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-e3);
+  }
+  .dialog-confirm   { max-width: 520px; }
+  .dialog-inventory { max-width: 620px; }
+  .dialog-review    { max-width: 760px; }
+
+  .dialog-body { overflow-y: auto; }
+  /* Stays put while the body scrolls — the actions and the audit line must never
+     scroll out of reach of somebody part-way down an inventory. */
+  .dialog-footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    background: var(--bg-sunken);
+    border-top: 1px solid var(--border-default);
+    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  }
+
+  /* MOBILE IS A BOTTOM SHEET, and the destructive action is NOT the bottom-most
+     control (Rev B §23). The bottom edge is where a thumb lands by accident, so
+     Cancel takes that position and the confirming action sits above it.
+
+     🛑 `column`, NOT `column-reverse`. The actions are authored
+     destructive-first, so plain `column` lays them out confirm-then-Cancel and
+     Cancel gets the bottom edge. `column-reverse` was here until 2026-08-27 and
+     did the exact opposite of the sentence above it on every dialog in the admin
+     — including the member erase, where the button on the thumb edge was
+     "Erase this record". Caught by screenshotting the sheet at 390px rather than
+     by reading the rule, which had looked right to several passes.
+
+     It also keeps visual and tab order the same, which `column-reverse` did not. */
+  @media (max-width: 640px) {
+    .dialog-scrim { align-items: flex-end; padding: 0; }
+    .dialog-surface { max-width: none; max-height: 90vh; border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+    .dialog-footer { flex-direction: column; align-items: stretch; border-radius: 0; }
+    .dialog-actions { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+    .dialog-actions > .btn { width: 100%; }
+  }
+
+  .btn-link {
+    background: transparent; padding: 0; height: auto; border: 0;
+    color: var(--action); font-weight: 500;
+  }
+  .btn-link:hover { color: var(--action-hover); }
+  /* A no-break space, not a space: in an inline-flex button the arrow is a
+     flex item and a plain leading space collapses away ("See all 4 drafts→"). */
+  .btn-link::after { content: "\00a0\2192"; }
+
+  /* THE BRAND RED, ON ONE BUTTON: the website header's Donate when a member is
+     signed in (ds/components.html). White on coral-600 is 4.80:1.
+     Nowhere else: every other coral control is destructive. */
+  .btn-donate { background: var(--coral-600); color: #fff; }
+  .btn-donate:hover:not(:disabled) { background: var(--coral-700); }
+  .btn-donate:active:not(:disabled) { background: var(--coral-800); }
+
+  /* THE PRIMARY ON A TEAL GROUND, the website's sign-up band: sand with an ink
+     label (12.96:1). A teal button on teal is no button. */
+  .btn-on-teal { background: var(--ink-300); color: var(--text-primary); }
+  .btn-on-teal:hover:not(:disabled) { background: var(--ink-25); }
+
+  /* ── The website's grounds (ds/patterns.html, "The website, as the design drew it").
+     A page is a stack of full-width bands; these are the grounds her pages set
+     them on, named for what they are. The website has no dark theme, so none
+     of them flips. */
+  /* 🛑 ON SAND THE LIGHTEST TEXT IS SECONDARY (ds/colour.html). ink-600, the
+     subtle tier, measures 3.80:1 on ink-300 and fails AA; ink-800 measures
+     8.32:1. Redefining the token here reaches every hand-written rule that reads
+     it (a `.kicker`, such as a tier's "per year"). */
+  .ground-sand { background-color: var(--ink-300); --text-subtle: var(--text-secondary); }
+  .ground-coral-wash { background-color: var(--coral-100); }
+  .ground-teal-wash { background-color: var(--teal-100); }
+  /* The teal band: white text, and a white focus ring, because the house ring
+     is the same teal as the ground and would vanish on it. */
+  .band-teal { background-color: var(--teal-700); color: #fff; }
+  .band-teal :focus-visible { outline-color: #fff; }
+  /* The appeal's photograph with coral-200 SCREENED over it (ds/patterns.html,
+     "Appeal"): the band reads as the brand's light pink, about #fce8e7, with the
+     pages showing through in pink. A flat tint turns the photograph's greys
+     mauve, or hides it. The band is `isolate`, so the blend sees only the
+     photograph. On the darkest pixel teal headings measure 4.1:1 (large
+     text) and ink text 10.5:1; on the band's usual pink, 4.9:1 and 12.4:1. */
+  .appeal-tint { background-color: var(--coral-200); mix-blend-mode: screen; }
+
+  /* The one column every website band lays its content in: 1230px at most,
+     48px from the edge at desktop, 20px on a phone : a little
+     more room at the sides; her pages measure 68px at 1366, which is the
+     same column). */
+  .site-wrap { margin-inline: auto; width: 100%; max-width: 1326px; padding-inline: 20px; }
+  @media (min-width: 768px) { .site-wrap { padding-inline: 32px; } }
+  @media (min-width: 1024px) { .site-wrap { padding-inline: 48px; } }
+  /* THE LINE RULE (ds/patterns.html, "Rule: a line earns its place"): bands
+     meet edge to edge, with no white gutter; a change of ground is the edge.
+     The header and the page share a ground, so the page's own space parts
+     them. The footer shares it too, so it takes the one section rule, unless
+     the teal sign-up band above it already parts them. */
+  .site-header { background-color: var(--bg-page); }
+  .site-footer { border-top: 1px solid var(--border-section); }
+  .band-teal + .site-footer { border-top: 0; }
+  /* The header menu's current item (ds/patterns.html, "The header"): a 3px
+     ink bar the word's width, set clearly below it, so it reads as a marker,
+     not as a link's underline. Measured from the text's middle, so it sits
+     the same under a 44px touch row and a mouse's drawn line. */
+  .nav-current { position: relative; }
+  .nav-current::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: calc(50% + 1.1em);
+    height: 3px;
+    background: var(--text-primary);
+  }
+  /* A list's rows are parted by space. `--list-rule` is the one switch for
+     a light hairline between them instead. */
+  :root { --list-rule: 0 none; }
+  .list-row + .list-row { border-top: var(--list-rule); }
+  /* A grid of cards (All issues): each card carries the hairline under it. */
+  .list-cell { border-bottom: var(--list-rule); }
+  /* A website tab (ds/components.html, Tabs): Harbour's live tab, drawn on the
+     page ground. No strip: the section rule under the head is the strip's
+     rule, and the live tab breaks it, its bottom painted out in the ground of
+     the rows it governs. Links between pages; the live one is aria-current. */
+  .site-tab {
+    position: relative; margin-bottom: -1px;
+    display: inline-flex; align-items: center; gap: 0.375rem; min-height: 44px; padding: 0 12px;
+    border: 1px solid transparent; border-radius: 3px 3px 0 0;
+    font-size: var(--text-small); line-height: 1.2; white-space: nowrap;
+    color: var(--text-subtle); text-decoration: none;
+  }
+  @media (min-width: 640px) { .site-tab { padding: 0 16px; font-size: var(--text-body); } }
+  .site-tab:hover { color: var(--text-primary); }
+  .site-tab[aria-current="page"] {
+    border-color: var(--border-section); border-bottom-color: var(--bg-page);
+    background: var(--bg-page); box-shadow: inset 0 2px 0 var(--action);
+    font-weight: 600; color: var(--text-primary);
+  }
+
+  /* ---------- Tags: 100 tint + 800 text, sans, sentence case.
+     Sentence case and sans, NOT the old mono uppercase: a status is a word to
+     read, not a label to decode. Every status tag also carries its word and a
+     dot, so state never rests on colour alone. ---------- */
+  .tag {
+    display: inline-flex; align-items: center; white-space: nowrap;
+    font-family: var(--font-sans); font-size: 12px; font-weight: 500; line-height: 1.35;
+    padding: 3px 8px; border-radius: var(--radius-xs);
+    background: var(--tag-bg); color: var(--text-secondary);
+  }
+  .tag-crimson { background: var(--tag-coral); color: var(--coral-800); }
+  .tag-good    { background: var(--tag-sage);  color: var(--sage-800); }
+  /* Gold is a FILL under dark text, in both themes: the word carries the state. */
+  .tag-warn    { background: var(--gold-300); color: var(--text-onstatus); }
+  .tag-bad     { background: var(--tag-coral); color: var(--coral-800); }
+  .tag-primary { background: var(--tag-teal); color: var(--teal-800); }
+  /* Tags carrying a value rather than a state stay monospaced. */
+  .tag-value   { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  /* The required mark (ds/components.html, Forms): the neutral tag, outlined,
+     reading "Required". Never an asterisk. On the label's baseline, and the
+     negative block margin keeps its box inside the label's line, so a field
+     with the tag sits level with its neighbour without one. aria-hidden where
+     it is used: the control carries `required`. */
+  .tag-req     { line-height: 1; padding: 2px 5px; margin-block: -3px; border: 1px solid var(--border-subtle); color: var(--text-muted); vertical-align: baseline; letter-spacing: 0; text-transform: none; }
+
+  /* ---------- The bulk-send ring's three states ----------
+     The 22px arc in src/admin/SendProgress.tsx. Both the countdown and the send
+     FILL clockwise (a draining ring reads as nothing
+     happening), so COLOUR is what tells the states apart: grey counting down,
+     green sending, gold paused. The glyph inside inherits it via `currentColor`.
+
+     🛑 THE COLOUR IS DECIDED HERE, NOT IN THE COMPONENT, and that is the same
+     rule `.tag-warn` above lives by. `--warning` has ONE owner,
+     `components/ActionRequired.tsx`, because four hand-rolled amber notices
+     once grew out of copying an inline style off the file next door. A status glyph is not that notice, any more than a pill
+     in a row is; what it must not do is name the token itself. */
+  .send-ring-counting { color: var(--text-subtle); }
+  .send-ring-sending  { color: var(--success); }
+  .send-ring-paused   { color: var(--warning); }
+
+  /* 🛑 AND THE BAR NEEDS ITS OWN SET, BECAUSE THE BAR IS DARK IN BOTH THEMES.
+     `--chrome` is `--ink-950` with no dark-mode override, while `--warning`,
+     `--success` and `--text-subtle` all flip — so in LIGHT mode the ring above
+     paints its dark end onto a near-black bar. Measured on 2026-09-15 against
+     the running server: the paused ring was rgb(111,68,0) on rgb(22,18,15),
+     a contrast of **2.22:1**, where a graphical control wants 3:1. (In dark mode
+     the same class measured 8.33:1, which is why it looked fine in review.)
+
+     So the header takes the LIGHT end of each ladder unconditionally, the way
+     `--chrome-fg` and its neighbours are fixed light values rather than theme
+     tokens. The classes above still serve the campaign editor's panel, which
+     does follow the theme. */
+  .send-ring-on-chrome.send-ring-counting { color: var(--ink-400); }
+  .send-ring-on-chrome.send-ring-sending  { color: var(--sage-400); }
+  .send-ring-on-chrome.send-ring-paused   { color: var(--gold-400); }
+
+  /* ---------- Removable chip ----------
+     ds/components.html, "a chip is a pill, not a button": a value chosen
+     outside the rail (a person in a pill box, a period, a type-ahead's pick),
+     teal-50 on a teal-200 edge, full radius, 13px sans, and its own × (kit.css
+     `.k-chip`). In dark the fill is the action wash and the edge teal-600, as
+     teal-200 does not flip and would glare on the wash. The × is 18px; unless
+     the pointer is a mouse its target is 44px (§61), drawn past the chip so
+     the chip keeps its size. That target reaches 13px either side of the ×, so
+     whatever sits before the × in the chip (a name, a speaker's role select)
+     stands 13px clear of it, 5px of gap and 8px of margin: a tap on the end of
+     a name never removes it. Chips
+     that wrap take `chipGapCls` (src/admin/field-styles.ts): no target covers
+     another control. A chip with no × closes up. */
+  .chip {
+    --chip-edge: var(--teal-200);
+    display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+    padding: 3px 4px 3px 11px; border-radius: 9999px;
+    border: 1px solid var(--chip-edge); background: var(--action-wash); color: var(--teal-800);
+    font-family: var(--font-sans); font-size: var(--text-ui-sm); line-height: 1.35;
+  }
+  .search-match { background: var(--search-match-bg); color: var(--search-match-text); padding: 0 2px; border-radius: 2px; }
+  :is(.dark, .theme-dark) .chip { --chip-edge: var(--action-edge); }
+  .chip:not(:has(.chip-x)) { padding-right: 11px; }
+  .chip-x {
+    display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; padding: 0;
+    border: 0; border-radius: 9999px; background: none; color: inherit; font-size: 14px; line-height: 1; cursor: pointer;
+  }
+  .chip-x:hover { background: var(--chip-edge); color: var(--text-primary); }
+  .chip-x { position: relative; }
+  .chip-x::after { content: ""; position: absolute; inset: -13px; }
+  .chip-x { margin-left: 8px; }
+  @media (pointer: fine) {
+    .chip-x { position: static; }
+    .chip-x::after { content: none; }
+    .chip-x { margin-left: 0; }
+  }
+
+  /* ---------- Fields ----------
+     The outline is --border-control, as every unfilled control's is: a field's
+     edge IS its shape, so it needs 3:1 (WCAG 1.4.11), which --border-default
+     (1.44:1 on white) does not give. Hover darkens it as .btn-ghost's does. */
+  .field {
+    width: 100%; box-sizing: border-box; height: var(--control-h); padding: 0 12px;
+    border-radius: var(--radius-md); border: 1px solid var(--border-control);
+    background: var(--bg-surface);
+    font-family: var(--font-sans); font-size: 14.5px; color: var(--text-primary);
+  }
+  textarea.field { height: auto; padding: 10px 12px; }
+  /* 🛑 --text-subtle, NOT --text-disabled, AND THAT IS AN ACCESSIBILITY FLOOR
+     RATHER THAN A PREFERENCE. --text-disabled measures 3.11:1 on --bg-surface in
+     light (#999188 on #ffffff) and 3.52:1 in dark (#7d7468 on #24201b) — both
+     under WCAG AA's 4.5:1 for text. That is defensible where a visible label
+     carries the meaning and the placeholder is decoration, and indefensible
+     where the placeholder is the guidance: the access-and-communication-needs
+     box on /account/details carries its examples in the placeholder BECAUSE the
+     explanatory paragraph under it was cut (no over-explaining), and
+     an unreadable example on the field where somebody describes needing large
+     print is the joke writing itself.
+     --text-subtle measures 5.47:1 light and 5.85:1 dark. It is the LIGHTEST
+     token in the palette that passes, so this is the smallest change that does;
+     don't reach back down the ramp. */
+  .field::placeholder { color: var(--text-subtle); }
+  .field:hover:not(:disabled) { border-color: var(--text-subtle); }
+  .field:focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-color: var(--focus-ring); }
+  /* A box of chips with a type-ahead after them is one field (pillBoxCls in
+     src/admin/field-styles.ts): its input draws no ring of its own, so the
+     box takes the field's focus ring while the input inside it has focus. */
+  .field:has(input:focus) { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-color: var(--focus-ring); }
+  .field:disabled { background: var(--bg-sunken); color: var(--text-subtle); cursor: not-allowed; }
+  .field[aria-invalid="true"] { border-color: var(--coral-700); border-width: 1.5px; }
+
+  /* A website field's label (ds/components.html, Form fields; kit.css
+     `.k-field label`): Source Sans 500 in ink, above the control, at the
+     editorial scale's caption step. Never the kicker: a label is read, and a
+     kicker is a section's marker. A group of fields keeps its kicker. */
+  .field-label {
+    font-family: var(--font-sans);
+    font-size: var(--text-caption);
+    line-height: var(--text-caption--line-height);
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  /* ---------- Notices ----------
+     One shape in every hue (ds/space.html, "Notice / callout"): the hue's 100
+     tint with a 3px rule in the hue down its left, no hairline round it, never
+     a solid fill. The rule is what tells a notice from a field beside it.
+     🛑 THE TEXT COLOUR IS SET HERE AND NOWHERE ELSE: ink in every hue but
+     danger, whose words are coral-700 (5.98:1 on its tint). A call site never
+     gives a notice, or a line inside one, a text colour of its own. A link in a
+     notice is the action colour and underlined, so it never reads as the words
+     round it. The type size is the call site's.
+       danger:  something failed or was refused
+       warning: bad news about the reader's standing or an event
+       success: what the reader just did, done
+       info:    a state they are in, or a fact before they act */
+  .notice { border-left: 3px solid; padding: 0.75rem 1rem; color: var(--text-primary); }
+  .notice-danger  { background: var(--danger-bg);  border-left-color: var(--danger);  color: var(--danger); }
+  .notice-warning { background: var(--warning-bg); border-left-color: var(--warning); }
+  .notice-success { background: var(--success-bg); border-left-color: var(--success); }
+  .notice-info    { background: var(--info-bg);    border-left-color: var(--info); }
+  .notice a:not(.btn) { color: var(--action); text-decoration-line: underline; }
+
+  /* ---------- File drop box ----------
+     An upload box a file can be dragged onto (`data-file-drop`, wired by
+     src/lib/file-drop.ts). Dashed, the convention that says so without a
+     sentence; the action colour while a file is held over it (the rule after
+     this layer).
+
+     `.file-drop-quiet` is for a box around something already framed (a
+     photograph, a chooser inside another drop box): it looks like nothing
+     until a file is held over it. The negative margin pays for its padding and border, so it
+     moves nothing. A card or a header that is itself the box takes neither
+     class; its own border turns. */
+  .file-drop { border: 1px dashed var(--border-strong); border-radius: var(--radius-md); }
+
+  /* A rating question's marks (components/forms/FormFields.tsx): numbered
+     boxes over real radios, 44 px for touch and 36 for a mouse. The chosen
+     mark fills; keyboard focus rings the box the radio sits in. */
+  .rating-mark { position: relative; display: inline-flex; cursor: pointer; }
+  .rating-mark > span {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 44px; height: 44px; padding: 0 6px;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    font-family: var(--font-sans); font-size: 15px; font-variant-numeric: tabular-nums;
+    background: var(--bg-surface); color: var(--text-primary);
+  }
+  @media (pointer: fine) { .rating-mark > span { min-width: 36px; height: 36px; } }
+  .rating-mark > input:checked + span { background: var(--action); border-color: var(--action); color: #fff; }
+  .rating-mark > input:focus-visible + span { outline: 2px solid var(--action); outline-offset: 1px; }
+
+  /* A session on the feedback form (src/pages/events/[slug]/feedback.astro):
+     its questions show once its box is ticked, with no script. */
+  .feedback-session:not(:has(> label input:checked)) > .feedback-session-questions { display: none; }
+  .file-drop-quiet { margin: -0.5rem; padding: calc(0.5rem - 1px); border: 1px solid transparent; border-radius: var(--radius-md); }
+
+  /* Keyboard focus ring for every form control + button. Many admin inputs are
+     hand-rolled (not `.field`), so cover the elements directly. :focus-visible
+     means keyboard only — mouse clicks don't draw it. (docs/keyboard.md) */
+  a:focus-visible,
+  button:focus-visible,
+  summary:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  .btn:focus-visible {
+    outline: 2px solid var(--action);
+    outline-offset: 1px;
+  }
+
+  /* Rendered journal article body (set:html from journal_articles.body_html).
+     Raw HTML has no utility classes, so style the element tree here to match
+     the article-reader design. The reading text is Source Sans 3, as all body
+     copy is now; Lora carries the headings. */
+  .article-body h2 { font-size: 26px; margin-top: 2.5rem; }
+  .article-body h3 { font-size: 20px; margin-top: 1.5rem; }
+  .article-body p {
+    font-family: var(--font-sans); font-size: 18px; line-height: 1.65;
+    margin-top: 0.875rem; color: var(--text-primary);
+  }
+  .article-body em { font-style: italic; }
+  .article-body a { color: var(--action); }
+  /* 🛑 A QUOTE IS SET BY WHERE IT IS (ds/typography.html, "a quote"). In a
+     journal article it is an EXTRACT, often paragraphs long (the median in the
+     archive is 50 words, the longest 1,300): set as a book sets one, indented,
+     upright, a size below the body, with a thin grey line down its left and
+     no rule across, so it reads as part of the argument and never as a break
+     in it. On a website page it is a PULL QUOTE,
+     in Lora between a 3px ink rule and the hairline (`.prose-page blockquote`,
+     here and below). */
+  .article-body blockquote {
+    margin: 1.5rem 0 1.5rem 0.25rem; padding-left: 1.25rem;
+    border-left: 2px solid var(--border-subtle);
+    font-family: var(--font-sans); font-size: 16px; line-height: 1.6;
+    color: var(--text-primary);
+  }
+  @media (min-width: 768px) { .article-body blockquote { margin-left: 1.5rem; margin-right: 2.5rem; } }
+  .article-body blockquote p { font-size: inherit; line-height: inherit; margin-top: 0.75rem; }
+  .article-body blockquote > p:first-child { margin-top: 0; }
+  .prose-page blockquote {
+    margin: 2rem 0; padding: 1.25rem 0;
+    border-top: 3px solid var(--text-primary);
+    border-bottom: 1px solid var(--border-subtle);
+    font-style: italic; color: var(--text-primary);
+  }
+  /* JATS footnotes (imported from OJS) — a numbered "Notes" section set off from
+     the body. Tailwind's reset strips list markers, so restore them here. */
+  .article-body .jats-notes {
+    margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid var(--border-subtle);
+    font-family: var(--font-sans); font-size: 14.5px; color: var(--text-secondary);
+  }
+  /* The end-matter labels (Notes, About the author) are kickers, as Abstract is. */
+  .article-body .jats-notes::before, .article-body .jats-bios::before {
+    display: block; margin-bottom: 0.75rem;
+    font-family: var(--font-mono); font-size: var(--text-kicker);
+    line-height: var(--text-kicker--line-height); letter-spacing: var(--text-kicker--letter-spacing);
+    font-weight: 500; text-transform: uppercase; color: var(--text-subtle);
+  }
+  .article-body .jats-notes::before { content: "Notes"; }
+  .article-body .jats-notes ol { list-style: decimal; padding-left: 1.5rem; }
+  /* JATS author bios: one div per bio at the end of the body, set off as Notes
+     is, under one label for a run ("About the authors" when bios follow each
+     other). The bios read in a smaller secondary type, so they never pass as
+     the article's last paragraphs. */
+  .article-body .jats-bios { margin-top: 3rem; padding-top: 1.25rem; border-top: 1px solid var(--border-subtle); }
+  .article-body .jats-bios + .jats-bios { margin-top: 1rem; padding-top: 0; border-top: 0; }
+  .article-body .jats-bios::before { content: "About the author"; }
+  .article-body .jats-bios:has(+ .jats-bios)::before { content: "About the authors"; }
+  .article-body .jats-bios + .jats-bios::before { content: none; }
+  .article-body .jats-bios p { font-size: 16px; line-height: 1.6; margin-top: 0.75rem; color: var(--text-secondary); }
+  .article-body .jats-bios p:first-child { margin-top: 0; }
+  /* JATS provenance (where a paper was first given) opens the body: a quieter
+     line parted from the text by a hairline, with no label of its own. */
+  .article-body .jats-provenance { padding-bottom: 1.25rem; margin-bottom: 1.75rem; border-bottom: 1px solid var(--border-subtle); }
+  .article-body .jats-provenance p { margin-top: 0; font-size: 15px; line-height: 1.55; color: var(--text-secondary); }
+  /* A list in the body keeps the numbering print gave it: the sanitiser
+     keeps `type` on an ol and these follow it (preflight would show no marker). The sanitiser tags A and I lists with `ol-upper`, since type matches case-insensitively. */
+  .article-body ol { list-style: decimal; padding-left: 1.5rem; }
+  .article-body ol[type="a"] { list-style-type: lower-alpha; }
+  .article-body ol.ol-upper[type="a"] { list-style-type: upper-alpha; }
+  .article-body ol[type="i"] { list-style-type: lower-roman; }
+  .article-body ol.ol-upper[type="i"] { list-style-type: upper-roman; }
+  .article-body .jats-notes li { margin-top: 0.5rem; line-height: 1.55; padding-left: 0.25rem; }
+
+  /* FIGURES AND TABLES restored from print. A figure is centred, the picture
+     never wider than the text column (and never stretched past its own size),
+     the caption in caption type beneath. A table keeps the house rules of a
+     page table (hairlines, a heavier rule under the header, the column head in
+     the small caps style) with its caption above. The scrolling is on the
+     `.prose-table` wrapper the page adds (scrollableTables), never on the
+     <table>, so a wide one scrolls inside its own box and keeps its semantics.
+     Semantic variables only, so the dark theme follows. */
+  /* The caption is ordered after the picture whichever way the galley wrote them. */
+  .article-body figure { margin: 2rem 0; display: flex; flex-direction: column; align-items: center; text-align: center; }
+  .article-body figure img { display: block; margin-inline: auto; max-width: 100%; height: auto; }
+  .article-body figcaption, .article-body caption {
+    font-family: var(--font-sans); font-size: 14px; line-height: 1.45; color: var(--text-subtle);
+  }
+  .article-body figcaption { order: 2; margin-top: 0.6rem; }
+  /* A figure opens in the picture box (components/site/FigureViewer.astro):
+     the picture says so with its cursor, and its "Enlarge" button sits on the
+     top corner, shown on hover and focus, and always on a touch screen. */
+  .article-body .fig-frame { position: relative; display: inline-block; max-width: 100%; }
+  .article-body .fig-frame img { cursor: zoom-in; }
+  .article-body .fig-enlarge {
+    position: absolute; top: 0.5rem; right: 0.5rem;
+    display: flex; align-items: center; justify-content: center; width: 2rem; height: 2rem;
+    border-radius: 9999px; background: rgb(22 18 15 / 0.62); color: #fff;
+    opacity: 0;
+  }
+  .article-body .fig-frame:hover .fig-enlarge, .article-body .fig-enlarge:focus-visible { opacity: 1; }
+  .article-body .fig-enlarge:hover { background: rgb(22 18 15 / 0.8); }
+  .article-body .fig-enlarge:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  /* On a touch screen it is always there, small, on the bottom corner, where a
+     figure's text is least often. */
+  @media (hover: none) { .article-body .fig-enlarge { opacity: 0.75; top: auto; bottom: 0; right: 0; width: 2.75rem; height: 2.75rem; background: radial-gradient(circle, rgb(22 18 15 / 0.62) 1.1rem, transparent 1.15rem); } }
+  @media (prefers-reduced-motion: no-preference) { .article-body .fig-enlarge { transition: opacity 150ms ease; } }
+  @media print { .article-body .fig-enlarge { display: none; } }
+
+  /* The picture box: the whole window, dark in either theme with the page
+     faintly behind, the picture on a stage between a top bar (count, zoom,
+     close) and the caption, each on its own darker band so no ghost text
+     competes with them. */
+  html:has(dialog.figure-viewer[open]) { overflow: hidden; }
+  dialog.figure-viewer {
+    position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+    margin: 0; padding: 0; border: 0; background: rgb(14 12 10 / 0.88); color: #f4efe8; overflow: hidden;
+  }
+  dialog.figure-viewer:focus { outline: none; }
+  dialog.figure-viewer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+  dialog.figure-viewer::backdrop { background: transparent; }
+  .figure-viewer .fv-bar {
+    grid-row: 1; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+    padding: 0.5rem 0.75rem 0.5rem 1.25rem; font-family: var(--font-sans); font-size: 14px;
+    background: rgb(14 12 10 / 0.96);
+  }
+  .figure-viewer .fv-count { color: #d8d0c4; font-variant-numeric: tabular-nums; }
+  .figure-viewer .fv-actions { display: flex; gap: 0.25rem; }
+  .figure-viewer .fv-btn {
+    display: flex; align-items: center; justify-content: center; width: 2.75rem; height: 2.75rem;
+    border-radius: 9999px; color: #f4efe8; background: transparent;
+  }
+  .figure-viewer .fv-btn:hover { background: rgb(255 255 255 / 0.12); }
+  .figure-viewer .fv-btn:focus-visible { outline: 2px solid #f4efe8; outline-offset: 1px; }
+  .figure-viewer .fv-btn[hidden] { display: none; }
+  .figure-viewer .fv-stage { grid-row: 2; position: relative; overflow: hidden; touch-action: none; cursor: default; }
+  .figure-viewer .fv-stage img {
+    position: absolute; top: 0; left: 0; max-width: none; transform-origin: 0 0;
+    cursor: zoom-in; user-select: none; -webkit-user-drag: none; background: #fff;
+  }
+  .figure-viewer .fv-stage.is-zoomed img { cursor: grab; }
+  .figure-viewer .fv-stage.is-zoomed img:active { cursor: grabbing; }
+  .figure-viewer .fv-step {
+    position: fixed; top: 50%; transform: translateY(-50%);
+    background: rgb(14 12 10 / 0.55);
+  }
+  .figure-viewer .fv-step:hover { background: rgb(14 12 10 / 0.8); }
+  .figure-viewer .fv-prev { left: 0.75rem; }
+  .figure-viewer .fv-next { right: 0.75rem; }
+  .figure-viewer .fv-caption {
+    grid-row: 3; max-height: 30vh; overflow-y: auto; background: rgb(14 12 10 / 0.96);
+    padding: 0.75rem max(1.25rem, calc((100% - 46rem) / 2)) max(1rem, env(safe-area-inset-bottom)); text-align: center;
+    font-family: var(--font-sans); font-size: 14px; line-height: 1.5; color: #e6dfd4;
+  }
+  .figure-viewer .fv-caption[hidden] { display: none; }
+  /* On a phone the arrows leave the picture and flank the caption, in reach of a thumb. */
+  @media (max-width: 640px) {
+    .figure-viewer .fv-step { top: auto; bottom: max(0.25rem, env(safe-area-inset-bottom)); transform: none; background: transparent; }
+    .figure-viewer .fv-prev { left: 0.25rem; }
+    .figure-viewer .fv-next { right: 0.25rem; }
+    .figure-viewer .fv-caption { padding-inline: 3.25rem; min-height: 3.5rem; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    dialog.figure-viewer[open] { animation: fv-in 160ms ease-out; }
+    dialog.figure-viewer[open]::backdrop { animation: fv-in 160ms ease-out; }
+    .figure-viewer .fv-stage img.fv-animate { transition: transform 180ms ease; }
+  }
+  @keyframes fv-in { from { opacity: 0; } to { opacity: 1; } }
+  .article-body .prose-table { overflow-x: auto; margin: 2rem 0; }
+  /* A table of four or more columns keeps a readable width on a phone and
+     scrolls inside its box, instead of breaking "8 to 48" over two lines. */
+  .article-body .prose-table table:has(tr > :nth-child(4)) { min-width: 34rem; }
+  .article-body .prose-table table:has(tr > :nth-child(6)) { min-width: 42rem; }
+  .article-body table { width: 100%; border-collapse: collapse; font-family: var(--font-sans); font-size: 15.5px; line-height: 1.4; }
+  .article-body caption { caption-side: top; text-align: left; padding-bottom: 0.6rem; }
+  .article-body th, .article-body td { border-bottom: 1px solid var(--border-subtle); padding: 0.5rem 1rem 0.5rem 0; vertical-align: top; text-align: left; color: var(--text-primary); }
+  .article-body th { font-weight: 600; }
+  .article-body thead th { vertical-align: bottom; }
+  .article-body thead th { border-bottom: 2px solid var(--text-primary); font-size: 13px; color: var(--text-secondary); }
+  .article-body tbody tr:last-child td, .article-body tbody tr:last-child th { border-bottom: 0; }
+  .article-body table { border-bottom: 1px solid var(--border-subtle); }
+
+  /* Content/prose pages (constitution, privacy, publications…). */
+  /* 🛑 SEMANTIC VARIABLES HERE, NOT THE --color-* ALIASES.
+     .prose-page is the only hand-written CSS the ADMIN renders (the page
+     editor's text box), and the alias layer does not survive the dark theme:
+     `--color-foreground-muted: var(--text-secondary)` is declared on :root, so
+     its value is substituted there, with the LIGHT --text-secondary, and the
+     .dark block redefining --text-secondary cannot reach it. Tailwind's own
+     utilities are fine — they resolve the semantic variable at use time — which
+     is why the shell went dark and the editor's body text stayed near-black on
+     near-black.
+     Measured in the browser: text-foreground-muted → rgb(222,214,203) in dark,
+     while var(--color-foreground-muted) read in the same scope → #3b3630. */
+  .prose-page h2 { font-size: 22px; margin-top: 2.25rem; margin-bottom: 0.5rem; }
+  .prose-page h3 { font-size: 17px; margin-top: 1.5rem; margin-bottom: 0.35rem; }
+  /* 🛑 `:where(.prose-page)`: A BARE PARAGRAPH'S DEFAULTS, AT AN ELEMENT'S
+     WEIGHT. A page's blocks set the design system's own components inside the
+     prose (the donate form's notice, the message block's banner), and at
+     (0,1,1) these rules outrank a component's single class: a failure notice
+     in body grey on its coral tint. At (0,0,1) any class wins, and a prose
+     rule that has to beat one names it. */
+  :where(.prose-page) p { font-family: var(--font-sans); font-size: 16.5px; line-height: 1.65; margin-top: 0.75rem; color: var(--text-secondary); }
+  :where(.prose-page) ul, :where(.prose-page) ol { margin-top: 0.75rem; padding-left: 1.4rem; font-family: var(--font-sans); font-size: 16.5px; line-height: 1.6; color: var(--text-secondary); }
+  .prose-page ul { list-style: disc; }
+  .prose-page ol { list-style: decimal; }
+  /* Sub-clause numbering as an ATTRIBUTE, not a class. The constitution cites
+     itself as "Clause 4(c)" and "3(b)(2)", so the letters have to be real; the
+     .astro did it with page-scoped CSS on `ol.sub`, which could not survive the
+     page moving into the database because the sanitiser drops `class`. `type`
+     it keeps, so the numbering now travels with the content — and the attribute
+     selector outweighs the bare `ol` rule above, which is what that comment
+     warned about.
+
+     🛑 ONE ALPHA RULE, NOT TWO. In an HTML document `[type="A"]` also matches
+     type="a" — attribute matching is case-insensitive here — so a pair of rules
+     for the two cases is a pair where the second always wins, and every lettered
+     sub-clause came out upper-case. CSS has an `s` flag for this and Lightning
+     dropped the rule outright, which was worse: decimal at every level.
+     So: lower-alpha, which is what the constitution cites. */
+  /* An event's description, which is `.prose-page` with two deliberate
+     differences and no third. Written as OVERRIDES rather than as a second
+     prose stylesheet: the lists, links, nested bullets, `strong` and the dark
+     theme are all the page rules, so there is one place to change how the Society's prose
+     looks.
+
+     1. The body type this page already used before the field became rich
+        (17px/1.6 against the page editor's 16.5/1.65). 149 imported events
+        render through this; none of them should shift by half a pixel because
+        the field gained a Bold button.
+     2. h4 AND h5 ARE STYLED HERE AND NOWHERE ELSE. `.prose-page` styles h2 and
+        h3, which is right for a page body — its headings sit directly under the
+        page's h1. A description does not: it is printed under an `<h2>About
+        this event</h2>` and followed by an `<h2>Speakers</h2>`, so its own
+        headings are stored h4/h5 (admin/RichTextBasic.tsx has the outline that
+        proves it) and the event page prints them one rank up, as h3/h4
+        (`headingsOnEventPage`, lib/event-description.ts). `.prose-event-page`
+        is that page: the same two looks at the ranks it prints. An allowed tag
+        with no styling is how a page comes to look broken rather than plain,
+        and h4/h5 pass the sanitiser — so these rules are not decoration, they
+        are the other half of that decision. Each pair is one rule, in this
+        order, so the page's h4 (a subheading) beats the editor's h4 (a
+        heading) on equal specificity.
+        Under the 20px "About this event" and above the 17px body, so a reader
+        can see the rank without it shouting over the section it is inside. */
+  .prose-event p { font-size: 1.0625rem; line-height: 1.6; margin-top: 0.875rem; }
+  .prose-event ul, .prose-event ol { font-size: 1.0625rem; line-height: 1.6; }
+  .prose-event h4, .prose-event-page h3 { font-family: var(--font-serif); font-size: 19px; font-weight: 600; color: var(--text-primary); margin-top: 1.75rem; margin-bottom: 0.35rem; }
+  /* `inherit`, because the base heading rule gives an h4 a line-height and a
+     tracking an h5 never had, and the page's h4 IS the editor's h5. */
+  .prose-event h5, .prose-event-page h4 { font-family: var(--font-serif); font-size: 16px; font-weight: 600; color: var(--text-primary); margin-top: 1.25rem; margin-bottom: 0.25rem; line-height: inherit; letter-spacing: inherit; }
+  /* The first block sits directly under "About this event", which has its own
+     spacing below it; a heading's 1.75rem on top of that is a hole. */
+  .prose-event > :first-child { margin-top: 0.875rem; }
+
+  /* A page in a section with a side menu (About's, the Journal's): the designer's pages
+     2 and 3, as ds/patterns.html "A section with a side menu" sets them. The
+     page rules above with three differences: the heads in her red at her
+     sizes, the body at 18px, and no measure, because the text runs the page
+     column's width as she draws it. Overrides, so lists, links, tables and
+     the rest stay the page rules. Website only: the editor never draws it. */
+  /* `.prose-plain` is the same prose on a page outside a section (Privacy,
+     Terms, Donate; ds/patterns.html "The pages she did not draw"): the heads
+     in ink, since red belongs to the two sections' frame, and the text no
+     wider than a section page runs it. */
+  :is(.prose-section, .prose-plain) > :first-child { margin-top: 0; }
+  :is(.prose-section, .prose-plain) h2 { font-size: 1.5rem; line-height: 1.2; color: var(--brand-text); margin-top: 2.5rem; margin-bottom: 0.75rem; }
+  :is(.prose-section, .prose-plain) h3 { font-size: 1.1875rem; line-height: 1.3; color: var(--brand-text); margin-top: 1.75rem; margin-bottom: 0.4rem; }
+  :is(.prose-section, .prose-plain) :is(p, ul, ol) { font-size: 1.0625rem; line-height: 1.6; }
+  /* The body in ink, as the lead above it (ds/patterns.html): no stronger than
+     a bare paragraph's default, so a block's own colour inside it still wins. */
+  :where(.prose-section, .prose-plain) :is(p, ul, ol) { color: var(--text-primary); }
+  :is(.prose-section, .prose-plain) p { margin-top: 0.9rem; }
+  .prose-plain { max-width: 60rem; }
+  .prose-plain :is(h2, h3) { color: var(--text-primary); }
+  @media (min-width: 64rem) {
+    :is(.prose-section, .prose-plain) h2 { font-size: 1.875rem; margin-top: 3rem; margin-bottom: 1rem; }
+    :is(.prose-section, .prose-plain) h3 { font-size: 1.25rem; }
+    :is(.prose-section, .prose-plain) :is(p, ul, ol) { font-size: 1.125rem; }
+  }
+
+  .prose-page ol[type="a"] { list-style: lower-alpha; }
+  .prose-page ol[type="i"] { list-style: lower-roman; }
+  .prose-page ol[type="1"] { list-style: decimal; }
+  .prose-page li { margin-top: 0.3rem; }
+  /* A SECOND LEVEL, AND THE EDITOR ALLOWS NO THIRD. A paste from Word brought
+     four levels through and only the first was styled, so everything below it
+     rendered at browser defaults — a page that looks nothing like the site,
+     from one paste. `ListDepthCap` (admin/page-nodes.tsx) flattens the third
+     into the second on paste and refuses Tab past it; these two rules are the
+     other half of that decision, and neither is any use alone.
+     The `[type]` rules above still win where the constitution sets one: an
+     attribute selector outranks this. */
+  .prose-page ul ul, .prose-page ul ol, .prose-page ol ul, .prose-page ol ol { margin-top: 0.3rem; font-size: 1em; }
+  .prose-page ul ul { list-style: circle; }
+  .prose-page ol ol { list-style: lower-alpha; }
+  /* /privacy names two hostnames in <code>. The editor has no button for it and
+     never had one, but the mark is in the schema so the page round-trips
+     unharmed — which means it has to look deliberate rather than unstyled. */
+  .prose-page code { font-family: var(--font-mono); font-size: 0.9em; color: var(--text-primary); }
+  /* :not(.btn) so a button placed in prose keeps its own text colour — otherwise
+     a .btn-primary (light text on crimson) gets crimson text → invisible. */
+  .prose-page a:not(.btn) { color: var(--action); }
+  .prose-page strong { color: var(--text-primary); font-weight: 600; }
+  .prose-page hr { margin: 2rem 0; }
+  /* Tables in prose. The editor can insert one (Tiptap's table extension) and
+     the sanitiser allows the tags, so without this a rates table renders as
+     unspaced text — which is what /about/publications/advertising would have
+     looked like the moment it was imported. Rules rather than fills: the
+     advertising rates are a reference block to scan, and a striped table is a
+     louder object than this page wants.
+
+     THE SCROLLING IS ON A WRAPPER, NOT ON THE TABLE. `display:block` on a
+     <table> is what makes it scroll, and it also strips the element's table
+     semantics: a screen reader stops announcing rows, columns and headers
+     entirely, so a rates table becomes an unlabelled run of text (panel review,
+     2026-08-22). PageBlocks.astro wraps every table it renders in
+     `.prose-table`, which does the scrolling instead. */
+  .prose-page .prose-table { overflow-x: auto; margin-top: 1.25rem; }
+  .prose-page table { width: 100%; border-collapse: collapse; font-family: var(--font-sans); font-size: 15.5px; }
+  .prose-page thead th { text-align: left; font-family: var(--font-sans); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-subtle); font-weight: 500; }
+  .prose-page th, .prose-page td { border-bottom: 1px solid var(--border-subtle); padding: 0.55rem 1rem 0.55rem 0; vertical-align: top; color: var(--text-secondary); }
+  .prose-page thead th { border-bottom-width: 2px; border-bottom-color: var(--text-primary); padding-bottom: 0.4rem; }
+  .prose-page tbody tr:last-child th, .prose-page tbody tr:last-child td { border-bottom: 0; }
+  /* THE PULL QUOTE: the frame is shared with an article's extract (above);
+     the type is Lora italic at 400, the one place Lora is set below 600. A
+     paragraph after the quote's first is its source, set as a caption. In the
+     semantic variables, as everything here, so the editor's dark theme reads
+     it too. */
+  .prose-page blockquote { font-family: var(--font-serif); font-weight: 400; font-size: 22px; line-height: 1.3; }
+  @media (min-width: 768px) { .prose-page blockquote { font-size: 26px; } }
+  .prose-page blockquote p { font: inherit; color: inherit; margin-top: 0; }
+  .prose-page blockquote p + p { margin-top: 0.75rem; font-family: var(--font-sans); font-style: normal; font-size: 15px; line-height: 1.5; color: var(--text-secondary); }
+  /* THE CALLOUT, as an element rather than a block record: the notice in teal
+     (ds/space.html), the hue's tint with a 3px rule in the hue down its left
+     and no hairline round it. In the SEMANTIC variables so it survives dark
+     mode in the editor too. Sans and --text-primary on the tint: a callout is
+     an interruption, so it reads at a different weight from the prose. */
+  .prose-page aside[data-callout] { margin: 1.5rem 0; border-left: 3px solid var(--info); background: var(--info-bg); padding: 1rem 1.25rem; }
+  .prose-page aside[data-callout] p { font-family: var(--font-sans); font-size: 15px; line-height: 1.6; color: var(--text-primary); margin-top: 0; }
+  .prose-page aside[data-callout] p + p { margin-top: 0.6rem; }
+  /* A QUESTION THAT OPENS, and no JavaScript anywhere near it.
+     `<details>`/`<summary>` is the browser's own disclosure: keyboard operable,
+     announced as one, and open-able with scripting off. A scripted accordion
+     here would need an inline handler, and those are dead under the production
+     build's CSP — which dev hides, so it would have shipped broken.
+     RULES RATHER THAN CARDS: several questions in a row are ONE list, so each
+     carries a top border and the last carries the bottom, exactly the way the
+     documents lists and the events rows are drawn. Nothing about this should
+     look like a widget.
+     Restated in the SEMANTIC variables, not the --color-* aliases, because the
+     editor renders .prose-page too and the alias layer does not survive the
+     dark theme — see the note at the top of this section. */
+  .prose-page details[data-faq] { border-top: 1px solid var(--border-subtle); }
+  .prose-page details[data-faq] + details[data-faq] { border-top-width: 1px; }
+  .prose-page details[data-faq]:last-of-type { border-bottom: 1px solid var(--border-subtle); }
+  .prose-page details[data-faq] summary {
+    display: flex; align-items: center; gap: 0.75rem; cursor: pointer;
+    padding: 0.9rem 0; font-family: var(--font-sans); font-size: 15.5px; line-height: 1.4; color: var(--text-primary);
+  }
+  /* The default triangle, gone in both spellings — WebKit still needs its own
+     pseudo-element — and replaced by a marker that reads at this size. */
+  .prose-page details[data-faq] summary { list-style: none; }
+  .prose-page details[data-faq] summary::-webkit-details-marker { display: none; }
+  .prose-page details[data-faq] summary::after {
+    content: "+"; margin-left: auto; font-family: var(--font-mono); font-size: 16px; color: var(--text-subtle);
+  }
+  .prose-page details[data-faq][open] summary::after { content: "−"; }
+  .prose-page details[data-faq] summary:hover { color: var(--action); }
+  .prose-page details[data-faq] > div { padding-bottom: 1rem; }
+  .prose-page details[data-faq] > div p:first-child { margin-top: 0; }
+  /* THE EDITOR'S COPY. The node view puts the question in an <input> inside the
+     summary so it can be typed; it has to sit on the row rather than looking
+     like a form dropped into the page. Public pages never render one. */
+  .prose-page details[data-faq] summary input { flex: 1; min-width: 0; font-family: var(--font-sans); font-size: 15.5px; }
+  .prose-page details[data-faq] summary[data-faq-edit] { cursor: default; }
+  .prose-page details[data-faq] summary[data-faq-edit]::after { content: none; }
+  .prose-page figure { margin: 2rem 0; }
+  /* Capped by HEIGHT, not width. A landscape photograph still fills the column;
+     a portrait book cover at full column width is a wall, and the editor has no
+     size control by design — one rule that reads correctly for both beats a
+     setting somebody has to think about. */
+  .prose-page figure img { display: block; margin-inline: auto; max-height: 30rem; width: auto; max-width: 100%; }
+  .prose-page figcaption { margin-top: 0.5rem; font-size: 13px; color: var(--text-subtle); }
+
+  /* The Society's logo (OrgMark.astro), drawn at the size its attributes give. */
+  .org-logo { display: block; object-fit: contain; }
+
+  /* Faceted-filter disclosure: <details class="facets"> ships `open` (always-open
+     rail at lg, summary hidden via lg:hidden) and a script collapses it below lg
+     into a "Filters" panel. Keeps the no-JS, keyboard-native filter UX on mobile. */
+  details.facets > summary { list-style: none; cursor: pointer; }
+  details.facets > summary::-webkit-details-marker { display: none; }
+  details.facets[open] > summary .chev { transform: rotate(180deg); }
+}
+
+/* A file held over a drop box (src/lib/file-drop.ts). Unlayered, so it wins
+   over the border and background utilities a framed box already carries. */
+[data-file-drop][data-dragover] { border-color: var(--action); background: var(--action-wash); }
+
+/* ============================================================
+   DARK THEME — Harbour only. The public site is light-only, and there is no
+   public theme toggle.
+
+   Harbour's dark palette as proposed to the designer on 16 Sep (question 9) and agreed:
+   page #2c2722, panel #3a342e, text #f7f6f4, links #8bced1, coral as text
+   #f08587, disabled #968c80, chrome #16120f. The steps between are the design
+   source's, measured there.
+
+   Overrides the SEMANTIC layer and the 100/700/800 tint steps, so every
+   component (tags, fields, buttons, washes) follows without edits. That is the
+   whole reason components may not read a raw ramp step: a hard-coded hex
+   survives this block and breaks dark mode silently.
+
+   `.dark` is the class the Harbour shell sets (Shell.tsx, persisted to
+   localStorage `harbour-theme`); the design calls it .theme-dark, so both work.
+   ============================================================ */
+.dark, .theme-dark {
+  --bg-page: #2c2722;
+  --bg-sunken: #322c27;
+  --bg-surface: #3a342e;
+  /* Recessed against surface 1.12; hover off surface 1.19, off recessed 1.33.
+     Hover LIFTS in dark, as it does in light. */
+  --bg-recessed: #322c27;
+  --bg-inset: #302a25;
+  --bg-hover: #463f38;
+  --bg-selected: #1f4446;
+  --tag-bg: #3d3830;
+  --tag-coral: #572c2e;
+  --tag-sage: #26402c;
+  --tag-gold: #453b0c;
+  --tag-teal: #1f4446;
+  --border-subtle: #4a423b;
+  --border-default: #5a5148;
+  --border-strong: #6e645a;
+  --border-control: #968c80;
+  --border-section: #968c80;
+  --text-primary: #f7f6f4;
+  --text-secondary: #e2dbd5;
+  --text-muted: #cfc6bb;
+  --text-subtle: #b9b0a6;
+  --text-disabled: #968c80;
+  --text-onfill: #2c2722;
+
+  /* Tint steps flip: 100 becomes the dark wash, 700 and 800 the legible
+     foreground. */
+  --coral-100: #4a2426;
+  --coral-300: #8f4a4c;
+  --coral-400: #a85a5c;
+  --coral-700: #f08587;
+  --coral-800: #f7b9bb;
+  --teal-100: #1f4446;
+  --teal-800: #8bced1;
+  --teal-900: #bde1e4;
+  --marine-100: #1f4446;
+  --marine-800: #8bced1;
+  --marine-900: #bde1e4;
+  --yellow-100: #2f2e15;
+  --yellow-800: #d2cb02;
+  --sage-100: #1c3323;
+  --sage-800: #a4d2af;
+  --gold-100: #2c270b;
+  --gold-800: #e2ca3b;
+  --amber-100: #2c270b;
+  --amber-800: #e2ca3b;
+  --plum-100: #361a28;
+  --plum-800: #f7aacb;
+
+  /* Links #8bced1: 8.34 on page, 6.93 on panel. Coral as text #f08587: 5.92,
+     4.92. Focus ring #459396: 4.13 on page, 3.43 on panel. Success #7dba8d:
+     6.53 page, 5.43 panel. Warning #e2ca3b: 7.45 on panel. */
+  --brand: var(--coral-500);
+  --brand-text: #f08587;
+  --brand-wash: #4a2426;
+  --action: #8bced1;
+  --action-hover: #bde1e4;
+  --action-active: #e6f4f4;
+  --action-wash: #1f4446;
+  /* Same yellow under ink; 10.82 on the dark page. */
+  --search-match-bg: #e9e224;
+  --search-match-text: #16120f;
+  --action-visited: #f7aacb;
+  --action-edge: #459396;
+  --focus-ring: #459396;
+  --focus-halo: #1f4446;
+  /* The chart series stepped for the dark surface, validated against it. */
+  --chart-1: #00a0a5;
+  --chart-2: #a28e01;
+  --chart-3: #9085e9;
+  --chart-4: #ea5153;
+  --success: #7dba8d;
+  --warning: #e2ca3b;
+  --danger: #f08587;
+  --info: #8bced1;
+  --text-onstatus: #2c2722;
+  /* 🛑 The -bg washes MUST be re-declared here even though their light
+     definitions are var() chains: a chain computes ON :root against the LIGHT
+     palette and that resolved value inherits down — redefining --coral-100 in
+     this block cannot reach a --danger-bg that was baked at the root. The
+     Danger zone rendered as a pale light-mode panel inside dark Harbour
+     Declared in-scope, the same chains resolve against
+     the flipped tints above. */
+  --success-bg: var(--tag-sage);
+  --warning-bg: var(--tag-gold);
+  --danger-bg: var(--tag-coral);
+  --info-bg: var(--tag-teal);
+  /* The same bake, for the retired section accents: they chain to
+     --text-subtle and --text-primary, which this block re-tints. */
+  --accent-events: var(--text-subtle);
+
+  /* Chrome must stay darker than the page in either theme. --chrome-2 sits
+     close to the page here, a DELIBERATE exception to "fix the wash, not the
+     border" (design §62): the sub-bar carries a --chrome-2-line bottom edge, a
+     LIGHT hairline at 22% on a dark ground, which reads clearly. */
+  --chrome: #16120f;
+  --chrome-2: #211c17;
+  --shadow-e2: 0 1px 3px rgb(0 0 0 / 0.5), 0 4px 12px rgb(0 0 0 / 0.35);
+  --shadow-e3: 0 2px 6px rgb(0 0 0 / 0.55), 0 12px 32px rgb(0 0 0 / 0.45);
+  color-scheme: dark;
+  /* §23: the scrim deepens to 60% on dark. At 42% over a dark page the dialog
+     stops reading as lifted and the page behind it stays legible enough to
+     compete for attention. */
+  --dialog-scrim: rgb(0 0 0 / 0.6);
+
+  /* Re-apply at the dark root so elements relying on INHERITED colour (no
+     explicit token class) pick up the dark value instead of keeping body's. */
+  color: var(--text-primary);
+  background-color: var(--bg-page);
+}
+/* 🛑 THE HARBOUR GROUND IS --bg-surface (design §64), and it has to be stated
+   HERE rather than as a utility on the shell element. The dark block above ends
+   with `background-color: var(--bg-page)` so that elements relying on inherited
+   colour pick up the dark value — and `.admin-shell` carries `.dark` itself, so
+   that declaration and a `bg-surface` utility land on the SAME element at the
+   same specificity, and the later one wins. It did: the shell rendered
+   rgb(22,18,15), the page colour, with every band on it correctly recessed
+   against a ground that was not there.
+   Measured, not assumed — read off the built page with getComputedStyle. */
+.admin-shell { background-color: var(--bg-surface); }
+/* Harbour's button label is 14px to the website's 15px (ds/space.html,
+   Density), in the shell and on the staff pages drawn outside it. */
+.admin-shell, .harbour { --btn-font: 0.875rem; }
+
+/* Fills carrying white text in light need dark text on a light fill here. */
+.dark .btn-primary, .theme-dark .btn-primary { color: var(--text-onfill); }
+.dark .rating-mark > input:checked + span, .theme-dark .rating-mark > input:checked + span { color: var(--text-onfill); }
+.dark .btn-primary:hover:not(:disabled), .theme-dark .btn-primary:hover:not(:disabled) { background: var(--action-hover); }
+.dark .btn-primary:active:not(:disabled), .theme-dark .btn-primary:active:not(:disabled) { background: var(--action-active); }
+.dark .btn-destructive, .theme-dark .btn-destructive { border-color: var(--coral-400); }
+.dark .btn-destructive:hover:not(:disabled), .theme-dark .btn-destructive:hover:not(:disabled) { background: var(--coral-100); }
+/* coral-700 flips to #f08587 above, so the confirming fill stays coral; its
+   label goes dark (5.92:1). Disabled too: `.btn:disabled` fades this same
+   pair, and a white label on the light coral would not survive the fade. */
+.dark .btn-destructive-solid, .theme-dark .btn-destructive-solid { color: var(--text-onfill); }
+.dark .btn-destructive-solid:is(:hover, :active):not(:disabled), .theme-dark .btn-destructive-solid:is(:hover, :active):not(:disabled) { background: var(--coral-800); }
+
+/* ── Print ──────────────────────────────────────────────────────────────────
+   A report printed or saved as PDF should be the numbers, not the application
+   around them. The approved approach is a print stylesheet + the browser's own
+   print-to-PDF (no PDF library) — see docs/backlog.md.
+
+   Anything marked `print:hidden` in the markup is already handled by Tailwind;
+   these rules cover the app chrome the report view doesn't own (the admin top
+   bar, the sub-page back-link) and force legible ink-on-paper colours regardless
+   of the viewer's light/dark theme. */
+@media print {
+  :root { color-scheme: light; }
+  body { background: #fff !important; color: #000 !important; }
+
+  /* The dark theme is class-scoped (.dark re-declares the tokens), so forcing the
+     body colour alone still printed near-white text on white paper for dark-mode
+     users. Re-declare the tokens to ink-on-paper values under .dark too. */
+  .dark {
+    --color-background: #fff;
+    --color-surface: transparent;
+    --color-border: #ddd;
+    --color-foreground: #111;
+    --color-foreground-muted: #333;
+    --color-foreground-subtle: #555;
+    background: #fff !important;
+    color: #111 !important;
+  }
+
+  /* App chrome. Scoped: hiding every <header>/<nav> globally also stripped the
+     PUBLIC site's branding header and content-bearing navs ("Jump to decade") from
+     printed pages — the admin shell and opted-out elements only. */
+  .admin-shell > header, .no-print { display: none !important; }
+
+  /* Cards and tables lose their screen fills — a solid block of colour across a
+     page wastes ink and reads worse than plain rules. */
+  .bg-surface, table tfoot tr { background: transparent !important; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid #ddd; }
+
+  /* Never split a row, and repeat the header on each page. */
+  tr { break-inside: avoid; }
+  thead { display: table-header-group; }
+
+  /* Links print as plain text: a URL in brackets is noise on a table of figures. */
+  a { text-decoration: none !important; color: inherit !important; }
+
+  /* PANEL ISOLATION. A panel that marks itself [data-print-isolate] prints ALONE:
+     everything that is neither the panel, inside it, nor an ancestor of it is
+     dropped. Hiding is by ancestry, not by position, so it survives the page being
+     rearranged.
+
+     The event page is why this exists. Its bookings list is the printable thing on
+     it, but the page around it is an edit form — printing it produced six pages of
+     inputs, textareas and a Save button before reaching the names. Tagging the one
+     panel beats scattering print:hidden across twenty form sections and having the
+     twenty-first arrive untagged. */
+  body:has([data-print-isolate]) *:not([data-print-isolate]):not([data-print-isolate] *):not(:has([data-print-isolate])) {
+    display: none !important;
+  }
+}
+
+/* THE RECORD'S VENUE TILE — maplibre's attribution, collapsed by default.
+   §126's surviving half makes the credit the live provider's line rather than a
+   design constant, and the licence requires it, so it is never removed. But the
+   control is sized for a full-page map: on a 118px card it covered the streets
+   entirely.
+
+   🛑 IT IS HERE RATHER THAN IN THE COMPONENT, AND THAT IS THE POINT. Three
+   earlier attempts lost: `compact: true` renders EXPANDED, and removing
+   `maplibregl-compact-show` on the map's `load` and then on its `idle` both lost
+   a race against the control re-rendering as its attributions resolve — silently,
+   visible only in a screenshot. Tailwind arbitrary variants on the wrapper lost
+   on specificity to maplibre's own stylesheet. A rule in the cascade, scoped to
+   the tile, cannot be undone by either.
+
+   The ⓘ button keeps its size and its place in the tab order, so the credit is
+   one hover or one Tab away. */
+[data-rec-map] .maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-inner {
+  /* 🛑 `!important`, AND IT IS EARNED. maplibre ships
+     `.maplibregl-ctrl-attrib.maplibregl-compact-show .maplibregl-ctrl-attrib-inner
+     { display: block }` — three classes, so a two-class override loses on
+     specificity no matter where it sits in the cascade, which is why the first
+     version of this rule changed nothing on screen. Matching class-for-class
+     would mean naming an internal state class here and re-checking it on every
+     maplibre upgrade. */
+  display: none !important;
+}
+[data-rec-map] .maplibregl-ctrl-attrib:hover .maplibregl-ctrl-attrib-inner,
+[data-rec-map] .maplibregl-ctrl-attrib:focus-within .maplibregl-ctrl-attrib-inner {
+  display: block !important;
+  font-size: 9px;
+}
+
+/* THE DIRECTORY MAP'S CONTROLS (DirectoryExplore.tsx). Unlayered, and on
+   `.leaflet-container.leaflet-touch` to outrank leaflet.css, which draws its
+   zoom buttons 30px and a marker at its own size. With a finger, each is a
+   44px target: the buttons are drawn 44px, and a marker smaller than that
+   carries an invisible 44px box centred on it. With a mouse, Leaflet's sizes. */
+.leaflet-container.leaflet-touch .leaflet-bar a { width: 44px; height: 44px; line-height: 44px; }
+.leaflet-container .leaflet-marker-icon.leaflet-interactive::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+@media (pointer: fine) {
+  .leaflet-container.leaflet-touch .leaflet-bar a { width: 30px; height: 30px; line-height: 30px; }
+  .leaflet-container .leaflet-marker-icon.leaflet-interactive::after { content: none; }
+}
+
+/* THE RECORD'S RICH-TEXT PREVIEW — the structure at RECORD scale (§149).
+   The preview renders the marks rather than stripping them, because two
+   descriptions that read identically as plain text can publish completely
+   differently, and the preview exists to say what is published. But a heading in
+   a record field is a WEIGHT at 13.5px, not the website's 21px serif: this is a
+   field on a record, not a reproduction of the public page. */
+[data-rec-richtext] > * + * {
+  margin-top: 0.45rem;
+}
+[data-rec-richtext] h4,
+[data-rec-richtext] h5 {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+[data-rec-richtext] ul,
+[data-rec-richtext] ol {
+  padding-left: 1.05rem;
+  list-style-position: outside;
+}
+[data-rec-richtext] ul {
+  list-style-type: disc;
+}
+[data-rec-richtext] ol {
+  list-style-type: decimal;
+}
+[data-rec-richtext] li {
+  margin-top: 0.1rem;
+}
+[data-rec-richtext] a {
+  color: var(--action);
+}
+
+/* A report map's country circle (src/components/charts/CountryMap.tsx) is a
+   button drawn by MapLibre outside React: its focus ring lives here. */
+.country-marker:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 9999px;
+}

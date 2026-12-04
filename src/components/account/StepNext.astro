@@ -1,0 +1,43 @@
+---
+/**
+ * The way forward at the foot of a renewal step. The steps auto-save and the
+ * numbered rail is the navigation, which a member will not guess (on a phone it
+ * reads as a contents page); without this, step 1's only button is "Delete this
+ * draft".
+ *
+ * 🛑 It is `data-goto-tab`, the attribute the Review summary's "Edit" links use,
+ * delegated on the wizard. A second mechanism would be one more thing to keep in
+ * step with `sessionStorage`, the URL hash and the locked Review tab.
+ *
+ * `type="button"`: three of the panels are forms, and a bare button inside one
+ * submits it.
+ */
+interface Props {
+  /** The step this leads to, from 2 to Review (7, or 9 on a five-year). */
+  to: number;
+  /** What that step is called, from the page's own TAB_LABELS. */
+  label: string;
+  /** The last step → Review only: Review stays shut until every step before it
+   *  is done, so the control that leads there is not drawn until it will work.
+   *  The wizard script and the auto-save refresh both keep this in step with
+   *  the tab. */
+  lockedUntilDone?: boolean;
+}
+const { to, label, lockedUntilDone = false } = Astro.props;
+---
+
+<div class:list={["mt-6 border-t border-border pt-4", lockedUntilDone && "next-locked"]} data-next-step={to}>
+  <button type="button" data-goto-tab={to} class="btn btn-secondary">Next: {label} →</button>
+</div>
+
+<style>
+  /* 🛑 This rule must live here, with its element: Astro scopes a component's
+     <style> to its own elements, so written in accreditation.astro, beside the
+     scripts that toggle the class, it matches nothing.
+
+     `!important`: a UA `[hidden]` rule would lose to the `.btn` display utility
+     inside, and a plain class ties with it on specificity. */
+  .next-locked {
+    display: none !important;
+  }
+</style>

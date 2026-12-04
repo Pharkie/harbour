@@ -1,0 +1,415 @@
+---
+import { moduleOn, NEWSLETTER } from "../../lib/modules.js";
+import { getOfficeEmail } from "../../services/settings.js";
+import { isFirstTimeMember } from "../../services/membership.js";
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import PageHead from "../../components/site/PageHead.astro";
+import { getIssueWithToc, hasReadAccess, listIssues, searchArticlesFaceted, type Facet } from "../../services/journal.js";
+import FacetGroup from "../../components/site/FacetGroup.astro";
+import FilterSheet from "../../components/site/FilterSheet.astro";
+import { accessLabel } from "../../lib/membership-access.js";
+import { sectionLabel } from "../../lib/journal-sections.js";
+import { isCurrentMember } from "../../services/membership-check.js";
+import MembershipAccess from "../../components/site/MembershipAccess.astro";
+import BuyIssue from "../../components/site/BuyIssue.astro";
+import { NEWSLETTER_RESULT_LIMIT, searchNewsletterIssues } from "../../services/newsletter-archive.js";
+import { canReadMembersOnly } from "../../services/site-media.js";
+import { memberGateHref } from "../../lib/member-gate.js";
+import { groupTocBySection, fmtIssue } from "../../lib/journal-toc.js";
+import IssueToc from "../../components/site/IssueToc.astro";
+import { JOURNAL_ABOUT, JOURNAL_TITLE, ORG_NAME, ORG_SHORT_NAME } from "../../lib/org.js";
+
+// Journal home, as the designer's page 3 draws it (design source ds/patterns.html, "The
+// Journal's front page and an issue"): the head, the search, then the
+// CURRENT issue's contents. A search or any facet (Type / Decade / Access)
+// switches to the faceted archive browser (search bar + facet rail + results),
+// mirroring the directory, and so does a search with nothing typed, which is
+// how the whole archive is browsed. Everything is query-string-driven so views
+// are shareable and work without JavaScript. Browsing all issues lives on
+// /journal/issues, in the side menu.
+export const prerender = false;
+
+const sp = Astro.url.searchParams;
+
+// Legacy deep links: /journal?issue=<slug> → the issue's own page.
+const legacyIssue = sp.get("issue");
+if (legacyIssue) return Astro.redirect(`/journal/issues/${legacyIssue}`, 301);
+
+const q = (sp.get("q") ?? "").trim();
+const selSection = sp.getAll("section");
+const selDecade = sp.getAll("decade");
+const selAccess = sp.getAll("access");
+// "Browse" = enter the faceted view with no filters yet (so you can start ticking
+// facets from the landing). A search or any active facet also enters it.
+const faceted = Boolean(q || selSection.length || selDecade.length || selAccess.length || sp.get("browse"));
+const page = Math.max(1, Number(sp.get("page") ?? "1") || 1);
+const PER_PAGE = 25;
+
+const issues = await listIssues();
+// A current member reads "Included in your membership" where anyone else reads
+// "Paid content", on the articles and the Circular alike (lib/membership-access.ts).
+const member = Astro.locals.actor?.id ? await isCurrentMember(Astro.locals.actor) : false;
+const current = issues[0] ?? null;
+
+// Faceted view data (only fetched when active).
+//
+// The access flag decides where a result's extract may be quoted FROM, never
+// what matches: a paywalled article is found by what it says, like any other,
+// but its words are only shown to someone entitled to read them. Asked once per
+// request with no article id, so it answers "may this viewer read paywalled
+// articles at all" — staff and current members — rather than running a purchase
+// check per row.
+const canReadPaywalled = faceted && q ? await hasReadAccess(Astro.locals.actor, null, null) : false;
+const result = faceted
+  ? await searchArticlesFaceted({ q, sections: selSection, decades: selDecade, access: selAccess, limit: PER_PAGE, offset: (page - 1) * PER_PAGE, canReadPaywalled })
+  : null;
+
+// The newsletter back issues — a SECOND kind of result, listed apart
+// from the articles.
+//
+// 🛑 IT DOES NOT TOUCH THE ARTICLE SEARCH OR ITS FACETS. Type, Decade and
+// Access are article properties; a whole-issue PDF of the members' magazine has
+// no section and no per-article access, so folding it into that population
+// would put a row in the list that every facet count disagreed with. It is a
+// different kind of answer, so it gets its own block — which is the question
+// docs/journal-search-audit.md deferred this work over ("Searching it usefully
+// means deciding what a RESULT is").
+//
+// Only ever fetched for an actual search: the facets alone do not apply to it.
+//
+// The access flag decides what may be QUOTED, never what matches — the same
+// split the paywalled articles use. Asked once per request. `canReadMembersOnly`
+// is the same test the serving route runs, so the extract a reader is shown and
+// the file they can open cannot disagree.
+const canOpenCircular = faceted && q ? await canReadMembersOnly(Astro.locals.actor) : false;
+// Only where the newsletter runs (lib/modules.ts).
+const circular = faceted && q && moduleOn("circular") ? await searchNewsletterIssues(q, { canOpen: canOpenCircular }) : { hits: [], total: 0 };
+// Where a row the reader may not open should take them — sign-in for a signed-out
+// reader, the membership page for somebody already signed in. From lib/member-gate,
+// which is the one place that answers "refused, and already signed in?".
+const circularGatedHref = memberGateHref(Boolean(Astro.locals.actor?.id), `${Astro.url.pathname}${Astro.url.search}`);
+const pageCount = result ? Math.max(1, Math.ceil(result.total / PER_PAGE)) : 1;
+const activeFacets = selSection.length + selDecade.length + selAccess.length;
+
+// Facet groups: [legend, param, options, value→label]. Zero-count options drop;
+// a group only shows once it has ≥2 usable options (a one-option facet is no
+// filter), or has an active selection to clear. With none left (a search
+// nothing matches) the filter sheet is not drawn: it would hold one button.
+const groups: [string, string, Facet[], (v: string) => string][] = result
+  ? [
+      ["Type", "section", result.facets.section, sectionLabel],
+      ["Decade", "decade", result.facets.decade, (v) => v],
+      ["Access", "access", result.facets.access, (v) => accessLabel(v !== "open", member)],
+    ]
+  : [];
+const facetGroups = groups
+  .map(([legend, name, items, label]) => ({
+    legend,
+    name,
+    options: items
+      .filter((f) => f.count > 0 || f.selected)
+      .map((f) => ({ value: f.value, label: label(f.value), count: f.count, selected: f.selected })),
+  }))
+  .filter((g) => g.options.some((o) => o.selected) || g.options.length >= 2);
+
+// Landing-only: current issue + its TOC.
+const selected = !faceted && current ? await getIssueWithToc(current.slug) : null;
+const canDownload = selected ? await hasReadAccess(Astro.locals.actor, null, selected.issue.id) : false;
+const purchaseFailed = sp.get("purchase") === "failed";
+const officeEmail = purchaseFailed ? await getOfficeEmail() : null;
+// No "sign in" for a signed-in reader, as on the issue's page: /sign-in bounces
+// an already-signed-in visitor to /account, dropping `next`. A signed-out
+// reader's link is the member gate's, so the sign-in page says why they came.
+const signedIn = Boolean(Astro.locals.actor?.id);
+// A former member is asked to rejoin, as on the issue's page. Only asked when
+// the purchase path shows, so a member's visit costs no query.
+const viewerId = Astro.locals.actor?.id ?? null;
+const wasMember = selected != null && !canDownload && viewerId != null && !(await isFirstTimeMember(viewerId));
+const tocGroups = selected ? groupTocBySection(selected.toc) : [];
+
+// Links that preserve the active params.
+const pageHref = (n: number) => {
+  const p = new URLSearchParams(sp);
+  p.set("page", String(n));
+  return `/journal?${p.toString()}`;
+};
+// Clear just the search, keeping facets (search isn't a filter).
+const clearSearchParams = new URLSearchParams(sp);
+clearSearchParams.delete("q");
+clearSearchParams.delete("page");
+const clearSearchHref = `/journal${clearSearchParams.size ? `?${clearSearchParams.toString()}` : ""}`;
+// Clear facets, keeping the search.
+const clearFacetsParams = new URLSearchParams();
+if (q) clearFacetsParams.set("q", q);
+const clearFacetsHref = `/journal${clearFacetsParams.size ? `?${clearFacetsParams.toString()}` : ""}`;
+---
+
+<SiteLayout
+  title={`Read the journal · ${JOURNAL_TITLE}`}
+  active="Journal"
+  description={`${JOURNAL_TITLE}, the peer-reviewed journal of the ${ORG_SHORT_NAME}. Search and filter the full archive from Vol. 1 (1990), or read the current issue.`}
+>
+  <PageHead>
+    <Fragment slot="heading">
+      <h1 class="max-w-[26ch] text-[2rem] leading-[1.12] text-brand-text lg:text-[2.5rem]">{JOURNAL_TITLE}</h1>
+      <p class="mt-3 font-sans text-[1.0625rem] font-semibold leading-[1.35] text-foreground lg:mt-4 lg:text-[1.1875rem]">The journal of the {ORG_NAME}</p>
+    </Fragment>
+    <p class="mt-5 text-body leading-[1.6] text-foreground lg:mt-6 lg:text-[1.125rem]">
+      {JOURNAL_ABOUT}
+    </p>
+  </PageHead>
+
+  <form method="get" id="journal-form">
+    {/* A search with nothing typed opens the whole archive with its filters,
+        so the box is also the way in to browsing it. */}
+    <input type="hidden" name="browse" value="1" />
+    <div class="flex flex-col gap-3 mx-5 pb-6 sm:flex-row sm:items-center md:mx-6 lg:mx-11 lg:pb-8">
+      <div class="relative min-w-0 flex-1">
+        <input
+          name="q"
+          value={q}
+          aria-label="Search the journal"
+          class="field w-full"
+          placeholder="Search the full text of every article"
+        />
+        {q && (
+          <a
+            href={clearSearchHref}
+            class="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-small text-foreground-subtle no-underline hover:text-primary"
+            aria-label="Clear search"
+            title="Clear search"
+          >
+            ✕
+          </a>
+        )}
+      </div>
+      <button type="submit" class="btn btn-primary shrink-0">Search</button>
+    </div>
+
+    {
+      faceted && result && (
+        <section class="grid grid-cols-1 gap-8 px-5 py-8 md:px-6 lg:grid-cols-[220px_1fr] lg:gap-10 lg:px-11">
+          {/* The directory's sheet, not a second one drawn to look like it
+              (design Rev B §11: the Journal index takes the filter-sheet
+              pattern rather than inventing one). */}
+          {facetGroups.length > 0 && (
+            <FilterSheet
+              id="journal-filters"
+              activeCount={activeFacets}
+              clearHref={clearFacetsHref}
+              clearCount={activeFacets}
+              submitLabel={`Show ${result.total} ${result.total === 1 ? "article" : "articles"}`}
+            >
+              {facetGroups.map((g) => <FacetGroup legend={g.legend} name={g.name} options={g.options} />)}
+            </FilterSheet>
+          )}
+
+          <div class:list={["min-w-0", facetGroups.length === 0 && "lg:col-span-2"]}>
+            {/* The count is the list's label: a kicker, as a
+                contents list's group is (ds/patterns.html, "a search's
+                results"). */}
+            <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 pb-1">
+              <h2 class="kicker">
+                {result.total} {result.total === 1 ? "article" : "articles"}
+                {q && <> · matching “{q}”</>}
+              </h2>
+              {/* A standalone control, so it declares itself (design Rev B §13). */}
+              <a href="/journal" class="pm-control text-caption text-primary no-underline">✕ Back to current issue</a>
+            </div>
+            {result.total === 0 ? (
+              <p class="py-10 text-center text-body text-foreground-muted">
+                {/* "Another word", not "an author surname or title word": the
+                    search reads the articles themselves. */}
+                No articles match. Try fewer filters, or another word.{" "}
+                {activeFacets > 0 && <a href={clearFacetsHref} class="text-primary no-underline">Clear filters</a>}
+              </p>
+            ) : (
+              <ul class="m-0 list-none p-0">
+                {result.entries.map((h) => (
+                  <li data-row class="list-row flex items-start justify-between gap-4">
+                    {/* The whole row is the link (↑/↓ move between rows), its
+                        title set as a contents list's title. */}
+                    <a
+                      href={`/journal/${h.slug}`}
+                      class="group block min-w-0 py-4 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+                    >
+                      <span class="block font-serif text-[1.0625rem] font-semibold leading-[1.35] text-foreground group-hover:underline lg:text-[1.125rem]">{h.title}</span>
+                      {/* The issue is one name, not split across lines: on a
+                          phone it takes its own line under the authors. */}
+                      <span class="mt-1 block font-sans text-[0.9375rem] leading-[1.4] text-foreground-muted">
+                        {h.byline}
+                        {h.byline && <span class="max-sm:hidden"> · </span>}
+                        <span class="max-sm:block sm:whitespace-nowrap">{h.ref}</span>
+                      </span>
+                      {/* The matched words, in context. Rendered as elements
+                          from parts, never as a string through set:html — the
+                          text comes out of the articles themselves. */}
+                      {h.snippet.length > 0 && (
+                        <span class="mt-1.5 block text-small leading-[1.5] text-foreground-muted">
+                          …{h.snippet.map((p) => (p.hit ? <mark class="search-match">{p.text}</mark> : <span>{p.text}</span>))}…
+                        </span>
+                      )}
+                    </a>
+                    <span class:list={["tag mt-4 shrink-0 whitespace-nowrap", h.access === "open" && "tag-primary"]}>{accessLabel(h.access !== "open", member)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {/* ── The newsletter ──────────────────────────────────
+                A second kind of result, under the articles and clearly its own
+                thing: the members' magazine, whole issues, no per-piece titles.
+                It sits HERE rather than above the list because the count line
+                above says "N articles" and must keep describing the list
+                directly beneath it — and because on a search that matches no
+                article at all, this lands immediately under "No articles
+                match", which is exactly where it does the most good. */}
+            {circular.total > 0 && (
+              <section class="mt-10">
+                <div class="pb-1">
+                  <h2 class="kicker">
+                    {circular.total} {NEWSLETTER.name} {circular.total === 1 ? "issue" : "issues"}
+                    {circular.total > NEWSLETTER_RESULT_LIMIT && <> · best {NEWSLETTER_RESULT_LIMIT} shown</>}
+                  </h2>
+                  <p class="mt-1.5 text-caption text-foreground-muted">The Society’s members’ magazine, searched whole. An issue is not an article: it has no author list and no section.</p>
+                </div>
+                <ul class="m-0 list-none p-0">
+                  {circular.hits.map((h) => (
+                    <li class="list-row flex items-start justify-between gap-4">
+                      {/* 🛑 THE LINK GOES WHERE THE TAG SAYS. A reader who may
+                          not open the issue is sent to the member gate, not at a
+                          PDF address that answers with a redirect — the rule
+                          DocumentList follows on the archive page, because a
+                          PDF tag with a download arrow promises a download. No
+                          target="_blank" on the gated branch either: a reader sent
+                          to sign-in in a torn-off tab loses the search they were
+                          doing. */}
+                      <a
+                        href={h.membersOnly && !canOpenCircular ? circularGatedHref : h.url}
+                        {...(h.membersOnly && !canOpenCircular ? {} : { target: "_blank", rel: "noopener" })}
+                        class="group block min-w-0 py-4 no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+                      >
+                        <span class="block font-serif text-[1.0625rem] font-semibold leading-[1.35] text-foreground group-hover:underline lg:text-[1.125rem]">{h.title}</span>
+                        <span class="mt-1 block font-sans text-[0.9375rem] leading-[1.4] text-foreground-muted">
+                          {h.page ? `Page ${h.page} of ${h.pageCount}` : `${h.pageCount} ${h.pageCount === 1 ? "page" : "pages"}`}
+                        </span>
+                        {/* Present only for a reader entitled to the issue's
+                            words. The service withholds it in SQL, so an empty
+                            snippet here is the paywall holding, not a render
+                            choice. */}
+                        {h.snippet.length > 0 && (
+                          <span class="mt-1.5 block text-small leading-[1.5] text-foreground-muted">
+                            …{h.snippet.map((p) => (p.hit ? <mark class="search-match">{p.text}</mark> : <span>{p.text}</span>))}…
+                          </span>
+                        )}
+                      </a>
+                      {h.membersOnly && <span class="tag mt-4 shrink-0 whitespace-nowrap">{accessLabel(true, member)}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {pageCount > 1 && (
+              <div class="mt-6 flex items-center justify-center gap-3 text-caption">
+                {page > 1 ? (
+                  <a href={pageHref(page - 1)} class="btn btn-ghost no-underline">‹ Prev</a>
+                ) : (
+                  <span class="btn btn-ghost opacity-40">‹ Prev</span>
+                )}
+                <span class="mono text-caption text-foreground-subtle">{page} / {pageCount}</span>
+                {page < pageCount ? (
+                  <a href={pageHref(page + 1)} class="btn btn-ghost no-underline">Next ›</a>
+                ) : (
+                  <span class="btn btn-ghost opacity-40">Next ›</span>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )
+    }
+  </form>
+
+  {
+    !faceted && selected && (
+      <section aria-labelledby="current-issue">
+        <div class="px-5 pt-9 md:px-6 lg:px-11 lg:pt-12">
+          <p class="kicker">{fmtIssue(selected.issue, { withDate: true })}</p>
+          <h2 id="current-issue" class="mt-2 text-[1.5rem] leading-[1.2] text-brand-text lg:text-[1.875rem]">Current issue</h2>
+          {/* The issue's one action: its PDF for a reader entitled to it, else
+              the purchase. Never a button that 403s. */}
+          {selected.issue.pdfFileKey && canDownload ? (
+            <a href={`/api/journal/issues/${selected.issue.id}/pdf`} class="btn btn-primary mt-5 no-underline">
+              Download full issue (PDF)
+            </a>
+          ) : null}
+          {/* For a member, that the issue is theirs; for anyone else who cannot
+              read it, the way in to membership with the purchase under it, in
+              one box. The join button filled, the purchase outlined. */}
+          {(member || !canDownload) && (
+            <MembershipAccess member={member} signedIn={signedIn} wasMember={wasMember} signInHref={memberGateHref(false, "/journal")} class="mt-8">
+              {selected.issue.pdfFileKey && <BuyIssue issue={selected.issue} back="/journal" failedEmail={purchaseFailed ? officeEmail : null} />}
+            </MembershipAccess>
+          )}
+        </div>
+        <IssueToc groups={tocGroups} level={3} member={member} />
+      </section>
+    )
+  }
+
+</SiteLayout>
+
+<script>
+  // Progressive enhancement for the faceted archive view, mirroring the directory:
+  // ticking a facet with the pointer re-runs the search (resetting to page 1); a
+  // keyboard user toggles several then submits with Enter / Apply. ArrowDown from
+  // the search box drops into the results; ↑/↓ move between them; Esc clears.
+  const form = document.getElementById("journal-form") as HTMLFormElement | null;
+  let pointerAt = 0;
+  form?.addEventListener("pointerdown", () => {
+    pointerAt = Date.now();
+  });
+  form?.addEventListener("change", (e) => {
+    if (Date.now() - pointerAt > 500) return; // keyboard toggles wait for Enter/Apply
+    const t = e.target as HTMLElement;
+    if (t instanceof HTMLInputElement && t.type === "text") return;
+    form.querySelector('input[name="page"]')?.remove();
+    form.requestSubmit();
+  });
+
+  const search = form?.querySelector<HTMLInputElement>('input[name="q"]');
+  const rows = Array.from(document.querySelectorAll<HTMLElement>("li[data-row] a"));
+  const focusRow = (i: number) => rows[Math.max(0, Math.min(rows.length - 1, i))]?.focus();
+  search?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" && rows.length) {
+      e.preventDefault();
+      focusRow(0);
+    } else if (e.key === "Escape" && search.value !== "") {
+      e.preventDefault();
+      const u = new URL(window.location.href);
+      u.searchParams.delete("q");
+      u.searchParams.delete("page");
+      window.location.assign(`${u.pathname}${u.search}`);
+    }
+  });
+  rows.forEach((row) => {
+    row.addEventListener("keydown", (e) => {
+      const i = rows.indexOf(row);
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        focusRow(i + 1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (i <= 0) search?.focus();
+        else focusRow(i - 1);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        focusRow(0);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        focusRow(rows.length - 1);
+      }
+    });
+  });
+</script>

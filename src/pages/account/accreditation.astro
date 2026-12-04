@@ -1,0 +1,483 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import BackLink from "../../components/account/BackLink.astro";
+import RenewalFlash from "../../components/account/accreditation/RenewalFlash.astro";
+import RenewalNotRegistrant from "../../components/account/accreditation/RenewalNotRegistrant.astro";
+import RenewalNothingToStart from "../../components/account/accreditation/RenewalNothingToStart.astro";
+import RenewalStart from "../../components/account/accreditation/RenewalStart.astro";
+import RenewalStatusCard from "../../components/account/accreditation/RenewalStatusCard.astro";
+import RenewalOfficerItems from "../../components/account/accreditation/RenewalOfficerItems.astro";
+import RenewalWizard from "../../components/account/accreditation/RenewalWizard.astro";
+import RenewalSummary from "../../components/account/accreditation/RenewalSummary.astro";
+import DeleteDraftDialog from "../../components/account/accreditation/DeleteDraftDialog.astro";
+import {
+  getOwnAccreditation,
+  getOwnUkcpRegister,
+  canRenewOwnUkcpRegistration,
+  feeOwed,
+  isCycleFinished,
+  isStartableRegistrationYear,
+  listOwnAccreditationYears,
+  periodLabel,
+  submitBlockers,
+  submittableRegistrationYear,
+} from "../../services/accreditation.js";
+import { renewalKindFor } from "../../lib/reaccreditation.js";
+import { renewalStatuses } from "../../lib/accreditation-display.js";
+import { getOwnProfile } from "../../services/account.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+
+// Member self-service: the annual UKCP registration renewal through the Society, and in a
+// registrant's five-year years the five-year re-accreditation that replaces it
+// (docs/ukcp-reaccreditation.md). Server-rendered, no-JS form posts (each
+// section 303s back here via /api/account/accreditation), matching
+// /account/password. Gated — signed-out visitors go to sign-in.
+//
+// This page loads the renewal, reads the address and decides which state to
+// show. Each state, and each step of the editable wizard, is a component in
+// src/components/account/accreditation/. The scripts at the foot drive the
+// wizard's tabs, the auto-save and the delete dialog.
+export const prerender = false;
+if (!Astro.locals.member) return Astro.redirect("/sign-in?next=/account/accreditation");
+
+// The member's UKCP round sets which years they renew and their dates: 1 Jun –
+// 31 May, or 1 Oct – 30 Sept. Their first registration date sets which of those
+// years are five-year re-accreditations.
+const register = await getOwnUkcpRegister(Astro.locals.actor);
+const round = register.round;
+
+// Default to the most recent FINISHED year in their round — that's what you
+// renew for. The year in progress can be prepared early via ?year=, but not
+// submitted yet.
+//
+// Any four-digit year is honoured, then judged: an unstartable one gets the
+// "nothing to renew" panel below. Never swap it for the default in silence: a
+// quiet substitution is worse than a plain no.
+const raw = Astro.url.searchParams.get("year");
+const yearParam = Number(raw);
+const year = raw !== null && Number.isInteger(yearParam) && yearParam >= 1000 && yearParam <= 9999 ? yearParam : submittableRegistrationYear(round);
+
+const ukcpRegistered = await canRenewOwnUkcpRegistration(Astro.locals.actor);
+const view = await getOwnAccreditation(Astro.locals.actor, year);
+// The year's round: a submission's own once there is one (a year already filed
+// keeps the round it was filed in), the member's before.
+const yearRound = view?.round ?? round;
+// The year's kind, the same way: the submission's, else the register's. In a
+// five-year year the form is the five-year re-accreditation and says so.
+const kind = view?.kind ?? renewalKindFor(year, register.firstRegistered, round);
+const isFiveYear = kind === "five_year";
+// The five-year's own parts, on a five-year submission only.
+const fiveYear = view?.kind === "five_year" ? view.fiveYear : null;
+const NOUN = isFiveYear ? "re-accreditation" : "renewal";
+const TITLE = isFiveYear ? "UKCP five-year re-accreditation" : "UKCP registration renewal";
+// Has this year finished? The submit gate itself, read from the service rather
+// than re-derived here, so the page and the server cannot drift about it.
+const cycleFinished = isCycleFinished(year, yearRound);
+// May a renewal be STARTED for this year? Only the finished year and the one in
+// progress, in the member's round — see startableRegistrationYears. Viewing an
+// existing submission is a different question and this doesn't touch it; there
+// just aren't any old ones to view, since nothing is imported at cut-over.
+const canStartThisYear = isStartableRegistrationYear(year, round);
+// Personal details shown read-only on the form (sourced from the member's
+// profile) — the member checks them and updates their profile if wrong.
+const profile = await getOwnProfile(Astro.locals.actor);
+const history = await listOwnAccreditationYears(Astro.locals.actor);
+
+// Back from paying the fee (api/account/accreditation/paid.ts). What it says
+// is read off the renewal as it stands, because the payment, not the return,
+// is what submits it: paid (and so submitted, unless it was made incomplete
+// while Checkout was open), or not yet confirmed by Stripe.
+const paidBack = Astro.url.searchParams.get("paid") === "1" && view != null;
+const isOpen = view != null && (view.status === "draft" || view.status === "queried");
+const paidConfirmed = paidBack && view!.fee.paid;
+const paidNotSent = paidConfirmed && isOpen;
+const paidUnconfirmed = paidBack && !view!.fee.paid;
+// 🛑 PAID, NOT YET CONFIRMED: the form is shown read-only, with no Pay button,
+// so nobody who has just paid reads a live "Pay the £55 fee" as a payment
+// that failed and pays again.
+const awaitingPayment = paidUnconfirmed && isOpen;
+
+// Only UKCP registrants renew. A non-registrant with no history sees a notice;
+// the rare case of a former registrant keeps read-only access to past cycles.
+const editable = ukcpRegistered && isOpen && !awaitingPayment;
+
+// A renewal sent before its fee was paid: the line and its Pay button head the
+// page. A draft or queried one pays from the review step, which is what submits
+// it.
+const feeOutstanding = view != null && feeOwed(view.fee) && ["submitted", "approved"].includes(view.status);
+const fee = view ? `£${(view.fee.amountPennies / 100).toFixed(0)}` : "";
+
+// Flash params from the API redirect.
+const saved = Astro.url.searchParams.get("saved");
+const submitted = Astro.url.searchParams.get("submitted");
+const deleted = Astro.url.searchParams.get("deleted");
+const errorCode = Astro.url.searchParams.get("error");
+// An upload's refusal comes back as a code, mapped to its sentence here.
+const uploadReason = Astro.url.searchParams.get("reason");
+// A refused submit lists what is missing from the renewal as it stands, not
+// from the address: a page that prints its query string prints anybody's text.
+const missing = (errorCode === "incomplete" || paidNotSent) && view ? submitBlockers(view) : [];
+
+const STATUS = renewalStatuses(isFiveYear);
+const status = view ? (STATUS[view.status] ?? STATUS.draft!) : null;
+const periodOf = (y: number, r = round) => periodLabel(y, r);
+---
+
+<SiteLayout noindex title={`${TITLE}${TITLE_SUFFIX}`} active="">
+  <section class="border-b border-border px-6 py-10 md:px-12">
+    <BackLink />
+    {/* No kicker: it would repeat the h1's own words directly above it. */}
+    <h1 class="mt-4 text-heading md:text-title">{TITLE}</h1>
+    <p class="mt-2 text-small text-foreground-muted">{periodOf(year, yearRound)} cycle.</p>
+    {
+      history.length > 1 && (
+        <div class="mt-4 flex flex-wrap gap-2">
+          {history.map((h) => (
+            <a
+              href={`/account/accreditation?year=${h.year}`}
+              class:list={["inline-flex min-h-11 items-center rounded-full border px-3 py-1 text-caption no-underline pointer-fine:min-h-0", h.year === year ? "border-primary bg-accent text-foreground" : "border-border text-foreground-muted hover:bg-surface"]}
+            >
+              {periodOf(h.year, h.round)}{h.kind === "five_year" ? " · Five-year" : ""} · {STATUS[h.status]?.label ?? h.status}
+            </a>
+          ))}
+        </div>
+      )
+    }
+  </section>
+
+  <section class="mx-auto max-w-[1120px] px-6 py-10 md:px-12">
+    <RenewalFlash
+      noun={NOUN}
+      fee={fee}
+      year={year}
+      yearRound={yearRound}
+      saved={saved}
+      submitted={submitted}
+      deleted={deleted}
+      errorCode={errorCode}
+      uploadReason={uploadReason}
+      missing={missing}
+      paidConfirmed={paidConfirmed}
+      paidUnconfirmed={paidUnconfirmed}
+      awaitingPayment={awaitingPayment}
+    />
+
+    {
+      !view && !ukcpRegistered ? (
+        <RenewalNotRegistrant />
+      ) : !view && !canStartThisYear ? (
+        <RenewalNothingToStart year={year} round={round} />
+      ) : !view ? (
+        <RenewalStart year={year} round={round} isFiveYear={isFiveYear} noun={NOUN} cycleFinished={cycleFinished} />
+      ) : (
+        <div class="flex flex-col gap-8">
+          <RenewalStatusCard view={view} status={status!} feeOutstanding={feeOutstanding} fee={fee} />
+          {view.adminItems.length > 0 && <RenewalOfficerItems items={view.adminItems} />}
+          {
+            editable ? (
+              <RenewalWizard view={view} profile={profile} email={Astro.locals.member.email} title={TITLE} noun={NOUN} fee={fee} cycleFinished={cycleFinished} />
+            ) : (
+              <RenewalSummary view={view} fiveYear={fiveYear} title={TITLE} paidUnconfirmed={paidUnconfirmed} />
+            )
+          }
+        </div>
+      )
+    }
+
+    {/* Outside the wizard, so the dialog is never inside a hidden panel. */}
+    {view && view.status === "draft" && !view.fee.paid && <DeleteDraftDialog view={view} />}
+  </section>
+
+  {/* Progressive enhancement: every [data-autosave] form saves itself as the
+      member edits (debounced typing, immediate on a choice) — no Save button. The
+      visible "Save …" button is the no-JS fallback, hidden here and replaced by a
+      small "Saving… / Saved ✓" status. add/upload/submit forms post normally. */}
+  <script>
+    import { enableFileDrops } from "../../lib/file-drop";
+
+    // Re-fetch the page and swap the step badges + the Review/submit area, so an
+    // auto-save updates the step circles and unlocks Review without a full reload
+    // or losing the member's place. Reuses the server's completion logic (one
+    // source of truth) rather than recomputing it in the browser.
+    //
+    // It also REPORTS what it found, which is how an auto-save learns whether it
+    // actually happened: the endpoint answers every outcome with a 303, and an
+    // opaque redirect tells the caller nothing. This re-fetch is the honest
+    // question — if the page has stopped being an editable wizard, the save
+    // didn't land, and the two reasons are worth telling apart.
+    type ChromeState = "ok" | "locked" | "signed-out";
+    async function refreshWizardChrome(): Promise<ChromeState> {
+      const res = await fetch(location.pathname + location.search, { cache: "no-store" });
+      if (!res.ok) return "ok";
+      const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+      if (!doc.querySelector("[data-wizard]")) return res.url.includes("/sign-in") ? "signed-out" : "locked";
+      document.querySelectorAll<HTMLElement>("[data-tab-btn]").forEach((btn) => {
+        const fresh = doc.querySelector(`[data-tab-btn="${btn.dataset.tabBtn}"] span`);
+        const cur = btn.querySelector("span");
+        if (fresh && cur) cur.replaceWith(fresh);
+      });
+      // The Review tab's locked/enabled state tracks the steps — copy the fresh
+      // styling + data-locked so it unlocks the moment the last step is met.
+      const freshReview = doc.querySelector("[data-review-tab]");
+      const liveReview = document.querySelector<HTMLElement>("[data-review-tab]");
+      if (freshReview && liveReview) {
+        liveReview.className = freshReview.className;
+        liveReview.setAttribute("aria-disabled", freshReview.getAttribute("aria-disabled") ?? "false");
+        if (freshReview.hasAttribute("data-locked")) liveReview.setAttribute("data-locked", "");
+        else liveReview.removeAttribute("data-locked");
+        // The last step's "Next: Review & submit" leads to the same tab, so it
+        // opens and shuts with it. Done here rather than by asking the wizard
+        // script, because these are two separate script modules.
+        document
+          .querySelector(`[data-next-step="${liveReview.dataset.tabBtn}"]`)
+          ?.classList.toggle("next-locked", freshReview.hasAttribute("data-locked"));
+      }
+      const area = document.querySelector("[data-submit-area]");
+      const freshArea = doc.querySelector("[data-submit-area]");
+      if (area && freshArea) area.innerHTML = freshArea.innerHTML;
+      // Each supervisor's confirmation state: an edit to the hours, dates or
+      // email of a confirmed one sends it back to awaiting and asks again.
+      document.querySelectorAll<HTMLElement>("[data-supervision-status]").forEach((el) => {
+        const fresh = doc.querySelector(`[data-supervision-status="${el.dataset.supervisionStatus}"]`);
+        if (fresh) el.innerHTML = fresh.innerHTML;
+      });
+      // Anything else marked to follow a save: the five-year totals, and each
+      // summary year's heading (a year just entered gains its Remove). None
+      // holds a field, so nothing the member is typing in is replaced.
+      document.querySelectorAll<HTMLElement>("[data-refresh]").forEach((el) => {
+        const fresh = doc.querySelector(`[data-refresh="${el.dataset.refresh}"]`);
+        if (fresh) el.innerHTML = fresh.innerHTML;
+      });
+      // The hours step's block or warning follows the figures just saved.
+      const liveHours = document.querySelector<HTMLElement>("[data-hours-status]");
+      const freshHours = doc.querySelector<HTMLElement>("[data-hours-status]");
+      if (liveHours && freshHours) {
+        liveHours.innerHTML = freshHours.innerHTML;
+        liveHours.dataset.level = freshHours.dataset.level ?? "";
+      }
+      // An upload box among what was just swapped in is wired like the rest.
+      enableFileDrops();
+      return "ok";
+    }
+
+    document.querySelectorAll<HTMLFormElement>("form[data-autosave]").forEach((form) => {
+      // NB: read the endpoint via getAttribute, not `form.action` — these forms
+      // carry an <input name="action">, and HTMLFormElement is [LegacyOverrideBuiltins]
+      // so `form.action` resolves to that input element, not the URL.
+      const endpoint = form.getAttribute("action") ?? "/api/account/accreditation";
+      const btn = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+      // Swap the no-JS Save button for a live status indicator in its place.
+      const status = document.createElement("span");
+      status.className = "mt-4 inline-block text-caption text-foreground-subtle";
+      status.setAttribute("aria-live", "polite");
+      if (btn) { btn.hidden = true; btn.insertAdjacentElement("afterend", status); }
+      else form.appendChild(status);
+
+      let timer = 0;
+      let pending = false;
+      // Nothing silent. An auto-saving form has no Save button to press and no
+      // page reload to notice, so every way a save can fail must say so where the
+      // member is looking, and bring the Save button back:
+      //
+      //  · checkValidity() refuses the whole section, so an invalid form must name
+      //    the bad field, or the valid figures beside it vanish without a word;
+      //  · every branch of the endpoint answers with a 303 (`?saved=…` or
+      //    `?error=locked`), and under `redirect: "manual"` both arrive as an
+      //    opaque response that resolves, so only the re-fetch can tell them apart.
+      const fail = (message: string) => {
+        status.className = "mt-4 inline-block text-caption text-danger";
+        status.textContent = message;
+        if (btn) btn.hidden = false;   // give them something to press
+      };
+      const ok = (message: string) => {
+        status.className = "mt-4 inline-block text-caption text-foreground-subtle";
+        status.textContent = message;
+      };
+      const save = () => {
+        pending = false;
+        window.clearTimeout(timer);
+        if (!form.checkValidity()) {
+          // The browser's own message for the first bad field — it names the
+          // actual problem ("Please enter a valid value", a range, a required
+          // field) far better than anything written here could.
+          const bad = form.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(":invalid");
+          fail(bad?.validationMessage ? `Not saved: ${bad.validationMessage}` : "Not saved: check the fields above.");
+          return;
+        }
+        ok("Saving…");
+        fetch(endpoint, { method: "POST", body: new FormData(form), redirect: "manual" })
+          .then((res) => {
+            // An opaque redirect carries no URL, so ask the server plainly rather
+            // than guessing from the response: reload the page's own HTML and see
+            // whether the section still holds what we just sent. Cheap, and it is
+            // the fetch refreshWizardChrome does anyway.
+            if (!res.ok && res.type !== "opaqueredirect") throw new Error(String(res.status));
+            return refreshWizardChrome();
+          })
+          .then((state) => {
+            if (state === "signed-out") return fail("Not saved: please sign in again.");
+            if (state === "locked") return fail("Not saved: this renewal is locked while it's reviewed.");
+            ok("Saved ✓");
+            window.setTimeout(() => { if (!pending) status.textContent = ""; }, 1800);
+          })
+          .catch(() => fail("Not saved: check your connection and try again."));
+      };
+      const schedule = (delay: number) => {
+        pending = true;
+        window.clearTimeout(timer);
+        timer = window.setTimeout(save, delay);
+      };
+      // 🛑 The hours and dates a supervisor confirms save when the member leaves the
+      // box (`data-save-on-leave`), never on a pause in typing, a spinner step or a
+      // date segment: any saved change to them un-confirms the arrangement, deletes
+      // the letter and asks the supervisor again.
+      const onLeave = (t: EventTarget | null) => t instanceof HTMLElement && t.hasAttribute("data-save-on-leave");
+      const hold = () => {
+        pending = true;
+        window.clearTimeout(timer);
+      };
+      // Typing debounces; committing a choice (select/radio/checkbox) saves at once.
+      form.addEventListener("input", (ev) => {
+        const t = ev.target as HTMLElement;
+        if (onLeave(t)) return hold();
+        // An email address saves when it is committed (change/blur), never
+        // mid-word: a supervisor's changed address is asked to confirm again,
+        // and a pause at "jane@exam" would send the request there.
+        if (t instanceof HTMLInputElement && t.type === "email") return;
+        const immediate = t instanceof HTMLSelectElement || (t instanceof HTMLInputElement && (t.type === "radio" || t.type === "checkbox"));
+        schedule(immediate ? 120 : 800);
+      });
+      form.addEventListener("change", (ev) => (onLeave(ev.target) ? hold() : schedule(120)));
+      // Flush any pending edit when a field loses focus, so nothing is lost.
+      form.addEventListener("focusout", () => { if (pending) save(); });
+    });
+
+    // ── Delete this draft ──────────────────────────────────────────────────
+    // Harbour's dialog pattern, the same one /admin Settings → Export and the
+    // erase dialog use: a modal whose destructive button stays DISABLED until the
+    // typed word matches. Native <dialog>, so Esc, the backdrop and the focus
+    // trap come free.
+    //
+    // The button is enabled in the server-rendered HTML and disabled here, on
+    // load, so the whole thing works with JavaScript off, where `required`
+    // prompts and the route rejects a wrong word. The gate is the route; this
+    // only stops you reaching it.
+    const delDialog = document.querySelector<HTMLDialogElement>("[data-delete-dialog]");
+    const delConfirm = document.querySelector<HTMLInputElement>("[data-delete-confirm]");
+    const delSubmit = document.querySelector<HTMLButtonElement>("[data-delete-submit]");
+    if (delDialog && delConfirm && delSubmit) {
+      const CONFIRM_WORD = "delete";
+      const sync = () => { delSubmit.disabled = delConfirm.value.trim().toLowerCase() !== CONFIRM_WORD; };
+      sync();
+      delConfirm.addEventListener("input", sync);
+      document.querySelector("[data-open-delete]")?.addEventListener("click", () => {
+        delConfirm.value = "";
+        sync();
+        delDialog.showModal();
+        delConfirm.focus();
+      });
+      document.querySelector("[data-close-delete]")?.addEventListener("click", () => delDialog.close());
+      // A refusal comes back as a page load with ?error=delete-… — reopen on it,
+      // or the message lands behind a closed door and the button looks inert.
+      if ((new URLSearchParams(location.search).get("error") ?? "").startsWith("delete-")) delDialog.showModal();
+    }
+
+    // The reflection's word count, live as the member types: runs of non-space,
+    // as `wordCount` in lib/reaccreditation.ts counts them for the officer.
+    const reflection = document.querySelector<HTMLTextAreaElement>("[data-reflection]");
+    const wordCountEl = document.querySelector<HTMLElement>("[data-word-count]");
+    if (reflection && wordCountEl) {
+      const count = () => {
+        const t = reflection.value.trim();
+        const n = t ? t.split(/\s+/).length : 0;
+        wordCountEl.textContent = `${n.toLocaleString("en-GB")} ${n === 1 ? "word" : "words"}`;
+      };
+      reflection.addEventListener("input", count);
+    }
+
+    // "Add another supervisor": reveal the blank form and hide the toggle, so the
+    // only "Add supervisor" affordance on screen is the form's own submit button.
+    const addToggle = document.querySelector<HTMLButtonElement>("[data-add-supervisor-toggle]");
+    const addForm = document.querySelector<HTMLElement>("[data-add-supervisor]");
+    if (addToggle && addForm) {
+      addToggle.addEventListener("click", () => {
+        addForm.classList.remove("hidden");
+        addToggle.hidden = true;
+        addForm.querySelector<HTMLElement>("input, select")?.focus();
+      });
+    }
+  </script>
+
+  {/* Wizard tab switching (enhancement). Without JS the <noscript> rule below keeps
+      every panel visible. Active step survives a full-POST round-trip (add CPD,
+      file upload, etc.) via sessionStorage; the URL hash (#step-N) takes priority. */}
+  <script>
+    import { enableFileDrops } from "../../lib/file-drop";
+
+    // Every upload box on the form takes a dropped file (data-file-drop).
+    enableFileDrops();
+
+    const wiz = document.querySelector<HTMLElement>("[data-wizard]");
+    if (wiz) {
+      const btns = Array.from(wiz.querySelectorAll<HTMLButtonElement>("[data-tab-btn]"));
+      const panels = Array.from(wiz.querySelectorAll<HTMLElement>("[data-tab-panel]"));
+      const locked = (b: HTMLButtonElement | undefined): boolean => !!b && b.hasAttribute("data-locked");
+      const show = (n: number, focus?: boolean) => {
+        const target = btns.find((b) => Number(b.dataset.tabBtn) === n);
+        if (locked(target)) return; // the Review step stays shut until every step before it is done
+        btns.forEach((b) => {
+          const on = Number(b.dataset.tabBtn) === n;
+          b.setAttribute("aria-selected", String(on));
+          b.tabIndex = on ? 0 : -1;
+        });
+        // A class, not the `hidden` attribute. Browsers' UA stylesheets carry
+        // `[hidden] { display: none !important }`, and a UA !important beats an
+        // author one, so the <noscript> override below could never reveal a panel
+        // hidden that way.
+        panels.forEach((p) => p.classList.toggle("wizard-step-hidden", Number(p.dataset.tabPanel) !== n));
+        try { sessionStorage.setItem("accreditation-tab", String(n)); } catch { /* private mode */ }
+        history.replaceState(null, "", "#step-" + n);
+        if (focus) target?.focus();
+      };
+      btns.forEach((b) => {
+        b.addEventListener("click", () => show(Number(b.dataset.tabBtn)));
+        b.addEventListener("keydown", (ev: KeyboardEvent) => {
+          if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+          ev.preventDefault();
+          const step = ev.key === "ArrowDown" ? 1 : -1;
+          let i = btns.indexOf(b);
+          // Move to the next selectable tab, skipping the locked Review step.
+          for (let k = 0; k < btns.length; k++) {
+            i = (i + step + btns.length) % btns.length;
+            if (!locked(btns[i])) break;
+          }
+          show(Number(btns[i]!.dataset.tabBtn), true);
+        });
+      });
+      // "Edit" links in the Review summary jump back to a step. Delegated, so they
+      // keep working after the summary is re-rendered by an in-place save.
+      wiz.addEventListener("click", (ev) => {
+        const el = (ev.target as HTMLElement).closest<HTMLElement>("[data-goto-tab]");
+        if (el) show(Number(el.dataset.gotoTab));
+      });
+      const fromHash = Number((location.hash.match(/^#step-(\d)$/) ?? [])[1]);
+      let start = fromHash;
+      if (!start) { try { start = Number(sessionStorage.getItem("accreditation-tab")); } catch { /* private mode */ } }
+      if (!(start >= 1 && start <= panels.length) || locked(btns.find((b) => Number(b.dataset.tabBtn) === start))) start = 1;
+      show(start);
+      // The last step's Next leads to the locked tab, so it starts in the same
+      // state. (The auto-save refresh keeps it there afterwards.)
+      const review = wiz.querySelector<HTMLButtonElement>("[data-review-tab]");
+      if (review) wiz.querySelector(`[data-next-step="${review.dataset.tabBtn}"]`)?.classList.toggle("next-locked", locked(review));
+    }
+  </script>
+</SiteLayout>
+
+{/* Without JS the tab bar can't switch panels, so every step shows as one scroll.
+    🛑 A linked stylesheet, not an inline style element: `style-src` is
+    Astro's per-build hashes plus 'self', with no 'unsafe-inline', so a raw
+    style element inside noscript is passed through unhashed and dropped by
+    the browser in the production build (`astro dev` applies no policy).
+    `style-src 'self'` allows this file, and noscript means it is only
+    fetched when scripting is off. */}
+<noscript><link rel="stylesheet" href="/renewal-no-js.css" /></noscript>

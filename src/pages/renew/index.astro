@@ -1,0 +1,36 @@
+---
+import SiteLayout from "../../layouts/SiteLayout.astro";
+import { fullDate } from "../../lib/format.js";
+import { renewEntry } from "../../services/member-wizard.js";
+import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
+
+/**
+ * `/renew` — where the annual round starts.
+ *
+ * 🛑 IT SENDS THEM STRAIGHT IN, EXCEPT WHEN THEY HAVE ALREADY DONE IT. A member
+ * following a reminder link wants the first question, not a page telling them a
+ * page exists. The one case that earns a screen of its own is the member who
+ * confirmed last week and clicked the link again: walking them silently round a
+ * journey they have finished is how somebody decides the site lost their
+ * answers, so this says the date instead and offers the way back in.
+ */
+export const prerender = false;
+
+if (!Astro.locals.member) return Astro.redirect("/sign-in?next=/renew");
+
+const entry = await renewEntry(Astro.locals.actor);
+if (!entry.confirmed) return Astro.redirect(entry.href, 303);
+---
+
+<SiteLayout chrome="tunnel" noindex title={`Your membership details${TITLE_SUFFIX}`} active="">
+  <div class="mx-auto max-w-[560px] px-6 py-12 md:py-16">
+    <h1 class="text-heading">That’s done for this year</h1>
+    <p class="mt-4 text-small leading-normal">
+      You confirmed your details{entry.cycleEnd ? ` for the year to ${fullDate(entry.cycleEnd)}` : ""}. We’ll ask again next year.
+    </p>
+    <div class="mt-7 flex flex-wrap items-center gap-3">
+      <a href="/account" class="btn btn-primary no-underline">Your account</a>
+      <a href={entry.href} class="text-caption text-foreground-muted underline">Go through it again</a>
+    </div>
+  </div>
+</SiteLayout>

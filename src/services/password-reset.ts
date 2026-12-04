@@ -1,0 +1,464 @@
+import { createHash, randomBytes } from "node:crypto";
+
+import { and, eq, gt, inArray, isNull, ne, not, sql } from "drizzle-orm";
+
+import { db } from "../db/client.js";
+import { authCredentials, members, passwordResetTokens, sessions } from "../db/schema/index.js";
+import { nameOf } from "../lib/member-name.js";
+import { passwordProblem } from "../lib/password-rules.js";
+import { TOKEN_TTL_BY_PURPOSE, type TokenPurpose } from "../lib/reset-links.js";
+import { recordAudit } from "./audit.js";
+import { hashPassword } from "./auth.js";
+import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
+import { hasCurrentMembership } from "./membership-check.js";
+import { clearLimit, consume, loginAccountKey } from "./rate-limit.js";
+import { sendSystemEmail } from "./system-emails.js";
+import { mustSetUpTwoFactor } from "./two-factor.js";
+
+// Forgot-password reset. Mirrors the session model: a random token goes in the
+// emailed link, only its SHA-256 hash is stored. Tokens are single-use and
+// short-lived. requestPasswordReset never reveals whether an email exists (no
+// account enumeration) — it always resolves the same way.
+
+const tokenId = (token: string): string => createHash("sha256").update(token).digest("hex");
+
+/**
+ * How long a token lives is decided by what it is FOR, which is why `purpose` is
+ * on the row rather than implied by the caller. The numbers themselves live in
+ * client-safe `lib/reset-links.ts`, with the sentences derived from them — the
+ * admin island states the reset lifetime in its send confirmation and cannot
+ * import this module.
+ *
+ * A ninety-day `welcome` link is not protecting much while it is alive: until it
+ * is used the account has no password at all, so what a leaked link reaches is an
+ * account nobody else can open either. It is single-use, only its hash is stored,
+ * and consuming it deletes every session on the account. Past ninety days the link
+ * outlives any memory of the email that carried it, and `/welcome/<token>` answers
+ * an expired one by offering to send a fresh link to the address on file rather
+ * than by dead-ending.
+ */
+export { TOKEN_TTL_BY_PURPOSE, type TokenPurpose };
+
+const TOKEN_TTL = TOKEN_TTL_BY_PURPOSE.reset;
+
+/** How many reset or welcome emails one person can be sent in a day from the
+ *  public forms. The welcome count is shared with `/api/welcome/resend`. */
+const LINKS_PER_DAY = 3;
+const DAY_SECONDS = 24 * 60 * 60;
+
+/** An unused, unexpired cut-over welcome link. */
+const liveWelcome = and(eq(passwordResetTokens.purpose, "welcome"), isNull(passwordResetTokens.usedAt), gt(passwordResetTokens.expiresAt, sql`now()`))!;
+
+/**
+ * The purposes whose link sets a password. Every purpose shares this table, so
+ * each door names the ones it opens for.
+ *
+ * 🛑 `verify` is NOT one. The free-year "confirm your email address" link lives
+ * seven days and nobody sent it as a password link; opened at
+ * `/reset-password/<token>` it must set nothing.
+ */
+export const PASSWORD_PURPOSES = ["reset", "set-password", "welcome"] as const satisfies readonly TokenPurpose[];
+
+const isPurpose = (value: string, among: readonly TokenPurpose[]): value is TokenPurpose => (among as readonly string[]).includes(value);
+
+// "common" is distinct from "weak" on purpose: telling somebody their password
+// is too SHORT when it is actually too GUESSABLE sends them to add a digit to
+// "password", which fixes nothing.
+export type ResetResult = "ok" | "invalid" | "weak" | "common";
+
+/**
+ * The member id comes back on success so the caller can decide what happens
+ * next. `/welcome` signs them straight in — they have just proved they hold the
+ * link AND chosen the password, so sending them to a sign-in form to type it
+ * again is a step that tests nothing.
+ */
+export type ResetOutcome = { result: ResetResult; memberId?: string; purpose?: TokenPurpose };
+
+/**
+ * Issue a reset link for the email if it maps to a person on file.
+ * Always resolves (caller shows the same "if it exists, we've sent a link"
+ * regardless). Emails the link via SES when configured; otherwise it's a
+ * no-op beyond recording the token.
+ *
+ * 🛑 A PERSON WITH NO PASSWORD YET GETS THE SAME LINK, and it sets their first
+ * one (`resetPassword` creates the credential). Somebody on file from a guest
+ * booking, a mailing-list sign-up or a place alert has never had a password,
+ * and "Forgot your password?" is the only way in the sign-in page offers them.
+ * The link goes only to the address on file, so it proves the address as
+ * every other reset does.
+ */
+export async function requestPasswordReset(email: string, opts: { baseUrl: string }): Promise<void> {
+  const normalised = email.trim().toLowerCase();
+  if (!normalised) return;
+  const [m] = await db.select({ id: members.id, firstName: members.firstName }).from(members).where(and(eq(members.email, normalised), isNull(members.deletedAt))).limit(1);
+  if (!m) return;
+  // Per person as well as per IP (the route's limit), so a stranger rotating
+  // IPs cannot fill one inbox with reset emails. Silent, like the route's.
+  if (!(await consume(`reset-to:${m.id}`, LINKS_PER_DAY, DAY_SECONDS))) return;
+
+  // Invalidate the outstanding tokens before issuing a fresh one, except a live
+  // cut-over welcome link: anybody can ask for a reset for any address, and that
+  // must not kill the link already in the member's inbox. Whichever link is used
+  // first ends the other (`resetPassword`).
+  await db.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, m.id), not(liveWelcome)));
+  const token = randomBytes(32).toString("base64url");
+  await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId: m.id, expiresAt: new Date(Date.now() + TOKEN_TTL), purpose: "reset" });
+
+  const link = `${opts.baseUrl}/reset-password/${token}`;
+  await sendSystemEmail("password-reset", normalised, { vars: { first_name: m.firstName }, ctaUrl: link });
+}
+
+/**
+ * Issue a set-password token for a member directly (no email, no existing-
+ * credential requirement) — for flows that compose their own message: guest
+ * purchases ("access your purchase anytime") and the switchover welcome
+ * campaign. Returns the path to link to.
+ */
+export async function issueSetPasswordToken(memberId: string): Promise<string> {
+  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, memberId));
+  const token = randomBytes(32).toString("base64url");
+  await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE["set-password"]), purpose: "set-password" });
+  return `/reset-password/${token}`;
+}
+
+/** Does this person have a password to sign in with? */
+export async function hasPassword(memberId: string): Promise<boolean> {
+  const [cred] = await db
+    .select({ id: authCredentials.id })
+    .from(authCredentials)
+    .where(and(eq(authCredentials.memberId, memberId), eq(authCredentials.type, "password")))
+    .limit(1);
+  return cred != null;
+}
+
+/**
+ * Where an email's "Go to your account" takes a member: the account, or, while
+ * they have no password, a set-password link (a contact who joined online,
+ * whose typed password `startJoin` never writes). `setsPassword` says which,
+ * so a caller that keeps a copy of the email can leave the link out of it.
+ *
+ * 🛑 Issuing the link REPLACES their outstanding tokens; the email carrying it
+ * is the one they will open.
+ */
+export async function accountPathFor(memberId: string): Promise<{ path: string; setsPassword: boolean }> {
+  if (await hasPassword(memberId)) return { path: "/account", setsPassword: false };
+  return { path: await issueSetPasswordToken(memberId), setsPassword: true };
+}
+
+/**
+ * The cut-over welcome link. Ninety days, single-use, and it lands on
+ * `/welcome/<token>` rather than the reset screen, because what follows setting
+ * the password is the wizard rather than a sign-in form.
+ *
+ * 🛑 Issuing REPLACES the member's outstanding tokens, so a second issue kills a
+ * link already in somebody's inbox. The send loop skips anyone who already has a
+ * `member_communications` row for the welcome kind, so a half-finished send
+ * resumes rather than reissuing. The one deliberate re-issue is a member asking
+ * for a fresh link from the expired page.
+ */
+export async function issueWelcomeToken(memberId: string): Promise<string> {
+  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, memberId));
+  const token = randomBytes(32).toString("base64url");
+  await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE.welcome), purpose: "welcome" });
+  return `/welcome/${token}`;
+}
+
+/**
+ * Staff-initiated reset from the member record. Two routes, ONE token:
+ * `send` emails the link to the address on file and never returns it
+ * (`emailSignInLink`, which also sets its lifetime); `copy` returns it, always
+ * with the ordinary reset hour, for the office to carry by whatever channel
+ * works, and sends nothing.
+ *
+ * 🛑 This is the ONLY staff password control. There is deliberately no way for
+ * staff to SET a member's password: a staff-set password the member must change
+ * is the same one-time secret as this link, carried by voice, and costs a schema
+ * flag and a sign-in interception to make safe (docs/next.md).
+ *
+ * Unlike `requestPasswordReset` this does NOT require an existing credential.
+ * A member who has never signed in is exactly who staff are most often ringing
+ * about.
+ *
+ * No enumeration guard here, deliberately: the caller already holds the member
+ * record, so the route answers nothing the screen has not.
+ */
+export async function issueAdminResetLink(actor: Actor, memberId: string, opts: { baseUrl: string; route: "send" | "copy" }): Promise<{ link: string | null; emailed: boolean; withheld?: boolean; email: string; purpose: "reset" | "set-password" }> {
+  assertSuperadmin(actor);
+  if (opts.route === "send") {
+    const sent = await emailSignInLink(actor, memberId, { baseUrl: opts.baseUrl });
+    return { link: null, emailed: sent.emailed, withheld: sent.withheld, email: sent.email, purpose: sent.purpose };
+  }
+  const [m] = await db
+    .select({ id: members.id, email: members.email })
+    .from(members)
+    .where(and(eq(members.id, memberId), isNull(members.deletedAt)))
+    .limit(1);
+  if (!m) throw new ServiceError("not_found", "Member not found.");
+
+  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, m.id));
+  const token = randomBytes(32).toString("base64url");
+  await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId: m.id, expiresAt: new Date(Date.now() + TOKEN_TTL), purpose: "reset" });
+  const link = `${opts.baseUrl}/reset-password/${token}`;
+
+  // Copying is the more serious of the two and the audit line is the whole of
+  // its safety story: it puts something that opens the account on a staff
+  // screen, where emailing it reaches only the member. Both are recorded, and
+  // the trail says WHICH — "sent" and "copied" answer different questions when
+  // a member disputes a change.
+  //
+  // 🛑 The TOKEN is never in `detail`, and must never be: an audit row an admin
+  // can read would otherwise be a live credential for however long it lives.
+  await recordAudit({
+    actor,
+    action: "member.password_reset_link",
+    subjectId: m.id,
+    subjectLabel: "reset link copied by staff",
+    detail: { route: "copy", emailed: false },
+  });
+
+  return { link, emailed: false, email: m.email, purpose: "reset" };
+}
+
+/**
+ * Email a member the link to set or reset their password, to the address on
+ * file, and nothing else: the link is returned to nobody. The one rule behind
+ * the staff "Send password reset link" and the agent tool `send_sign_in_link`.
+ *
+ * 🛑 THE LIFETIME FOLLOWS WHAT THE MEMBER HAS. Somebody who has never set a
+ * password (an invited member still owing their welcome, which may be sitting in
+ * a junk folder) gets a `set-password` link, seven days, in the email that says
+ * so. Somebody who has one gets the ordinary reset hour. Who may call this is
+ * the caller's gate (`assertSuperadmin`, or the key's own in
+ * services/agent-sign-in-link.ts), not this function's.
+ *
+ * 🛑 NEITHER THE LINK NOR THE TOKEN IS RETURNED, LOGGED OR AUDITED: the answer
+ * says where it went and when it runs out.
+ */
+export async function emailSignInLink(
+  actor: Actor,
+  memberId: string,
+  opts: { baseUrl: string; /** The address the caller checked: refused if the record's has moved since. */ expectedEmail?: string },
+): Promise<{ emailed: boolean; withheld: boolean; email: string; expiresAt: Date; purpose: "reset" | "set-password" }> {
+  const [m] = await db
+    .select({ id: members.id, email: members.email, firstName: members.firstName })
+    .from(members)
+    .where(and(eq(members.id, memberId), isNull(members.deletedAt)))
+    .limit(1);
+  if (!m) throw new ServiceError("not_found", "Member not found.");
+  if (opts.expectedEmail !== undefined && opts.expectedEmail !== m.email) throw new ServiceError("invalid", "Their address changed while this was being sent. Nothing was sent; try again.");
+
+  const purpose = (await hasPassword(m.id)) ? "reset" : "set-password";
+  const token = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Date.now() + TOKEN_TTL_BY_PURPOSE[purpose]);
+  await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId: m.id, expiresAt, purpose });
+
+  const { result } = await sendSystemEmail(purpose === "reset" ? "password-reset" : "set-password-link", m.email, {
+    vars: { first_name: m.firstName },
+    ctaUrl: `${opts.baseUrl}/reset-password/${token}`,
+  });
+  const withheld = result.ok && result.withheld === true;
+  const emailed = result.ok && !withheld;
+  // 🛑 The older links die only once a new one has really left: a failed or
+  // withheld send must not destroy a live welcome link in the member's inbox,
+  // and its own unsent token is no use to anyone.
+  if (emailed) await db.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, m.id), ne(passwordResetTokens.id, tokenId(token))));
+  else await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, tokenId(token)));
+
+  await recordAudit({
+    actor,
+    action: "member.password_reset_link",
+    subjectId: m.id,
+    subjectLabel: `${purpose === "reset" ? "reset" : "set-password"} link ${emailed ? "emailed to" : "not sent to"} ${m.email}`,
+    detail: { route: "send", emailed, ...(withheld ? { withheld: true } : {}), purpose },
+  });
+
+  return { emailed, withheld, email: m.email, expiresAt, purpose };
+}
+
+export type ResetTokenState = "live" | "expired" | "used" | "unknown";
+
+export type ResetTokenLookup = {
+  state: ResetTokenState;
+  /** Present for every state but `unknown` — an expired token still says who it was for. */
+  member?: { id: string; name: string; email: string };
+  expiresAt?: Date;
+  purpose?: TokenPurpose;
+};
+
+/**
+ * Read a token WITHOUT consuming it.
+ *
+ * `/welcome/<token>` answers every state with something the member can act on,
+ * including an expired token: the expired page offers one button that mails a
+ * fresh link to the address on file. Never to a typed address, because a form
+ * that emails wherever it is told is an enumeration oracle and a phishing
+ * surface.
+ *
+ * `/reset-password/<token>` wants the expiry so it states the real lifetime: a
+ * set-password link lives far longer than a reset link.
+ *
+ * 🛑 `purposes` names the links this door opens for. A token of any other
+ * purpose answers `unknown`, so no page reports on, resends or acts on a link
+ * meant for a different door.
+ */
+export async function lookupResetToken(token: string, purposes: readonly TokenPurpose[]): Promise<ResetTokenLookup> {
+  if (!token) return { state: "unknown" };
+  const [row] = await db
+    .select({
+      usedAt: passwordResetTokens.usedAt,
+      expiresAt: passwordResetTokens.expiresAt,
+      purpose: passwordResetTokens.purpose,
+      memberId: members.id,
+      email: members.email,
+      fullName: members.fullName,
+      firstName: members.firstName,
+      lastName: members.lastName,
+    })
+    .from(passwordResetTokens)
+    .innerJoin(members, eq(members.id, passwordResetTokens.memberId))
+    .where(and(eq(passwordResetTokens.id, tokenId(token)), isNull(members.deletedAt)))
+    .limit(1);
+  if (!row || !isPurpose(row.purpose, purposes)) return { state: "unknown" };
+  const member = { id: row.memberId, name: nameOf(row), email: row.email };
+  const base = { member, expiresAt: row.expiresAt, purpose: row.purpose };
+  if (row.usedAt) return { state: "used", ...base };
+  if (row.expiresAt.getTime() < Date.now()) return { state: "expired", ...base };
+  return { state: "live", ...base };
+}
+
+/**
+ * Email a welcome link to whoever owns this address, if anybody does.
+ *
+ * 🛑 It resolves the same way whether or not the address is a member, as
+ * `requestPasswordReset` does. The caller shows one confirmation either way, so
+ * the form is not a way to find out who belongs to the Society.
+ *
+ * Unlike `requestPasswordReset` it does NOT require an existing password
+ * credential: a migrated member has none.
+ *
+ * Current members only, matching the send: somebody long lapsed typing their
+ * address in should not be handed an account.
+ *
+ * 🛑 "Current member" is `hasCurrentMembership`'s to define, not this file's
+ * (services/membership-check.ts): its archived clause matters here, since a late
+ * Stripe payment can reactivate an archived record, and this gate would then
+ * hand that person a working account link. The chokepoint suite lists this file.
+ */
+export async function requestWelcomeLink(email: string, opts: { baseUrl: string }): Promise<void> {
+  const normalised = email.trim().toLowerCase();
+  if (!normalised) return;
+  const [m] = await db
+    .select({ id: members.id })
+    .from(members)
+    .where(and(eq(members.email, normalised), isNull(members.deletedAt)))
+    .limit(1);
+  if (!m || !(await hasCurrentMembership(m.id))) return;
+  // Per person as well as per IP, and the same count as a resend from the
+  // expired page (api/welcome/resend.ts): either way it is a welcome email to
+  // this member.
+  if (!(await consume(`welcome-resend:${m.id}`, LINKS_PER_DAY, DAY_SECONDS))) return;
+  await resendWelcome(m.id, opts);
+}
+
+/**
+ * Send a fresh welcome link to the address a spent token names. The caller has
+ * already established which member from the token, so nothing is typed and
+ * nothing is revealed: an attacker holding an old link learns only that the mail
+ * went to whoever it always went to.
+ */
+export async function resendWelcome(memberId: string, opts: { baseUrl: string }): Promise<boolean> {
+  const [m] = await db
+    .select({ id: members.id, email: members.email, firstName: members.firstName })
+    .from(members)
+    .where(and(eq(members.id, memberId), isNull(members.deletedAt)))
+    .limit(1);
+  if (!m) return false;
+  const path = await issueWelcomeToken(m.id);
+  const { welcomeVars } = await import("./onboarding.js");
+  const { result } = await sendSystemEmail("member-welcome", m.email, {
+    vars: { first_name: m.firstName, ...(await welcomeVars(opts.baseUrl)) },
+    ctaUrl: `${opts.baseUrl}${path}`,
+    needsTwoFactor: await mustSetUpTwoFactor(m.id),
+  });
+  return result.ok;
+}
+
+/**
+ * Consume a reset token and set the new password. Validates the token (exists,
+ * a password purpose, unexpired, unused), then replaces the hash, marks the
+ * token used, and revokes the member's sessions so any old session can't
+ * outlive the reset.
+ */
+export async function resetPassword(token: string, newPassword: string): Promise<ResetOutcome> {
+  if (!token) return { result: "invalid" };
+  const [row] = await db.select().from(passwordResetTokens).where(eq(passwordResetTokens.id, tokenId(token))).limit(1);
+  if (!row || !isPurpose(row.purpose, PASSWORD_PURPOSES) || row.usedAt || row.expiresAt.getTime() < Date.now()) return { result: "invalid" };
+  const problem = passwordProblem(newPassword);
+  if (problem) return { result: problem === "common" ? "common" : "weak" };
+
+  const purpose = row.purpose;
+
+  // One transaction: claim the token (conditional on it being unused, so of two
+  // requests racing with one link only one goes on), write the credential, end
+  // the sibling links and the sessions. A failure rolls the claim back and the
+  // link still works.
+  const existing = await db.transaction(async (tx): Promise<{ id: string } | null | "lost"> => {
+    // Serialise per member before touching any token: two different links for one
+    // member (welcome and reset) each claim their own token, and without this the
+    // credential upsert and the sibling-token delete wait on each other (deadlock).
+    // The loser waits here, then finds its token already deleted and is "lost".
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${row.memberId}, 0))`);
+    const claimed = await tx
+      .update(passwordResetTokens)
+      .set({ usedAt: new Date() })
+      .where(and(eq(passwordResetTokens.id, row.id), isNull(passwordResetTokens.usedAt)))
+      .returning({ id: passwordResetTokens.id });
+    if (claimed.length === 0) return "lost";
+    // Read first only to tell a first password from a replacement (the audit
+    // line); the upsert below is what creates one for a guest-purchase or migrated
+    // member with no credential yet.
+    const [found] = await tx
+      .select({ id: authCredentials.id })
+      .from(authCredentials)
+      .where(and(eq(authCredentials.memberId, row.memberId), eq(authCredentials.type, "password")))
+      .limit(1);
+    // Upsert on the one-password-per-member index: two links used together
+    // (welcome and reset) leave one row, the later write winning.
+    const hashedPassword = hashPassword(newPassword);
+    await tx
+      .insert(authCredentials)
+      .values({ memberId: row.memberId, type: "password", hashedPassword })
+      .onConflictDoUpdate({ target: authCredentials.memberId, targetWhere: sql`type = 'password'`, set: { hashedPassword } });
+    // A reset can sit beside a live welcome link (`requestPasswordReset`); once
+    // either has set the password, the other must not open the account again.
+    await tx
+      .delete(passwordResetTokens)
+      .where(and(eq(passwordResetTokens.memberId, row.memberId), ne(passwordResetTokens.id, row.id), isNull(passwordResetTokens.usedAt), inArray(passwordResetTokens.purpose, [...PASSWORD_PURPOSES])));
+    await tx.delete(sessions).where(eq(sessions.memberId, row.memberId));
+    return found ?? null;
+  });
+  if (existing === "lost") return { result: "invalid" };
+  // A member who reset their way past a run of strangers' guesses can sign in
+  // with the new password at once (the per-account counter, api/auth/login.ts).
+  const [owner] = await db.select({ email: members.email }).from(members).where(eq(members.id, row.memberId)).limit(1);
+  if (owner) await clearLimit(loginAccountKey(owner.email));
+  // The actor IS the subject: whoever held the emailed link acted as them, and
+  // the audit line is what a member disputing "I never reset it" is answered
+  // with. `existing` distinguishes a first password from a replacement, which
+  // is the difference between an account being claimed and one being taken.
+  await recordAudit({
+    actor: { id: row.memberId, role: "member" } as Actor,
+    action: "auth.password_set",
+    subjectId: row.memberId,
+    subjectLabel: existing ? "password reset by email link" : "first password set by email link",
+    detail: { via: "reset-link", firstPassword: !existing, purpose },
+  });
+  if (purpose === "welcome") {
+    const { markPasswordSet } = await import("./onboarding.js");
+    await markPasswordSet(row.memberId);
+  } else {
+    const { markPasswordSetIfInvited } = await import("./onboarding.js");
+    await markPasswordSetIfInvited(row.memberId);
+  }
+  return { result: "ok", memberId: row.memberId, purpose };
+}
