@@ -120,7 +120,7 @@ test("a speaker just added gets a cropped photo before the event is saved, and t
     await expect(card.getByRole("radio", { name: "Initials" })).toHaveAttribute("aria-checked", "true");
     const chooser = page.waitForEvent("filechooser");
     await card.getByRole("radio", { name: "Upload a photo" }).click();
-    await (await chooser).setFiles(fileURLToPath(new URL("../../site/sea/public/email-mark.png", import.meta.url)));
+    await (await chooser).setFiles(fileURLToPath(new URL("../../public/email-mark.png", import.meta.url)));
     const crop = page.locator("dialog[data-photo-crop]");
     await expect(crop.getByRole("button", { name: "Turn right" })).toBeVisible();
     await crop.getByRole("button", { name: "Turn right" }).click();
