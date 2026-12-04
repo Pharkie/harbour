@@ -175,6 +175,11 @@ jobs:
         run: bun run build
       - name: Run this shard of the browser suite
         run: bun run test:e2e -- --shard=${{ matrix.shard }}/3
+      # Playwright exits 0 over a skip, so a spec that declines to run (data
+      # that is absent, say) would pass here unseen. Fails any skip that
+      # scripts/lib/e2e-skips.ts does not declare.
+      - name: Skip audit
+        run: bun scripts/lib/e2e-skips.ts
       - name: Upload the Playwright report
         if: always()
         uses: actions/upload-artifact@v7
