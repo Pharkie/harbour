@@ -48,6 +48,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.15"
+      # The installation's own files are untracked; the typecheck reads them.
+      - name: Write the example installation files
+        run: bun scripts/lib/site-extension-points.mjs
       - name: Typecheck
         run: bun run typecheck
       - name: Lint
