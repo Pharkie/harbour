@@ -66,4 +66,8 @@ if (!existsSync(STAMP) || readFileSync(STAMP, "utf8").trim() !== wanted) {
 // A fresh public clone has no journal_identity.py of its own: write it from the example.
 ensureExtensionPoints(ROOT);
 run(PY, ["--version"]);
-run(PY, ["-m", "pytest", "scripts/pipeline/tests", "-q", "-rs", "-p", "no:cacheprovider"]);
+// Files named on the command line (`bun scripts/dev/pipeline-tests.ts <file>…`)
+// replace the whole suite: an installation's release runs its own files only,
+// the public ones having passed in this repo's CI.
+const targets = process.argv.slice(2);
+run(PY, ["-m", "pytest", ...(targets.length > 0 ? targets : ["scripts/pipeline/tests"]), "-q", "-rs", "-p", "no:cacheprovider"]);
