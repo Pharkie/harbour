@@ -15,8 +15,8 @@ import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 
-import { parseManifest, summarise, type Finding } from "../lib/public-guard";
-import { allDetectors, DENYLIST_PATH, loadDenylist, MANIFEST_PATH, readManifest, repoRoot, scanRange } from "../lib/public-guard-io";
+import { summarise, type Finding } from "../lib/public-guard";
+import { allDetectors, DENYLIST_PATH, loadDenylist, repoRoot, scanRange } from "../lib/public-guard-io";
 import { allowed } from "./public-check";
 
 const ZERO = /^0+$/;
@@ -37,8 +37,6 @@ function denylistRoot(root: string): string {
 export function reportPush(root: string, refs: string, remote?: string): string[] {
   // A push by URL names no remote: leave out what any remote holds.
   const notOn = remote && /^[\w.-]+$/.test(remote) ? remote : true;
-  // A checkout with no manifest is a public tree: every file in it is public.
-  const rules = existsSync(join(root, MANIFEST_PATH)) ? readManifest(root) : parseManifest("*\n**");
   const detectors = allDetectors(loadDenylist(denylistRoot(root)));
   const report: string[] = [];
   const findings: Finding[] = [];
@@ -49,7 +47,7 @@ export function reportPush(root: string, refs: string, remote?: string): string[
     const base = !remoteSha || ZERO.test(remoteSha) ? "origin/main" : remoteSha;
     const range = `${base}..${localSha}`;
     try {
-      findings.push(...scanRange(root, range, rules, detectors, notOn));
+      findings.push(...scanRange(root, range, detectors, notOn));
       ranges.push(range);
     } catch (e) {
       report.push(`public check (report only, push continues): ${localRef} was not checked (${(e as Error).message.split("\n")[0]}).`);

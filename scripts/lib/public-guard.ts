@@ -1,6 +1,6 @@
 /**
- * The public guard (docs/open-source-split.md, phase 1): which files will go
- * public, and what in them must not.
+ * The public guard (docs/open-source-split.md, phase 1): what in the public
+ * files must not be there.
  *
  * Layer 1 is generic and will ship with the public repo: email addresses off
  * the example domains, IPv4 addresses off the documentation ranges, UK
@@ -30,13 +30,7 @@ export interface Finding {
   match: string;
 }
 
-// ---------------------------------------------------------------- manifest
-
-export interface ManifestRule {
-  include: boolean;
-  pattern: string;
-  regex: RegExp;
-}
+// ---------------------------------------------------------------- globs
 
 /** A gitignore-style glob, anchored at the repo root, as a regex. */
 export function globToRegex(glob: string): RegExp {
@@ -67,25 +61,6 @@ export function globToRegex(glob: string): RegExp {
   // `dir/` covers everything under it; a bare name covers itself and, if it
   // is a directory, everything under it.
   return new RegExp(`^${out}${dir ? "/.*" : "(?:/.*)?"}$`);
-}
-
-export function parseManifest(text: string): ManifestRule[] {
-  const rules: ManifestRule[] = [];
-  for (const raw of text.split("\n")) {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
-    const include = !line.startsWith("!");
-    const pattern = include ? line : line.slice(1).trim();
-    rules.push({ include, pattern, regex: globToRegex(pattern) });
-  }
-  return rules;
-}
-
-/** The last rule that matches decides, as in .gitignore. */
-export function inManifest(rules: ManifestRule[], file: string): boolean {
-  let inside = false;
-  for (const r of rules) if (r.regex.test(file)) inside = r.include;
-  return inside;
 }
 
 // ---------------------------------------------------------------- layer 1
@@ -266,17 +241,6 @@ export function summarise(findings: Finding[], top = 5): CategorySummary[] {
     });
   }
   return out.sort((a, b) => b.hits - a.hits);
-}
-
-/** Files outside the manifest, counted by their first two path segments. */
-export function groupOutside(files: string[]): { group: string; files: number }[] {
-  const counts = new Map<string, number>();
-  for (const f of files) {
-    const parts = f.split("/");
-    const group = parts.length > 2 ? `${parts[0]}/${parts[1]}/` : parts.length === 2 ? `${parts[0]}/` : f;
-    counts.set(group, (counts.get(group) ?? 0) + 1);
-  }
-  return [...counts].map(([group, n]) => ({ group, files: n })).sort((a, b) => b.files - a.files);
 }
 
 /** NUL in the first 8 KB: a binary file, not scanned. */
