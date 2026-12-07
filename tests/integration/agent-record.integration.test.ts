@@ -1,6 +1,6 @@
 import * as OTPAuth from "otpauth";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { KEY_CAPABILITIES } from "../../src/lib/api-key-grants.js";
 import { grantOf } from "../../src/lib/capabilities.js";
@@ -45,6 +45,7 @@ describe.skipIf(!hasDb)("By an agent: the record and Undo (integration)", () => 
     POST = (await import("../../src/pages/api/mcp.js")).POST as unknown as typeof POST;
   });
   afterAll(async () => resetDb());
+  afterEach(() => { vi.useRealTimers(); });
   beforeEach(async () => {
     await resetDb();
     const staff = [boss, boss2, sec, sec2];
@@ -300,6 +301,9 @@ describe.skipIf(!hasDb)("By an agent: the record and Undo (integration)", () => 
     });
 
     it("refuses bringing an event's end so near that the feedback email would go within the day, while it is on and unsent", async () => {
+      // A fixed clock at midday UTC today, so "minutes from now" never crosses a London midnight.
+      const noon = new Date(); noon.setUTCHours(12, 0, 0, 0);
+      vi.useFakeTimers({ toFake: ["Date"], now: noon });
       const made = await keyFor(boss);
       const ev = await event(-2, true, false);
       await db.update(schema.events).set({ endsAt: new Date(Date.now() + 5 * 24 * HOUR) }).where(eq(schema.events.id, ev.id));
@@ -322,6 +326,9 @@ describe.skipIf(!hasDb)("By an agent: the record and Undo (integration)", () => 
     });
 
     it("refuses moving an event's start so a reminder would go within the day", async () => {
+      // A fixed clock at midday UTC today, so "minutes from now" never crosses a London midnight.
+      const noon = new Date(); noon.setUTCHours(12, 0, 0, 0);
+      vi.useFakeTimers({ toFake: ["Date"], now: noon });
       const made = await keyFor(boss);
       const ev = await event(10 * 24, true);
       const { londonDayKey, londonTime } = await import("../../src/lib/format.js");
