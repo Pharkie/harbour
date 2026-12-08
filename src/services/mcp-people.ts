@@ -143,7 +143,7 @@ export function registerPeopleTools(server: McpServer, caller: McpCaller): void 
   server.registerTool(
     "get_person",
     {
-      description: `One person's record by id: contact details and membership status (status, tier, renewal or end date, joined), as far as your role may read them. Ask only for the sections the request needs: payments (each payment, newest first), staff_notes, email_preferences, listing (their Find a therapist listing and its addresses, with the ids update_listing takes); one your role or key can't read refuses the call, naming the permission. ${UNTRUSTED_NOTE}`,
+      description: `One person's record by id: contact details, membership status (status, tier, renewal or end date, joined) and committee posts (one entry per post, with its group), as far as your role may read them. Ask only for the sections the request needs: payments (each payment, newest first), staff_notes, email_preferences, listing (their Find a therapist listing and its addresses, with the ids update_listing takes); one your role or key can't read refuses the call, naming the permission. ${UNTRUSTED_NOTE}`,
       annotations: READ_ONLY,
       inputSchema: { person_id: uuid, sections: z.array(z.enum(PERSON_SECTIONS)).max(PERSON_SECTIONS.length).optional() },
     },
@@ -156,6 +156,8 @@ export function registerPeopleTools(server: McpServer, caller: McpCaller): void 
           ...pick(r, { id: "id", name: "name", email: "email", member: "member" }),
           membership: pick(r, { displayStatus: "status", tierSlug: "tier", renewalDate: "renewal_date", ends: "ends_on_renewal_date", joined: "joined", filingState: "filing" }),
           contact: contactOf(r),
+          // One entry per post held; group is "exec" or "subcommittee".
+          ...("committee" in r ? { committee: r.committee.map((c) => ({ post: c.title, group: c.grouping })) } : {}),
           ...("bio" in r ? { bio: untrusted(r.bio) } : {}),
           ...("pronouns" in r ? { pronouns: untrusted(r.pronouns) } : {}),
           ...("accessNeeds" in r ? { access_needs: untrusted(r.accessNeeds) } : {}),

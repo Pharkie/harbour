@@ -232,6 +232,22 @@ describe.skipIf(!hasDb)("MCP People reads (integration)", () => {
     expect((await call(noMoney.secret, "get_person", { person_id: PAT })).isError).toBe(false);
   });
 
+  it("lists each committee post a person holds, with its group, in get_person", async () => {
+    const [chair] = await db.insert(schema.committeePositions).values({ title: "Chair", grouping: "exec" }).returning({ id: schema.committeePositions.id });
+    const [journal] = await db.insert(schema.committeePositions).values({ title: "Journal", grouping: "subcommittee" }).returning({ id: schema.committeePositions.id });
+    await db.insert(schema.committeeAppointments).values([
+      { positionId: chair!.id, memberId: ANN },
+      { positionId: journal!.id, memberId: ANN },
+    ]);
+    const made = await keyFor(boss);
+    const r = (await call(made.secret, "get_person", { person_id: ANN })).json();
+    expect(r.committee).toEqual([
+      { post: M("Chair"), group: M("exec") },
+      { post: M("Journal"), group: M("subcommittee") },
+    ]);
+    expect((await call(made.secret, "get_person", { person_id: PAT })).json().committee).toEqual([]);
+  });
+
   it("exports one person's record as the staff screen does, recorded, and counted as opening them", async () => {
     const made = await keyFor(boss);
     const out = (await call(made.secret, "person_data_export", { person_id: PAT })).json() as { filename: unknown; json: { untrusted_member_text: string } };

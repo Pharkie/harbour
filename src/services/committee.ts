@@ -260,7 +260,7 @@ export async function deleteAppointment(actor: Actor, id: string): Promise<boole
   return r.length > 0;
 }
 
-// ── The ExCo badge ───────────────────────────────────────────────────────────
+// ── ExCo membership ───────────────────────────────────────────────────────────
 /**
  * Is this person on the Executive Committee?
  *
@@ -271,9 +271,11 @@ export async function deleteAppointment(actor: Actor, id: string): Promise<boole
  *
  * Two consequences, both deliberate:
  *
- *  - **Exec only.** Subcommittee and volunteer roles (Bursaries, Trainees Hub,
- *    the newsletter, Journal, Technical Support) do not carry the badge.
- *    Widening it is one word here.
+ *  - **Exec only.** This is the free event place's test: subcommittee and
+ *    volunteer roles (Bursaries, Trainees Hub, the newsletter, Journal,
+ *    Technical Support) have no free place. Every post, exec or not, shows as
+ *    its own badge on the member record (`committeePositionsFor`). Widening
+ *    the free place is one word here.
  *
  *  - **No expiry.** `term_start`/`term_end` exist on an appointment and render
  *    on the public page, but NOTHING reads them, here included. The badge goes
@@ -295,11 +297,8 @@ export async function isOnExco(memberId: string): Promise<boolean> {
 /** The positions this person holds, exec and subcommittee alike, in the order the
  *  committee page lists them.
  *
- *  For the member record, which had nothing on it about the committee at all: a
- *  member who chairs the Society read exactly like one who does not, and the ExCo
- *  chip only ever covered the exec half — the six people on Bursaries, Trainees
- *  Hub, the newsletter, Journal and Technical Support were invisible on
- *  their own records. Read-only on purpose; the committee page is the one place
+ *  For the member record, which draws one badge per post, and for `get_person`.
+ *  Read-only on purpose; the committee page is the one place
  *  an appointment is edited, because only it can show you who holds a position
  *  already and whether the position takes more than one holder. */
 export async function committeePositionsFor(memberId: string): Promise<{ title: string; grouping: string }[]> {

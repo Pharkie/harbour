@@ -2,10 +2,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
-// The ExCo badge: derived from the committee record, exec group only, and it
-// never expires on its own. Each of those three is a decision rather than an
-// accident, so each is pinned here: reading `term_end` or widening to
-// subcommittees fails this file first.
+// Committee posts: ExCo membership (the free event place) is derived from the
+// committee record, exec group only, and never expires on its own. Every post
+// held, exec or subcommittee, is listed for the member record's badges. Each is
+// a decision rather than an accident, so each is pinned here: reading
+// `term_end` or widening the free place to subcommittees fails this file first.
 
 const hasDb = await testDbAvailable();
 
@@ -46,7 +47,7 @@ describe.skipIf(!hasDb)("ExCo badge (integration)", () => {
     });
   };
 
-  it("an exec appointment carries the badge; a subcommittee one does not", async () => {
+  it("an exec appointment is ExCo; a subcommittee one is not", async () => {
     const treasurer = await person("Treasurer");
     const bursaries = await person("Bursaries");
     await appoint("Treasurer", "exec", { memberId: treasurer });
@@ -84,12 +85,9 @@ describe.skipIf(!hasDb)("ExCo badge (integration)", () => {
     expect(await committee.isOnExco(journal)).toBe(false);
   });
 
-  it("the member record lists BOTH groups, so a subcommittee holder is visible on their own record", async () => {
+  it("the member record lists BOTH groups, so a subcommittee holder gets a badge", async () => {
     const journal = await person("Journal");
     await appoint("Journal", "subcommittee", { memberId: journal });
-    // The gap this closes: the ExCo chip covers the exec half only, so the six
-    // people on Bursaries, Trainees Hub, Newsletter, Journal and
-    // Technical Support had nothing at all on their records saying so.
     expect(await committee.committeePositionsFor(journal)).toEqual([{ title: "Journal", grouping: "subcommittee" }]);
     expect(await committee.isOnExco(journal)).toBe(false);
   });
@@ -98,7 +96,12 @@ describe.skipIf(!hasDb)("ExCo badge (integration)", () => {
     const both = await person("Both");
     await appoint("Treasurer", "exec", { memberId: both });
     await appoint("Bursaries", "subcommittee", { memberId: both });
-    expect((await committee.committeePositionsFor(both)).map((c) => c.title)).toEqual(["Treasurer", "Bursaries"]);
+    // One entry per post, each with its own grouping: the record draws one badge each.
+    expect(await committee.committeePositionsFor(both)).toEqual([
+      { title: "Treasurer", grouping: "exec" },
+      { title: "Bursaries", grouping: "subcommittee" },
+    ]);
+    expect(await committee.isOnExco(both)).toBe(true);
   });
 
   it("a retired position drops off the record's list as well as the badge", async () => {
