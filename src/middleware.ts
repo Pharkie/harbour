@@ -166,7 +166,6 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // resume after a restart (idempotent; fire-and-forget so it adds no latency).
   // Dev/test/e2e start it on demand instead (scheduleCampaign calls ensureJobs).
   if (import.meta.env.PROD) {
-    void import("./services/trusted-proxy.js").then((m) => m.startTrustedProxyWatch());
     void import("./services/jobs.js").then((m) => m.ensureJobs()).catch((err) => console.error("[pg-boss] start failed", err));
   }
   if (blocksOnOrigin(context.request, context.url)) {

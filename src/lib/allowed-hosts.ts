@@ -37,6 +37,15 @@ function configuredLocally(): boolean {
   }
 }
 
+/** The configured base URL's host, port included, lower-cased; "" when unparseable. */
+function baseHost(): string {
+  try {
+    return new URL(baseUrl()).host.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
 /** The site's own hostnames, exactly as a browser sends them (no port). */
 export function configuredHosts(): string[] {
   const hosts = new Set<string>([ORG_ADMIN_HOST, ...ORG_PUBLIC_HOSTS].map((h) => h.toLowerCase()));
@@ -54,8 +63,10 @@ export function hostAllowed(host: string | null | undefined): boolean {
   const parts = host ? splitHost(host) : null;
   if (!parts) return false;
   if (isLoopbackHostname(parts.hostname)) return configuredLocally();
-  // A real host carries no port: the proxy forwards the one the visitor typed
-  // (443), which browsers leave off.
+  // The configured base, port and all (an installation on a port, or on http).
+  if (host && host.trim().toLowerCase() === baseHost()) return true;
+  // Any other real host carries no port: the proxy forwards the one the
+  // visitor typed (443), which browsers leave off.
   return parts.port === "" && configuredHosts().includes(parts.hostname);
 }
 
@@ -71,6 +82,8 @@ export function trustedOrigin(url: URL): string {
   if (isLoopbackHostname(parts.hostname)) {
     return configuredLocally() ? `${url.protocol}//${parts.hostname}${parts.port ? `:${parts.port}` : ""}` : new URL(baseUrl()).origin;
   }
+  // The base's own host answers with the base's scheme and port.
+  if (url.host.toLowerCase() === baseHost()) return new URL(baseUrl()).origin;
   const configured = parts.port === "" ? configuredHosts().find((h) => h === parts.hostname) : undefined;
   return configured ? `https://${configured}` : new URL(baseUrl()).origin;
 }

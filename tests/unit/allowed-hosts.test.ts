@@ -56,3 +56,12 @@ describe("the CSRF origin check", () => {
     expect(blocksOnOrigin(post(real, "https://evil.example"), real)).toBe(true);
   });
 });
+
+describe("a configured base that is not local", () => {
+  it("answers on its own port and scheme", async () => {
+    vi.stubEnv("PUBLIC_BASE_URL", "http://staging.example.test:8080");
+    expect(hostAllowed("staging.example.test:8080")).toBe(true);
+    expect(hostAllowed("staging.example.test:9999")).toBe(false);
+    expect(trustedOrigin(new URL("http://staging.example.test:8080/x"))).toBe("http://staging.example.test:8080");
+  });
+});

@@ -57,6 +57,17 @@ describe("the middleware and a foreign Host", () => {
     const refused = run("https://evil.example/account");
     expect((await refused.res).status).toBe(421);
     expect(refused.next).not.toHaveBeenCalled();
-    expect((await run("http://harbour-app:4321/api/auth/login", "POST").res).status).toBe(421);
+    // The liveness probe answers by container name, on GET and HEAD only.
+    for (const method of ["GET", "HEAD"]) {
+      const probe = run("http://harbour-app:4321/api/health", method);
+      expect((await probe.res).status).toBe(200);
+      expect(probe.next).toHaveBeenCalledTimes(1);
+    }
+    // Any other path, or method, by that name is refused.
+    for (const [path, method] of [["/account", "GET"], ["/api/auth/login", "POST"], ["/api/health", "POST"], ["/api/health/x", "GET"]] as const) {
+      const r = run(`http://harbour-app:4321${path}`, method);
+      expect((await r.res).status).toBe(421);
+      expect(r.next).not.toHaveBeenCalled();
+    }
   });
 });
