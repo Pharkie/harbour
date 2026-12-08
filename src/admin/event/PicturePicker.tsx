@@ -7,8 +7,8 @@ import { SECTION_LABELS } from "../../lib/capabilities";
 import { IMAGE_ACCEPT, IMAGE_LIMIT_TEXT } from "../../lib/site-blocks";
 import { inputRowCls, lbl } from "../field-styles";
 
-// Used by the Details form (`DetailsFields`), once for the promotional image
-// and once per speaker.
+// Used by the Details form (`DetailsFields`) for the promotional image. A guest
+// speaker's photo goes through the person-photo crop instead (SpeakerCards).
 
 /** One picture in the library, as /api/events/images returns it. */
 export type EventImage = {
@@ -112,6 +112,7 @@ export function PicturePicker({
     <div className="flex flex-col gap-2">
       <MediaPicker
         kind="image"
+        dropBox
         // 🛑 REUSE IS THE POINT. A returning speaker's headshot should be FOUND,
         // not uploaded again — the library refuses identical bytes, but that is
         // a backstop, not a search. So the picker offers the Events folder

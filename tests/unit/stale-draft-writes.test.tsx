@@ -77,6 +77,14 @@ const field = (placeholder: string): HTMLInputElement =>
 const button = (label: string): HTMLButtonElement =>
   [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
 
+/** "Manage venues" is the venue list's last entry. */
+const manageVenues = (): Promise<void> =>
+  act(async () => {
+    const select = document.querySelector<HTMLSelectElement>('select[aria-label="Venue"]')!;
+    select.value = "__manage__";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
 const click = (el: HTMLElement): Promise<void> =>
   act(async () => {
     el.click();
@@ -97,7 +105,7 @@ describe("a venue draft survives the postcode lookup's late reply", () => {
     lookupPostcode.mockReturnValue(new Promise((r) => (resolveLookup = r)));
 
     await render(<VenueManager venues={[]} setVenues={() => {}} value={null} onChange={() => {}} />);
-    await click(button("Manage venues"));
+    await manageVenues();
     await click(button("+ New venue"));
 
     await typeInto(field("Postcode"), "SW1A");
@@ -127,7 +135,7 @@ describe("a venue draft survives the postcode lookup's late reply", () => {
     lookupPostcode.mockReturnValue(new Promise((r) => (resolveLookup = r)));
 
     await render(<VenueManager venues={[]} setVenues={() => {}} value={null} onChange={() => {}} />);
-    await click(button("Manage venues"));
+    await manageVenues();
     await click(button("+ New venue"));
 
     await typeInto(field("Postcode"), "N5 1");
@@ -152,7 +160,7 @@ describe("a venue draft survives the postcode lookup's late reply", () => {
     lookupPostcode.mockResolvedValue({ postcode: "N5 1CK", town: "London", latitude: null, longitude: null });
 
     await render(<VenueManager venues={[]} setVenues={() => {}} value={null} onChange={() => {}} />);
-    await click(button("Manage venues"));
+    await manageVenues();
     await click(button("+ New venue"));
 
     await typeInto(field("City"), "Islington");
