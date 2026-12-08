@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 
 import { committeeBadgeText } from "../../lib/committee-badge";
+import { CommitteeIcon } from "./CommitteeIcon";
 
 /** One badge per committee post the person holds, exec and subcommittee alike,
  *  each naming the post and its group. Each IS the link to the committee page
@@ -10,6 +11,7 @@ export function CommitteeBadges({ committee }: { committee: { title: string; gro
     <>
       {committee.map((c) => (
         <Link key={`${c.grouping}:${c.title}`} to="/committee" className="tag hm-control no-underline hover:text-primary" data-committee-badge>
+          <CommitteeIcon grouping={c.grouping} />
           {committeeBadgeText(c)} ↗
         </Link>
       ))}

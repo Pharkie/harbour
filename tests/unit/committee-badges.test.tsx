@@ -13,7 +13,8 @@ const html = (committee: { title: string; grouping: string }[]) =>
       <CommitteeBadges committee={committee} />
     </MemoryRouter>,
   );
-const badges = (h: string) => [...h.matchAll(/<a [^>]*data-committee-badge[^>]*>(.*?)<\/a>/g)].map((m) => m[1]);
+// The visible words of each badge: markup (the icon) stripped.
+const badges = (h: string) => [...h.matchAll(/<a [^>]*data-committee-badge[^>]*>(.*?)<\/a>/g)].map((m) => m[1]!.replace(/<[^>]*>/g, ""));
 
 describe("committee badges", () => {
   it("two posts draw two badges, each with its own group", () => {
@@ -21,11 +22,22 @@ describe("committee badges", () => {
       { title: "Treasurer", grouping: "exec" },
       { title: "Journal", grouping: "subcommittee" },
     ]);
-    expect(badges(h)).toEqual(["★ Treasurer · ExCo ↗", "★ Journal · Subcommittee ↗"]);
+    expect(badges(h)).toEqual(["Treasurer · ExCo ↗", "Journal · Subcommittee ↗"]);
   });
 
   it("a subcommittee-only holder still gets a badge", () => {
-    expect(badges(html([{ title: "Bursaries", grouping: "subcommittee" }]))).toEqual(["★ Bursaries · Subcommittee ↗"]);
+    expect(badges(html([{ title: "Bursaries", grouping: "subcommittee" }]))).toEqual(["Bursaries · Subcommittee ↗"]);
+  });
+
+  it("each badge starts with an icon chosen by its group, and no star", () => {
+    const h = html([
+      { title: "Treasurer", grouping: "exec" },
+      { title: "Journal", grouping: "subcommittee" },
+    ]);
+    expect(h).toContain('data-committee-icon="exec"');
+    expect(h).toContain('data-committee-icon="subcommittee"');
+    expect(h).toContain('aria-hidden="true"');
+    expect(h).not.toContain("★");
   });
 
   it("each badge is a full tap target linking to the committee page", () => {
