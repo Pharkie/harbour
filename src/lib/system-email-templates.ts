@@ -56,6 +56,9 @@ export const SYSTEM_EMAIL_KEYS = [
   // To an API key's owner, and only them, when the key trips a limit or a
   // request is held for their confirmation (services/api-key-guard.ts).
   "api-key-alert",
+  // To every superadmin when staff access changes or a full copy of the data is
+  // downloaded (services/staff-change-notice.ts).
+  "staff-change-notice",
   "supervision-confirm",
   "website-unreachable",
   "member-welcome",
@@ -709,6 +712,35 @@ export const EDITABLE_EMAILS: Record<SystemEmailKey, EditableEmailBody> = {
       heading: "An API key needs a look",
       body: "{what}\n\n{next}",
       ctaLabel: "{button}",
+    },
+  },
+  // To every superadmin, from the audit trail's own write
+  // (services/staff-change-notice.ts): a staff role granted or changed, a staff
+  // member's two-factor reset or password replaced, a database or people export.
+  // The sentence names who did what to whom; it never carries a secret or any
+  // exported data.
+  "staff-change-notice": {
+    name: "Staff change notice",
+    when: "To every superadmin when a staff role changes, a staff member’s password or two-factor sign-in is reset, or the people or database export is downloaded.",
+    kind: "action",
+    unsigned: true,
+    category: "account",
+    placeholders: [
+      { token: "headline", label: "What kind of change, in a few words" },
+      { token: "what", label: "Who did what to whom" },
+      { token: "when", label: "When it happened" },
+    ],
+    sample: {
+      headline: "Staff role changed",
+      what: "Jane Smith changed the roles of Alex Jones: from Member to Events admin.",
+      when: "Tue 8 Dec 2026, 10:42",
+    },
+    details: [],
+    defaults: {
+      subject: "{headline}",
+      heading: "{headline}",
+      body: "{what}\n\n{when}",
+      ctaLabel: "Open the activity log",
     },
   },
   "website-unreachable": {

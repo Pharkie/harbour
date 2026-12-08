@@ -18,6 +18,7 @@ import { agentRequest } from "./agent-request.js";
 import { assertCan, assertSection, ServiceError, type Actor } from "./authz.js";
 import { holdsRole } from "../lib/capabilities.js";
 import { nameOf } from "../lib/member-name.js";
+import { noticeAuditEntry } from "./staff-change-notice.js";
 
 // Staff-action audit trail. WRITES and EXPORTS, not reads (migration 0104 explains
 // why). It answers "who changed this member's record, and when", the question a
@@ -104,14 +105,19 @@ export async function recordAudit(input: {
     const { requestKey } = await import("./api-keys.js");
     const viaKey = input.actor?.viaKey ?? requestKey.getStore();
 
-    await db.insert(auditLog).values({
-      actorId,
-      actorLabel: viaKey ? `${actorLabel} via key ${viaKey.name}` : actorLabel,
-      action: input.action,
-      subjectId: input.subjectId ?? null,
-      subjectLabel: input.subjectLabel ?? null,
-      detail: viaKey ? keyDetail(input.detail, viaKey.name) : (input.detail ?? null),
-    });
+    const [row] = await db
+      .insert(auditLog)
+      .values({
+        actorId,
+        actorLabel: viaKey ? `${actorLabel} via key ${viaKey.name}` : actorLabel,
+        action: input.action,
+        subjectId: input.subjectId ?? null,
+        subjectLabel: input.subjectLabel ?? null,
+        detail: viaKey ? keyDetail(input.detail, viaKey.name) : (input.detail ?? null),
+      })
+      .returning({ id: auditLog.id });
+    // Superadmins are emailed about staff-level changes (services/staff-change-notice.ts).
+    noticeAuditEntry(row?.id, input.action);
   } catch (e) {
     console.error("[audit] failed to record", input.action, e);
   }
@@ -129,14 +135,18 @@ export async function recordAuditIn(
   const { actorId, actorLabel } = await resolveActor(input.actor, tx);
   const { requestKey } = await import("./api-keys.js");
   const viaKey = input.actor?.viaKey ?? requestKey.getStore();
-  await tx.insert(auditLog).values({
-    actorId,
-    actorLabel: viaKey ? `${actorLabel} via key ${viaKey.name}` : actorLabel,
-    action: input.action,
-    subjectId: input.subjectId ?? null,
-    subjectLabel: input.subjectLabel ?? null,
-    detail: viaKey ? keyDetail(input.detail, viaKey.name) : (input.detail ?? null),
-  });
+  const [row] = await tx
+    .insert(auditLog)
+    .values({
+      actorId,
+      actorLabel: viaKey ? `${actorLabel} via key ${viaKey.name}` : actorLabel,
+      action: input.action,
+      subjectId: input.subjectId ?? null,
+      subjectLabel: input.subjectLabel ?? null,
+      detail: viaKey ? keyDetail(input.detail, viaKey.name) : (input.detail ?? null),
+    })
+    .returning({ id: auditLog.id });
+  noticeAuditEntry(row?.id, input.action, { afterCommit: true });
 }
 
 export type AuditEntry = {

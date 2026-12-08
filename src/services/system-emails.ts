@@ -521,6 +521,7 @@ export async function getEditableEmail(actor: Actor, key: string): Promise<Edita
  */
 export const KEY_REFUSED_EMAILS: Partial<Record<SystemEmailKey, string>> = {
   "api-key-alert": "it tells a key’s owner what their key is doing",
+  "staff-change-notice": "it is the superadmins' alarm for a change to staff access",
   "password-reset": "it carries a sign-in link",
   "set-password-link": "it carries a sign-in link",
   "email-change-confirm": "it carries the link that moves a sign-in to a new address",

@@ -9,8 +9,8 @@ import { KEY_REFUSED_EMAILS, keyMayEditEmail } from "../../src/services/system-e
 
 describe("the emails a key may change", () => {
   it("is every email with wording but the API key alert and the sign-in emails", () => {
-    expect(Object.keys(KEY_REFUSED_EMAILS).sort()).toEqual(["api-key-alert", "email-change-confirm", "email-changed", "password-reset", "set-password-link"]);
-    for (const key of ["email-change-confirm", "email-changed", "password-reset", "set-password-link"]) expect(keyMayEditEmail(key), key).toBe(false);
+    expect(Object.keys(KEY_REFUSED_EMAILS).sort()).toEqual(["api-key-alert", "email-change-confirm", "email-changed", "password-reset", "set-password-link", "staff-change-notice"]);
+    for (const key of ["email-change-confirm", "email-changed", "password-reset", "set-password-link", "staff-change-notice"]) expect(keyMayEditEmail(key), key).toBe(false);
     for (const key of ["payment-refunded", "membership-welcome", "payment-failed", "journal-call-for-papers", "conference-call-for-proposals"]) {
       expect(editableEmailDef(key), key).toBeDefined();
       expect(keyMayEditEmail(key), key).toBe(true);
