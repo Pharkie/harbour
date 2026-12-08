@@ -8,6 +8,7 @@ import { isEventCategory } from "../../lib/format";
 import type { BasemapStyles } from "../../lib/basemap";
 import { needsJoinUrl, ONLINE_PLATFORM_LABEL, ONLINE_PLATFORMS, type OnlinePlatform } from "../../lib/event-platforms";
 import { EventRecordings } from "../EventRecordings";
+import { cpdCategoryPatch, showsCpdHours } from "../../lib/event-cpd";
 import { VenueManager, type Venue } from "../VenueManager";
 import { RecDayBlock } from "../record/DayBlock";
 import { RecMapTile, RecPlatformTile } from "../record/MapTile";
@@ -15,9 +16,9 @@ import { RecPerson } from "../record/Person";
 import { RecField, RecRegion, RecSection } from "../record/parts";
 import { SaveButton } from "../SaveButton";
 import { LoadError } from "../useLoad";
-import { inputRowCls, lbl, pillBoxCls } from "../field-styles";
+import { inputRowCls, lbl } from "../field-styles";
 import { PersonPicker } from "../PersonPicker";
-import { emptyCard, Face, PersonCard, PersonRow, RemoveButton, shownPhoto } from "./SpeakerCards";
+import { emptyCard, Face, GuestPhotoChoice, PersonCard, PersonRow, RemoveButton, shownPhoto } from "./SpeakerCards";
 import { fileDropRef } from "../../lib/file-drop";
 import { PicturePicker, type EventImage } from "./PicturePicker";
 import { inputCls, Labelled, NotSet, RegionEditButton } from "./fields";
@@ -441,7 +442,11 @@ function describeBlocks(html: string): string {
  *    bottom — no region may save before the row exists.
  * 3. **Attachments are optional and OMITTED at creation** (see below).
  */
-const pickerInputCls = "min-h-11 w-full bg-transparent px-1 py-1 text-ui-sm text-foreground placeholder:text-foreground-subtle focus:outline-none pointer-fine:min-h-0";
+/** 🛑 ONE SIZE FOR EVERY "+ Add" (agreed 28 Nov): the buttons and the two
+ *  search boxes (speaker, host) share height, type size and padding. */
+const adderBtnCls = "btn btn-ghost btn-sm";
+const adderBoxCls = "field flex h-auto min-h-11 w-64 max-w-full items-center px-3 py-0 pointer-fine:min-h-[var(--control-h-sm)]";
+const pickerInputCls = "min-h-0 w-full bg-transparent px-0 py-1 text-ui-xs text-foreground placeholder:text-foreground-subtle focus:outline-none";
 
 export function DetailsFields({
   draft,
@@ -679,15 +684,13 @@ export function DetailsFields({
                 is not shown. Every other platform — and Zoom when this
                 installation has no credentials — needs it. */}
             {needsJoinUrl((draft.onlinePlatform ?? "zoom") as OnlinePlatform, draft.zoomLive) ? (
-              <Labelled label="Online meeting link" hint="Sent to everyone who books. Never shown publicly.">
+              <Labelled label="Online meeting link">
                 <input className={inputCls} aria-label="Online meeting link" type="url" placeholder="https://…" value={draft.joinUrl ?? ""} onChange={(ev) => set({ joinUrl: ev.target.value || null })} />
               </Labelled>
             ) : (
               <Labelled label="Online meeting link">
                 <p className="text-ui-sm text-foreground-subtle">
-                  {draft.zoomMeetingId
-                    ? "Harbour has created the Zoom meeting. Each attendee gets their own join link."
-                    : "Harbour creates the Zoom meeting when this event is published, and gives each attendee their own join link."}
+                  {draft.zoomMeetingId ? "Zoom meeting ready" : "Created on publish"}
                 </p>
               </Labelled>
             )}
@@ -708,7 +711,7 @@ export function DetailsFields({
           platform reuses those and cannot read prose. The toolbar row IS the
           specification: anything not on it is not permitted here. */}
       <Labelled label="Description" wide>
-        <Suspense fallback={<div className={`${inputCls} min-h-[20rem] text-foreground-subtle`}>Loading the editor…</div>}>
+        <Suspense fallback={<div className={`${inputCls} min-h-[10.5rem] text-foreground-subtle`}>Loading the editor…</div>}>
           <RichTextBasic html={draft.description} onChange={(description) => set({ description })} label="Description" />
         </Suspense>
       </Labelled>
@@ -717,7 +720,7 @@ export function DetailsFields({
           it) and one value on the record. Outside `Labelled` only because the
           picker needs its own max-width wrapper. */}
       <div className="sm:col-span-2">
-        <span className={lbl}>Promotional image</span>
+        <span className="kicker block">Promotional image</span>
         <div className="mt-1.5 max-w-[560px]">
           <PicturePicker images={images} value={draft.imageId} onChange={(imageId) => set({ imageId })} onImageChanged={onImageChanged} previewClass="h-24 w-40" />
         </div>
@@ -785,12 +788,15 @@ export function DetailsFields({
                       column also holds the description box, and narrower wraps
                       its label over an input too narrow to read a sentence in. */}
                   <div className="mt-3 grid gap-4 sm:grid-cols-[320px_1fr]">
-                    <PicturePicker
-                      images={images}
-                      value={s.imageId}
-                      onChange={(imageId) => setSpeaker(i, { imageId })}
-                      onImageChanged={onImageChanged}
-                      previewClass="h-20 w-20 rounded-full"
+                    <GuestPhotoChoice
+                      name={s.name}
+                      seed={`guest-${i}`}
+                      image={images.find((im) => im.id === s.imageId)}
+                      onUploaded={(im) => {
+                        onImageChanged(im);
+                        setSpeaker(i, { imageId: im.id });
+                      }}
+                      onClear={() => setSpeaker(i, { imageId: null })}
                     />
                     <textarea
                       aria-label={`About ${s.name || "this speaker"}`}
@@ -805,7 +811,7 @@ export function DetailsFields({
             </div>
           )}
           <div className="flex flex-wrap items-center gap-2">
-            <div className={`${pillBoxCls} min-w-0 flex-1 basis-64`}>
+            <div className={adderBoxCls}>
               <PersonPicker
                 exclude={(m) => draft.people.some((p) => p.memberId === m.id)}
                 onPick={(m) => {
@@ -818,7 +824,7 @@ export function DetailsFields({
                 inputClassName={pickerInputCls}
               />
             </div>
-            <button type="button" className="btn btn-ghost px-3 py-1.5 text-ui-xs" onClick={() => set((d) => ({ speakers: [...d.speakers, { name: "", bio: "", imageId: null }] }))}>
+            <button type="button" className={adderBtnCls} onClick={() => set((d) => ({ speakers: [...d.speakers, { name: "", bio: "", imageId: null }] }))}>
               + Add a guest speaker
             </button>
           </div>
@@ -856,7 +862,7 @@ export function DetailsFields({
             }
             return <PersonCard key={o.id} card={cardFor(o.id, o.name)} onChange={setCard} removeLabel={label} onRemove={remove} />;
           })}
-          <div className={pillBoxCls}>
+          <div className={adderBoxCls}>
             <PersonPicker
               exclude={(m) => draft.organisers.some((o) => o.id === m.id)}
               onPick={(m) => {
@@ -902,7 +908,7 @@ export function DetailsFields({
           </div>
         )}
         {draft.links.length < 10 && (
-          <button type="button" className="btn btn-ghost mt-2 px-3 py-1.5 text-ui-xs" onClick={() => set((d) => ({ links: [...d.links, { text: "", url: "" }] }))}>
+          <button type="button" className={`${adderBtnCls} mt-2`} onClick={() => set((d) => ({ links: [...d.links, { text: "", url: "" }] }))}>
             + Add link
           </button>
         )}
@@ -932,7 +938,7 @@ export function DetailsFields({
         )}
         {draft.attachments.length < 10 && (
           <div data-file-drop ref={fileDropRef} className="file-drop mt-2 p-2.5">
-            <label className="btn btn-ghost inline-flex cursor-pointer px-3 py-1.5 text-ui-xs">
+            <label className={`${adderBtnCls} inline-flex cursor-pointer`}>
               {uploading ? "Uploading…" : "+ Add attachment"}
               <input
                 type="file"
@@ -957,7 +963,7 @@ export function DetailsFields({
           different rows. */}
       <div className="grid grid-cols-1 gap-5 sm:col-span-2 sm:grid-cols-2">
         <Labelled label="CPD category">
-          <select className={inputCls} aria-label="CPD category" value={draft.cpdActivityType ?? ""} onChange={(ev) => set({ cpdActivityType: ev.target.value === "" ? null : Number(ev.target.value) })}>
+          <select className={inputCls} aria-label="CPD category" value={draft.cpdActivityType ?? ""} onChange={(ev) => set(cpdCategoryPatch(ev.target.value))}>
             <option value="">Not CPD-applicable</option>
             {CPD_TYPE_OPTIONS.map((o) => (
               <option key={o.type} value={o.type}>
@@ -967,6 +973,7 @@ export function DetailsFields({
           </select>
         </Labelled>
 
+        {showsCpdHours(draft.cpdActivityType) && (
         <Labelled label="CPD hours">
           <input
             type="number"
@@ -979,6 +986,7 @@ export function DetailsFields({
             onChange={(ev) => set({ cpdHours: ev.target.value === "" ? null : Number(ev.target.value) })}
           />
         </Labelled>
+        )}
       </div>
       </>
       )}
