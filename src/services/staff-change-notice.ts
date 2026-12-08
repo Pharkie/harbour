@@ -37,7 +37,10 @@ import { roleHolderRecipients } from "./staff-roles.js";
 // straight into the audit table (services/monitor-login.ts) and would email on
 // every release.
 
-/** The audit verbs that email the superadmins. */
+/** The audit verbs that email the superadmins.
+ *  Each is staff access changing or member data leaving: tests/unit/
+ *  staff-change-notice-sites.test.ts holds every `export.*` and `api_key.*`
+ *  verb to being listed here or named, with a reason, as left out. */
 export const STAFF_CHANGE_ACTIONS: readonly AuditAction[] = [
   "member.role_changed",
   "member.2fa_reset",
@@ -48,7 +51,32 @@ export const STAFF_CHANGE_ACTIONS: readonly AuditAction[] = [
   "export.people",
   "export.postal_list",
   "export.report",
+  "export.gift_aid_schedule",
+  "export.campaign_recipients",
+  "export.payments",
+  "export.event_attendees",
+  "export.event_catering",
+  "export.event_feedback",
+  "export.event_proposals",
+  "api_key.created",
+  "api_key.rolled",
+  "api_key.permissions_changed",
+  "api_key.resumed",
+  "member.ai_access_changed",
 ];
+
+/** What an export of member data is called in the notice. */
+const EXPORT_THING: Record<string, string> = {
+  "export.gift_aid_schedule": "the Gift Aid schedule",
+  "export.campaign_recipients": "the recipients of a campaign",
+  "export.payments": "payments",
+  "export.event_attendees": "the attendee list of an event",
+  "export.event_catering": "the catering list of an event",
+  "export.event_feedback": "the feedback of an event",
+  "export.event_proposals": "the proposals for an event",
+};
+
+const keyName = (detail: Record<string, unknown>): string => (typeof detail.key === "string" ? noticeText(detail.key) : "a key");
 
 export const isStaffChangeAction = (action: string): boolean => (STAFF_CHANGE_ACTIONS as readonly string[]).includes(action);
 
@@ -68,10 +96,17 @@ export function noticeText(raw: string): string {
   const t = raw
     .replace(/[^\s@]+@[^\s@]+/g, " ")
     .replace(/[[\]()<>*_`\\|~#]/g, "")
+    // No address survives for a mail app to turn into a link: no scheme, no
+    // "www.", and no dot between two word characters (so no domain either).
+    .replace(/:\/\//g, " ")
+    .replace(/\bwww\./gi, "")
+    .replace(/([\p{L}\p{N}])[.\u3002\uFF0E\u2024\uFE52](?=[\p{L}\p{N}])/gu, "$1 ")
     .replace(/\s+/g, " ")
     .trim();
-  return t || NO_NAME;
+  return t ? (t.length > MAX_NAME ? `${t.slice(0, MAX_NAME).trimEnd()}…` : t) : NO_NAME;
 }
+
+const MAX_NAME = 80;
 
 const rolesText = (v: unknown): string => {
   const list = Array.isArray(v) ? v : typeof v === "string" ? [v] : [];
@@ -146,6 +181,30 @@ export async function staffChangeWording(row: Row): Promise<Wording | null> {
         : { headline: "People list exported", what: `${who} exported the people list${typeof detail.count === "number" ? ` (${detail.count} people)` : ""}.` };
     case "export.postal_list":
       return { headline: "Postal list exported", what: `${who} exported the postal list${typeof detail.rows === "number" ? ` (${detail.rows} people)` : ""}.` };
+    case "export.gift_aid_schedule":
+    case "export.campaign_recipients":
+    case "export.payments":
+    case "export.event_attendees":
+    case "export.event_catering":
+    case "export.event_feedback":
+    case "export.event_proposals": {
+      const of = row.subjectLabel ? ` (${noticeText(row.subjectLabel)})` : "";
+      const count = typeof detail.rows === "number" ? `, ${detail.rows} rows` : "";
+      return { headline: "Member data exported", what: `${who} exported ${EXPORT_THING[row.action]}${of}${count}.` };
+    }
+    case "api_key.created":
+      return { headline: "API key created", what: `${who} created the API key ${keyName(detail)}.` };
+    case "api_key.rolled":
+      return { headline: "API key rolled", what: `${who} rolled the API key ${keyName(detail)}, which gives it a new secret.` };
+    case "api_key.permissions_changed":
+      return { headline: "API key permissions changed", what: `${who} changed what the API key ${keyName(detail)} may do.` };
+    case "api_key.resumed":
+      return { headline: "API key resumed", what: `${who} resumed the API key ${keyName(detail)}.` };
+    case "member.ai_access_changed":
+      return {
+        headline: "AI agent access changed",
+        what: `${who} turned AI agent access ${detail.on === true ? "on" : "off"} for ${(await subjectOf(row.subjectId)).name}.`,
+      };
     case "export.report": {
       // Only a report whose rows name people: an aggregate report is no disclosure.
       const people = typeof detail.people === "number" ? detail.people : 0;

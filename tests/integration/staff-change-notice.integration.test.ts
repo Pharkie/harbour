@@ -219,6 +219,51 @@ describe.skipIf(!hasDb)("staff change notice (integration)", () => {
     expect(inlineText(m.vars.what ?? "")).not.toContain("<a ");
   });
 
+  it("lets no web address or domain through from a name, in the HTML or the plain text", async () => {
+    const tricky = [
+      ["00000000-0000-0000-0000-0000000000c1", "Security alert sign in at https://harbour-sea.example/login", "x"],
+      ["00000000-0000-0000-0000-0000000000c2", "evil.example", "www.evil.example"],
+      ["00000000-0000-0000-0000-0000000000c3", "A".repeat(300), ""],
+    ] as const;
+    const { inlineText } = await import("../../src/services/email-templates.js");
+    for (const [id, first, last] of tricky) {
+      sendSystemEmail.mockClear();
+      await db.insert(schema.members).values({ id, email: `${id}@example.org`, firstName: first, lastName: last });
+      await grantRoles(id, ["events_admin"]);
+      await audit.recordAudit({ actor: admin, action: "member.2fa_reset", subjectId: id });
+      const m = await one();
+      const text = m.vars.what ?? "";
+      expect(text).not.toMatch(/:\/\/|www\.|[A-Za-z0-9]\.[A-Za-z0-9]/);
+      expect(text.length).toBeLessThan(200);
+      const html = inlineText(text);
+      expect(html).not.toMatch(/<a |href=|:\/\//);
+    }
+  });
+
+  it("tells the superadmins when an API key is created, rolled, widened or resumed, and when AI access changes", async () => {
+    for (const action of ["api_key.created", "api_key.rolled", "api_key.permissions_changed", "api_key.resumed"] as const) {
+      sendSystemEmail.mockClear();
+      await audit.recordAudit({ actor: admin, action, subjectId: admin.id, detail: { key: "Claude (see https://evil.example)" } });
+      const m = await one();
+      expect(m.vars.headline).toMatch(/^API key /);
+      expect(m.vars.what).toContain("Aud Itor");
+      expect(m.vars.what).not.toMatch(/:\/\/|evil\.example/);
+    }
+    sendSystemEmail.mockClear();
+    await audit.recordAudit({ actor: admin, action: "member.ai_access_changed", subjectId: staffer, detail: { on: true } });
+    expect((await one()).vars.what).toBe("Aud Itor turned AI agent access on for Ste Ffer.");
+  });
+
+  it("tells the superadmins when member data leaves in any of the other exports", async () => {
+    for (const action of ["export.gift_aid_schedule", "export.campaign_recipients", "export.payments", "export.event_attendees", "export.event_catering", "export.event_feedback", "export.event_proposals"] as const) {
+      sendSystemEmail.mockClear();
+      await audit.recordAudit({ actor: admin, action, subjectLabel: "A talk", detail: { rows: 7 } });
+      const m = await one();
+      expect(m.vars.headline).toBe("Member data exported");
+      expect(m.vars.what).toMatch(/^Aud Itor exported .* \(A talk\), 7 rows\.$/);
+    }
+  });
+
   it("an actor with no name is named as a record with no name in the notice, while the trail keeps its label", async () => {
     const nameless = "00000000-0000-0000-0000-0000000000b5";
     await db.insert(schema.members).values({ id: nameless, email: "nameless-actor@example.org", firstName: "", lastName: "" });
