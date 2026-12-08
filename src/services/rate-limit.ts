@@ -3,6 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { rateLimits } from "../db/schema/index.js";
 import { isCloudflareAddress } from "../lib/cloudflare-ips.js";
+import { peerMaySetForwardedFor } from "./trusted-proxy.js";
 
 // Fixed-window rate limiting in Postgres (the go-live gate in docs/backlog.md):
 // enough at ~700-member scale, no Redis. Callers pick the key shape —
@@ -89,8 +90,12 @@ export async function clearLimit(key: string): Promise<void> {
   }
 }
 
-/** The socket peer Caddy saw: the last X-Forwarded-For entry, else `fallback`. */
+/** The socket peer Caddy saw: the last X-Forwarded-For entry, else `fallback`.
+ *  🛑 The header is read only when the connection came from the proxy
+ *  (services/trusted-proxy.ts): from anywhere else it is the caller's own
+ *  writing, and the connection's address (`fallback`) is the answer. */
 export function peerAddress(request: Request, fallback?: string): string | undefined {
+  if (fallback !== undefined && !peerMaySetForwardedFor(fallback)) return fallback;
   const xff = request.headers.get("x-forwarded-for");
   const hops = xff?.split(",").map((h) => h.trim()).filter(Boolean);
   return hops?.[hops.length - 1] || fallback;

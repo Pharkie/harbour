@@ -1,4 +1,5 @@
 import { API_KEY_PREFIX } from "./api-key-limits.js";
+import { trustedOrigin } from "./allowed-hosts.js";
 
 // CSRF origin check (we run it ourselves so we can exempt the webhooks below;
 // astro.config sets security.checkOrigin:false). Mirrors Astro's built-in: a form-like
@@ -57,6 +58,7 @@ export function blocksOnOrigin(request: Request, originUrl: URL): boolean {
   const ct = (request.headers.get("content-type") ?? "").toLowerCase();
   const formLike = ct === "" || FORM_CONTENT_TYPES.some((t) => ct.includes(t));
   if (!formLike) return false;
-  return request.headers.get("origin") !== originUrl.origin;
+  // Compared with the configured origin, never the request's own Host.
+  return request.headers.get("origin") !== trustedOrigin(originUrl);
 }
 

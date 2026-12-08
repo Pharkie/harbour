@@ -6,6 +6,7 @@ import { declarantDetailsReady, declareGiftAid, giftAidEnabled } from "../../../
 import { bookRecording, releaseUnpaidRecording } from "../../../../services/event-recording-sales.js";
 import { clientIp, consume } from "../../../../services/rate-limit.js";
 import { createCombinedCheckout, createContributionCheckout, isStripeConfigured } from "../../../../services/stripe.js";
+import { trustedOrigin } from "../../../../lib/allowed-hosts.js";
 
 // Public event booking. Records a place (free → settled, paid → pending until
 // Stripe Checkout settles it via webhook). Members book against their account;
@@ -71,7 +72,7 @@ export const POST: APIRoute = async ({ params, request, locals, redirect, client
   // plain form, no island, and goes round the place-booking below: it holds no
   // place, takes no gift and has no ticket types.
   if (isForm && form?.get("recording") != null) {
-    const origin = new URL(request.url).origin;
+    const origin = trustedOrigin(new URL(request.url));
     const eventId = params.id ?? "";
     const bought = await bookRecording(locals.actor, eventId);
     // The page's own word for the members' rule, kept apart from the gate's (lib/member-gate.ts).
@@ -202,7 +203,7 @@ export const POST: APIRoute = async ({ params, request, locals, redirect, client
   // the gift becomes the primary line — otherwise a £0 line item would be sent to
   // Stripe, which rejects it.
   if (!result.free && isStripeConfigured()) {
-    const origin = new URL(request.url).origin;
+    const origin = trustedOrigin(new URL(request.url));
     const ids = [
       // What is owed, not the tier price: a comped place is a £0 contribution and
       // must not become a Checkout line item.

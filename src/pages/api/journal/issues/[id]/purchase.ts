@@ -4,6 +4,7 @@ import { safeNextPath } from "../../../../../lib/safe-redirect.js";
 import { ServiceError } from "../../../../../services/authz.js";
 import { purchaseIssue } from "../../../../../services/journal.js";
 import { clientIp, consume } from "../../../../../services/rate-limit.js";
+import { trustedOrigin } from "../../../../../lib/allowed-hosts.js";
 
 // Buy a whole issue (grants its paywalled articles + the full-issue PDF).
 // Same form-POST shape as the article purchase route.
@@ -12,7 +13,7 @@ export const prerender = false;
 export const POST: APIRoute = async ({ params, request, locals, clientAddress }) => {
   const form = await request.formData().catch(() => null);
   const back = safeNextPath(form?.get("back")) ?? "/journal";
-  const origin = new URL(request.url).origin;
+  const origin = trustedOrigin(new URL(request.url));
   // Unauthenticated + creates a pending contribution and a Stripe session per
   // call — cap per IP so it can't be used as a checkout-spam cannon.
   if (!(await consume(`purchase:${clientIp(request, clientAddress)}`, 20, 60 * 60))) {
