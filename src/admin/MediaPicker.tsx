@@ -39,6 +39,7 @@ export function MediaPicker({
   onPick,
   onClear,
   onUpload,
+  dropBox = false,
 }: {
   /** "image" | "file" — only the words differ. */
   kind: "image" | "file";
@@ -53,12 +54,16 @@ export function MediaPicker({
   onPick: (id: string) => void;
   onClear: () => void;
   onUpload: (file: File) => Promise<{ id: string; label: string } | null>;
+  /** One drop box for a new file, with "Choose from library" beside it that
+   *  opens the search, instead of the search above and the upload below. */
+  dropBox?: boolean;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const changeRef = useRef<HTMLButtonElement>(null);
   const [uploading, setUploading] = useState(false);
   const [uploaded, setUploaded] = useState<string | null>(null);
   const [changing, setChanging] = useState(false);
+  const [inLibrary, setInLibrary] = useState(false);
 
   // Change, Remove and Cancel each swap one half of this component for the
   // other, so the button that was pressed stops existing and focus falls to
@@ -124,7 +129,64 @@ export function MediaPicker({
         </div>
       )}
 
-      {choosing && (
+      {choosing && dropBox && (
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-stretch gap-3">
+            <div data-file-drop ref={fileDropRef} className="file-drop flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-3 p-2.5">
+              <input
+                ref={fileRef}
+                type="file"
+                accept={accept}
+                className="hidden"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (f) await doUpload(f);
+                }}
+              />
+              <button type="button" className="btn btn-ghost" disabled={uploading} onClick={() => fileRef.current?.click()}>
+                {uploading ? "Uploading…" : `Upload new ${noun}`}
+              </button>
+              <span className="text-ui-xs text-foreground-subtle">{limitText}</span>
+            </div>
+            <button type="button" className="btn btn-ghost" aria-expanded={inLibrary} onClick={() => setInLibrary((o) => !o)}>
+              Choose from library
+            </button>
+          </div>
+          {inLibrary && (
+            <TypeAhead
+              id={pickerId}
+              items={items.map((i) => ({ id: i.id, label: i.label, sub: i.sub ?? null, thumb: i.thumb }))}
+              onPick={(item) => {
+                setUploaded(null);
+                setChanging(false);
+                setInLibrary(false);
+                onPick(item.id);
+              }}
+              placeholder={`Search the ${noun === "image" ? "image" : "document"} library…`}
+              ariaLabel={`Choose an existing ${noun}`}
+              inputClassName={inputCls}
+              minChars={1}
+              suggestOnEmpty={8}
+            />
+          )}
+          {selectedId && changing && (
+            <button
+              type="button"
+              className="self-start text-ui-xs text-foreground-subtle hover:text-foreground"
+              onClick={() => {
+                setChanging(false);
+                setInLibrary(false);
+                focusLater(() => changeRef.current);
+              }}
+            >
+              Keep the current {noun}
+            </button>
+          )}
+        </div>
+      )}
+
+      {choosing && !dropBox && (
         <div className="flex flex-col gap-3 rounded border border-border bg-recessed p-3">
           {/* Not a <label>: TypeAhead labels its own input via `ariaLabel`. */}
           <div className="flex flex-col gap-1">
