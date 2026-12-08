@@ -2,6 +2,7 @@ import type { APIRoute } from "astro";
 
 import { jsonRoute } from "../../../../services/authz.js";
 import { issueAdminResetLink } from "../../../../services/password-reset.js";
+import { trustedOrigin } from "../../../../lib/allowed-hosts.js";
 
 // Issue a password reset link for a member from the admin. POST { route }.
 // Superadmin only (enforced in the service).
@@ -19,6 +20,6 @@ export const POST: APIRoute = jsonRoute(async ({ params, request, url, locals })
     return Response.json({ error: "invalid JSON" }, { status: 400 });
   }
   const route = body.route === "copy" ? "copy" : "send";
-  const out = await issueAdminResetLink(locals.actor, params.id ?? "", { baseUrl: url.origin, route });
+  const out = await issueAdminResetLink(locals.actor, params.id ?? "", { baseUrl: trustedOrigin(url), route });
   return Response.json({ ok: true, ...out });
 });

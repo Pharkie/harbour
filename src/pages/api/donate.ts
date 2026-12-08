@@ -3,6 +3,7 @@ import type { APIRoute } from "astro";
 import { donationFundPath, isDonationFund } from "../../lib/donations.js";
 import { createDonationCheckout } from "../../services/donations.js";
 import { clientIp, consume } from "../../services/rate-limit.js";
+import { trustedOrigin } from "../../lib/allowed-hosts.js";
 
 // Public donation → Stripe Checkout. Form-POST (preset-amount buttons and the
 // custom-amount form both target this). Guests and members alike; the webhook
@@ -13,7 +14,7 @@ import { clientIp, consume } from "../../services/rate-limit.js";
 export const prerender = false;
 
 export const POST: APIRoute = async ({ request, locals, clientAddress }) => {
-  const origin = new URL(request.url).origin;
+  const origin = trustedOrigin(new URL(request.url));
   const form = await request.formData().catch(() => null);
 
   // Unknown or missing fund falls back to the general one rather than erroring:

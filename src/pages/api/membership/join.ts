@@ -6,6 +6,7 @@ import { isEmailConfigured } from "../../../services/email.js";
 import { startJoin } from "../../../services/membership.js";
 import { cardsOpenAtLaunch } from "../../../services/stripe-client.js";
 import { clientIp, consume } from "../../../services/rate-limit.js";
+import { trustedOrigin } from "../../../lib/allowed-hosts.js";
 
 // Membership join. Form POST (works without JS): create the account (if new) +
 // a pending membership, then send them to Stripe Checkout. Astro's checkOrigin
@@ -101,7 +102,7 @@ export const POST: APIRoute = async ({ request, clientAddress, url, locals, redi
       institution: String(form.get("institution") ?? ""),
       registryEmail: String(form.get("registryEmail") ?? ""),
     },
-    { baseUrl: url.origin },
+    { baseUrl: trustedOrigin(url) },
   );
 
   if (!result.ok) {
