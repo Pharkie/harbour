@@ -9,6 +9,14 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 // The middleware, run as a plain function for the in-flight cap.
 vi.mock("astro:middleware", () => ({ defineMiddleware: (fn: unknown) => fn }));
 
+// The superadmins' notice of a key or a staff change goes through the same
+// mock; it is covered by staff-change-notice.integration.test.ts, and here it
+// would be counted among the emails this file reads.
+vi.mock("../../src/services/staff-change-notice.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/services/staff-change-notice.js")>()),
+  noticeAuditEntry: () => undefined,
+}));
+
 // The superadmins' alerts, counted rather than sent.
 const { sendSystemEmail } = vi.hoisted(() => ({
   sendSystemEmail: vi.fn(async () => ({ result: { ok: true as const }, subject: "s", text: "t", html: "<p>t</p>" })),
