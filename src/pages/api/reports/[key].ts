@@ -59,12 +59,8 @@ export const GET: APIRoute = jsonRoute(async ({ locals, params, url }) => {
 
   if (url.searchParams.get("format") === "csv") {
     // Server-side, so this record is authoritative — the bytes genuinely left here.
-    const { recordAudit } = await import("../../../services/audit.js");
-    await recordAudit({
-      actor: locals.actor,
-      action: "export.report",
-      detail: { report: key, rows: table.rows.length, from: table.period?.from ?? null, to: table.period?.to ?? null },
-    });
+    const { recordReportExport } = await import("../../../services/report-export-audit.js");
+    await recordReportExport(locals.actor, table);
 
     return new Response(reportToCsv(table), {
       headers: {

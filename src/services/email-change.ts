@@ -128,7 +128,7 @@ export async function confirmEmailChange(actor: Actor, token: string, now: Date 
   // The same verb staff changes write, and like theirs no addresses: the audit
   // answers "who changed the sign-in address", and erasure has one place to
   // reach for the addresses themselves.
-  await recordAudit({ actor, action: "member.email_changed", subjectId: r.memberId, detail: { via: "confirm-link" } });
+  await recordAudit({ actor, action: "member.email_changed", subjectId: r.memberId, detail: { via: "confirm-link" }, noticeAlsoTo: r.oldEmail ? [r.oldEmail] : [] });
 
   await noticeOldAddress({ memberId: r.memberId, firstName: r.firstName, oldEmail: r.oldEmail, newEmail: r.newEmail });
   return { state: "changed", newEmail: r.newEmail };

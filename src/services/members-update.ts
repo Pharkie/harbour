@@ -517,7 +517,7 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
   // Committed: the superadmins are told when it is a staff member's sign-in.
   if (emailChanged) {
     const { announceAudit } = await import("./audit.js");
-    void announceAudit(emailAuditId, "member.email_changed");
+    void announceAudit(emailAuditId, "member.email_changed", { alsoTo: previousEmail ? [previousEmail] : [] });
   }
   // The old address is told, as when the member changes it themselves.
   if (emailChanged) {

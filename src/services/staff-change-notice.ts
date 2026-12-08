@@ -58,6 +58,21 @@ type Row = Pick<typeof auditLog.$inferSelect, "action" | "actorLabel" | "subject
  *  link identifies it; an address is never put in the notice. */
 export const NO_NAME = "a record with no name";
 
+/**
+ * A member-supplied value, made safe to put in the notice: the body turns
+ * `[text](url)` into a link, so brackets and every other markup character go,
+ * an address becomes NO_NAME (never in the notice), and line breaks and runs of
+ * space collapse. A name that is nothing but markup is NO_NAME too.
+ */
+export function noticeText(raw: string): string {
+  const t = raw
+    .replace(/[^\s@]+@[^\s@]+/g, " ")
+    .replace(/[\[\]()<>*_`\\|~#]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return t || NO_NAME;
+}
+
 const rolesText = (v: unknown): string => {
   const list = Array.isArray(v) ? v : typeof v === "string" ? [v] : [];
   const names = list.map((r) => ROLE_LABELS[r as StaffRole | "member"] ?? String(r));
@@ -78,14 +93,14 @@ async function subjectIsStaff(subjectId: string | null): Promise<boolean> {
 async function subjectOf(subjectId: string | null): Promise<{ name: string; email: string | null }> {
   if (!subjectId) return { name: "a person", email: null };
   const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, email: members.email }).from(members).where(eq(members.id, subjectId)).limit(1);
-  return m ? { name: nameOf(m) || NO_NAME, email: m.email } : { name: NO_NAME, email: null };
+  return m ? { name: noticeText(nameOf(m)), email: m.email } : { name: NO_NAME, email: null };
 }
 
 export type Wording = { headline: string; what: string; /** Also told: a person who lost a superadmin role, whose address is not a superadmin's any more. */ alsoTo?: string[] };
 
 /** What the email says for one audit row, or null when it is not one to send. */
 export async function staffChangeWording(row: Row): Promise<Wording | null> {
-  const who = row.actorLabel;
+  const who = noticeText(row.actorLabel);
   const detail = (row.detail ?? {}) as Record<string, unknown>;
   switch (row.action) {
     case "member.role_changed": {
@@ -119,7 +134,8 @@ export async function staffChangeWording(row: Row): Promise<Wording | null> {
       if (!(await subjectIsStaff(row.subjectId))) return null;
       return { headline: "Staff password set", what: `The password of ${(await subjectOf(row.subjectId)).name} was set${detail.via === "reset-link" ? " through a password link" : ` by ${who}`}.` };
     case "member.email_changed":
-      // The old address is told by the member's own notice (services/email-change.ts).
+      // The old address is told too: the caller passes it as `alsoTo` (it is
+      // never stored in the audit row).
       if (!(await subjectIsStaff(row.subjectId))) return null;
       return { headline: "Staff sign-in email changed", what: `${who} changed the sign-in email of ${(await subjectOf(row.subjectId)).name}.` };
     case "export.database":
@@ -134,7 +150,7 @@ export async function staffChangeWording(row: Row): Promise<Wording | null> {
       // Only a report whose rows name people: an aggregate report is no disclosure.
       const people = typeof detail.people === "number" ? detail.people : 0;
       if (people <= 0) return null;
-      return { headline: "Report naming people run", what: `${who} ran the ${String(detail.report ?? "")} report, which names ${people} people.` };
+      return { headline: "Report naming people run", what: `${who} ran the ${noticeText(String(detail.report ?? ""))} report, which names ${people} ${people === 1 ? "person" : "people"}.` };
     }
     default:
       return null;
@@ -167,6 +183,7 @@ export async function sendStaffNotice(notice: { headline: string; what: string; 
         try {
           const { result } = await sendSystemEmail("staff-change-notice", address, { vars, ctaUrl });
           if (!result.ok) console.error(`[staff-change-notice] not sent: "${notice.headline}" (${result.reason})`);
+          else if (result.withheld) console.error(`[staff-change-notice] held by EMAIL_ONLY_TO: "${notice.headline}" went to nobody`);
         } catch (e) {
           console.error(`[staff-change-notice] not sent: "${notice.headline}" (${e instanceof Error ? e.message : String(e)})`);
         }
@@ -178,13 +195,13 @@ export async function sendStaffNotice(notice: { headline: string; what: string; 
 }
 
 /** Email about one audit row. Never throws. */
-export async function notifyStaffChange(auditId: string): Promise<void> {
+export async function notifyStaffChange(auditId: string, extra?: { alsoTo?: string[] }): Promise<void> {
   try {
     const [row] = await db.select().from(auditLog).where(eq(auditLog.id, auditId)).limit(1);
     if (!row || !isStaffChangeAction(row.action)) return;
     const wording = await staffChangeWording(row);
     if (!wording) return;
-    await sendStaffNotice({ ...wording, at: row.createdAt });
+    await sendStaffNotice({ ...wording, alsoTo: [...(wording.alsoTo ?? []), ...(extra?.alsoTo ?? [])], at: row.createdAt });
   } catch (e) {
     console.error(`[staff-change-notice] not sent (${e instanceof Error ? e.message : String(e)})`);
   }
@@ -194,9 +211,9 @@ export async function notifyStaffChange(auditId: string): Promise<void> {
  * Called by the audit write with the new row's id, once the row is committed.
  * Not awaited by the action it reports on.
  */
-export function noticeAuditEntry(auditId: string | undefined, action: string): void {
+export function noticeAuditEntry(auditId: string | undefined, action: string, extra?: { alsoTo?: string[] }): void {
   if (!auditId || !isStaffChangeAction(action)) return;
-  void notifyStaffChange(auditId);
+  void notifyStaffChange(auditId, extra);
 }
 
 /**
@@ -209,9 +226,10 @@ export async function noticeStaffRecordEnded(input: { actor: Parameters<typeof r
   try {
     if (input.roles.length === 0) return;
     const { actorLabel } = await resolveActor(input.actor);
-    const name = input.name || NO_NAME;
+    const name = noticeText(input.name);
     const held = rolesText(input.roles);
-    const what = input.kind === "erased" ? `${actorLabel} erased the record of ${name}, who held the roles: ${held}.` : `${actorLabel} merged the record of ${name}, who held the roles: ${held}, into another record.`;
+    const actorName = noticeText(actorLabel);
+    const what = input.kind === "erased" ? `${actorName} erased the record of ${name}, who held the roles: ${held}.` : `${actorName} merged the record of ${name}, who held the roles: ${held}, into another record.`;
     await sendStaffNotice({
       headline: input.kind === "erased" ? "Staff record erased" : "Staff record merged away",
       what,

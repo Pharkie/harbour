@@ -58,8 +58,7 @@ export async function resolveActor(actor: Actor, tx: DbOrTx = db): Promise<{ act
       .where(eq(members.id, actor.id))
       .limit(1);
     if (!who) return { actorId: null, actorLabel: `(deleted account ${actor.id.slice(0, 8)})` };
-    // Never an address as a label: it would be copied into the trail and the notices.
-    return { actorId: actor.id, actorLabel: nameOf(who) || "a record with no name" };
+    return { actorId: actor.id, actorLabel: nameOf(who) || who.email };
   }
   // A system actor (a cron job acting as staff) still needs attributing.
   if (actor?.role) return { actorId: null, actorLabel: `System (${actor.role})` };
@@ -78,10 +77,10 @@ function keyDetail(detail: Record<string, unknown> | undefined, key: string): Re
 
 /** Superadmins are emailed about staff-level changes (services/staff-change-notice.ts).
  *  Loaded when needed, so the audit write stays free of the people reads it makes. */
-export async function announceAudit(auditId: string | undefined, action: string): Promise<void> {
+export async function announceAudit(auditId: string | undefined, action: string, extra?: { alsoTo?: string[] }): Promise<void> {
   try {
     const { noticeAuditEntry } = await import("./staff-change-notice.js");
-    noticeAuditEntry(auditId, action);
+    noticeAuditEntry(auditId, action, extra);
   } catch (e) {
     console.error("[audit] notice failed", e);
   }
@@ -107,6 +106,8 @@ export async function recordAudit(input: {
   subjectId?: string | null;
   subjectLabel?: string | null;
   detail?: Record<string, unknown>;
+  /** Not stored: addresses the staff-change notice also goes to (an old sign-in address). */
+  noticeAlsoTo?: string[];
 }): Promise<void> {
   try {
     const { actorId, actorLabel } = await resolveActor(input.actor);
@@ -127,7 +128,7 @@ export async function recordAudit(input: {
         detail: viaKey ? keyDetail(input.detail, viaKey.name) : (input.detail ?? null),
       })
       .returning({ id: auditLog.id });
-    void announceAudit(row?.id, input.action);
+    void announceAudit(row?.id, input.action, { alsoTo: input.noticeAlsoTo });
   } catch (e) {
     console.error("[audit] failed to record", input.action, e);
   }

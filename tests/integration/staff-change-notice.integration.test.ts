@@ -19,6 +19,9 @@ vi.mock("../../src/services/system-emails.js", async (importOriginal) => ({
   sendSystemEmail,
 }));
 
+const { runReport } = vi.hoisted(() => ({ runReport: vi.fn() }));
+vi.mock("../../src/services/reports.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../src/services/reports.js")>()), runReport }));
+
 const hasDb = await testDbAvailable();
 
 // Every superadmin is emailed when staff access changes or the data is exported.
@@ -170,7 +173,9 @@ describe.skipIf(!hasDb)("staff change notice (integration)", () => {
     const { updateMember } = await import("../../src/services/members-update.js");
     await updateMember(admin, staffer, { email: "new-staffer@example.org" });
     // The old address's own notice ("email-changed") goes as well; this is the superadmins'.
-    await vi.waitFor(() => expect(sent().filter((m) => m.key === "staff-change-notice")).toHaveLength(2), { timeout: 8000 });
+    // Both superadmins, and the OLD sign-in address of the person whose email changed.
+    await vi.waitFor(() => expect(sent().filter((m) => m.key === "staff-change-notice")).toHaveLength(3), { timeout: 8000 });
+    expect(sent().filter((m) => m.key === "staff-change-notice").map((m) => m.to).sort()).toEqual(["first@example.org", "second@example.org", "staffer@example.org"]);
     expect(sent().find((m) => m.key === "staff-change-notice")!.vars.headline).toBe("Staff sign-in email changed");
     expect(sent().some((m) => m.key === "email-changed")).toBe(true);
   });
@@ -196,6 +201,56 @@ describe.skipIf(!hasDb)("staff change notice (integration)", () => {
     const { eraseMember } = await import("../../src/services/member-erase.js");
     await eraseMember(admin, plain, "Pla In");
     await none();
+  });
+
+  it("tells the old sign-in address too when the member confirms a new one themselves", async () => {
+    await audit.recordAudit({ actor: { id: staffer, role: "events_admin" }, action: "member.email_changed", subjectId: staffer, detail: { via: "confirm-link" }, noticeAlsoTo: ["old-staffer@example.org"] });
+    await vi.waitFor(() => expect(sendSystemEmail).toHaveBeenCalledTimes(3), { timeout: 8000 });
+    expect(sent().map((m) => m.to).sort()).toEqual(["first@example.org", "old-staffer@example.org", "second@example.org"]);
+  });
+
+  it("puts no markup of a member's name in the notice: a link in a name is not a link", async () => {
+    await db.insert(schema.members).values({ id: "00000000-0000-0000-0000-0000000000b4", email: "evil@example.org", firstName: "[Confirm your sign-in](https://evil.example)", lastName: "<b>x</b>" });
+    await grantRoles("00000000-0000-0000-0000-0000000000b4", ["events_admin"]);
+    await audit.recordAudit({ actor: admin, action: "member.2fa_reset", subjectId: "00000000-0000-0000-0000-0000000000b4" });
+    const m = await one();
+    expect(m.vars.what).not.toMatch(/[\[\]()<>]/);
+    const { inlineText } = await import("../../src/services/email-templates.js");
+    expect(inlineText(m.vars.what)).not.toContain("<a ");
+  });
+
+  it("an actor with no name is named as a record with no name in the notice, while the trail keeps its label", async () => {
+    const nameless = "00000000-0000-0000-0000-0000000000b5";
+    await db.insert(schema.members).values({ id: nameless, email: "nameless-actor@example.org", firstName: "", lastName: "" });
+    await grantRoles(nameless, ["superadmin"]);
+    await audit.recordAudit({ actor: { id: nameless, role: "superadmin" }, action: "export.database", detail: {} });
+    await vi.waitFor(() => expect(sendSystemEmail).toHaveBeenCalled(), { timeout: 8000 });
+    expect(sent()[0]!.vars.what).toBe("a record with no name downloaded the full export of people and records.");
+    const [row] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "export.database"));
+    expect(row!.actorLabel).toBe("nameless-actor@example.org");
+  });
+
+  it("logs one line when EMAIL_ONLY_TO holds a notice back", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    sendSystemEmail.mockResolvedValue({ result: { ok: true as const, messageId: "", withheld: true as const } as never, subject: "s", text: "t", html: "h" });
+    await audit.recordAudit({ actor: admin, action: "export.database", detail: {} });
+    await vi.waitFor(() => expect(err.mock.calls.some((c) => String(c[0]).includes("held by EMAIL_ONLY_TO"))).toBe(true));
+    err.mockRestore();
+  });
+
+  it("an admin CSV download of a report that names people notifies, through the route; a report of events does not", async () => {
+    const { GET } = await import("../../src/pages/api/reports/[key].js");
+    const run = async (key: string) => {
+      const url = new URL(`https://harbour.test/api/reports/${key}?format=csv`);
+      return (GET as unknown as (c: unknown) => Promise<Response>)({ params: { key }, url, request: new Request(url), locals: { actor: admin } });
+    };
+    runReport.mockResolvedValueOnce({ key: "events", title: "t", columns: [{ key: "a", label: "A" }], rows: [{ cells: ["x"], drill: { to: "event", params: { id: "e1" } } }] });
+    expect((await run("events")).status).toBe(200);
+    await none();
+    runReport.mockResolvedValueOnce({ key: "renewals-due", title: "t", columns: [{ key: "a", label: "A" }], rows: [{ cells: ["x"], drill: { to: "member", params: { id: plain } } }, { cells: ["y"], drill: { to: "event", params: { id: "e1" } } }] });
+    expect((await run("renewals-due")).status).toBe(200);
+    const m = await one();
+    expect(m.vars.what).toBe("Aud Itor ran the renewals-due report, which names 1 person.");
   });
 
   it("notifies for the postal list, and for a report only when it names people", async () => {
