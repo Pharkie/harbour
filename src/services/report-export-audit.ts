@@ -11,9 +11,9 @@ export const peopleNamedBy = (table: ReportTable): number => table.rows.filter((
  * run), written the same way on both paths. `people` is what decides whether the
  * superadmins are emailed (services/staff-change-notice.ts).
  */
-export async function recordReportExport(actor: Actor, table: ReportTable): Promise<void> {
+export async function recordReportExport(by: Actor, table: ReportTable): Promise<void> {
   await recordAudit({
-    actor,
+    actor: by,
     action: "export.report",
     detail: { report: table.key, rows: table.rows.length, people: peopleNamedBy(table), from: table.period?.from ?? null, to: table.period?.to ?? null },
   });

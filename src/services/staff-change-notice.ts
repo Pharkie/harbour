@@ -67,7 +67,7 @@ export const NO_NAME = "a record with no name";
 export function noticeText(raw: string): string {
   const t = raw
     .replace(/[^\s@]+@[^\s@]+/g, " ")
-    .replace(/[\[\]()<>*_`\\|~#]/g, "")
+    .replace(/[[\]()<>*_`\\|~#]/g, "")
     .replace(/\s+/g, " ")
     .trim();
   return t || NO_NAME;
