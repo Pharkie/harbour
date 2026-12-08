@@ -5,6 +5,7 @@ import { auditLog, memberRoles, members } from "../db/schema/index.js";
 import type { AuditAction } from "../lib/audit-actions.js";
 import { ROLE_LABELS, type StaffRole } from "../lib/capabilities.js";
 import { baseUrl } from "../lib/env.js";
+import { fullDateTime } from "../lib/format.js";
 import { nameOf } from "../lib/member-name.js";
 import { roleHolderRecipients } from "./staff-roles.js";
 
@@ -51,10 +52,7 @@ const rolesText = (v: unknown): string => {
   return names.length ? names.join(", ") : ROLE_LABELS.member;
 };
 
-const whenText = (at: Date): string =>
-  new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })
-    .format(at)
-    .replace(",", "");
+const whenText = fullDateTime;
 
 /** Does the person the change was done to hold a staff role now? */
 async function subjectIsStaff(subjectId: string | null): Promise<boolean> {

@@ -18,7 +18,6 @@ import { agentRequest } from "./agent-request.js";
 import { assertCan, assertSection, ServiceError, type Actor } from "./authz.js";
 import { holdsRole } from "../lib/capabilities.js";
 import { nameOf } from "../lib/member-name.js";
-import { noticeAuditEntry } from "./staff-change-notice.js";
 
 // Staff-action audit trail. WRITES and EXPORTS, not reads (migration 0104 explains
 // why). It answers "who changed this member's record, and when", the question a
@@ -76,6 +75,17 @@ function keyDetail(detail: Record<string, unknown> | undefined, key: string): Re
   return { ...detail, viaKey: key, ...(request ? { keyRequest: request } : {}) };
 }
 
+/** Superadmins are emailed about staff-level changes (services/staff-change-notice.ts).
+ *  Loaded when needed, so the audit write stays free of the people reads it makes. */
+async function announce(auditId: string | undefined, action: string, afterCommit = false): Promise<void> {
+  try {
+    const { noticeAuditEntry } = await import("./staff-change-notice.js");
+    noticeAuditEntry(auditId, action, { afterCommit });
+  } catch (e) {
+    console.error("[audit] notice failed", e);
+  }
+}
+
 /**
  * Record something a staff member did.
  *
@@ -116,8 +126,7 @@ export async function recordAudit(input: {
         detail: viaKey ? keyDetail(input.detail, viaKey.name) : (input.detail ?? null),
       })
       .returning({ id: auditLog.id });
-    // Superadmins are emailed about staff-level changes (services/staff-change-notice.ts).
-    noticeAuditEntry(row?.id, input.action);
+    void announce(row?.id, input.action);
   } catch (e) {
     console.error("[audit] failed to record", input.action, e);
   }
@@ -146,7 +155,7 @@ export async function recordAuditIn(
       detail: viaKey ? keyDetail(input.detail, viaKey.name) : (input.detail ?? null),
     })
     .returning({ id: auditLog.id });
-  noticeAuditEntry(row?.id, input.action, { afterCommit: true });
+  void announce(row?.id, input.action, true);
 }
 
 export type AuditEntry = {
