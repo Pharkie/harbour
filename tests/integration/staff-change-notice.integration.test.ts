@@ -216,7 +216,7 @@ describe.skipIf(!hasDb)("staff change notice (integration)", () => {
     const m = await one();
     expect(m.vars.what).not.toMatch(/[\[\]()<>]/);
     const { inlineText } = await import("../../src/services/email-templates.js");
-    expect(inlineText(m.vars.what)).not.toContain("<a ");
+    expect(inlineText(m.vars.what ?? "")).not.toContain("<a ");
   });
 
   it("an actor with no name is named as a record with no name in the notice, while the trail keeps its label", async () => {
