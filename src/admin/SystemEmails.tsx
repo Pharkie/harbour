@@ -69,6 +69,7 @@ export type SystemEmail = {
   name: string;
   when: string;
   editable: boolean;
+  fixedWording?: boolean;
   category: SystemEmailCategory;
   subgroup: SystemEmailSubgroup | null;
   alwaysSends: boolean;

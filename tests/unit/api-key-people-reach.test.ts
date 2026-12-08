@@ -83,6 +83,7 @@ function piiFor(source: string): (text: string) => boolean {
 const QUIET: Record<string, string> = {
   actorLabel: "the acting staff member's own name, for the audit trail",
   resolveActor: "the acting staff member's own name, for the audit trail",
+  noticeAuditEntry: "emails the superadmins about a staff-level change, naming the staff involved; returns nothing",
   start: "starts the job workers; returns nothing",
   labelFor: "the acting staff member's own name, for an issue build's log",
   scheduledSendRefused: "alerts the scheduler and key owners and audits; returns nothing",

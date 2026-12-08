@@ -75,6 +75,17 @@ function keyDetail(detail: Record<string, unknown> | undefined, key: string): Re
   return { ...detail, viaKey: key, ...(request ? { keyRequest: request } : {}) };
 }
 
+/** Superadmins are emailed about staff-level changes (services/staff-change-notice.ts).
+ *  Loaded when needed, so the audit write stays free of the people reads it makes. */
+export async function announceAudit(auditId: string | undefined, action: string, extra?: { alsoTo?: string[] }): Promise<void> {
+  try {
+    const { noticeAuditEntry } = await import("./staff-change-notice.js");
+    noticeAuditEntry(auditId, action, extra);
+  } catch (e) {
+    console.error("[audit] notice failed", e);
+  }
+}
+
 /**
  * Record something a staff member did.
  *
@@ -95,6 +106,8 @@ export async function recordAudit(input: {
   subjectId?: string | null;
   subjectLabel?: string | null;
   detail?: Record<string, unknown>;
+  /** Not stored: addresses the staff-change notice also goes to (an old sign-in address). */
+  noticeAlsoTo?: string[];
 }): Promise<void> {
   try {
     const { actorId, actorLabel } = await resolveActor(input.actor);
@@ -104,14 +117,18 @@ export async function recordAudit(input: {
     const { requestKey } = await import("./api-keys.js");
     const viaKey = input.actor?.viaKey ?? requestKey.getStore();
 
-    await db.insert(auditLog).values({
-      actorId,
-      actorLabel: viaKey ? `${actorLabel} via key ${viaKey.name}` : actorLabel,
-      action: input.action,
-      subjectId: input.subjectId ?? null,
-      subjectLabel: input.subjectLabel ?? null,
-      detail: viaKey ? keyDetail(input.detail, viaKey.name) : (input.detail ?? null),
-    });
+    const [row] = await db
+      .insert(auditLog)
+      .values({
+        actorId,
+        actorLabel: viaKey ? `${actorLabel} via key ${viaKey.name}` : actorLabel,
+        action: input.action,
+        subjectId: input.subjectId ?? null,
+        subjectLabel: input.subjectLabel ?? null,
+        detail: viaKey ? keyDetail(input.detail, viaKey.name) : (input.detail ?? null),
+      })
+      .returning({ id: auditLog.id });
+    void announceAudit(row?.id, input.action, { alsoTo: input.noticeAlsoTo });
   } catch (e) {
     console.error("[audit] failed to record", input.action, e);
   }
@@ -121,22 +138,31 @@ export async function recordAudit(input: {
  * `recordAudit` inside the caller's transaction, and it DOES throw: the entry
  * lands with the change or neither does (a failed insert would abort the
  * transaction anyway).
+ *
+ * 🛑 IT RETURNS THE ROW'S ID AND ANNOUNCES NOTHING: for a verb the superadmins
+ * are emailed about (`STAFF_CHANGE_ACTIONS`), the caller calls
+ * `announceAudit(id, action)` after its transaction resolves, so a change
+ * that rolled back is never announced and a slow commit never loses the email.
  */
 export async function recordAuditIn(
   tx: DbOrTx,
   input: { actor: Actor; action: AuditAction; subjectId?: string | null; subjectLabel?: string | null; detail?: Record<string, unknown> },
-): Promise<void> {
+): Promise<string | undefined> {
   const { actorId, actorLabel } = await resolveActor(input.actor, tx);
   const { requestKey } = await import("./api-keys.js");
   const viaKey = input.actor?.viaKey ?? requestKey.getStore();
-  await tx.insert(auditLog).values({
-    actorId,
-    actorLabel: viaKey ? `${actorLabel} via key ${viaKey.name}` : actorLabel,
-    action: input.action,
-    subjectId: input.subjectId ?? null,
-    subjectLabel: input.subjectLabel ?? null,
-    detail: viaKey ? keyDetail(input.detail, viaKey.name) : (input.detail ?? null),
-  });
+  const [row] = await tx
+    .insert(auditLog)
+    .values({
+      actorId,
+      actorLabel: viaKey ? `${actorLabel} via key ${viaKey.name}` : actorLabel,
+      action: input.action,
+      subjectId: input.subjectId ?? null,
+      subjectLabel: input.subjectLabel ?? null,
+      detail: viaKey ? keyDetail(input.detail, viaKey.name) : (input.detail ?? null),
+    })
+    .returning({ id: auditLog.id });
+  return row?.id;
 }
 
 export type AuditEntry = {

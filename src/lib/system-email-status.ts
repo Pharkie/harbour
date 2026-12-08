@@ -91,6 +91,7 @@ const SENT_BY: Record<string, SentBy> = {
   "proposal-accepted": "staff",
   "proposal-declined": "staff",
   "journal-call-ready": "staff",
+  "staff-change-notice": "staff",
   "renewal-approved": "staff",
   "renewal-queried": "staff",
   // Staff set the dates on the issue, the conference or the event.

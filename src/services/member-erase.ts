@@ -17,6 +17,7 @@ import {
   eventWaitingList,
   memberCommunications,
   memberNotes,
+  memberRoles,
   members,
   memberships,
   appSettings,
@@ -227,6 +228,10 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   const expected = nameOf(person).toLowerCase().replace(/\s+/g, " ");
   if (typedName.trim().toLowerCase().replace(/\s+/g, " ") !== expected) return { ok: false, reason: "name_mismatch" };
 
+  // A staff record's roles go with it by cascade and write no role change, so
+  // what they held is read now, to tell the superadmins afterwards.
+  const heldStaffRoles = (await db.select({ role: memberRoles.role }).from(memberRoles).where(eq(memberRoles.memberId, memberId))).map((r) => r.role);
+
   // 🛑 EVERY RECORD THAT WAS THIS PERSON. A merge keeps the duplicate as a
   // soft-deleted row with its name, phone and address (services/member-merge.ts),
   // pointing at the survivor through `merged_into_id`. Each one, and anything
@@ -285,6 +290,10 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // One row each. The cascades do the rest, and the `set null` columns leave
   // the anonymised rows the inventory promised.
   await db.delete(members).where(inArray(members.id, records.map((r) => r.id)));
+  if (heldStaffRoles.length > 0) {
+    const { noticeStaffRecordEnded } = await import("./staff-change-notice.js");
+    void noticeStaffRecordEnded({ actor, kind: "erased", name: nameOf(person), roles: heldStaffRoles, email: person.email });
+  }
   return { ok: true };
 }
 
