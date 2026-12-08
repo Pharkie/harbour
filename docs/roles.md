@@ -164,8 +164,9 @@ nothing more, and each download is an `export.postal_list` line in Activity.
 **Being on the committee is not a role and not a tier**, and grants no admin
 access. It is derived from the committee record: an active position in the
 `exec` grouping with the person linked to it (`isOnExco`,
-`services/committee.ts`). Exec only (subcommittee and volunteer roles do not
-carry it), and no expiry: term dates are shown, not read, so it ends when
+`services/committee.ts`). Every post a person holds shows on their record as its
+own badge, naming the post and whether it is ExCo or Subcommittee; only the
+free event place is ExCo's alone. No expiry: term dates are shown, not read, so it ends when
 someone removes the appointment (`tests/integration/exco-badge.integration.test.ts`).
 
 Positions are edited only on the committee page (`/admin/committee`, in the

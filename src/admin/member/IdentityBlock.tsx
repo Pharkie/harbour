@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { Link } from "react-router-dom";
 
 import { avatarColors } from "../../lib/avatar";
 import { registersShort, registersShown } from "../../lib/member-options";
@@ -10,6 +9,7 @@ import { initials, type AdminMemberFull, type Member } from "../data";
 import { inputCls } from "../field-styles";
 import { FilingMenu, type FilingItem } from "../record/FilingMenu";
 import { ArchivedTag, StatusTag } from "../Shell";
+import { CommitteeBadges } from "./CommitteeBadges";
 import type { MemberPhoto } from "./photo";
 import type { RecordAccess, SetFull } from "./types";
 
@@ -173,17 +173,14 @@ export function IdentityBlock({
           {/* The record STATES the committee post and does not offer to change
               it: the committee page owns appointments, being the only screen
               that can show whether a position is already held and whether it
-              takes more than one person. The chip IS the link (§44).
+              takes more than one person. Each badge IS the link (§44).
 
-              It carries hm-control because it is the only route to the
-              committee record and needs a full tap target on a phone: a bare chip
-              link is exactly what a sweep filtered on `button, a.hm-control` cannot
-              see (§61). */}
-          {full && full.committee.length > 0 && (
-            <Link to="/committee" className="tag hm-control no-underline hover:text-primary">
-              ★ {full.committee.map((c) => c.title).join(" · ")} ↗
-            </Link>
-          )}
+              One badge per post held, exec and subcommittee alike, never one
+              chip for several. Each carries hm-control because it is a route to
+              the committee record and needs a full tap target on a phone: a bare
+              chip link is exactly what a sweep filtered on `button, a.hm-control`
+              cannot see (§61). */}
+          {full && <CommitteeBadges committee={full.committee} />}
         </div>
         {/* Name, then the two things that qualify WHICH person this is
             (their registers and where they are) at a size that reads as a
