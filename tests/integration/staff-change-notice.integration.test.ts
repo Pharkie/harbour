@@ -214,7 +214,7 @@ describe.skipIf(!hasDb)("staff change notice (integration)", () => {
     await grantRoles("00000000-0000-0000-0000-0000000000b4", ["events_admin"]);
     await audit.recordAudit({ actor: admin, action: "member.2fa_reset", subjectId: "00000000-0000-0000-0000-0000000000b4" });
     const m = await one();
-    expect(m.vars.what).not.toMatch(/[\[\]()<>]/);
+    expect(m.vars.what).not.toMatch(/[[\]()<>]/);
     const { inlineText } = await import("../../src/services/email-templates.js");
     expect(inlineText(m.vars.what ?? "")).not.toContain("<a ");
   });
