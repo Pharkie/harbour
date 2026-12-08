@@ -12,6 +12,7 @@ import { useEventLookups } from "./event/lookups";
 import { TicketFields } from "./event/TicketsTab";
 import { focusRefusedPrice, PRICE_MISSING, refuseMissingPrices } from "./event/TicketTierRows";
 import { LoadError, loadJson, loadMessage } from "./useLoad";
+import { cpdHoursToSave } from "../lib/event-cpd";
 
 // ADD AN EVENT — ONE PAGE, TOP TO BOTTOM.
 //
@@ -206,7 +207,7 @@ export function NewEvent({ me }: { me: Me }) {
           onlinePlatform: draft.onlinePlatform,
           contactFormEnabled: draft.contactFormEnabled,
           organisers: draft.organisers,
-          cpdHours: draft.cpdHours,
+          cpdHours: cpdHoursToSave(draft),
           cpdActivityType: draft.cpdActivityType,
           imageId: draft.imageId,
           links: draft.links.filter((l) => l.text.trim() && l.url.trim()),

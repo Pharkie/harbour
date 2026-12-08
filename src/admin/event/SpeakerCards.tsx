@@ -8,6 +8,7 @@ import { fileDropRef } from "../../lib/file-drop";
 import { shortDate } from "../../lib/format";
 import { cropPhoto } from "../../lib/photo-crop";
 import { inputCls, lbl } from "../field-styles";
+import type { EventImage } from "./PicturePicker";
 
 /**
  * A card for each speaker and host picked from People: the name this event
@@ -226,6 +227,104 @@ export function PhotoChoice({ card, onChange }: { card: EventPersonCard; onChang
           </label>
         </div>
       </Dialog>
+    </div>
+  );
+}
+
+/**
+ * A guest speaker's photo: Initials, or an upload through the same crop. A
+ * guest has no record and so no profile photo to offer. The cropped square goes
+ * into the picture library at once (the guest's row holds only its id) and the
+ * row is saved with the rest of the form.
+ */
+export function GuestPhotoChoice({
+  name,
+  seed,
+  image,
+  onUploaded,
+  onClear,
+}: {
+  name: string;
+  seed: string;
+  image: EventImage | undefined;
+  onUploaded: (image: EventImage) => void;
+  onClear: () => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const who = name.trim() || "the speaker";
+  const uploaded = image != null;
+
+  const takeFile = async (file: File) => {
+    setError(null);
+    let blob: Blob | null;
+    try {
+      blob = await cropPhoto(file, { title: `Position the photo of ${who}`, useLabel: "Use this photo" });
+    } catch {
+      setError("That file isn’t a photo this browser can read. Use a JPEG, PNG or WebP.");
+      return;
+    }
+    if (!blob) return;
+    setBusy(true);
+    try {
+      const body = new FormData();
+      body.append("file", new File([blob], `${who} photo.jpg`, { type: blob.type || "image/jpeg" }));
+      const r = await fetch("/api/events/images", { method: "POST", body });
+      const d = (await r.json()) as (EventImage & { error?: string }) | { error: string };
+      if (!r.ok || !("id" in d)) throw new Error(("error" in d && d.error) || "Upload failed.");
+      onUploaded(d);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Upload failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const option = (checked: boolean, text: string, onPick: () => void) => (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      disabled={busy}
+      className={`min-h-11 rounded border px-3 text-ui-sm pointer-fine:min-h-8 ${checked ? "border-primary bg-accent text-foreground" : "border-[var(--border-control)] bg-surface text-foreground-muted hover:border-foreground-subtle"}`}
+      onClick={onPick}
+    >
+      {text}
+    </button>
+  );
+
+  return (
+    <div>
+      <span className={lbl} id={`guest-photo-${seed}`}>
+        Photo
+      </span>
+      <div data-file-drop ref={fileDropRef} className="mt-1 flex flex-wrap items-center gap-3 rounded border border-dashed border-border bg-recessed px-3 py-2">
+        <Face photoUrl={image?.url ?? null} initials={initialsFromName(name) || "?"} seed={seed} className="h-14 w-14 text-[1.25rem]" />
+        <div role="radiogroup" aria-labelledby={`guest-photo-${seed}`} className="flex flex-wrap gap-1.5">
+          {option(!uploaded, "Initials", onClear)}
+          {option(uploaded, busy ? "Uploading…" : uploaded ? "Uploaded photo" : "Upload a photo", () => input.current?.click())}
+        </div>
+        {uploaded && (
+          <button type="button" className="min-h-11 text-ui-sm text-primary hover:underline pointer-fine:min-h-0" onClick={() => input.current?.click()}>
+            Replace
+          </button>
+        )}
+        <input
+          ref={input}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          className="sr-only"
+          tabIndex={-1}
+          aria-label={`Photo of ${who}`}
+          onChange={(ev) => {
+            const f = ev.target.files?.[0];
+            ev.target.value = "";
+            if (f) void takeFile(f);
+          }}
+        />
+      </div>
+      {error && <p className="mt-1 text-ui-xs text-bad">{error}</p>}
     </div>
   );
 }

@@ -16,6 +16,8 @@ import { useConfirm } from "./useConfirm";
 export type Venue = { id: string; name: string; address: string | null; city: string | null; postcode: string | null; mapsUrl: string | null; editable?: boolean };
 
 
+const MANAGE = "__manage__";
+
 type Draft = { name: string; address: string; city: string; postcode: string; mapsUrl: string };
 const emptyDraft: Draft = { name: "", address: "", city: "", postcode: "", mapsUrl: "" };
 const toDraft = (v: Venue): Draft => ({ name: v.name, address: v.address ?? "", city: v.city ?? "", postcode: v.postcode ?? "", mapsUrl: v.mapsUrl ?? "" });
@@ -126,7 +128,23 @@ export function VenueManager({
   return (
     <div>
       <span className={lbl}>Venue</span>
-      <select className={`${inputCls} mt-1.5 block w-full`} aria-label="Venue" value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
+      {/* "Manage venues" is the list's last entry: choosing it opens the manager
+          and leaves the venue as it was. */}
+      <select
+        className={`${inputCls} mt-1.5 block w-full`}
+        aria-label="Venue"
+        value={manage ? MANAGE : (value ?? "")}
+        onChange={(e) => {
+          if (e.target.value === MANAGE) {
+            setManage(true);
+            setAdding(false);
+            setEditingId(null);
+            return;
+          }
+          setManage(false);
+          onChange(e.target.value || null);
+        }}
+      >
         <option value="">— Choose a venue —</option>
         {venues.map((v) => (
           <option key={v.id} value={v.id}>
@@ -134,21 +152,8 @@ export function VenueManager({
             {v.postcode ? ` (${v.postcode})` : ""}
           </option>
         ))}
+        <option value={MANAGE}>Manage venues</option>
       </select>
-      <div className="mt-1.5 flex items-center gap-4">
-        <button
-          type="button"
-          className="text-ui-xs text-primary underline-offset-2 hover:underline"
-          aria-expanded={manage}
-          onClick={() => {
-            setManage((m) => !m);
-            setAdding(false);
-            setEditingId(null);
-          }}
-        >
-          {manage ? "Done managing venues" : "Manage venues"}
-        </button>
-      </div>
 
       {manage && (
         <div className="mt-2 rounded border border-border bg-recessed p-3">
@@ -223,7 +228,7 @@ export function VenueManager({
           ) : (
             <button
               type="button"
-              className="btn btn-ghost mt-3 px-3 py-1.5 text-ui-xs"
+              className="btn btn-ghost btn-sm mt-3"
               onClick={() => {
                 setAdding(true);
                 setEditingId(null);
@@ -234,6 +239,9 @@ export function VenueManager({
             </button>
           )}
 
+          <button type="button" className="mt-3 block text-ui-xs text-primary underline-offset-2 hover:underline" onClick={() => setManage(false)}>
+            Done managing venues
+          </button>
           {err && <p className="mt-2 text-ui-xs text-primary">{err}</p>}
         </div>
       )}

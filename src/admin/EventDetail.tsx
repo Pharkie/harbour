@@ -43,6 +43,7 @@ import { CONFERENCE_CATEGORY } from "../lib/event-comp";
 import { placesLine } from "../lib/event-capacity";
 import { onSaleLabel } from "../lib/event-on-sale";
 import { eventEndedLocal, speakerEmailErrors } from "../lib/event-speakers";
+import { cpdHoursToSave } from "../lib/event-cpd";
 import { programmeReachable, type EventNoteAudience } from "../lib/event-notes";
 import { inputCls } from "./field-styles";
 
@@ -416,7 +417,7 @@ export function EventDetail({ basemap, me }: { basemap?: BasemapStyles; me: Me }
         onlinePlatform: d.onlinePlatform,
         contactFormEnabled: d.contactFormEnabled,
         organisers: d.organisers,
-        cpdHours: d.cpdHours,
+        cpdHours: cpdHoursToSave(d),
         cpdActivityType: d.cpdActivityType,
         imageId: d.imageId,
         links: d.links.filter((l) => l.text.trim() && l.url.trim()),

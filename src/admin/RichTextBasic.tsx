@@ -185,7 +185,7 @@ function Toolbar({ editor, onHeight }: { editor: Editor; onHeight: (px: number) 
  *  restate it because `setOptions` replaces `editorProps` wholesale rather than
  *  merging. Two copies of the literal is how an editor loses its styling in
  *  silence. */
-const EDITOR_CLASS = "prose-page prose-event min-h-[20rem] px-3 py-2 focus:outline-none";
+const EDITOR_CLASS = "prose-page prose-event min-h-[10.5rem] px-3 py-2 focus:outline-none";
 
 export function RichTextBasic({ html, onChange, label }: { html: string; onChange: (html: string) => void; label: string }) {
   const [barHeight, setBarHeight] = useState(36);
