@@ -58,7 +58,8 @@ export async function resolveActor(actor: Actor, tx: DbOrTx = db): Promise<{ act
       .where(eq(members.id, actor.id))
       .limit(1);
     if (!who) return { actorId: null, actorLabel: `(deleted account ${actor.id.slice(0, 8)})` };
-    return { actorId: actor.id, actorLabel: nameOf(who) || who.email };
+    // Never an address as a label: it would be copied into the trail and the notices.
+    return { actorId: actor.id, actorLabel: nameOf(who) || "a record with no name" };
   }
   // A system actor (a cron job acting as staff) still needs attributing.
   if (actor?.role) return { actorId: null, actorLabel: `System (${actor.role})` };
@@ -77,10 +78,10 @@ function keyDetail(detail: Record<string, unknown> | undefined, key: string): Re
 
 /** Superadmins are emailed about staff-level changes (services/staff-change-notice.ts).
  *  Loaded when needed, so the audit write stays free of the people reads it makes. */
-async function announce(auditId: string | undefined, action: string, afterCommit = false): Promise<void> {
+export async function announceAudit(auditId: string | undefined, action: string): Promise<void> {
   try {
     const { noticeAuditEntry } = await import("./staff-change-notice.js");
-    noticeAuditEntry(auditId, action, { afterCommit });
+    noticeAuditEntry(auditId, action);
   } catch (e) {
     console.error("[audit] notice failed", e);
   }
@@ -126,7 +127,7 @@ export async function recordAudit(input: {
         detail: viaKey ? keyDetail(input.detail, viaKey.name) : (input.detail ?? null),
       })
       .returning({ id: auditLog.id });
-    void announce(row?.id, input.action);
+    void announceAudit(row?.id, input.action);
   } catch (e) {
     console.error("[audit] failed to record", input.action, e);
   }
@@ -136,11 +137,16 @@ export async function recordAudit(input: {
  * `recordAudit` inside the caller's transaction, and it DOES throw: the entry
  * lands with the change or neither does (a failed insert would abort the
  * transaction anyway).
+ *
+ * 🛑 IT RETURNS THE ROW'S ID AND ANNOUNCES NOTHING: for a verb the superadmins
+ * are emailed about (`STAFF_CHANGE_ACTIONS`), the caller calls
+ * `announceAudit(id, action)` after its transaction resolves, so a change
+ * that rolled back is never announced and a slow commit never loses the email.
  */
 export async function recordAuditIn(
   tx: DbOrTx,
   input: { actor: Actor; action: AuditAction; subjectId?: string | null; subjectLabel?: string | null; detail?: Record<string, unknown> },
-): Promise<void> {
+): Promise<string | undefined> {
   const { actorId, actorLabel } = await resolveActor(input.actor, tx);
   const { requestKey } = await import("./api-keys.js");
   const viaKey = input.actor?.viaKey ?? requestKey.getStore();
@@ -155,7 +161,7 @@ export async function recordAuditIn(
       detail: viaKey ? keyDetail(input.detail, viaKey.name) : (input.detail ?? null),
     })
     .returning({ id: auditLog.id });
-  void announce(row?.id, input.action, true);
+  return row?.id;
 }
 
 export type AuditEntry = {

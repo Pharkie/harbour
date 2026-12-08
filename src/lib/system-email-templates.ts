@@ -222,6 +222,12 @@ export type EditableEmailDef = {
   subgroup?: SystemEmailSubgroup;
   /** Placeholders the send fills; shown in the editor as the available tokens. */
   placeholders: EmailPlaceholder[];
+  /**
+   * 🛑 THE WORDING CANNOT BE CHANGED, by anyone: no override is read at send
+   * time and none is saved. For an alarm that a stolen superadmin session
+   * could otherwise blunt (the staff change notice).
+   */
+  fixedWording?: true;
   /** Sample values used to render the admin preview (never sent). */
   sample: Record<string, string>;
   /** Optional key/value facts shown as a panel under the heading (values may use
@@ -721,7 +727,8 @@ export const EDITABLE_EMAILS: Record<SystemEmailKey, EditableEmailBody> = {
   // exported data.
   "staff-change-notice": {
     name: "Staff change notice",
-    when: "To every superadmin when a staff role changes, a staff member’s password or two-factor sign-in is reset, or the people or database export is downloaded.",
+    fixedWording: true,
+    when: "To every superadmin when staff access changes (a role, a password, two-factor, a sign-in email, an erased or merged staff record) or people’s details are exported.",
     kind: "action",
     unsigned: true,
     category: "account",

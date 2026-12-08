@@ -336,7 +336,7 @@ export function SystemEmailPage({ me }: { me: Me }) {
             captioned — when it sends, whether a member can turn it off, and
             whether there is any wording to edit. */}
         <p className="mt-1 max-w-[70ch] text-ui-sm leading-[1.5] text-foreground-subtle">{def.when}</p>
-        {!def.editable && <p className="mt-1 text-ui-xs text-foreground-subtle">Built from the event's own details when sent, so there's no set wording to edit.</p>}
+        {!def.editable && <p className="mt-1 text-ui-xs text-foreground-subtle">{def.fixedWording ? "Its wording is fixed." : "Built from the event's own details when sent, so there's no set wording to edit."}</p>}
 
         {/* 🛑 `lg:flex-1 lg:min-h-0` — the row is as tall as the window allows,
             and the two columns are a GRID, so they end together by construction

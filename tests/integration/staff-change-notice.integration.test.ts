@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getTestDb, grantRoles, resetDb, testDbAvailable } from "./helpers.js";
@@ -55,11 +56,15 @@ describe.skipIf(!hasDb)("staff change notice (integration)", () => {
     await grantRoles(staffer, ["events_admin"]);
   });
 
-  const sent = () => sendSystemEmail.mock.calls.map((c) => ({ key: c[0], to: c[1], vars: c[2].vars!, ctaUrl: c[2].ctaUrl }));
-  const one = async () => {
-    await vi.waitFor(() => expect(sendSystemEmail).toHaveBeenCalledTimes(1), { timeout: 8000 });
-    return sent()[0]!;
+  const sent = () => sendSystemEmail.mock.calls.map((c) => ({ key: c[0], to: c[1] as string, vars: c[2].vars!, ctaUrl: c[2].ctaUrl }));
+  /** One notice, sent once to each of `n` people: the same words, one message each. */
+  const notices = async (n = 2) => {
+    await vi.waitFor(() => expect(sendSystemEmail).toHaveBeenCalledTimes(n), { timeout: 8000 });
+    const all = sent();
+    expect(new Set(all.map((m) => m.vars.what)).size).toBe(1);
+    return { ...all[0]!, to: all.map((m) => m.to).sort() };
   };
+  const one = () => notices(2);
   const none = async () => {
     await new Promise((r) => setTimeout(r, 400));
     expect(sendSystemEmail).not.toHaveBeenCalled();
@@ -69,30 +74,29 @@ describe.skipIf(!hasDb)("staff change notice (integration)", () => {
     await audit.recordAudit({ actor: admin, action: "member.role_changed", subjectId: staffer, subjectLabel: "Ste Ffer", detail: { from: "member", to: ["events_admin"] } });
     const m = await one();
     expect(m.key).toBe("staff-change-notice");
-    expect([...(m.to as string[])].sort()).toEqual(["first@example.org", "second@example.org"]);
+    expect(m.to).toEqual(["first@example.org", "second@example.org"]);
     expect(m.vars.what).toBe("Aud Itor changed the roles of Ste Ffer: from Member to Events admin.");
     expect(m.vars.when).toMatch(/2\d{3}/);
     expect(m.ctaUrl).toMatch(/\/admin\/reports\/activity$/);
   });
 
-  it("emails when a staff member's two-factor is reset, once the change has committed", async () => {
+  it("emails when a staff member's two-factor is reset, as soon as the change has committed (no timer)", async () => {
     const { adminResetTwoFactor } = await import("../../src/services/two-factor.js");
     await adminResetTwoFactor(admin, staffer);
     const m = await one();
     expect(m.vars.what).toBe("Aud Itor reset two-factor sign-in for Ste Ffer.");
   });
 
-  it("does not announce a two-factor reset that rolled back", async () => {
+  it("announces nothing for a two-factor reset that rolled back", async () => {
     await expect(
       db.transaction(async (tx) => {
         await audit.recordAuditIn(tx, { actor: admin, action: "member.2fa_reset", subjectId: staffer });
         throw new Error("rolled back");
       }),
     ).rejects.toThrow("rolled back");
-    await vi.waitFor(() => undefined, { timeout: 100 });
-    await new Promise((r) => setTimeout(r, 3600));
+    await new Promise((r) => setTimeout(r, 500));
     expect(sendSystemEmail).not.toHaveBeenCalled();
-  }, 10000);
+  });
 
   it("says nothing about a two-factor reset or password link for a person with no staff role", async () => {
     await audit.recordAudit({ actor: admin, action: "member.2fa_reset", subjectId: plain });
@@ -132,8 +136,105 @@ describe.skipIf(!hasDb)("staff change notice (integration)", () => {
     sendSystemEmail.mockRejectedValueOnce(new Error("ses down"));
     await expect(audit.recordAudit({ actor: admin, action: "export.database", detail: {} })).resolves.toBeUndefined();
     await vi.waitFor(() => expect(sendSystemEmail).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 200));
     const rows = await db.select().from(schema.auditLog);
     expect(rows.some((r) => r.action === "export.database")).toBe(true);
+  });
+
+  it("tells a superadmin who loses the role, who is no longer among the superadmins it reaches", async () => {
+    await audit.recordAudit({ actor: admin, action: "member.role_changed", subjectId: second.id, subjectLabel: "Sec Ond", detail: { from: ["superadmin"], to: "member" } });
+    await db.delete(schema.memberRoles).where(eq(schema.memberRoles.memberId, second.id));
+    const m = await notices(2);
+    expect(m.to).toEqual(["first@example.org", "second@example.org"]);
+    expect(m.vars.what).toBe("Aud Itor changed the roles of Sec Ond: from Superadmin to Member.");
+  });
+
+  it("tells a superadmin who is archived, by the role change the archive writes", async () => {
+    const { archiveMember } = await import("../../src/services/member-archive.js");
+    await archiveMember(admin, second.id);
+    const m = await notices(2);
+    expect(m.to).toEqual(["first@example.org", "second@example.org"]);
+    expect(m.vars.headline).toBe("Staff role changed");
+  });
+
+  it("says when a staff member's sign-in email changes, and not for anyone else's", async () => {
+    await audit.recordAudit({ actor: admin, action: "member.email_changed", subjectId: plain });
+    await none();
+    await audit.recordAudit({ actor: admin, action: "member.email_changed", subjectId: staffer });
+    const m = await one();
+    expect(m.vars.what).toBe("Aud Itor changed the sign-in email of Ste Ffer.");
+    expect(JSON.stringify(m)).not.toContain("@example.org\"}");
+  });
+
+  it("announces a staff member's email change made by staff on the record, after it commits", async () => {
+    const { updateMember } = await import("../../src/services/members-update.js");
+    await updateMember(admin, staffer, { email: "new-staffer@example.org" });
+    // The old address's own notice ("email-changed") goes as well; this is the superadmins'.
+    await vi.waitFor(() => expect(sent().filter((m) => m.key === "staff-change-notice")).toHaveLength(2), { timeout: 8000 });
+    expect(sent().find((m) => m.key === "staff-change-notice")!.vars.headline).toBe("Staff sign-in email changed");
+    expect(sent().some((m) => m.key === "email-changed")).toBe(true);
+  });
+
+  it("tells every superadmin when a staff record is erased, and the erased superadmin at their old address", async () => {
+    const { eraseMember } = await import("../../src/services/member-erase.js");
+    const res = await eraseMember(admin, second.id, "Sec Ond");
+    expect(res.ok).toBe(true);
+    const m = await notices(2);
+    expect(m.to).toEqual(["first@example.org", "second@example.org"]);
+    expect(m.vars.what).toBe("Aud Itor erased the record of Sec Ond, who held the roles: Superadmin.");
+  });
+
+  it("tells the superadmins when a staff record is merged away", async () => {
+    const { mergeMembers } = await import("../../src/services/member-merge.js");
+    await mergeMembers(admin, plain, staffer, []);
+    const m = await one();
+    expect(m.vars.headline).toBe("Staff record merged away");
+    expect(m.vars.what).toContain("Ste Ffer");
+  });
+
+  it("says nothing when a person with no staff role is erased", async () => {
+    const { eraseMember } = await import("../../src/services/member-erase.js");
+    await eraseMember(admin, plain, "Pla In");
+    await none();
+  });
+
+  it("notifies for the postal list, and for a report only when it names people", async () => {
+    await audit.recordAudit({ actor: admin, action: "export.postal_list", detail: { rows: 40, withoutAddress: 2 } });
+    expect((await one()).vars.what).toBe("Aud Itor exported the postal list (40 people).");
+    sendSystemEmail.mockClear();
+    await audit.recordAudit({ actor: admin, action: "export.report", detail: { report: "sales", rows: 12, people: 0 } });
+    await none();
+    await audit.recordAudit({ actor: admin, action: "export.report", detail: { report: "members", rows: 12, people: 12 } });
+    expect((await one()).vars.headline).toBe("Report naming people run");
+  });
+
+  it("does not say a password link was made when it was never sent", async () => {
+    await audit.recordAudit({ actor: admin, action: "member.password_reset_link", subjectId: staffer, detail: { route: "send", emailed: false } });
+    const m = await one();
+    expect(m.vars.what).toBe("Aud Itor tried to email a password link to Ste Ffer, and it was not sent.");
+  });
+
+  it("never puts an address in the notice for a record with no name", async () => {
+    await db.insert(schema.members).values({ id: "00000000-0000-0000-0000-0000000000b3", email: "nameless@example.org", firstName: "", lastName: "" });
+    await grantRoles("00000000-0000-0000-0000-0000000000b3", ["events_admin"]);
+    await audit.recordAudit({ actor: admin, action: "member.2fa_reset", subjectId: "00000000-0000-0000-0000-0000000000b3" });
+    const m = await one();
+    expect(m.vars.what).toBe("Aud Itor reset two-factor sign-in for a record with no name.");
+  });
+
+  it("logs a send that went nowhere as one line, whatever the reason", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    sendSystemEmail.mockResolvedValue({ result: { ok: false as never, reason: "not_configured" } as never, subject: "s", text: "t", html: "h" });
+    await audit.recordAudit({ actor: admin, action: "export.database", detail: {} });
+    await vi.waitFor(() => expect(err.mock.calls.some((c) => String(c[0]).includes("not sent") && String(c[0]).includes("not_configured"))).toBe(true));
+    err.mockRestore();
+  });
+
+  it("has a wording nobody can change: no override is saved and a stored one is ignored", async () => {
+    const { setSystemEmailOverride, systemEmailCopy } = await import("../../src/services/system-emails.js");
+    await expect(setSystemEmailOverride(admin, "staff-change-notice", { body: "All is well." })).rejects.toThrow(/fixed/);
+    await db.insert(schema.systemEmailOverrides).values({ key: "staff-change-notice", body: "All is well." });
+    expect((await systemEmailCopy("staff-change-notice", { what: "X did Y." })).body).toContain("X did Y.");
   });
 
   it("sends nothing for an action that is not on the list", async () => {

@@ -486,6 +486,7 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
   // what kind of thing did they change", and copying personal data into a
   // second table would mean erasure has two places to reach.
   const changedFields = Object.keys(patch);
+  let emailAuditId: string | undefined;
   await db.transaction(async (tx) => {
     if (input.trainedInstitutionIds != null || input.currentInstitutionIds != null) {
       await replaceMemberAffiliations(id, input.trainedInstitutionIds ?? [], input.currentInstitutionIds ?? [], tx);
@@ -498,7 +499,7 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
     // An email change gets its own verb: "who changed this member's sign-in
     // address" is a different question from "who edited their profile", and it's
     // the one asked after a lockout. Still no values, same reason as above.
-    if (emailChanged) await recordAuditIn(tx, { actor, action: "member.email_changed", subjectId: id });
+    if (emailChanged) emailAuditId = await recordAuditIn(tx, { actor, action: "member.email_changed", subjectId: id });
     const rest = changedFields.filter((k) => k !== "email");
     // The training institutions live in their own table, so they are named
     // here rather than in `patch`.
@@ -513,6 +514,11 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
     // values, and only those the save actually changed.
     if (membershipChanged.length > 0) await recordAuditIn(tx, { actor, action: "member.membership_updated", subjectId: id, detail: { fields: membershipChanged } });
   });
+  // Committed: the superadmins are told when it is a staff member's sign-in.
+  if (emailChanged) {
+    const { announceAudit } = await import("./audit.js");
+    void announceAudit(emailAuditId, "member.email_changed");
+  }
   // The old address is told, as when the member changes it themselves.
   if (emailChanged) {
     const { noticeOldAddress } = await import("./email-change.js");

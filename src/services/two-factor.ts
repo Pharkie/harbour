@@ -254,6 +254,7 @@ export async function adminResetTwoFactor(actor: Actor, memberId: string): Promi
   assertSuperadmin(actor);
   const { recordAuditIn } = await import("./audit.js");
   const { liveKeysOf, pauseKeys } = await import("./api-keys.js");
+  let auditId: string | undefined;
   await db.transaction(async (tx) => {
     await tx.delete(memberTwoFactor).where(eq(memberTwoFactor.memberId, memberId));
     await tx.delete(twoFactorBackupCodes).where(eq(twoFactorBackupCodes.memberId, memberId));
@@ -272,8 +273,11 @@ export async function adminResetTwoFactor(actor: Actor, memberId: string): Promi
     // Removing someone's second factor is a security-relevant act on their account —
     // legitimate when they've lost their phone, and exactly what an attacker with
     // admin access would do first. It must leave a trace either way.
-    await recordAuditIn(tx, { actor, action: "member.2fa_reset", subjectId: memberId, detail: { apiKeysPaused: keys.length, apiKeysRestamped: restamped.length } });
+    auditId = await recordAuditIn(tx, { actor, action: "member.2fa_reset", subjectId: memberId, detail: { apiKeysPaused: keys.length, apiKeysRestamped: restamped.length } });
   });
+  // Committed: the superadmins are told (services/staff-change-notice.ts).
+  const { announceAudit } = await import("./audit.js");
+  void announceAudit(auditId, "member.2fa_reset");
 }
 
 // ── Login challenge: the password→2FA handoff between the two sign-in steps ───

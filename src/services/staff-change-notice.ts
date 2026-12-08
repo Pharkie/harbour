@@ -7,15 +7,20 @@ import { ROLE_LABELS, type StaffRole } from "../lib/capabilities.js";
 import { baseUrl } from "../lib/env.js";
 import { fullDateTime } from "../lib/format.js";
 import { nameOf } from "../lib/member-name.js";
+import { resolveActor } from "./audit.js";
 import { roleHolderRecipients } from "./staff-roles.js";
 
 // Every superadmin is emailed when staff access changes or a full copy of the
 // data is downloaded: the "did somebody just do that?" question answered
 // without anyone asking (an intruder, or a rogue account, acting quietly).
 //
-// 🛑 HOOKED INTO THE AUDIT WRITE (services/audit.ts), not into each caller, so
-// no path skips it: `recordAudit` and `recordAuditIn` both call
-// `noticeAuditEntry`. The audit row stays the source of truth; this reads it.
+// 🛑 HOOKED INTO THE AUDIT WRITE (services/audit.ts), not into each caller:
+// `recordAudit` calls `noticeAuditEntry` once the row is written. A row written
+// inside a caller's transaction (`recordAuditIn`) is announced by that caller
+// AFTER the transaction resolves, with `announceAudit`; the watched verbs'
+// call sites do (tests/unit/staff-change-notice-sites.test.ts holds them to
+// it). A staff record erased or merged away has no audit verb of its own for
+// its roles, so those callers use `noticeStaffRecordEnded`.
 //
 // 🛑 NEVER BLOCKS OR FAILS what it reports. It runs after the audit row is
 // written, is never awaited by the action, and swallows its own errors.
@@ -37,20 +42,29 @@ export const STAFF_CHANGE_ACTIONS: readonly AuditAction[] = [
   "member.role_changed",
   "member.2fa_reset",
   "member.password_reset_link",
+  "member.email_changed",
   "auth.password_set",
   "export.database",
   "export.people",
+  "export.postal_list",
+  "export.report",
 ];
 
 export const isStaffChangeAction = (action: string): boolean => (STAFF_CHANGE_ACTIONS as readonly string[]).includes(action);
 
 type Row = Pick<typeof auditLog.$inferSelect, "action" | "actorLabel" | "subjectId" | "subjectLabel" | "detail">;
 
+/** What the notice calls a person whose record has no name. The activity-log
+ *  link identifies it; an address is never put in the notice. */
+export const NO_NAME = "a record with no name";
+
 const rolesText = (v: unknown): string => {
   const list = Array.isArray(v) ? v : typeof v === "string" ? [v] : [];
   const names = list.map((r) => ROLE_LABELS[r as StaffRole | "member"] ?? String(r));
   return names.length ? names.join(", ") : ROLE_LABELS.member;
 };
+
+const heldSuperadmin = (v: unknown): boolean => Array.isArray(v) && v.includes("superadmin");
 
 const whenText = fullDateTime;
 
@@ -61,76 +75,150 @@ async function subjectIsStaff(subjectId: string | null): Promise<boolean> {
   return Boolean(r);
 }
 
-async function subjectName(subjectId: string | null): Promise<string> {
-  if (!subjectId) return "a person";
+async function subjectOf(subjectId: string | null): Promise<{ name: string; email: string | null }> {
+  if (!subjectId) return { name: "a person", email: null };
   const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, email: members.email }).from(members).where(eq(members.id, subjectId)).limit(1);
-  return m ? nameOf(m) || m.email : "a person";
+  return m ? { name: nameOf(m) || NO_NAME, email: m.email } : { name: NO_NAME, email: null };
 }
 
+export type Wording = { headline: string; what: string; /** Also told: a person who lost a superadmin role, whose address is not a superadmin's any more. */ alsoTo?: string[] };
+
 /** What the email says for one audit row, or null when it is not one to send. */
-export async function staffChangeWording(row: Row): Promise<{ headline: string; what: string } | null> {
+export async function staffChangeWording(row: Row): Promise<Wording | null> {
   const who = row.actorLabel;
   const detail = (row.detail ?? {}) as Record<string, unknown>;
   switch (row.action) {
-    case "member.role_changed":
-      return { headline: "Staff role changed", what: `${who} changed the roles of ${await subjectName(row.subjectId)}: from ${rolesText(detail.from)} to ${rolesText(detail.to)}.` };
+    case "member.role_changed": {
+      const s = await subjectOf(row.subjectId);
+      // The person who loses superadmin is no longer among the superadmins the
+      // notice reaches, so they are told as well.
+      const lostSuperadmin = heldSuperadmin(detail.from) && !heldSuperadmin(detail.to);
+      return {
+        headline: "Staff role changed",
+        what: `${who} changed the roles of ${s.name}: from ${rolesText(detail.from)} to ${rolesText(detail.to)}.`,
+        ...(lostSuperadmin && s.email ? { alsoTo: [s.email] } : {}),
+      };
+    }
     case "member.2fa_reset":
       // Two-factor is a staff control: a person with no staff role has none to reset.
       if (!(await subjectIsStaff(row.subjectId))) return null;
-      return { headline: "Two-factor sign-in reset", what: `${who} reset two-factor sign-in for ${await subjectName(row.subjectId)}.` };
+      return { headline: "Two-factor sign-in reset", what: `${who} reset two-factor sign-in for ${(await subjectOf(row.subjectId)).name}.` };
     case "member.password_reset_link": {
       if (!(await subjectIsStaff(row.subjectId))) return null;
-      const verb = detail.emailed === true ? "emailed a password link to" : "made a password link for";
-      return { headline: "Staff password link issued", what: `${who} ${verb} ${await subjectName(row.subjectId)}.` };
+      const name = (await subjectOf(row.subjectId)).name;
+      // A link that was never sent is not "a link issued": say what happened.
+      if (detail.route === "send" && detail.emailed !== true) return { headline: "Staff password link not sent", what: `${who} tried to email a password link to ${name}, and it was not sent.` };
+      return {
+        headline: "Staff password link issued",
+        what: detail.emailed === true ? `${who} emailed a password link to ${name}.` : `${who} made a password link for ${name}.`,
+      };
     }
     case "auth.password_set":
       // A person changing their own password from their account is not news.
       if (detail.via === "account" || detail.via === "monitor-login") return null;
       if (!(await subjectIsStaff(row.subjectId))) return null;
-      return { headline: "Staff password set", what: `The password of ${await subjectName(row.subjectId)} was set${detail.via === "reset-link" ? " through a password link" : ` by ${who}`}.` };
+      return { headline: "Staff password set", what: `The password of ${(await subjectOf(row.subjectId)).name} was set${detail.via === "reset-link" ? " through a password link" : ` by ${who}`}.` };
+    case "member.email_changed":
+      // The old address is told by the member's own notice (services/email-change.ts).
+      if (!(await subjectIsStaff(row.subjectId))) return null;
+      return { headline: "Staff sign-in email changed", what: `${who} changed the sign-in email of ${(await subjectOf(row.subjectId)).name}.` };
     case "export.database":
       return { headline: "Full data export downloaded", what: `${who} downloaded the full export of people and records.` };
     case "export.people":
       return row.subjectId
-        ? { headline: "A person’s record exported", what: `${who} exported the whole record of ${await subjectName(row.subjectId)}.` }
+        ? { headline: "A person’s record exported", what: `${who} exported the whole record of ${(await subjectOf(row.subjectId)).name}.` }
         : { headline: "People list exported", what: `${who} exported the people list${typeof detail.count === "number" ? ` (${detail.count} people)` : ""}.` };
+    case "export.postal_list":
+      return { headline: "Postal list exported", what: `${who} exported the postal list${typeof detail.rows === "number" ? ` (${detail.rows} people)` : ""}.` };
+    case "export.report": {
+      // Only a report whose rows name people: an aggregate report is no disclosure.
+      const people = typeof detail.people === "number" ? detail.people : 0;
+      if (people <= 0) return null;
+      return { headline: "Report naming people run", what: `${who} ran the ${String(detail.report ?? "")} report, which names ${people} people.` };
+    }
     default:
       return null;
   }
 }
 
 /**
- * Email every superadmin about one audit row. A row that is not one to send, no
- * superadmin with an address, or any failure ends in a console line, never a
- * throw.
+ * Email each superadmin, and anyone in `alsoTo`, one message of their own. Never
+ * throws; every miss, including an email setup that is off, is one line in the log.
  */
+export async function sendStaffNotice(notice: { headline: string; what: string; at: Date; alsoTo?: string[] }): Promise<void> {
+  try {
+    const supers = (await roleHolderRecipients("superadmin")).map((r) => r.email);
+    const seen = new Set<string>();
+    const to = [...supers, ...(notice.alsoTo ?? [])].filter((e) => {
+      const k = e.trim().toLowerCase();
+      if (!k || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    if (to.length === 0) {
+      console.error(`[staff-change-notice] not sent: "${notice.headline}", nobody to send it to`);
+      return;
+    }
+    const { sendSystemEmail } = await import("./system-emails.js");
+    const vars = { headline: notice.headline, what: notice.what, when: whenText(notice.at) };
+    const ctaUrl = `${baseUrl()}/admin/reports/activity`;
+    await Promise.all(
+      to.map(async (address) => {
+        try {
+          const { result } = await sendSystemEmail("staff-change-notice", address, { vars, ctaUrl });
+          if (!result.ok) console.error(`[staff-change-notice] not sent: "${notice.headline}" (${result.reason})`);
+        } catch (e) {
+          console.error(`[staff-change-notice] not sent: "${notice.headline}" (${e instanceof Error ? e.message : String(e)})`);
+        }
+      }),
+    );
+  } catch (e) {
+    console.error(`[staff-change-notice] not sent: "${notice.headline}" (${e instanceof Error ? e.message : String(e)})`);
+  }
+}
+
+/** Email about one audit row. Never throws. */
 export async function notifyStaffChange(auditId: string): Promise<void> {
   try {
     const [row] = await db.select().from(auditLog).where(eq(auditLog.id, auditId)).limit(1);
     if (!row || !isStaffChangeAction(row.action)) return;
     const wording = await staffChangeWording(row);
     if (!wording) return;
-    const recipients = await roleHolderRecipients("superadmin");
-    if (recipients.length === 0) return;
-    const { sendSystemEmail } = await import("./system-emails.js");
-    const { result } = await sendSystemEmail("staff-change-notice", recipients.map((r) => r.email), {
-      vars: { headline: wording.headline, what: wording.what, when: whenText(row.createdAt) },
-      ctaUrl: `${baseUrl()}/admin/reports/activity`,
-    });
-    if (!result.ok && result.reason !== "not_configured") console.error("[staff-change-notice] not sent", row.action, result.reason);
+    await sendStaffNotice({ ...wording, at: row.createdAt });
   } catch (e) {
-    console.error("[staff-change-notice] failed", e);
+    console.error(`[staff-change-notice] not sent (${e instanceof Error ? e.message : String(e)})`);
   }
 }
 
 /**
- * Called by the audit write with the new row's id. `afterCommit` is for a row
- * written inside the caller's transaction (`recordAuditIn`): the row is read
- * back after a pause, so a change that rolled back is never announced.
+ * Called by the audit write with the new row's id, once the row is committed.
+ * Not awaited by the action it reports on.
  */
-export function noticeAuditEntry(auditId: string | undefined, action: string, opts: { afterCommit?: boolean } = {}): void {
+export function noticeAuditEntry(auditId: string | undefined, action: string): void {
   if (!auditId || !isStaffChangeAction(action)) return;
-  const run = () => void notifyStaffChange(auditId);
-  if (opts.afterCommit) setTimeout(run, 3000).unref?.();
-  else run();
+  void notifyStaffChange(auditId);
+}
+
+/**
+ * A staff record erased or merged away drops its roles by cascade and writes no
+ * role change, so the caller says so here, with what it read BEFORE the record
+ * went. A superadmin who is removed is told as well, at the address the record
+ * had.
+ */
+export async function noticeStaffRecordEnded(input: { actor: Parameters<typeof resolveActor>[0]; kind: "erased" | "merged"; name: string; roles: readonly string[]; email: string | null }): Promise<void> {
+  try {
+    if (input.roles.length === 0) return;
+    const { actorLabel } = await resolveActor(input.actor);
+    const name = input.name || NO_NAME;
+    const held = rolesText(input.roles);
+    const what = input.kind === "erased" ? `${actorLabel} erased the record of ${name}, who held the roles: ${held}.` : `${actorLabel} merged the record of ${name}, who held the roles: ${held}, into another record.`;
+    await sendStaffNotice({
+      headline: input.kind === "erased" ? "Staff record erased" : "Staff record merged away",
+      what,
+      at: new Date(),
+      ...(input.roles.includes("superadmin") && input.email ? { alsoTo: [input.email] } : {}),
+    });
+  } catch (e) {
+    console.error(`[staff-change-notice] not sent (${e instanceof Error ? e.message : String(e)})`);
+  }
 }

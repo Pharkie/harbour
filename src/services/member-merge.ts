@@ -180,7 +180,7 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
   if (survivorId === mergedId) throw new ServiceError("invalid", "Choose two different records to merge.");
 
   const [survivor] = await db.select({ id: members.id, held: heldRoles, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, filingState: members.filingState }).from(members).where(sql`${members.id} = ${survivorId} and ${members.deletedAt} is null`).limit(1);
-  const [merged] = await db.select({ id: members.id, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, email: members.email }).from(members).where(sql`${members.id} = ${mergedId} and ${members.deletedAt} is null`).limit(1);
+  const [merged] = await db.select({ id: members.id, held: heldRoles, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, email: members.email }).from(members).where(sql`${members.id} = ${mergedId} and ${members.deletedAt} is null`).limit(1);
   if (!survivor || !merged) throw new ServiceError("not_found", "One of the records doesn’t exist (or is already merged).");
   const now = new Date();
   const holdsCurrent = async (id: string) => (await db.select({ id: memberships.id }).from(memberships).where(and(eq(memberships.memberId, id), liveMembership(now))).limit(1)).length > 0;
@@ -389,4 +389,11 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
     subjectId: survivorId,
     detail: { mergedId, copiedColumns: [...copyColumns, ...filled] },
   });
+  // A staff record merged away loses its roles with its sign-in, and no role
+  // change is written: the superadmins are told here (services/staff-change-notice.ts).
+  const mergedRoles = rolesFrom(merged.held).roles;
+  if (mergedRoles.length > 0) {
+    const { noticeStaffRecordEnded } = await import("./staff-change-notice.js");
+    void noticeStaffRecordEnded({ actor, kind: "merged", name: nameOf(merged), roles: mergedRoles, email: merged.email });
+  }
 }

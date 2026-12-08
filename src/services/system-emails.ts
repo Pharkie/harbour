@@ -37,6 +37,8 @@ export type SystemEmailDef = {
   name: string;
   when: string;
   editable: boolean;
+  /** The wording is fixed for everyone (`fixedWording` in the catalogue). */
+  fixedWording: boolean;
   category: SystemEmailCategory;
   /** The subsection within `category` it is listed under, or null for none. */
   subgroup: SystemEmailSubgroup | null;
@@ -194,7 +196,8 @@ export function listSystemEmails(actor: Actor): SystemEmailDef[] {
   assertSystemEmailAccess(actor, "read");
   return REGISTRY.map((r) => ({
     ...r.def,
-    editable: editableEmailDef(r.def.key) != null,
+    editable: editableEmailDef(r.def.key) != null && !editableEmailDef(r.def.key)?.fixedWording,
+    fixedWording: editableEmailDef(r.def.key)?.fixedWording === true,
     category: r.def.category,
     subgroup: r.def.subgroup ?? null,
     // A template poured into a campaign honours its category's opt-out, so a
@@ -278,6 +281,8 @@ export async function sendSystemEmailTest(actor: Actor, key: string, opts: { toE
 export type EffectiveCopy = { subject: string; heading: string; body: string; ctaLabel: string | null; footerNote: string | null };
 
 async function loadOverride(key: string) {
+  // A fixed template reads no override, whatever a row says.
+  if (editableEmailDef(key)?.fixedWording) return null;
   const [row] = await db.select().from(systemEmailOverrides).where(eq(systemEmailOverrides.key, key)).limit(1);
   return row ?? null;
 }
@@ -498,7 +503,7 @@ export type EditableEmailView = {
 export async function getEditableEmail(actor: Actor, key: string): Promise<EditableEmailView | null> {
   assertSystemEmailAccess(actor, "read", key);
   const def = staffEmailDef(key);
-  if (!def) return null;
+  if (!def || def.fixedWording) return null;
   const row = await loadOverride(key);
   const copy = effectiveCopy(def, row);
   const email = renderPreview(def, copy, `${BASE}/account`);
@@ -554,6 +559,7 @@ export async function setSystemEmailOverride(actor: Actor, key: string, fields: 
   assertSystemEmailAccess(actor, "edit", key);
   const def = staffEmailDef(key);
   if (!def) throw new ServiceError("not_found", "Unknown system email");
+  if (def.fixedWording) throw new ServiceError("forbidden", "That email’s wording is fixed.");
   const norm = (v?: string | null): string | null => {
     const t = typeof v === "string" ? v.trim() : "";
     return t.length ? t : null;

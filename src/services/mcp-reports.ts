@@ -94,7 +94,7 @@ export function registerReportTools(server: McpServer, caller: McpCaller): void 
         // The people a report names, by the record each row opens.
         await countPeople(actor, table.rows.flatMap((r) => (r.drill && "id" in r.drill.params ? [String(r.drill.params.id)] : [])));
         const { recordAudit } = await import("./audit.js");
-        await recordAudit({ actor, action: "export.report", detail: { report: args.report, rows: table.rows.length, from: table.period?.from ?? null, to: table.period?.to ?? null } });
+        await recordAudit({ actor, action: "export.report", detail: { report: args.report, rows: table.rows.length, people: table.rows.filter((r) => r.drill && "id" in r.drill.params).length, from: table.period?.from ?? null, to: table.period?.to ?? null } });
         // 🛑 TYPED TEXT IS MARKED UNTRUSTED, in its column and in a tile's
         // hint: a member or an agent may have written it.
         const titled = new Set(table.columns.flatMap((c, i) => (TYPED_COLUMNS.has(c.key) ? [i] : [])));
