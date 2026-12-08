@@ -16,6 +16,7 @@ import {
   uploadOwnCpdEvidence,
   type AccreditationPatch,
 } from "../../../services/accreditation.js";
+import { trustedOrigin } from "../../../lib/allowed-hosts.js";
 
 // Member self-service write endpoint for the annual registration renewal. One
 // action-dispatched POST (form-encoded, no JS required) mirroring the photo +
@@ -202,7 +203,7 @@ export const POST: APIRoute = async ({ locals, request, redirect }) => {
         toDate: orNull(form.get("toDate")),
         totalHours: num(form.get("totalHours")),
         frequency: str(form.get("frequency")),
-      }, { baseUrl: new URL(request.url).origin });
+      }, { baseUrl: trustedOrigin(new URL(request.url)) });
       return back(ok ? "saved=supervision" : "error=supervision");
     }
 
@@ -212,7 +213,7 @@ export const POST: APIRoute = async ({ locals, request, redirect }) => {
     }
 
     case "resend-supervision": {
-      const origin = new URL(request.url).origin;
+      const origin = trustedOrigin(new URL(request.url));
       const res = await requestOwnSupervisorConfirmation(actor, submissionId, str(form.get("arrangementId")), { baseUrl: origin });
       if (!res) return back("error=locked");
       return back(res.emailed ? "saved=supervisor-emailed" : "error=supervisor-not-sent");
@@ -236,7 +237,7 @@ export const POST: APIRoute = async ({ locals, request, redirect }) => {
       // comes back through the claim route (accreditation/paid.ts), which
       // settles it at once; cancelled, it comes back to the draft as it was.
       // `{CHECKOUT_SESSION_ID}` is Stripe's own placeholder, filled on return.
-      const origin = new URL(request.url).origin;
+      const origin = trustedOrigin(new URL(request.url));
       const yearQ = year ? `year=${year}&` : "";
       const result = await submitOwnAccreditation(actor, submissionId, {
         successUrl: `${origin}/api/account/accreditation/paid?${yearQ}session_id={CHECKOUT_SESSION_ID}`,

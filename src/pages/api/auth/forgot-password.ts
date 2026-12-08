@@ -2,6 +2,7 @@ import type { APIRoute } from "astro";
 
 import { enqueueAddressRequest } from "../../../services/jobs.js";
 import { clientIp, consume } from "../../../services/rate-limit.js";
+import { trustedOrigin } from "../../../lib/allowed-hosts.js";
 
 // Request a password-reset link. Form POST. Always redirects to the same
 // "if it exists, we've sent a link" state — no account enumeration. Limited to
@@ -14,7 +15,7 @@ export const prerender = false;
 export const POST: APIRoute = async ({ request, url, redirect, clientAddress }) => {
   const form = await request.formData();
   if (await consume(`forgot:${clientIp(request, clientAddress)}`, 5, 15 * 60)) {
-    await enqueueAddressRequest({ kind: "password-reset", email: String(form.get("email") ?? ""), baseUrl: url.origin });
+    await enqueueAddressRequest({ kind: "password-reset", email: String(form.get("email") ?? ""), baseUrl: trustedOrigin(url) });
   }
   return redirect("/forgot-password?sent=1", 303);
 };

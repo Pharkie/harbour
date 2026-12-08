@@ -1,6 +1,7 @@
 import type { APIRoute } from "astro";
 
 import { startRegistrationFeePayment } from "../../../../services/accreditation.js";
+import { trustedOrigin } from "../../../../lib/allowed-hosts.js";
 
 // Member self-service: pay the UKCP fee via Stripe Checkout from the Pay button
 // on /account/accreditation, for a renewal submitted before its fee was paid
@@ -20,8 +21,8 @@ export const POST: APIRoute = async ({ request, locals, redirect, url }) => {
 
   const yearQ = year ? `year=${year}&` : "";
   const result = await startRegistrationFeePayment(locals.actor, submissionId, {
-    successUrl: `${url.origin}/api/account/accreditation/paid?${yearQ}session_id={CHECKOUT_SESSION_ID}`,
-    cancelUrl: `${url.origin}/account/accreditation${year ? `?year=${year}` : ""}`,
+    successUrl: `${trustedOrigin(url)}/api/account/accreditation/paid?${yearQ}session_id={CHECKOUT_SESSION_ID}`,
+    cancelUrl: `${trustedOrigin(url)}/account/accreditation${year ? `?year=${year}` : ""}`,
   });
 
   if (result.ok) return redirect(result.url, 303);

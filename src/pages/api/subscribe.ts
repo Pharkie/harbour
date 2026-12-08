@@ -4,6 +4,7 @@ import { isSafeReturnPath } from "../../lib/site-routes.js";
 import { enqueueAddressRequest } from "../../services/jobs.js";
 import { checkSignup } from "../../services/mailing-list.js";
 import { clientIp, consume } from "../../services/rate-limit.js";
+import { trustedOrigin } from "../../lib/allowed-hosts.js";
 
 // Public mailing-list sign-up. Form POST, no JavaScript, redirect back to the
 // page it came from with a flag. Guests and signed-in members alike.
@@ -14,7 +15,7 @@ export const prerender = false;
 // lib/site-routes.ts when /api/contact needed the same one.
 
 export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
-  const origin = new URL(request.url).origin;
+  const origin = trustedOrigin(new URL(request.url));
   const form = await request.formData().catch(() => null);
 
   const rawNext = String(form?.get("next") ?? "/");

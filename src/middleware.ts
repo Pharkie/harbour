@@ -11,6 +11,7 @@ import {
   REQUIRED_ACTION_NEXT_COOKIE,
   REQUIRED_ACTION_NEXT_MAX_AGE,
 } from "./lib/required-actions.js";
+import { hostAllowed, HOST_EXEMPT_PATHS } from "./lib/allowed-hosts.js";
 import { apiKeyBearer, blocksOnOrigin } from "./lib/origin-check.js";
 import { safeNextPath } from "./lib/safe-redirect.js";
 import { moduleOffPath } from "./lib/modules.js";
@@ -129,6 +130,13 @@ async function screenedRequest(context: Context, secret: string, flight: KeyFlig
 // the offline switches, /api's default-deny for a signed-out request, staff
 // 2FA on /api, the UKCP renewals switch and the required-action funnel.
 export const onRequest = defineMiddleware(async (context, next) => {
+  // 🛑 A HOST THAT IS NOT ONE OF OURS IS REFUSED FIRST (lib/allowed-hosts.ts).
+  // Through the proxy the Host is always ours; a caller that reaches the app
+  // directly writes it, and every address built from it would follow. Only
+  // the liveness probe is let through, for the deploy's checks by container name.
+  if (!hostAllowed(context.url.host) && !(["GET", "HEAD"].includes(context.request.method) && HOST_EXEMPT_PATHS.has(context.url.pathname))) {
+    return withSecurityHeaders(new Response("Unknown host", { status: 421, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } }));
+  }
   // Legacy-URL 301s (lib/redirects.ts). Dormant until the old domains point here;
   // safe methods only, before auth — no point resolving a session we'll redirect.
   if (context.request.method === "GET" || context.request.method === "HEAD") {
