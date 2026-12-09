@@ -1,10 +1,12 @@
+import { createHash } from "node:crypto";
+
 import type { APIRoute } from "astro";
 
 import { safeNextPath } from "../../../lib/safe-redirect.js";
 import { recordAudit } from "../../../services/audit.js";
 import { actorFor, createSession, SESSION_COOKIE, staffAccountById, validateSessionToken } from "../../../services/auth.js";
 import { isStaff } from "../../../services/authz.js";
-import { clearLimit, clientIp, consume, refund } from "../../../services/rate-limit.js";
+import { clearLimit, clientIp, consume, refund, windowLeft } from "../../../services/rate-limit.js";
 import { CHALLENGE_COOKIE, clearLoginChallenge, peekLoginChallenge, useCode } from "../../../services/two-factor.js";
 
 // The second sign-in step: the password already passed (the challenge cookie set
@@ -17,6 +19,10 @@ export const prerender = false;
 
 const WINDOW = 15 * 60;
 const CODE_LIMIT = 10; // generous for a real user, infeasible for brute force (1e6 space)
+// Wrong codes one challenge takes before it is burnt and the password is asked
+// for again. Without it a challenge allowed as many guesses as the account limit
+// (ten), and a fresh one costs an attacker only a correct password.
+const CHALLENGE_WRONG_LIMIT = 5;
 
 
 export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAddress }) => {
@@ -51,7 +57,8 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
   if (!ipOk || !accountOk) {
     if (ipOk) await refund(ipKey);
     if (accountOk) await refund(accountKey);
-    return redirect(verifyBack("rate"), 303);
+    const wait = Math.max(await windowLeft(ipKey, WINDOW), await windowLeft(accountKey, WINDOW), 1);
+    return redirect(`${verifyBack("rate")}&wait=${wait}`, 303);
   }
 
   const use = await useCode(memberId, code);
@@ -66,11 +73,20 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
     // an attacker here already holds the password.
     const who = await staffAccountById(memberId);
     if (who) await recordAudit({ actor: who, action: "auth.staff_2fa_failed", subjectId: who.id });
+    // The fifth wrong code burns this challenge: the password has to be entered
+    // again before any more guesses.
+    const challengeKey = `2fa-challenge:${createHash("sha256").update(challenge).digest("hex")}`;
+    if (!(await consume(challengeKey, CHALLENGE_WRONG_LIMIT - 1, 10 * 60))) {
+      await clearLoginChallenge(challenge);
+      cookies.delete(CHALLENGE_COOKIE, { path: "/" });
+      return redirect("/sign-in?error=codes", 303);
+    }
     return redirect(verifyBack("1"), 303);
   }
 
   // Verified: consume the challenge, issue the real session.
   await clearLimit(accountKey);
+  await clearLimit(`2fa-challenge:${createHash("sha256").update(challenge).digest("hex")}`);
   await refund(ipKey);
   await clearLoginChallenge(challenge);
   cookies.delete(CHALLENGE_COOKIE, { path: "/" });

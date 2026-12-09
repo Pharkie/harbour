@@ -23,6 +23,10 @@ process.env.DATABASE_URL ||= "postgres://test:test@localhost:5432/harbour_test";
 // The tests that mean to exercise the spacing set this back for themselves.
 process.env.NOMINATIM_MIN_INTERVAL_MS ||= "0";
 
+// No suite asks Have I Been Pwned (services/breached-passwords.ts). The tests
+// that mean to exercise the check stub `fetch` and unset this for themselves.
+process.env.HIBP_RANGE_URL ||= "off";
+
 // 🛑 PATH WITHOUT REPEATS OR MISSING DIRECTORIES, ORDER KEPT. Node spawns a bare
 // name (`git`, `bash`, `bun`) by trying each PATH entry in turn, at several
 // milliseconds an attempt on macOS. `bunx vitest` hands the worker about 37

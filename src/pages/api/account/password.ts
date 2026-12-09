@@ -12,6 +12,7 @@ export const prerender = false;
 const ERROR_SLUG: Record<Exclude<PasswordChangeResult, "ok">, string> = {
   unauthenticated: "auth",
   weak: "weak",
+  breached: "breached",
   no_credential: "nocred",
   wrong_current: "current",
 };

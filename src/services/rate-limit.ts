@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { rateLimits } from "../db/schema/index.js";
@@ -79,6 +79,71 @@ export async function pruneExpiredLimits(): Promise<number> {
 /** The per-account failed sign-in counter (api/auth/login.ts). Here so a
  *  completed password reset can clear it (services/password-reset.ts). */
 export const loginAccountKey = (email: string): string => `login-acct:${email.trim().toLowerCase()}`;
+
+/** Every counter the per-account sign-in limit keeps (the hour's, the day's and
+ *  the slow lanes' rows): a sign-in or a completed reset forgets them all, so a
+ *  member is never held by anybody else's guesses. */
+export async function clearAccountLimits(email: string): Promise<void> {
+  const base = loginAccountKey(email);
+  try {
+    await db.delete(rateLimits).where(inArray(rateLimits.key, [base, `${base}:day`, `${base}:slow`, `${base}:slow-day`, `${base}:attack`]));
+  } catch {
+    // best-effort
+  }
+}
+
+/** Seconds left in a key's window; 0 when it has none or has expired. Read-only. */
+export async function windowLeft(key: string, windowSeconds: number): Promise<number> {
+  try {
+    const [row] = await db
+      .select({ left: sql<number>`CEIL(EXTRACT(EPOCH FROM (${rateLimits.windowStart} + (${windowSeconds} * interval '1 second') - now())))::int` })
+      .from(rateLimits)
+      .where(eq(rateLimits.key, key))
+      .limit(1);
+    return Math.max(0, row?.left ?? 0);
+  } catch (err) {
+    console.error("rate-limit window read failed (failing open):", err);
+    return 0;
+  }
+}
+
+/** Start (or restart) a block that lasts `windowSeconds` from now. Read it back
+ *  with `windowLeft`. Used where "blocked for an hour" must mean an hour from the
+ *  moment the limit was reached, not from the first failure in a fixed window. */
+export async function startBlock(key: string): Promise<void> {
+  try {
+    await db
+      .insert(rateLimits)
+      .values({ key, count: 1 })
+      .onConflictDoUpdate({ target: rateLimits.key, set: { count: 1, windowStart: sql`now()` } });
+  } catch (err) {
+    console.error("rate-limit block failed (failing open):", err);
+  }
+}
+
+/**
+ * The network an address belongs to: its /24 (IPv4) or /48 (IPv6), as a key
+ * part. Null for anything that is not an address ("unknown"). An IPv4-mapped
+ * IPv6 address (`::ffff:a.b.c.d`) is the IPv4 address it wraps.
+ */
+export function networkOf(ip: string): string | null {
+  const v4 = (a: string): string | null => {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(a);
+    return m && [m[1], m[2], m[3], m[4]].every((o) => Number(o) <= 255) ? `${Number(m[1])}.${Number(m[2])}.${Number(m[3])}.0/24` : null;
+  };
+  const plain = ip.trim().toLowerCase().replace(/%.*$/, "");
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(plain);
+  if (mapped) return v4(mapped[1]!);
+  if (!plain.includes(":")) return v4(plain);
+  const [head, tail, ...rest] = plain.split("::");
+  if (rest.length > 0 || !/^[0-9a-f:]*$/.test(plain)) return null;
+  const first = head ? head.split(":") : [];
+  const last = tail ? tail.split(":") : [];
+  if (tail === undefined && first.length !== 8) return null;
+  const groups = tail === undefined ? first : [...first, ...Array<string>(Math.max(0, 8 - first.length - last.length)).fill("0"), ...last];
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+  return `${groups.slice(0, 3).map((g) => g.replace(/^0+(?=.)/, "")).join(":")}::/48`;
+}
 
 /** Forget a key (e.g. successful login clears that IP+email's failure count). */
 export async function clearLimit(key: string): Promise<void> {

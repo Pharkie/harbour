@@ -185,24 +185,24 @@ describe.skipIf(!hasDb)("sign-in and password-link hardening (integration)", () 
   });
 
   describe("finding 7: guessing at one account from many IPs is slowed, and the member still gets in", () => {
-    const FAILS = 50;
+    const FAILS = 10;
     const fail = async (n: number, from = 0) => {
       for (let i = from; i < from + n; i++) expect(await signIn(EMAIL, `guess ${i}`, `198.51.${Math.floor(i / 250)}.${(i % 250) + 1}`)).toContain("error=1");
     };
-    /** Fifty failures already counted against the account, as `fail(FAILS)`
-     *  leaves them, without fifty real password hashes. The first test drives
-     *  real sign-ins to the limit. */
+    /** The hour's failures already counted against the account, as `fail(FAILS)`
+     *  leaves them, without real password hashes. The first test drives real
+     *  sign-ins to the limit. */
     const arrangeFailures = () =>
       db.insert(schema.rateLimits).values({ key: `login-acct:${EMAIL}`, count: FAILS });
     const rewindSlowLane = () =>
-      db.execute(drizzle.sql`UPDATE rate_limits SET window_start = now() - interval '11 seconds' WHERE key = ${`login-acct:${EMAIL}:slow`}`);
+      db.execute(drizzle.sql`UPDATE rate_limits SET window_start = now() - interval '61 seconds' WHERE key = ${`login-acct:${EMAIL}:slow`}`);
 
-    it("past fifty failures in an hour the account takes one attempt every ten seconds, from anywhere", async () => {
+    it("past ten failures in an hour the account takes one attempt a minute, from anywhere", async () => {
       await fail(FAILS);
       // The slow lane's one attempt is checked; the next, even the right password, waits.
       expect(await signIn(EMAIL, "one more guess", doc(1))).toContain("error=1");
-      expect(await signIn(EMAIL, RIGHT_ONE, doc(2))).toContain("error=rate");
-      // Ten seconds on, the member gets in, and the count starts again.
+      expect(await signIn(EMAIL, RIGHT_ONE, doc(2))).toMatch(/error=rate&wait=\d+/);
+      // A minute on, the member gets in, and the count starts again.
       await rewindSlowLane();
       expect(await signIn(EMAIL, RIGHT_ONE, doc(2))).toBe("/account");
       expect(await signIn(EMAIL, "fresh guess", doc(3))).toContain("error=1");

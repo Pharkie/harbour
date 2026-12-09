@@ -6,12 +6,13 @@ import { db } from "../db/client.js";
 import { authCredentials, members, passwordResetTokens, sessions } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
 import { passwordProblem } from "../lib/password-rules.js";
+import { isBreachedPassword } from "./breached-passwords.js";
 import { TOKEN_TTL_BY_PURPOSE, type TokenPurpose } from "../lib/reset-links.js";
 import { recordAudit } from "./audit.js";
 import { hashPassword } from "./auth.js";
 import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
 import { hasCurrentMembership } from "./membership-check.js";
-import { clearLimit, consume, loginAccountKey } from "./rate-limit.js";
+import { clearAccountLimits, consume } from "./rate-limit.js";
 import { sendSystemEmail } from "./system-emails.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
 
@@ -64,7 +65,7 @@ const isPurpose = (value: string, among: readonly TokenPurpose[]): value is Toke
 // "common" is distinct from "weak" on purpose: telling somebody their password
 // is too SHORT when it is actually too GUESSABLE sends them to add a digit to
 // "password", which fixes nothing.
-export type ResetResult = "ok" | "invalid" | "weak" | "common";
+export type ResetResult = "ok" | "invalid" | "weak" | "common" | "breached";
 
 /**
  * The member id comes back on success so the caller can decide what happens
@@ -395,6 +396,7 @@ export async function resetPassword(token: string, newPassword: string): Promise
   if (!row || !isPurpose(row.purpose, PASSWORD_PURPOSES) || row.usedAt || row.expiresAt.getTime() < Date.now()) return { result: "invalid" };
   const problem = passwordProblem(newPassword);
   if (problem) return { result: problem === "common" ? "common" : "weak" };
+  if (await isBreachedPassword(newPassword)) return { result: "breached" };
 
   const purpose = row.purpose;
 
@@ -441,7 +443,7 @@ export async function resetPassword(token: string, newPassword: string): Promise
   // A member who reset their way past a run of strangers' guesses can sign in
   // with the new password at once (the per-account counter, api/auth/login.ts).
   const [owner] = await db.select({ email: members.email }).from(members).where(eq(members.id, row.memberId)).limit(1);
-  if (owner) await clearLimit(loginAccountKey(owner.email));
+  if (owner) await clearAccountLimits(owner.email);
   // The actor IS the subject: whoever held the emailed link acted as them, and
   // the audit line is what a member disputing "I never reset it" is answered
   // with. `existing` distinguishes a first password from a replacement, which

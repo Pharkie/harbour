@@ -15,6 +15,7 @@ import { cardLabel, fullDate, longDayKey, tierPrice, londonDayKey } from "../lib
 import { lastDayPaidKey } from "../lib/member-admin.js";
 import { authCredentials, memberCommunications, members, membershipPeriods, membershipTierChanges, membershipTiers, memberships } from "../db/schema/index.js";
 import { validateNewPassword } from "./account.js";
+import { isBreachedPassword } from "./breached-passwords.js";
 import { hashPassword } from "./auth.js";
 import { memberSlugBase, memberSlugTaken, uniqueMemberSlug } from "./directory.js";
 import { fileAsMember, fileBackAsContact } from "./member-archive.js";
@@ -282,7 +283,7 @@ export type JoinResult =
        *  Price these keys have never heard of. Nothing was written and nothing
        *  was charged, so the person goes back to the form they filled in, told
        *  to try again. See `startJoin`'s Checkout block. */
-      reason: "bad_tier" | "missing_fields" | "weak_password" | "email_taken" | "payments_not_live" | "payment_unavailable" | "already_member" | "missing_course" | "bad_registry_email";
+      reason: "bad_tier" | "missing_fields" | "weak_password" | "breached_password" | "email_taken" | "payments_not_live" | "payment_unavailable" | "already_member" | "missing_course" | "bad_registry_email";
     };
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -397,6 +398,7 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
     const password = input.password ?? "";
     if (!firstName || !lastName || !EMAIL_RE.test(email)) return { ok: false, reason: "missing_fields" };
     if (!validateNewPassword(password)) return { ok: false, reason: "weak_password" };
+    if (await isBreachedPassword(password)) return { ok: false, reason: "breached_password" };
 
     const [existing] = await db
       .select({ id: members.id, filingState: members.filingState, deletedAt: members.deletedAt })

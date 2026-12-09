@@ -3,7 +3,8 @@ import { alias } from "drizzle-orm/pg-core";
 
 import { db } from "../db/client.js";
 import { liveUntil } from "./event-attendance-sql.js";
-import { passwordProblem } from "../lib/password-rules.js";
+import { passwordProblem, type PasswordProblem } from "../lib/password-rules.js";
+import { isBreachedPassword } from "./breached-passwords.js";
 import { authCredentials, contributions, eventTickets, events, memberAffiliations, members, membershipPeriods, membershipTiers, memberships } from "../db/schema/index.js";
 import { formerTenureLine, membershipTenure } from "../lib/membership-history.js";
 import { firstJoinedByMember } from "./membership-history.js";
@@ -37,7 +38,7 @@ import { ALSO_TRAINED_IN_OPTIONS, AREAS_OF_EXPERIENCE_OPTIONS, CONCESSION_OPTION
 // operates on *their own* record, so authorization is "are you signed in as this
 // member" (actor.id present), not the staff `assertAdmin` gate.
 
-export type PasswordChangeResult = "ok" | "unauthenticated" | "weak" | "no_credential" | "wrong_current";
+export type PasswordChangeResult = "ok" | "unauthenticated" | "weak" | "breached" | "no_credential" | "wrong_current";
 
 // The rules themselves live in lib/password-rules.ts — client-safe, so the forms
 // can state them before the server has to refuse anything. Re-exported here
@@ -49,6 +50,14 @@ export function validateNewPassword(password: unknown): boolean {
   return passwordProblem(password) === null;
 }
 
+/** The first thing wrong with a proposed new password, the breach check
+ *  included, or null. Every path that SETS a password asks this. */
+export async function newPasswordProblem(password: unknown): Promise<PasswordProblem | null> {
+  const problem = passwordProblem(password);
+  if (problem) return problem;
+  return (await isBreachedPassword(password as string)) ? "breached" : null;
+}
+
 /**
  * A signed-in member changes their own password: verify the current one, then
  * replace the hash. It touches no session: the route then ends every other
@@ -58,6 +67,7 @@ export function validateNewPassword(password: unknown): boolean {
 export async function changeOwnPassword(actor: Actor, currentPassword: string, newPassword: string): Promise<PasswordChangeResult> {
   if (!actor?.id) return "unauthenticated";
   if (!validateNewPassword(newPassword)) return "weak";
+  if ((await newPasswordProblem(newPassword)) === "breached") return "breached";
   const [cred] = await db
     .select({ id: authCredentials.id, hashedPassword: authCredentials.hashedPassword })
     .from(authCredentials)

@@ -235,6 +235,8 @@ const serverEnv = {
   // Playwright STARTS, which the gate guarantees twice over (verify refuses to
   // run while anything is listening on DEV_PORT, and the gate never reuses) and
   // a bare `bunx playwright test` against your own `bun run dev` does not.
+  // No spec asks Have I Been Pwned (services/breached-passwords.ts).
+  HIBP_RANGE_URL: 'off',
   NOMINATIM_BASE_URL: process.env.NOMINATIM_BASE_URL ?? 'http://127.0.0.1:9',
   // 🛑 AND NOR MAY IT TALK TO postcodes.io. Same dead socket: every postcode
   // a spec types is otherwise a real GET awaited inside the save request.

@@ -21,7 +21,8 @@ test("six failed logins for one email trip the limiter; other emails unaffected"
   await page.getByLabel("Password").fill("wrong-password");
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL(/sign-in\?error=rate/);
-  await expect(page.getByText(/too many sign-in attempts/i)).toBeVisible();
+  await expect(page.getByText(/For your security, sign-in is paused\. Try again in \d+ minutes?, or reset your password\./)).toBeVisible();
+  await expect(page.getByRole("link", { name: "reset your password" })).toHaveAttribute("href", "/forgot-password");
 
   // A different account from the same IP still signs in. Through the form, not
   // the shared session cookie `loginAsAdmin` hands out, because a cookie minted

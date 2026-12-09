@@ -47,7 +47,10 @@ const WORST: readonly string[] = [
 
 const BLOCKED = new Set(WORST);
 
-export type PasswordProblem = "short" | "common";
+/** "breached" is found by `services/breached-passwords.ts` (it needs the
+ *  network), so `passwordProblem` below never returns it; the message and the
+ *  range matching live here so the rules stay in one place. */
+export type PasswordProblem = "short" | "common" | "breached";
 
 /**
  * What is wrong with this password, or null if nothing is.
@@ -74,7 +77,22 @@ export function passwordProblem(password: unknown): PasswordProblem | null {
  */
 export const PASSWORD_LABEL_SUFFIX = ` · at least ${MIN_PASSWORD_LENGTH} characters`;
 
+/**
+ * Does Have I Been Pwned's range answer list this hash? `body` is the range
+ * response for the first five hex characters of the SHA-1 (`SUFFIX:COUNT` per
+ * line); `suffix` is the remaining 35, upper case. A count of 0 is padding
+ * (`Add-Padding: true`), not a breach.
+ */
+export function rangeHasSuffix(body: string, suffix: string): boolean {
+  for (const line of body.split(/\r?\n/)) {
+    const [found, count] = line.trim().split(":");
+    if (found === suffix && Number(count) > 0) return true;
+  }
+  return false;
+}
+
 export const PASSWORD_MESSAGES: Record<PasswordProblem, string> = {
   short: `Please choose a password of at least ${MIN_PASSWORD_LENGTH} characters.`,
   common: "That password is one of the most commonly used ones, so it is the first thing anybody guesses. Please choose another.",
+  breached: "That password has appeared in a data breach. Please choose another.",
 };

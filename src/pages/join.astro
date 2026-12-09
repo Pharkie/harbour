@@ -2,7 +2,7 @@
 import SiteLayout from "../layouts/SiteLayout.astro";
 import { readApplication } from "../services/free-year.js";
 import { isFirstTimeMember, listJoinableTiers, ownMembership } from "../services/membership.js";
-import { MIN_PASSWORD_LENGTH } from "../services/account.js";
+import { MIN_PASSWORD_LENGTH, PASSWORD_MESSAGES } from "../services/account.js";
 import { longDayKey, tierPrice } from "../lib/format.js";
 import { decodeJoinDraft, JOIN_DRAFT_COOKIE } from "../lib/join-draft.js";
 import { lastDayPaidKey } from "../lib/member-admin.js";
@@ -71,6 +71,7 @@ const error = Astro.url.searchParams.get("error");
 const MESSAGES: Record<string, string> = {
   missing_fields: "Please fill in your name, a valid email, and a password.",
   weak_password: `Please choose a password of at least ${MIN_PASSWORD_LENGTH} characters.`,
+  breached_password: PASSWORD_MESSAGES.breached,
   email_taken: "An account with that email already exists. Please sign in to renew or change your membership.",
   rate: "Too many attempts from this connection. Please wait an hour and try again.",
   missing_course: "Please give your course, where you’re studying it, and the registry’s email address.",

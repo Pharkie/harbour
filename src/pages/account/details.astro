@@ -10,7 +10,7 @@ import { COUNTRIES, canonicalCountry } from "../../lib/countries.js";
 import { ALL_REQUIRED_DETAIL_FIELDS, missingDetailsMessage, postcodeRequiredFor, type RequiredDetailField } from "../../lib/required-details.js";
 import { ACCESS_NEEDS_PLACEHOLDER, ukcpRegistrationLabel } from "../../lib/member-options.js";
 import { TwoFactorSetup } from "../../components/TwoFactorSetup";
-import { getOwnProfile, MIN_PASSWORD_LENGTH } from "../../services/account.js";
+import { getOwnProfile, MIN_PASSWORD_LENGTH, PASSWORD_MESSAGES } from "../../services/account.js";
 import { photoRefusal } from "../../services/members.js";
 import { ownCommitteePhoto } from "../../services/committee.js";
 import { pendingEmailChange } from "../../services/email-change.js";
@@ -85,6 +85,7 @@ const errorMessage = error
 const PW_MSG: Record<string, string> = {
   match: "The new password and its confirmation didn’t match.",
   weak: `Please choose a password of at least ${MIN_PASSWORD_LENGTH} characters.`,
+  breached: PASSWORD_MESSAGES.breached,
   current: "Your current password wasn’t correct.",
   nocred: "This account has no password set. Please use a sign-in link instead.",
   auth: "Please sign in again to change your password.",

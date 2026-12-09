@@ -43,14 +43,17 @@ describe.skipIf(!hasDb)("two-factor sign-in step, per-account limit (integration
   });
 
   /** One POST of the code step, from `ip`; answers where it sends the browser. */
-  const submit = async (code: string, ip: string): Promise<string> => {
+  const submit = async (code: string, ip: string, token?: string): Promise<string> => {
+    // A fresh challenge each time unless one is given: an attacker holding the
+    // password simply signs in again, which is what the per-account limit is for.
+    const useChallenge = token ?? (await tf.createLoginChallenge(who.id));
     const url = new URL("http://localhost/api/auth/login-2fa");
     const request = new Request(url, { method: "POST", body: new URLSearchParams({ code }), headers: { "content-type": "application/x-www-form-urlencoded" } });
     const res = await route.POST({
       request,
       url,
       clientAddress: ip,
-      cookies: { get: (name: string) => (name === tf.CHALLENGE_COOKIE ? { value: challenge } : undefined), set: () => {}, delete: () => {}, has: () => false },
+      cookies: { get: (name: string) => (name === tf.CHALLENGE_COOKIE ? { value: useChallenge } : undefined), set: () => {}, delete: () => {}, has: () => false },
       redirect: (to: string, status = 302) => new Response(null, { status, headers: { location: to } }),
     } as never);
     return res.headers.get("location") ?? "";
@@ -66,6 +69,22 @@ describe.skipIf(!hasDb)("two-factor sign-in step, per-account limit (integration
     for (let i = 1; i <= 3; i++) await submit("000000", `203.0.113.${i}`);
     expect(await submit(totp(secret), "198.51.100.7")).toBe("/account");
     expect(await db.select().from(schema.rateLimits)).not.toContainEqual(expect.objectContaining({ key: `2fa-member:${who.id}` }));
+  });
+
+  it("burns a challenge on its fifth wrong code, so the password has to be entered again", async () => {
+    for (let i = 1; i <= 4; i++) expect(await submit("000000", `203.0.113.${i}`, challenge)).toContain("error=1");
+    expect(await submit("000000", "203.0.113.5", challenge)).toBe("/sign-in?error=codes");
+    // Even the right code finds no challenge now.
+    expect(await submit(totp(secret), "203.0.113.6", challenge)).toBe("/sign-in");
+  });
+
+  it("says how long the pause is when the account is held", async () => {
+    for (let i = 1; i <= 10; i++) await submit("000000", `203.0.113.${i}`);
+    const where = await submit(totp(secret), "198.51.100.7");
+    expect(where).toMatch(/error=rate&wait=\d+/);
+    const wait = Number(/wait=(\d+)/.exec(where)![1]);
+    expect(wait).toBeGreaterThan(0);
+    expect(wait).toBeLessThanOrEqual(900);
   });
 
   /** What a counter stands at now (0 when it has no row). */
