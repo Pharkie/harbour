@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { pausedSentence, waitFromQuery, waitText } from "../../src/lib/sign-in-pause.js";
 import { passwordProblem, PASSWORD_MESSAGES, rangeHasSuffix } from "../../src/lib/password-rules.js";
-import { networkOf } from "../../src/services/rate-limit.js";
+import { addressOf, networkOf } from "../../src/services/rate-limit.js";
+import { deviceCookieValid, deviceCookieValue } from "../../src/services/device-cookie.js";
 import { isBreachedPassword } from "../../src/services/breached-passwords.js";
 
 describe("the paused message", () => {
@@ -37,6 +38,36 @@ describe("networkOf", () => {
     expect(networkOf("unknown")).toBeNull();
     expect(networkOf("999.1.1.1")).toBeNull();
     expect(networkOf("")).toBeNull();
+  });
+});
+
+describe("addressOf", () => {
+  it("is the IPv4 address itself, and the /64 of an IPv6 one", () => {
+    expect(addressOf("198.51.100.77")).toBe("198.51.100.77");
+    expect(addressOf("2001:db8:1:5:a:b:c:d")).toBe("2001:db8:1:5::/64");
+    expect(addressOf("2001:db8:1:5::7")).toBe("2001:db8:1:5::/64");
+    expect(addressOf("::ffff:198.51.100.9")).toBe("198.51.100.9");
+    expect(addressOf("unknown")).toBe("unknown");
+  });
+});
+
+describe("the device cookie", () => {
+  const email = "ada.harrow@example.org";
+  it("is good for its own account until it expires, and for nobody else", () => {
+    const now = Date.now();
+    const value = deviceCookieValue(email, now);
+    expect(deviceCookieValid(value, email, now)).toBe(true);
+    expect(deviceCookieValid(value, " ADA.Harrow@example.org ", now)).toBe(true);
+    expect(deviceCookieValid(value, "someone.else@example.org", now)).toBe(false);
+    expect(deviceCookieValid(value, email, now + 91 * 24 * 3600 * 1000)).toBe(false);
+  });
+  it("is refused when forged, truncated or empty", () => {
+    const value = deviceCookieValue(email);
+    const [expires] = value.split(".");
+    expect(deviceCookieValid(`${expires}.forged`, email)).toBe(false);
+    expect(deviceCookieValid(`${Number(expires) + 1000}.${value.split(".")[1]}`, email)).toBe(false);
+    expect(deviceCookieValid("", email)).toBe(false);
+    expect(deviceCookieValid(null, email)).toBe(false);
   });
 });
 

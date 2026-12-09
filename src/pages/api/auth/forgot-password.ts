@@ -2,8 +2,7 @@ import type { APIRoute } from "astro";
 
 import { enqueueAddressRequest } from "../../../services/jobs.js";
 import { clientIp, consume } from "../../../services/rate-limit.js";
-import { turnstileRequired } from "../../../services/sign-in-guard.js";
-import { verifyTurnstile } from "../../../services/turnstile.js";
+import { turnstileCheck } from "../../../services/sign-in-guard.js";
 import { trustedOrigin } from "../../../lib/allowed-hosts.js";
 
 // Request a password-reset link. Form POST. Always redirects to the same
@@ -20,7 +19,7 @@ export const POST: APIRoute = async ({ request, url, redirect, clientAddress }) 
   // as a sign-in. A failed check says so, and sends nothing: unlike an unknown
   // address, it leaks nothing about who is a member.
   const ip = clientIp(request, clientAddress);
-  if ((await turnstileRequired()) && !(await verifyTurnstile(form.get("cf-turnstile-response"), ip, "password-reset"))) {
+  if ((await turnstileCheck(form, ip, "password-reset")) === "fail") {
     return redirect("/forgot-password?error=check", 303);
   }
   if (await consume(`forgot:${ip}`, 5, 15 * 60)) {

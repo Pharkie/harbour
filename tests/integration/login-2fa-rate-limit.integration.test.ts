@@ -1,9 +1,15 @@
 import * as OTPAuth from "otpauth";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
 const hasDb = await testDbAvailable();
+
+const notices: { headline: string }[] = [];
+vi.mock("../../src/services/staff-change-notice.js", async (importActual) => {
+  const actual = await importActual<typeof import("../../src/services/staff-change-notice.js")>();
+  return { ...actual, sendStaffNotice: async (n: { headline: string }) => void notices.push(n) };
+});
 
 /**
  * THE SECOND FACTOR IS LIMITED PER ACCOUNT, NOT ONLY PER ADDRESS.
@@ -36,6 +42,7 @@ describe.skipIf(!hasDb)("two-factor sign-in step, per-account limit (integration
   let challenge: string;
   beforeEach(async () => {
     await resetDb();
+    notices.length = 0;
     await db.insert(schema.members).values({ id: who.id, email: "iris.mendel@example.org", firstName: "Iris", lastName: "Mendel" });
     ({ secret } = await tf.startEnrolment(who));
     await tf.confirmEnrolment(who, totp(secret));
@@ -85,6 +92,33 @@ describe.skipIf(!hasDb)("two-factor sign-in step, per-account limit (integration
     const wait = Number(/wait=(\d+)/.exec(where)![1]);
     expect(wait).toBeGreaterThan(0);
     expect(wait).toBeLessThanOrEqual(900);
+  });
+
+  it("refuses the step for the rest of the day after thirty wrong codes, and tells the superadmins once", async () => {
+    await db.insert(schema.rateLimits).values({ key: `2fa-day:${who.id}`, count: 29 });
+    expect(await submit("000000", "203.0.113.9")).toContain("error=1");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.headline).toBe("Repeated wrong sign-in codes");
+    const where = await submit(totp(secret), "198.51.100.9");
+    expect(where).toContain("error=rate&wait=3600");
+    expect(notices).toHaveLength(1);
+  });
+
+  it("keeps ?next when it burns a challenge", async () => {
+    const url = new URL("http://localhost/api/auth/login-2fa");
+    const token = await tf.createLoginChallenge(who.id);
+    let last = "";
+    for (let i = 1; i <= 5; i++) {
+      const res = await route.POST({
+        request: new Request(url, { method: "POST", body: new URLSearchParams({ code: "000000", next: "/events" }) }),
+        url,
+        clientAddress: `203.0.113.${i}`,
+        cookies: { get: (n: string) => (n === tf.CHALLENGE_COOKIE ? { value: token } : undefined), set: () => {}, delete: () => {}, has: () => false },
+        redirect: (to: string, status = 302) => new Response(null, { status, headers: { location: to } }),
+      } as never);
+      last = res.headers.get("location") ?? "";
+    }
+    expect(last).toBe("/sign-in?error=codes&next=%2Fevents");
   });
 
   /** What a counter stands at now (0 when it has no row). */

@@ -5,8 +5,8 @@ import { recordAudit } from "../../../services/audit.js";
 import { actorFor, createSession, findLoginMember, SESSION_COOKIE, staffAccountFor } from "../../../services/auth.js";
 import { isStaff } from "../../../services/authz.js";
 import { clientIp } from "../../../services/rate-limit.js";
-import { recordFailure, recordSuccess, signInPause, turnstileRequired } from "../../../services/sign-in-guard.js";
-import { verifyTurnstile } from "../../../services/turnstile.js";
+import { DEVICE_COOKIE, setDeviceCookie } from "../../../services/device-cookie.js";
+import { beginAttempt, turnstileCheck } from "../../../services/sign-in-guard.js";
 import { CHALLENGE_COOKIE, createLoginChallenge, isTwoFactorEnabled } from "../../../services/two-factor.js";
 
 // Email/password login. Form POST (works without JS): verify → create session →
@@ -41,18 +41,19 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
   const q = next ? `&next=${encodeURIComponent(next)}` : "";
 
   const ip = clientIp(request, clientAddress);
-  const pause = await signInPause(ip, email);
-  if (pause > 0) return redirect(`/sign-in?error=rate&wait=${pause}${q}`, 303);
   // Under attack the whole site's sign-in asks for a Turnstile check (when its
-  // keys are set). A missing or failed token is not a wrong password: it counts
-  // nothing, and the member is asked to try the check again.
-  if ((await turnstileRequired()) && !(await verifyTurnstile(form.get("cf-turnstile-response"), ip, "sign-in"))) {
-    return redirect(`/sign-in?error=check${q}`, 303);
-  }
+  // keys are set), BEFORE anything is counted: a bot without a token must not be
+  // able to use up an account's lane and so lock its owner out. A missing or
+  // refused token counts nothing; Cloudflare being unreachable falls back to the
+  // account's one-a-minute lane instead of locking everyone out.
+  const check = await turnstileCheck(form, ip, "sign-in");
+  if (check === "fail") return redirect(`/sign-in?error=check${q}`, 303);
+  const attempt = await beginAttempt(ip, email, { device: cookies.get(DEVICE_COOKIE)?.value, degraded: check === "unreachable" });
+  if (attempt.wait > 0) return redirect(`/sign-in?error=rate&wait=${attempt.wait}${q}`, 303);
 
   const member = await findLoginMember(email, password);
   if (!member) {
-    await recordFailure(ip, email);
+    await attempt.settle(false);
     // A failed attempt is only audited when the address tried belongs to a STAFF
     // account. Two reasons, and both matter: a failure against a staff login is
     // the shape of an attack on the whole membership, while a member mistyping
@@ -61,7 +62,7 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
     await auditStaffSignIn(email, false);
     return redirect(`/sign-in?error=1${q}`, 303);
   }
-  await recordSuccess(ip, email);
+  await attempt.settle(true);
   // Recorded BEFORE the session cookie is set, on the same rule as the export:
   // the act and its record are one thing. With 2FA on, the password step gets
   // its OWN action, so a failed second factor never reads as a completed
@@ -93,6 +94,7 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
     expires: expiresAt,
     secure: url.protocol === "https:",
   });
+  setDeviceCookie(cookies, member.email, url.protocol === "https:");
 
   // Everyone lands on the public site, staff included , reversing
   // #816's landing in each role's admin section): their account, or the page

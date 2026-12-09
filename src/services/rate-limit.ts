@@ -16,8 +16,9 @@ import { isCloudflareAddress } from "../lib/cloudflare-ips.js";
 
 const expired = (windowSeconds: number) => sql`${rateLimits.windowStart} <= now() - (${windowSeconds} * interval '1 second')`;
 
-/** Count a hit against the key. True = allowed, false = over the limit. */
-export async function consume(key: string, limit: number, windowSeconds: number): Promise<boolean> {
+/** Count a hit against the key and say what the count stands at (0 when the
+ *  counter could not be written: fail open). */
+export async function hit(key: string, windowSeconds: number): Promise<number> {
   try {
     const [row] = await db
       .insert(rateLimits)
@@ -30,11 +31,16 @@ export async function consume(key: string, limit: number, windowSeconds: number)
         },
       })
       .returning({ count: rateLimits.count });
-    return (row?.count ?? 0) <= limit;
+    return row?.count ?? 0;
   } catch (err) {
     console.error("rate-limit consume failed (failing open):", err);
-    return true;
+    return 0;
   }
+}
+
+/** Count a hit against the key. True = allowed, false = over the limit. */
+export async function consume(key: string, limit: number, windowSeconds: number): Promise<boolean> {
+  return (await hit(key, windowSeconds)) <= limit;
 }
 
 /** Is the key currently over the limit? Read-only — does not count a hit. */
@@ -121,20 +127,42 @@ export async function startBlock(key: string): Promise<void> {
   }
 }
 
-/**
- * The network an address belongs to: its /24 (IPv4) or /48 (IPv6), as a key
- * part. Null for anything that is not an address ("unknown"). An IPv4-mapped
- * IPv6 address (`::ffff:a.b.c.d`) is the IPv4 address it wraps.
- */
-export function networkOf(ip: string): string | null {
+/** Keep a block running `windowSeconds` from now, in ONE statement; true when it
+ *  was not running before (new, or expired). Two requests racing to start it
+ *  cannot both be told "first". */
+export async function refreshBlock(key: string, windowSeconds: number): Promise<boolean> {
+  try {
+    const [row] = await db
+      .insert(rateLimits)
+      .values({ key, count: 1 })
+      .onConflictDoUpdate({
+        target: rateLimits.key,
+        set: { count: sql`CASE WHEN ${expired(windowSeconds)} THEN 1 ELSE ${rateLimits.count} + 1 END`, windowStart: sql`now()` },
+      })
+      .returning({ count: rateLimits.count });
+    return row?.count === 1;
+  } catch (err) {
+    console.error("rate-limit block failed (failing open):", err);
+    return false;
+  }
+}
+
+/** An address's eight hextets (IPv6), or its four octets as an IPv4 string. */
+function parseAddress(ip: string): { v4: string } | { groups: string[] } | null {
   const v4 = (a: string): string | null => {
     const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(a);
-    return m && [m[1], m[2], m[3], m[4]].every((o) => Number(o) <= 255) ? `${Number(m[1])}.${Number(m[2])}.${Number(m[3])}.0/24` : null;
+    return m && [m[1], m[2], m[3], m[4]].every((o) => Number(o) <= 255) ? [m[1], m[2], m[3], m[4]].map(Number).join(".") : null;
   };
   const plain = ip.trim().toLowerCase().replace(/%.*$/, "");
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(plain);
-  if (mapped) return v4(mapped[1]!);
-  if (!plain.includes(":")) return v4(plain);
+  if (mapped) {
+    const a = v4(mapped[1]!);
+    return a ? { v4: a } : null;
+  }
+  if (!plain.includes(":")) {
+    const a = v4(plain);
+    return a ? { v4: a } : null;
+  }
   const [head, tail, ...rest] = plain.split("::");
   if (rest.length > 0 || !/^[0-9a-f:]*$/.test(plain)) return null;
   const first = head ? head.split(":") : [];
@@ -142,7 +170,28 @@ export function networkOf(ip: string): string | null {
   if (tail === undefined && first.length !== 8) return null;
   const groups = tail === undefined ? first : [...first, ...Array<string>(Math.max(0, 8 - first.length - last.length)).fill("0"), ...last];
   if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
-  return `${groups.slice(0, 3).map((g) => g.replace(/^0+(?=.)/, "")).join(":")}::/48`;
+  return { groups: groups.map((g) => g.replace(/^0+(?=.)/, "")) };
+}
+
+/**
+ * The network an address belongs to: its /24 (IPv4) or /48 (IPv6), as a key
+ * part. Null for anything that is not an address ("unknown"). An IPv4-mapped
+ * IPv6 address (`::ffff:a.b.c.d`) is the IPv4 address it wraps.
+ */
+export function networkOf(ip: string): string | null {
+  const a = parseAddress(ip);
+  if (!a) return null;
+  return "v4" in a ? `${a.v4.split(".").slice(0, 3).join(".")}.0/24` : `${a.groups.slice(0, 3).join(":")}::/48`;
+}
+
+/** What counts as ONE address for a per-address limit: the IPv4 address, or the
+ *  IPv6 /64 (one subscriber is handed a whole /64, so keying the full address
+ *  would let a single machine rotate through 2^64 of them). Anything that is not
+ *  an address stands for itself. */
+export function addressOf(ip: string): string {
+  const a = parseAddress(ip);
+  if (!a) return ip;
+  return "v4" in a ? a.v4 : `${a.groups.slice(0, 4).join(":")}::/64`;
 }
 
 /** Forget a key (e.g. successful login clears that IP+email's failure count). */

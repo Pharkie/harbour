@@ -6,7 +6,8 @@ import { safeNextPath } from "../../../lib/safe-redirect.js";
 import { recordAudit } from "../../../services/audit.js";
 import { actorFor, createSession, SESSION_COOKIE, staffAccountById, validateSessionToken } from "../../../services/auth.js";
 import { isStaff } from "../../../services/authz.js";
-import { clearLimit, clientIp, consume, refund, windowLeft } from "../../../services/rate-limit.js";
+import { setDeviceCookie } from "../../../services/device-cookie.js";
+import { clearLimit, clientIp, consume, hit, isLimited, refund, windowLeft } from "../../../services/rate-limit.js";
 import { CHALLENGE_COOKIE, clearLoginChallenge, peekLoginChallenge, useCode } from "../../../services/two-factor.js";
 
 // The second sign-in step: the password already passed (the challenge cookie set
@@ -23,6 +24,11 @@ const CODE_LIMIT = 10; // generous for a real user, infeasible for brute force (
 // for again. Without it a challenge allowed as many guesses as the account limit
 // (ten), and a fresh one costs an attacker only a correct password.
 const CHALLENGE_WRONG_LIMIT = 5;
+// Wrong codes one account takes in a day, from anywhere and across challenges.
+// Past it the step refuses for the rest of the day, however many passwords were
+// entered, and the superadmins are told once.
+const DAY_LIMIT = 30;
+const DAY = 24 * 3600;
 
 
 export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAddress }) => {
@@ -47,6 +53,8 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
     return redirect("/sign-in", 303); // expired/invalid — sign in again
   }
   const accountKey = `2fa-member:${memberId}`;
+  const dayKey = `2fa-day:${memberId}`;
+  if (await isLimited(dayKey, DAY_LIMIT, DAY)) return redirect(`${verifyBack("rate")}&wait=3600`, 303);
   // 🛑 COUNTED BEFORE IT IS JUDGED, so a burst of parallel attempts cannot all
   // slip under the limit; given back below when it was not a wrong code. A
   // refused attempt gives back the count still under its limit, so a locked-out
@@ -57,7 +65,7 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
   if (!ipOk || !accountOk) {
     if (ipOk) await refund(ipKey);
     if (accountOk) await refund(accountKey);
-    const wait = Math.max(await windowLeft(ipKey, WINDOW), await windowLeft(accountKey, WINDOW), 1);
+    const wait = Math.max(ipOk ? 0 : await windowLeft(ipKey, WINDOW), accountOk ? 0 : await windowLeft(accountKey, WINDOW), 1);
     return redirect(`${verifyBack("rate")}&wait=${wait}`, 303);
   }
 
@@ -79,7 +87,11 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
     if (!(await consume(challengeKey, CHALLENGE_WRONG_LIMIT - 1, 10 * 60))) {
       await clearLoginChallenge(challenge);
       cookies.delete(CHALLENGE_COOKIE, { path: "/" });
-      return redirect("/sign-in?error=codes", 303);
+      return redirect(`/sign-in?error=codes${next ? `&next=${encodeURIComponent(next)}` : ""}`, 303);
+    }
+    if ((await hit(dayKey, DAY)) === DAY_LIMIT) {
+      const { sendStaffNotice } = await import("../../../services/staff-change-notice.js");
+      await sendStaffNotice({ headline: "Repeated wrong sign-in codes", what: `${DAY_LIMIT} wrong two-factor codes have been entered for one account today, so its code step is refused for the rest of the day.`, at: new Date() });
     }
     return redirect(verifyBack("1"), 303);
   }
@@ -94,6 +106,7 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
   cookies.set(SESSION_COOKIE, token, { httpOnly: true, sameSite: "lax", path: "/", expires: expiresAt, secure: url.protocol === "https:" });
 
   const me = await validateSessionToken(token);
+  if (me?.email) setDeviceCookie(cookies, me.email, url.protocol === "https:");
   // The password step recorded auth.staff_2fa_pending; THIS is where a 2FA
   // staff sign-in actually completes, so this is where "signed in" is true.
   if (me && isStaff(me)) {

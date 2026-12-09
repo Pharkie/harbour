@@ -49,17 +49,20 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
     await db.insert(schema.authCredentials).values({ memberId: m!.id, type: "password", hashedPassword: auth.hashPassword(RIGHT_ONE) });
   });
 
-  const post = async (fields: Record<string, string>, ip: string): Promise<string> => {
+  /** Cookies the route set on its last response, by name. */
+  let setCookies: Record<string, string> = {};
+  const post = async (fields: Record<string, string>, ip: string, jar: Record<string, string> = {}): Promise<string> => {
+    setCookies = {};
     const res = await login.POST({
       request: new Request("http://localhost/x", { method: "POST", body: new URLSearchParams(fields), headers: { "content-type": "application/x-www-form-urlencoded" } }),
       url: new URL("http://localhost/api/auth/login"),
       clientAddress: ip,
-      cookies: { set: () => {}, get: () => undefined, delete: () => {}, has: () => false },
+      cookies: { set: (name: string, value: string) => void (setCookies[name] = value), get: (name: string) => (jar[name] ? { value: jar[name] } : undefined), delete: () => {}, has: () => false },
       redirect: (to: string, status = 302) => new Response(null, { status, headers: { location: to } }),
     } as never);
     return res.headers.get("location") ?? "";
   };
-  const signIn = (email: string, password: string, ip: string, extra: Record<string, string> = {}) => post({ email, password, ...extra }, ip);
+  const signIn = (email: string, password: string, ip: string, extra: Record<string, string> = {}, jar: Record<string, string> = {}) => post({ email, password, ...extra }, ip, jar);
   const setCount = (key: string, count: number) => db.insert(schema.rateLimits).values({ key, count }).onConflictDoUpdate({ target: schema.rateLimits.key, set: { count } });
   const waitOf = (where: string): number => Number(/wait=(\d+)/.exec(where)?.[1] ?? NaN);
 
@@ -107,7 +110,7 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
     expect(waitOf(where)).toBeLessThanOrEqual(60);
   });
 
-  it("per account: thirty failures in a day leave one try every 15 minutes", async () => {
+  it("per account: thirty tries in a day leave one try every 15 minutes", async () => {
     await setCount(`login-acct:${EMAIL}:day`, 30);
     expect(await signIn(EMAIL, "wrong", "192.0.2.40")).toContain("error=1");
     const where = await signIn(EMAIL, RIGHT_ONE, "192.0.2.41");
@@ -115,6 +118,56 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
     expect(waitOf(where)).toBeLessThanOrEqual(900);
     // Another account is untouched.
     expect(await signIn("someone.else@example.org", "wrong", "192.0.2.42")).toContain("error=1");
+  });
+
+  describe("a stranger cannot lock the owner out of their own browser (device cookie)", () => {
+    const deviceOf = async (): Promise<string> => {
+      expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.80")).toBe("/account");
+      return setCookies["harbour_device"]!;
+    };
+
+    it("a sign-in sets the cookie, and with it the member gets in while a stranger holds the lane", async () => {
+      const device = await deviceOf();
+      expect(device).toBeTruthy();
+      await setCount(`login-acct:${EMAIL}:day`, 30);
+      // A stranger posts first and takes the lane's one try...
+      expect(await signIn(EMAIL, "guess", "192.0.2.81")).toContain("error=1");
+      expect(await signIn(EMAIL, "guess", "192.0.2.82")).toContain("error=rate");
+      // ...and the member's own browser still signs in; a browser without the cookie waits.
+      expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.84")).toContain("error=rate");
+      expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.83", {}, { harbour_device: device })).toBe("/account");
+    });
+
+    it("a cookie for another account, or a forged one, does nothing", async () => {
+      const device = await deviceOf();
+      await setCount(`login-acct:${EMAIL}:day`, 30);
+      await signIn(EMAIL, "guess", "192.0.2.85");
+      expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.86", {}, { harbour_device: "1999999999.forged" })).toContain("error=rate");
+      expect(await signIn("someone.else@example.org", "x", "192.0.2.87", {}, { harbour_device: device })).toContain("error=1");
+    });
+
+    it("never skips the per-address limit, and its own failures are capped at ten an hour", async () => {
+      const device = await deviceOf();
+      await setCount("login-ip:192.0.2.88", 20);
+      expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.88", {}, { harbour_device: device })).toContain("error=rate");
+      for (let i = 0; i < 10; i++) expect(await signIn(EMAIL, "wrong " + i, "192.0.2." + (100 + i), {}, { harbour_device: device })).toContain("error=1");
+      // The eleventh try from that device is no longer exempt: past ten an hour the account's own lanes apply.
+      await setCount(`login-acct:${EMAIL}:day`, 30);
+      await signIn(EMAIL, "wrong", "192.0.2.120");
+      expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.121", {}, { harbour_device: device })).toContain("error=rate");
+    });
+  });
+
+  it("a burst of parallel posts cannot all slip under a limit", async () => {
+    const results = await Promise.all(Array.from({ length: 30 }, () => signIn(EMAIL, "wrong", "192.0.2.90")));
+    expect(results.filter((r) => r.includes("error=1")).length).toBeLessThanOrEqual(5);
+    expect(results.filter((r) => r.includes("error=rate")).length).toBeGreaterThanOrEqual(25);
+  });
+
+  it("an IPv6 address is one address across its /64", async () => {
+    await setCount("login-ip:2001:db8:aa:bb::/64", 20);
+    expect(await signIn(EMAIL, RIGHT_ONE, "2001:db8:aa:bb:1:2:3:4")).toContain("error=rate");
+    expect(await signIn(EMAIL, RIGHT_ONE, "2001:db8:aa:cc::1")).toBe("/account");
   });
 
   it("a sign-in clears every count the account has, the day's included", async () => {
@@ -125,10 +178,20 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
   });
 
   describe("the whole site", () => {
+    /** Thirty failures from four networks already counted; one more from a fifth. */
     const trip = async () => {
       await setCount("login-site", 30);
+      await setCount("login-site-nets", 4);
       await signIn("x@example.org", "wrong", "192.0.2.60");
     };
+
+    it("thirty-one failures from fewer than five networks are not an attack", async () => {
+      await setCount("login-site", 40);
+      await setCount("login-site-nets", 2);
+      await signIn("x@example.org", "wrong", "192.0.2.61");
+      expect(await guard.attackMode()).toBe(false);
+      expect(notices).toHaveLength(0);
+    });
 
     it("over thirty failures in 15 minutes is attack mode, and the superadmins are told once", async () => {
       expect(await guard.attackMode()).toBe(false);
@@ -136,19 +199,20 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
       expect(await guard.attackMode()).toBe(true);
       expect(notices).toHaveLength(1);
       expect(notices[0]!.headline).toBe("Sign-in is under attack");
-      expect(notices[0]!.what).toContain("one sign-in try every 15 minutes");
+      expect(notices[0]!.what).toContain("one sign-in try a minute");
       await signIn("y@example.org", "wrong", "192.0.2.61");
       expect(notices).toHaveLength(1);
     });
 
-    it("with no Turnstile keys every account takes one try every 15 minutes", async () => {
+    it("with no Turnstile keys every account takes one try a minute", async () => {
       await trip();
       expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.62")).toBe("/account");
       // A sign-in clears the account's counts, the lane included; so the next try is a fresh lane's one.
       expect(await signIn(EMAIL, "wrong", "192.0.2.63")).toContain("error=1");
       const where = await signIn(EMAIL, RIGHT_ONE, "192.0.2.64");
       expect(where).toContain("error=rate");
-      expect(waitOf(where)).toBeGreaterThan(800);
+      expect(waitOf(where)).toBeGreaterThan(0);
+      expect(waitOf(where)).toBeLessThanOrEqual(60);
     });
 
     it("attack mode lasts an hour from the last over-limit failure", async () => {
@@ -181,10 +245,19 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
         expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.71", { "cf-turnstile-response": "good" })).toBe("/account");
       });
 
-      it("fails closed when Cloudflare cannot be reached", async () => {
+      it("when Cloudflare cannot be reached nobody is locked out: the account's one-a-minute lane applies", async () => {
         await trip();
         vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("offline"))));
-        expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.72", { "cf-turnstile-response": "good" })).toBe("/sign-in?error=check");
+        expect(await signIn(EMAIL, "wrong", "192.0.2.72", { "cf-turnstile-response": "good" })).toContain("error=1");
+        expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.73", { "cf-turnstile-response": "good" })).toContain("error=rate");
+      });
+
+      it("the check comes BEFORE the lane: a bot with no token cannot spend the owner's try", async () => {
+        await setCount(`login-acct:${EMAIL}:day`, 30);
+        await trip();
+        expect(await signIn(EMAIL, "guess", "192.0.2.75")).toBe("/sign-in?error=check");
+        vi.stubGlobal("fetch", siteverify(true));
+        expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.76", { "cf-turnstile-response": "good" })).toBe("/account");
       });
 
       it("a password reset request needs the check too", async () => {
@@ -222,15 +295,30 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
       expect((await resets.resetPassword(token, password)).result).toBe("ok");
     });
 
-    it("the shared check (join and change password use it) says breached before anything else it finds", async () => {
+    const listing = async (password: string) => {
       const crypto = await import("node:crypto");
-      const password = "another sentence nobody has used";
       const suffix = crypto.createHash("sha1").update(password).digest("hex").toUpperCase().slice(5);
       vi.stubEnv("HIBP_RANGE_URL", "https://hibp.test/range/");
       vi.stubGlobal("fetch", vi.fn(async () => new Response(`${suffix}:3\r\n`)));
-      const { newPasswordProblem } = await import("../../src/services/account.js");
-      expect(await newPasswordProblem(password)).toBe("breached");
-      expect(await newPasswordProblem("short")).toBe("short");
+    };
+
+    it("changing your own password refuses it, and leaves the old one working", async () => {
+      const account = await import("../../src/services/account.js");
+      const [m] = await db.select().from(schema.members);
+      const next = "another sentence nobody has used";
+      await listing(next);
+      expect(await account.changeOwnPassword({ id: m!.id, role: "member" } as never, RIGHT_ONE, next)).toBe("breached");
+      expect(await auth.findLoginMember(EMAIL, RIGHT_ONE)).not.toBeNull();
+    });
+
+    it("joining refuses it, before anything is written", async () => {
+      const membership = await import("../../src/services/membership.js");
+      await db.insert(schema.membershipTiers).values({ slug: "student", name: "Student", pricePennies: 3500, billingInterval: "year", introductoryFreeMonths: 12 });
+      const password = "a third sentence nobody has used";
+      await listing(password);
+      const res = await membership.startJoin(null, { firstName: "Bea", lastName: "Quill", email: "bea.quill@example.org", password, tierSlug: "student" }, { baseUrl: "https://x" });
+      expect(res).toMatchObject({ ok: false, reason: "breached_password" });
+      expect((await db.select().from(schema.members)).map((m) => m.email)).not.toContain("bea.quill@example.org");
     });
   });
 });

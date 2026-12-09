@@ -15,12 +15,15 @@ const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 export const turnstileSiteKey = (): string | undefined => env("TURNSTILE_SITE_KEY");
 export const turnstileConfigured = (): boolean => Boolean(env("TURNSTILE_SITE_KEY") && env("TURNSTILE_SECRET_KEY"));
 
-/** True only when Cloudflare says the token is good for this action. Any
- *  trouble (no token, Cloudflare unreachable, a refusal) is false: while sign-in
- *  is under attack the check fails closed. */
-export async function verifyTurnstile(token: unknown, ip: string, action: string): Promise<boolean> {
+export type TurnstileResult = "pass" | "fail" | "unreachable";
+
+/** What Cloudflare says of the token. "fail" is a refusal (no token, a bad or
+ *  reused one, the wrong action); "unreachable" is trouble getting an answer
+ *  (a network error, a non-answer), which the caller must not treat as the
+ *  visitor's fault. */
+export async function verifyTurnstile(token: unknown, ip: string, action: string): Promise<TurnstileResult> {
   const secret = env("TURNSTILE_SECRET_KEY");
-  if (!secret || typeof token !== "string" || token.length === 0 || token.length > 2048) return false;
+  if (!secret || typeof token !== "string" || token.length === 0 || token.length > 2048) return "fail";
   try {
     const res = await fetch(SITEVERIFY, {
       method: "POST",
@@ -30,9 +33,9 @@ export async function verifyTurnstile(token: unknown, ip: string, action: string
     });
     if (!res.ok) throw new Error(`siteverify ${res.status}`);
     const result = (await res.json()) as { success?: boolean; action?: string };
-    return result.success === true && (result.action === undefined || result.action === "" || result.action === action);
+    return result.success === true && (result.action === undefined || result.action === "" || result.action === action) ? "pass" : "fail";
   } catch (err) {
-    console.error("turnstile siteverify failed (refusing):", err instanceof Error ? err.message : err);
-    return false;
+    console.error("turnstile siteverify unreachable:", err instanceof Error ? err.message : err);
+    return "unreachable";
   }
 }
