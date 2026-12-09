@@ -1,6 +1,6 @@
 import { deviceAccountKey, deviceCookieGood, deviceKey } from "./device-cookie.js";
 import { addressOf, clearAccountLimits, clearLimit, consume, hit, liveKeys, loginAccountKey, networkOf, refreshBlock, refund, siteNetworkOf, startBlock, windowLeft } from "./rate-limit.js";
-import { monitorLoginState } from "./monitor-login.js";
+import { MONITOR_LOGIN_EMAIL, monitorLoginState } from "./monitor-login.js";
 import { turnstileConfigured, verifyTurnstile, type TurnstileResult } from "./turnstile.js";
 
 // The limits on the password step (api/auth/login.ts), in one place so the route
@@ -69,7 +69,10 @@ export async function turnstileRequired(): Promise<boolean> {
  *  the monitor could never sign in; its account lanes still apply. */
 export async function turnstileCheck(form: FormData, ip: string, action: string, email?: string): Promise<TurnstileResult | "not-needed"> {
   if (!(await turnstileRequired())) return "not-needed";
-  if (email) {
+  // The typed address is compared to the monitor's own FIRST: only that one
+  // address ever costs a record lookup, so no other address can be told apart by
+  // timing.
+  if (email && email.trim().toLowerCase() === MONITOR_LOGIN_EMAIL) {
     const state = await monitorLoginState(email);
     if (state.kind === "monitor" && !state.archived) return "not-needed";
   }

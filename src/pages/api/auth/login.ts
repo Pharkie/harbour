@@ -14,8 +14,8 @@ import { CHALLENGE_COOKIE, createLoginChallenge, isTwoFactorEnabled } from "../.
 // public site, staff included: Harbour is one click away in the avatar menu).
 //
 // Rate-limited against credential stuffing and spraying: the limits and the
-// Turnstile are in services/sign-in-guard.ts. Only FAILED attempts
-// count, so legitimate bursts (a busy NAT, the e2e suite) never lock anyone out,
+// Turnstile are in services/sign-in-guard.ts. Every try is counted before the
+// password is judged and a correct one gives its counts back, so legitimate bursts (a busy NAT, the e2e suite) never lock anyone out,
 // and nobody is ever locked out for good: every limit is a wait, and a sign-in
 // or a completed password reset clears the account's counts. The account is
 // keyed by the typed address, so a known and an unknown one are treated alike.

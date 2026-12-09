@@ -1,9 +1,9 @@
 import { env } from "../lib/env.js";
 
-// Cloudflare Turnstile, for the sign-in checks that switch on while sign-in is
-// under attack (services/sign-in-guard.ts). With no keys configured
-// `turnstileConfigured()` is false and the guard falls back to the slow lane for
-// every account, so nothing here is needed to run.
+// Cloudflare Turnstile, the check on sign-in, a password reset request and a
+// welcome-link request (services/sign-in-guard.ts), always on once both keys are
+// set. With no keys `turnstileConfigured()` is false and there is no check, so
+// nothing here is needed to run.
 //
 // The widget's keys: TURNSTILE_SITE_KEY (public) and TURNSTILE_SECRET_KEY.
 // Cloudflare's published always-pass test pair works locally:
@@ -32,8 +32,20 @@ export async function verifyTurnstile(token: unknown, ip: string, action: string
       body: new URLSearchParams({ secret, response: token, ...(ip !== "unknown" ? { remoteip: ip } : {}) }),
     });
     if (!res.ok) throw new Error(`siteverify ${res.status}`);
-    const result = (await res.json()) as { success?: boolean; action?: string };
-    return result.success === true && (result.action === undefined || result.action === "" || result.action === action) ? "pass" : "fail";
+    const result = (await res.json()) as { success?: boolean; action?: string; "error-codes"?: string[] };
+    // 🛑 A wrong or rotated SECRET answers 200 with success:false. That is our
+    // configuration failing, not the visitor: read as a refusal it would turn
+    // every member away. Treat it as no answer (the account's one-a-minute lane)
+    // and say so loudly.
+    const codes = result["error-codes"] ?? [];
+    if (codes.some((c) => c === "invalid-input-secret" || c === "missing-input-secret")) {
+      throw new Error(`TURNSTILE_SECRET_KEY IS REJECTED BY CLOUDFLARE (${codes.join(", ")}): fix or rotate it; sign-ins are on the slow lane meanwhile`);
+    }
+    // The action must match; only Cloudflare's published test secrets (which
+    // return none) may leave it out.
+    const testSecret = /^[123]x0{20,}/.test(secret);
+    const actionOk = result.action === action || (testSecret && !result.action);
+    return result.success === true && actionOk ? "pass" : "fail";
   } catch (err) {
     console.error("turnstile siteverify unreachable:", err instanceof Error ? err.message : err);
     return "unreachable";

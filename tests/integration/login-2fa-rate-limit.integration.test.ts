@@ -5,10 +5,10 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
 const hasDb = await testDbAvailable();
 
-const notices: { headline: string }[] = [];
+const notices: { headline: string; what?: string }[] = [];
 vi.mock("../../src/services/staff-change-notice.js", async (importActual) => {
   const actual = await importActual<typeof import("../../src/services/staff-change-notice.js")>();
-  return { ...actual, sendStaffNotice: async (n: { headline: string }) => void notices.push(n) };
+  return { ...actual, sendStaffNotice: async (n: { headline: string; what?: string }) => void notices.push(n) };
 });
 
 /**
@@ -76,6 +76,15 @@ describe.skipIf(!hasDb)("two-factor sign-in step, per-account limit (integration
     for (let i = 1; i <= 3; i++) await submit("000000", `203.0.113.${i}`);
     expect(await submit(totp(secret), "198.51.100.7")).toBe("/account");
     expect(await db.select().from(schema.rateLimits)).not.toContainEqual(expect.objectContaining({ key: `2fa-member:${who.id}` }));
+  });
+
+  it("a correct code clears the day's count, and the notice names the account", async () => {
+    await db.insert(schema.rateLimits).values({ key: `2fa-day:${who.id}`, count: 5 });
+    expect(await submit(totp(secret), "198.51.100.8")).toBe("/account");
+    expect((await db.select().from(schema.rateLimits)).map((r) => r.key)).not.toContain(`2fa-day:${who.id}`);
+    await db.insert(schema.rateLimits).values({ key: `2fa-day:${who.id}`, count: 29 });
+    await submit("000000", "203.0.113.9");
+    expect((notices[0] as { what?: string }).what).toContain("iris.mendel@example.org");
   });
 
   it("burns a challenge on its fifth wrong code, so the password has to be entered again", async () => {

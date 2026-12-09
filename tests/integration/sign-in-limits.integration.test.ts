@@ -223,6 +223,30 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
     expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.98")).toBe("/sign-in?error=check");
   });
 
+  it("a completed reset and a verified address each set the device cookie", async () => {
+    const { createHash } = await import("node:crypto");
+    const [m] = await db.select().from(schema.members);
+    const hashOf = (t: string) => createHash("sha256").update(t).digest("hex");
+    const add = (token: string, purpose: "reset" | "verify") => db.insert(schema.passwordResetTokens).values({ id: hashOf(token), memberId: m!.id, expiresAt: new Date(Date.now() + 3_600_000), purpose });
+    const call = async (mod: { POST: (c: never) => Promise<Response> }, path: string, body: Record<string, string>) => {
+      const set: Record<string, string> = {};
+      await mod.POST({
+        request: new Request("http://localhost/x", { method: "POST", body: new URLSearchParams(body), headers: { "content-type": "application/x-www-form-urlencoded" } }),
+        url: new URL("http://localhost" + path),
+        clientAddress: "192.0.2.99",
+        cookies: { set: (n: string, v: string) => void (set[n] = v), get: () => undefined, delete: () => {}, has: () => false },
+        redirect: (to: string, status = 302) => new Response(null, { status, headers: { location: to } }),
+      } as never);
+      return set;
+    };
+    await add("reset-tok", "reset");
+    const reset = await call(await import("../../src/pages/api/auth/reset-password.js"), "/api/auth/reset-password", { token: "reset-tok", next: NEW_PHRASE, confirm: NEW_PHRASE });
+    expect(reset["harbour_device"]).toBeTruthy();
+    await add("verify-tok", "verify");
+    const verify = await call(await import("../../src/pages/api/account/verify-email.js"), "/api/account/verify-email", { token: "verify-tok" });
+    expect(verify["harbour_device"]).toBeTruthy();
+  });
+
   it("a burst of parallel posts cannot all slip under a limit", async () => {
     const results = await Promise.all(Array.from({ length: 30 }, () => signIn(EMAIL, "wrong", "192.0.2.90")));
     expect(results.filter((r) => r.includes("error=1")).length).toBeLessThanOrEqual(5);
@@ -327,10 +351,37 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
         expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.76", { "cf-turnstile-response": "good" })).toBe("/account");
       });
 
-      it("a password reset request needs the check too", async () => {
+      it("a token minted for another action is refused", async () => {
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ success: true, action: "password-reset" }), { status: 200 })));
+        expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.78", { "cf-turnstile-response": "t" })).toBe("/sign-in?error=check");
+      });
+
+      it("a real secret that answers with no action is refused; only Cloudflare's test secrets may omit it", async () => {
+        vi.stubEnv("TURNSTILE_SECRET_KEY", "0x4AAAAAAAreal-looking-secret");
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ success: true }), { status: 200 })));
+        expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.79", { "cf-turnstile-response": "t" })).toBe("/sign-in?error=check");
+      });
+
+      it("a rejected secret is OUR fault: the one-a-minute lane applies and nobody is turned away", async () => {
+        const log = vi.spyOn(console, "error").mockImplementation(() => {});
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ success: false, "error-codes": ["invalid-input-secret"] }), { status: 200 })));
+        expect(await signIn(EMAIL, "wrong", "192.0.2.81", { "cf-turnstile-response": "t" })).toContain("error=1");
+        expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.82", { "cf-turnstile-response": "t" })).toContain("error=rate");
+        expect(log.mock.calls.some((c) => String(c[1] ?? c[0]).includes("REJECTED"))).toBe(true);
+        log.mockRestore();
+      });
+
+      it("an archived monitor record has no way through", async () => {
+        const mon = await import("../../src/services/monitor-login.js");
+        await mon.setMonitorLogin(mon.MONITOR_LOGIN_EMAIL, MONITOR_PHRASE);
+        await mon.removeMonitorLogin(mon.MONITOR_LOGIN_EMAIL);
+        expect(await signIn(mon.MONITOR_LOGIN_EMAIL, MONITOR_PHRASE, "192.0.2.83")).toBe("/sign-in?error=check");
+      });
+
+      it("a password reset request needs the check too: a token Cloudflare refuses is refused", async () => {
         vi.stubGlobal("fetch", siteverify(false));
         const res = await forgot.POST({
-          request: new Request("http://localhost/x", { method: "POST", body: new URLSearchParams({ email: EMAIL }) }),
+          request: new Request("http://localhost/x", { method: "POST", body: new URLSearchParams({ email: EMAIL, "cf-turnstile-response": "refused" }) }),
           url: new URL("http://localhost/api/auth/forgot-password"),
           clientAddress: "192.0.2.73",
           redirect: (to: string, status = 302) => new Response(null, { status, headers: { location: to } }),
@@ -338,11 +389,11 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
         expect(res.headers.get("location")).toBe("/forgot-password?error=check");
       });
 
-      it("the welcome-link request needs the check too", async () => {
+      it("the welcome-link request needs the check too: a token Cloudflare refuses is refused", async () => {
         vi.stubGlobal("fetch", siteverify(false));
         const welcome = await import("../../src/pages/api/welcome/request.js");
         const res = await welcome.POST({
-          request: new Request("http://localhost/x", { method: "POST", body: new URLSearchParams({ email: EMAIL }) }),
+          request: new Request("http://localhost/x", { method: "POST", body: new URLSearchParams({ email: EMAIL, "cf-turnstile-response": "refused" }) }),
           url: new URL("http://localhost/api/welcome/request"),
           clientAddress: "192.0.2.77",
           redirect: (to: string, status = 302) => new Response(null, { status, headers: { location: to } }),

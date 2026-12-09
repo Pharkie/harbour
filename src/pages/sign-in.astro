@@ -115,6 +115,7 @@ const check = (await turnstileRequired()) ? turnstileSiteKey() : undefined;
         <input class="field" type="password" name="password" autocomplete="current-password" required />
       </label>
       {check && <div class="cf-turnstile" data-sitekey={check} data-action="sign-in"></div>}
+      {check && <noscript><p class="text-caption text-foreground-subtle">This page needs JavaScript for its security check.</p></noscript>}
       <button type="submit" class="btn btn-primary mt-1 w-full">Sign in</button>
       {/* A standalone control, so `pm-control` gives it a full-size target
           (design Rev B §13). The "Join" link below sits inside a
@@ -133,4 +134,8 @@ const check = (await turnstileRequired()) ? turnstileSiteKey() : undefined;
     }
   </section>
   {check && <script is:inline src={TURNSTILE_SCRIPT} async defer></script>}
+  <script>
+    import { gateTurnstileForms } from "../lib/turnstile-gate.js";
+    gateTurnstileForms();
+  </script>
 </SiteLayout>

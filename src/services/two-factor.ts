@@ -366,3 +366,9 @@ export async function staffApiNeedsTwoFactor(memberId: string, who: Who, pathnam
   if (pathname === `/api/members/${memberId}/photo`) return false;
   return !(await isTwoFactorEnabled(memberId));
 }
+
+/** Who an account is, for a notice to the superadmins: "Name (address)". */
+export async function accountLabel(memberId: string): Promise<string> {
+  const [m] = await db.select({ name: members.fullName, email: members.email }).from(members).where(eq(members.id, memberId)).limit(1);
+  return m ? `${m.name} (${m.email})` : `member ${memberId}`;
+}

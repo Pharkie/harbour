@@ -8,7 +8,7 @@ import { actorFor, createSession, SESSION_COOKIE, staffAccountById, validateSess
 import { isStaff } from "../../../services/authz.js";
 import { setDeviceCookie } from "../../../services/device-cookie.js";
 import { clearLimit, clientIp, consume, hit, isLimited, refund, windowLeft } from "../../../services/rate-limit.js";
-import { CHALLENGE_COOKIE, clearLoginChallenge, peekLoginChallenge, useCode } from "../../../services/two-factor.js";
+import { accountLabel, CHALLENGE_COOKIE, clearLoginChallenge, peekLoginChallenge, useCode } from "../../../services/two-factor.js";
 
 // The second sign-in step: the password already passed (the challenge cookie set
 // by /api/auth/login proves it). Verify the TOTP / backup code, then issue the
@@ -85,7 +85,7 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
     // challenge counts toward the day's cap like the other four.
     if ((await hit(dayKey, DAY)) === DAY_LIMIT) {
       const { sendStaffNotice } = await import("../../../services/staff-change-notice.js");
-      await sendStaffNotice({ headline: "Repeated wrong sign-in codes", what: `${DAY_LIMIT} wrong two-factor codes have been entered for one account today, so its code step is refused until the day's window ends or the member resets their password.`, at: new Date() });
+      await sendStaffNotice({ headline: "Repeated wrong sign-in codes", what: `${DAY_LIMIT} wrong two-factor codes have been entered for ${await accountLabel(memberId)} today, so its code step is refused until the day's window ends or the member resets their password.`, at: new Date() });
     }
     // The fifth wrong code burns this challenge: the password has to be entered
     // again before any more guesses.
@@ -100,6 +100,7 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
 
   // Verified: consume the challenge, issue the real session.
   await clearLimit(accountKey);
+  await clearLimit(dayKey);
   await clearLimit(`2fa-challenge:${createHash("sha256").update(challenge).digest("hex")}`);
   await refund(ipKey);
   await clearLoginChallenge(challenge);
