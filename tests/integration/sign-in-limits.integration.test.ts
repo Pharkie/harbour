@@ -368,6 +368,22 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
         expect(await signIn(EMAIL, "wrong", "192.0.2.81", { "cf-turnstile-response": "t" })).toContain("error=1");
         expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.82", { "cf-turnstile-response": "t" })).toContain("error=rate");
         expect(log.mock.calls.some((c) => String(c[1] ?? c[0]).includes("REJECTED"))).toBe(true);
+        // The superadmins are told once, however many are turned onto the slow lane.
+        expect(notices.filter((n) => n.headline === "The sign-in security check is not working")).toHaveLength(1);
+        log.mockRestore();
+      });
+
+      it("a rejected secret does not keep a member with the right password out", async () => {
+        const log = vi.spyOn(console, "error").mockImplementation(() => {});
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ success: false, "error-codes": ["invalid-input-secret"] }), { status: 200 })));
+        expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.84", { "cf-turnstile-response": "t" })).toBe("/account");
+        log.mockRestore();
+      });
+
+      it("Cloudflare's internal-error is its trouble, not the visitor's", async () => {
+        const log = vi.spyOn(console, "error").mockImplementation(() => {});
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ success: false, "error-codes": ["internal-error"] }), { status: 200 })));
+        expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.85", { "cf-turnstile-response": "t" })).toBe("/account");
         log.mockRestore();
       });
 

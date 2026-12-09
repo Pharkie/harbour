@@ -84,7 +84,15 @@ describe.skipIf(!hasDb)("two-factor sign-in step, per-account limit (integration
     expect((await db.select().from(schema.rateLimits)).map((r) => r.key)).not.toContain(`2fa-day:${who.id}`);
     await db.insert(schema.rateLimits).values({ key: `2fa-day:${who.id}`, count: 29 });
     await submit("000000", "203.0.113.9");
-    expect((notices[0] as { what?: string }).what).toContain("iris.mendel@example.org");
+    const what = (notices[0] as { what?: string }).what!;
+    expect(what).toContain("Iris Mendel");
+    expect(what).not.toContain("iris.mendel@example.org");
+    // A name that is a link is not one in the notice.
+    notices.length = 0;
+    await db.update(schema.members).set({ fullName: "[Reset here](https://evil.example)" });
+    await db.update(schema.rateLimits).set({ count: 29 }).where((await import("drizzle-orm")).eq(schema.rateLimits.key, `2fa-day:${who.id}`));
+    await submit("000000", "203.0.113.10");
+    expect(notices[0] ? (notices[0] as { what?: string }).what : "").not.toContain("](https");
   });
 
   it("burns a challenge on its fifth wrong code, so the password has to be entered again", async () => {

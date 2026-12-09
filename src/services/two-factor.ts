@@ -6,6 +6,7 @@ import QRCode from "qrcode";
 
 import { db } from "../db/client.js";
 import { env } from "../lib/env.js";
+import { nameOf } from "../lib/member-name.js";
 import { rolesOf, type Who } from "../lib/capabilities.js";
 import { ORG_NAME } from "../lib/org.js";
 import { apiKeys, loginChallenges, memberTwoFactor, members, oauthTokens, sessions, twoFactorBackupCodes } from "../db/schema/index.js";
@@ -367,8 +368,10 @@ export async function staffApiNeedsTwoFactor(memberId: string, who: Who, pathnam
   return !(await isTwoFactorEnabled(memberId));
 }
 
-/** Who an account is, for a notice to the superadmins: "Name (address)". */
+/** Who an account is, for a notice to the superadmins: the name made safe for
+ *  the notice, never the address (staff-change-notice.ts). */
 export async function accountLabel(memberId: string): Promise<string> {
-  const [m] = await db.select({ name: members.fullName, email: members.email }).from(members).where(eq(members.id, memberId)).limit(1);
-  return m ? `${m.name} (${m.email})` : `member ${memberId}`;
+  const { noticeText, NO_NAME } = await import("./staff-change-notice.js");
+  const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, memberId)).limit(1);
+  return m ? noticeText(nameOf(m)) : NO_NAME;
 }
