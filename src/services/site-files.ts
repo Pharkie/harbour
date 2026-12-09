@@ -22,6 +22,14 @@ export function siteFilePath(rel: string, root: string = process.cwd()): string 
   return existsSync(own) ? own : join(root, "public", rel);
 }
 
+/**
+ * 🛑 `private`, NEVER `public`. These files are behind the Signed-in only gate,
+ * and a shared cache keys on the URL, not the session: Cloudflare caches a
+ * .svg or .png by its extension, so a signed-in visitor's 200 stored as
+ * `public` would be handed to a signed-out one.
+ */
+export const GATED_CACHE_CONTROL = "private, max-age=3600";
+
 const TYPES: Record<string, string> = { ".svg": "image/svg+xml", ".png": "image/png" };
 
 /**
@@ -34,7 +42,7 @@ export async function siteFileResponse(urlPath: string): Promise<Response> {
   try {
     const body = await readFile(siteFilePath(urlPath.slice(1)));
     return new Response(body, {
-      headers: { "content-type": TYPES[extname(urlPath)] ?? "application/octet-stream", "cache-control": "public, max-age=3600" },
+      headers: { "content-type": TYPES[extname(urlPath)] ?? "application/octet-stream", "cache-control": GATED_CACHE_CONTROL },
     });
   } catch {
     return new Response("Not found", { status: 404 });
