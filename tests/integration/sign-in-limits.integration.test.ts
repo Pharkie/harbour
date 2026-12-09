@@ -228,9 +228,9 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
     const [m] = await db.select().from(schema.members);
     const hashOf = (t: string) => createHash("sha256").update(t).digest("hex");
     const add = (token: string, purpose: "reset" | "verify") => db.insert(schema.passwordResetTokens).values({ id: hashOf(token), memberId: m!.id, expiresAt: new Date(Date.now() + 3_600_000), purpose });
-    const call = async (mod: { POST: (c: never) => Promise<Response> }, path: string, body: Record<string, string>) => {
+    const call = async (mod: { POST: unknown }, path: string, body: Record<string, string>) => {
       const set: Record<string, string> = {};
-      await mod.POST({
+      await (mod.POST as (c: never) => Promise<Response>)({
         request: new Request("http://localhost/x", { method: "POST", body: new URLSearchParams(body), headers: { "content-type": "application/x-www-form-urlencoded" } }),
         url: new URL("http://localhost" + path),
         clientAddress: "192.0.2.99",
