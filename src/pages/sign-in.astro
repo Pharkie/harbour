@@ -5,6 +5,9 @@ import SiteLayout from "../layouts/SiteLayout.astro";
 import { siteMode } from "../services/settings.js";
 import { TITLE_SUFFIX } from "../lib/site-blocks.js";
 import { ORG_SHORT_NAME } from "../lib/org.js";
+import { pausedSentence, waitFromQuery } from "../lib/sign-in-pause.js";
+import { turnstileRequired } from "../services/sign-in-guard.js";
+import { turnstileSiteKey, TURNSTILE_SCRIPT } from "../services/turnstile.js";
 
 // Sign-in. Posts to /api/auth/login (form POST, works without JS): on success a
 // session cookie is set and the user is redirected to ?next, else the admin /
@@ -42,6 +45,8 @@ const membersOnly = Astro.url.searchParams.get("reason") === MEMBERS_ONLY_REASON
 // (each of its links would come straight back here) and no "Join": joining
 // is one of the doors the mode closes.
 const gated = (await siteMode()) === "signed_in_only";
+// With Turnstile set up (both keys), the form always carries its check.
+const check = (await turnstileRequired()) ? turnstileSiteKey() : undefined;
 ---
 
 <SiteLayout noindex title={`Sign in${TITLE_SUFFIX}`} active="" chrome={gated ? "tunnel" : "site"}>
@@ -52,9 +57,17 @@ const gated = (await siteMode()) === "signed_in_only";
     {
       error && (
         <p class="notice notice-danger mt-5 text-caption">
-          {error === "rate"
-            ? "Too many sign-in attempts. Please wait 15 minutes and try again, or reset your password."
-            : "That email and password didn’t match. Please try again."}
+          {error === "rate" ? (
+            <>
+              {pausedSentence(waitFromQuery(Astro.url.searchParams.get("wait")))}, or <a href="/forgot-password">reset your password</a>.
+            </>
+          ) : error === "codes" ? (
+            "Too many wrong codes. Please sign in again."
+          ) : error === "check" ? (
+            "Please complete the security check and try again."
+          ) : (
+            "That email and password didn’t match. Please try again."
+          )}
         </p>
       )
     }
@@ -101,6 +114,8 @@ const gated = (await siteMode()) === "signed_in_only";
         <span class="field-label">Password</span>
         <input class="field" type="password" name="password" autocomplete="current-password" required />
       </label>
+      {check && <div class="cf-turnstile" data-sitekey={check} data-action="sign-in"></div>}
+      {check && <noscript><p class="text-caption text-foreground-subtle">This page needs JavaScript for its security check.</p></noscript>}
       <button type="submit" class="btn btn-primary mt-1 w-full">Sign in</button>
       {/* A standalone control, so `pm-control` gives it a full-size target
           (design Rev B §13). The "Join" link below sits inside a
@@ -118,4 +133,9 @@ const gated = (await siteMode()) === "signed_in_only";
       )
     }
   </section>
+  {check && <script is:inline src={TURNSTILE_SCRIPT} async defer></script>}
+  <script>
+    import { gateTurnstileForms } from "../lib/turnstile-gate.js";
+    gateTurnstileForms();
+  </script>
 </SiteLayout>

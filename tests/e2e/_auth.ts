@@ -11,29 +11,24 @@ import { DEV_OWNER } from "../../src/db/dev-owner";
 export const SEEDED_ADMIN_EMAIL = DEV_OWNER.email;
 
 /**
- * 🛑 EVERY LOGIN IN THIS SUITE SHARES ONE RATE-LIMIT KEY, AND A FULL KEY REFUSES
- * A CORRECT PASSWORD.
+ * 🛑 EVERY LOGIN IN THIS SUITE SHARES ONE ADDRESS, SO A SPEC THAT FAILS A
+ * SIGN-IN ON PURPOSE MUST DO IT FROM ITS OWN.
  *
- * `src/pages/api/auth/login.ts` checks `login-ip:<ip>` — 50 attempts in 15
- * minutes (`IP_LIMIT`/`WINDOW`) — BEFORE it looks the member up, and answers a
- * full key with `303 /sign-in?error=rate`. Only a FAILED attempt consumes it,
- * so a passing suite spends about seven a run:
- * `rate-limit.spec.ts`'s six and `auth.spec.ts`'s one. The counters live in the
- * `rate_limits` TABLE, so they outlive a run, and the e2e server binds `::1` —
- * one address, one key, for every spec in the suite.
+ * `src/services/sign-in-guard.ts` counts every try per address (20 an hour,
+ * then the address is blocked for an hour) and per /48 network (50 an hour);
+ * a correct password gives its count back. The counters live in the
+ * `rate_limits` TABLE, so they outlive a run, and the e2e server binds `::1`:
+ * one address for every spec. A spec that fails sign-ins on purpose
+ * (`rate-limit.spec.ts`, `auth.spec.ts`) therefore calls `fromFreshAddress`
+ * (`_client-address.ts`) first, so its failures land on an address nobody else
+ * uses and three loops of it in an hour cannot block every other spec's
+ * sign-in on `/sign-in?error=rate`.
  *
- * Which means the way to break every admin spec at once is to loop
- * `rate-limit.spec.ts` while debugging it: eight runs inside fifteen minutes
- * fills the window, and `loginAsAdmin` below then waits 20 seconds for an
- * `/admin` heading on a page that is `/sign-in?error=rate`. Fifty specs fail on
- * their first line and the suite reads as "sign-in is broken".
- *
- * Two things stop it, and neither is inside this file:
- * `tests/e2e/_global-setup.ts` empties `rate_limits` before the first spec, and
- * `bun run verify` builds the e2e database from nothing anyway. What is left for
- * you: if sign-in starts refusing correct passwords on a DEV database you have
- * been iterating against, that is the window, not a regression —
- * `delete from rate_limits;` or just run the gate.
+ * `tests/e2e/_global-setup.ts` also empties `rate_limits` before the first
+ * spec, and `bun run verify` builds the e2e database from nothing anyway. If
+ * sign-in starts refusing correct passwords on a DEV database you have been
+ * iterating against, that is a window, not a regression: `delete from
+ * rate_limits;` or just run the gate.
  */
 
 const ADMIN_PASSWORD = "harbour-admin";

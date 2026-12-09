@@ -165,7 +165,7 @@ export default defineConfig({
       // Umami POSTs back rides connect-src, which is unconstrained (no
       // connect-src/default-src set). See src/components/site/Analytics.astro.
       scriptDirective: {
-        resources: ["'self'", ...(UMAMI ? [new URL(UMAMI.umamiScriptUrl).origin] : [])],
+        resources: ["'self'", "https://challenges.cloudflare.com", ...(UMAMI ? [new URL(UMAMI.umamiScriptUrl).origin] : [])],
       },
       // style-src keeps Astro's per-build hashes for our scoped <style> blocks,
       // plus 'self'. There is no external stylesheet: the fonts are our own

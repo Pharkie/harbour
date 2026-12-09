@@ -50,7 +50,7 @@ describe.skipIf(!hasDb)("a welcome link's sign-in (integration)", () => {
       cookies: { set: (name: string) => set.push(name) },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test double for APIContext
     } as any);
-    return { location: res.headers.get("location"), cookies: set };
+    return { location: res.headers.get("location"), cookies: set.filter((n) => n !== "harbour_device") };
   };
 
   it("signs a plain member straight in, to two-factor set-up", async () => {

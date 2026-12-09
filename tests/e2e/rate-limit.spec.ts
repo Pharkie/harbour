@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { signInThroughTheForm } from "./_auth";
+import { fromFreshAddress } from "./_client-address";
 
 // Credential-stuffing rate limit: failed logins count per IP+email, 5 in 15
 // minutes, then that pair is refused however many more attempts come. The key
@@ -8,6 +9,7 @@ import { signInThroughTheForm } from "./_auth";
 // logins every other spec uses.
 
 test("six failed logins for one email trip the limiter; other emails unaffected", async ({ page }) => {
+  await fromFreshAddress(page);
   const email = `stuffing-${Date.now()}@example.org`;
   for (let i = 0; i < 5; i++) {
     await page.goto("/sign-in");
@@ -21,7 +23,8 @@ test("six failed logins for one email trip the limiter; other emails unaffected"
   await page.getByLabel("Password").fill("wrong-password");
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL(/sign-in\?error=rate/);
-  await expect(page.getByText(/too many sign-in attempts/i)).toBeVisible();
+  await expect(page.getByText(/For your security, sign-in is paused\. Try again in \d+\sminutes?, or reset your password\./)).toBeVisible();
+  await expect(page.getByRole("link", { name: "reset your password" })).toHaveAttribute("href", "/forgot-password");
 
   // A different account from the same IP still signs in. Through the form, not
   // the shared session cookie `loginAsAdmin` hands out, because a cookie minted

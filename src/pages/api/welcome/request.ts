@@ -3,6 +3,7 @@ import type { APIRoute } from "astro";
 import { baseUrl } from "../../../lib/env.js";
 import { enqueueAddressRequest } from "../../../services/jobs.js";
 import { clientIp, consume } from "../../../services/rate-limit.js";
+import { turnstileCheck } from "../../../services/sign-in-guard.js";
 
 /**
  * "Email me a link", from a member who typed the address of the site themselves
@@ -22,8 +23,13 @@ export const POST: APIRoute = async ({ request, redirect, clientAddress }) => {
   const form = await request.formData();
   const email = String(form.get("email") ?? "");
 
+  // With Turnstile set up (services/sign-in-guard.ts) a request for a link passes the
+  // same Turnstile check as a sign-in.
+  const ip = clientIp(request, clientAddress);
+  if ((await turnstileCheck(form, ip, "welcome-request")) === "fail") return redirect("/welcome?error=check", 303);
+
   // consume() returns TRUE for allowed.
-  const allowed = await consume(`welcome-request:${clientIp(request, clientAddress)}`, 5, 15 * 60);
+  const allowed = await consume(`welcome-request:${ip}`, 5, 15 * 60);
   // The lookup and the send run on the job queue, so the answer takes as long
   // for a member's address as for anybody else's.
   if (allowed) await enqueueAddressRequest({ kind: "welcome-link", email, baseUrl: baseUrl() });

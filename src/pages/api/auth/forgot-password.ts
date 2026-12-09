@@ -2,6 +2,7 @@ import type { APIRoute } from "astro";
 
 import { enqueueAddressRequest } from "../../../services/jobs.js";
 import { clientIp, consume } from "../../../services/rate-limit.js";
+import { turnstileCheck } from "../../../services/sign-in-guard.js";
 import { trustedOrigin } from "../../../lib/allowed-hosts.js";
 
 // Request a password-reset link. Form POST. Always redirects to the same
@@ -14,7 +15,14 @@ export const prerender = false;
 
 export const POST: APIRoute = async ({ request, url, redirect, clientAddress }) => {
   const form = await request.formData();
-  if (await consume(`forgot:${clientIp(request, clientAddress)}`, 5, 15 * 60)) {
+  // With Turnstile set up (services/sign-in-guard.ts) a reset request passes the same check
+  // as a sign-in. A failed check says so, and sends nothing: unlike an unknown
+  // address, it leaks nothing about who is a member.
+  const ip = clientIp(request, clientAddress);
+  if ((await turnstileCheck(form, ip, "password-reset")) === "fail") {
+    return redirect("/forgot-password?error=check", 303);
+  }
+  if (await consume(`forgot:${ip}`, 5, 15 * 60)) {
     await enqueueAddressRequest({ kind: "password-reset", email: String(form.get("email") ?? ""), baseUrl: trustedOrigin(url) });
   }
   return redirect("/forgot-password?sent=1", 303);
