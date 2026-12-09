@@ -6,7 +6,7 @@ import { actorFor, createSession, findLoginMember, SESSION_COOKIE, staffAccountF
 import { isStaff } from "../../../services/authz.js";
 import { clientIp } from "../../../services/rate-limit.js";
 import { DEVICE_COOKIE, setDeviceCookie } from "../../../services/device-cookie.js";
-import { beginAttempt, turnstileCheck } from "../../../services/sign-in-guard.js";
+import { beginAttempt, blockedFor, turnstileCheck } from "../../../services/sign-in-guard.js";
 import { CHALLENGE_COOKIE, createLoginChallenge, isTwoFactorEnabled } from "../../../services/two-factor.js";
 
 // Email/password login. Form POST (works without JS): verify → create session →
@@ -14,7 +14,7 @@ import { CHALLENGE_COOKIE, createLoginChallenge, isTwoFactorEnabled } from "../.
 // public site, staff included: Harbour is one click away in the avatar menu).
 //
 // Rate-limited against credential stuffing and spraying: the limits and the
-// site-wide "attack mode" are in services/sign-in-guard.ts. Only FAILED attempts
+// Turnstile are in services/sign-in-guard.ts. Only FAILED attempts
 // count, so legitimate bursts (a busy NAT, the e2e suite) never lock anyone out,
 // and nobody is ever locked out for good: every limit is a wait, and a sign-in
 // or a completed password reset clears the account's counts. The account is
@@ -41,12 +41,15 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
   const q = next ? `&next=${encodeURIComponent(next)}` : "";
 
   const ip = clientIp(request, clientAddress);
-  // Under attack the whole site's sign-in asks for a Turnstile check (when its
-  // keys are set), BEFORE anything is counted: a bot without a token must not be
-  // able to use up an account's lane and so lock its owner out. A missing or
-  // refused token counts nothing; Cloudflare being unreachable falls back to the
-  // account's one-a-minute lane instead of locking everyone out.
-  const check = await turnstileCheck(form, ip, "sign-in");
+  // With Turnstile set up, every sign-in asks for its check, BEFORE anything is
+  // counted: a bot without a token must not be able to use up an account's lane
+  // and so lock its owner out. A missing or refused token counts nothing;
+  // Cloudflare being unreachable falls back to the account's one-a-minute lane
+  // instead of locking everyone out.
+  // A blocked address is refused first: it costs no call to Cloudflare.
+  const blocked = await blockedFor(ip);
+  if (blocked > 0) return redirect(`/sign-in?error=rate&wait=${blocked}${q}`, 303);
+  const check = await turnstileCheck(form, ip, "sign-in", email);
   if (check === "fail") return redirect(`/sign-in?error=check${q}`, 303);
   const attempt = await beginAttempt(ip, email, { device: cookies.get(DEVICE_COOKIE)?.value, degraded: check === "unreachable" });
   if (attempt.wait > 0) return redirect(`/sign-in?error=rate&wait=${attempt.wait}${q}`, 303);
@@ -94,7 +97,7 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
     expires: expiresAt,
     secure: url.protocol === "https:",
   });
-  setDeviceCookie(cookies, member.email, url.protocol === "https:");
+  await setDeviceCookie(cookies, { email: member.email }, url.protocol === "https:");
 
   // Everyone lands on the public site, staff included , reversing
   // #816's landing in each role's admin section): their account, or the page

@@ -1,6 +1,7 @@
 import type { APIRoute } from "astro";
 
 import { createSession, SESSION_COOKIE } from "../../../services/auth.js";
+import { setDeviceCookie } from "../../../services/device-cookie.js";
 import { verifyEmailToken } from "../../../services/free-year.js";
 import { clientIp, consume, isLimited } from "../../../services/rate-limit.js";
 
@@ -45,5 +46,6 @@ export const POST: APIRoute = async ({ request, clientAddress, cookies, url, red
     expires: session.expiresAt,
     secure: url.protocol === "https:",
   });
+  await setDeviceCookie(cookies, { memberId: outcome.memberId }, url.protocol === "https:");
   return redirect("/account?verified=1", 303);
 };

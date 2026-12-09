@@ -1,6 +1,7 @@
 import type { APIRoute } from "astro";
 
 import { changeOwnPassword, MIN_PASSWORD_LENGTH, type PasswordChangeResult } from "../../../services/account.js";
+import { DEVICE_COOKIE, setDeviceCookie } from "../../../services/device-cookie.js";
 import { accountAttempt } from "../../../services/sign-in-guard.js";
 import { invalidateOtherSessions, SESSION_COOKIE } from "../../../services/auth.js";
 
@@ -18,7 +19,7 @@ const ERROR_SLUG: Record<Exclude<PasswordChangeResult, "ok">, string> = {
   wrong_current: "current",
 };
 
-export const POST: APIRoute = async ({ cookies, request, locals, redirect }) => {
+export const POST: APIRoute = async ({ cookies, request, locals, redirect, url }) => {
   if (!locals.actor?.id) return redirect("/sign-in?next=/account/password", 303);
   const form = await request.formData();
   const current = String(form.get("current") ?? "");
@@ -38,10 +39,12 @@ export const POST: APIRoute = async ({ cookies, request, locals, redirect }) => 
   // (services/sign-in-guard.ts), so a stolen session cannot be used to guess
   // it faster than the sign-in form allows.
   const email = locals.member?.email;
-  const attempt = email ? await accountAttempt(email) : null;
-  if (attempt && attempt.wait > 0) return redirect(err("rate"), 303);
+  const attempt = email ? await accountAttempt(email, cookies.get(DEVICE_COOKIE)?.value) : null;
+  if (attempt && attempt.wait > 0) return redirect(`${err("rate")}&wait=${attempt.wait}`, 303);
   const result = await changeOwnPassword(locals.actor, current, next);
-  await attempt?.settle(result === "ok");
+  // Only a wrong current password is a guess; a weak or breached new one never
+  // tested it, so it gives the try back.
+  await attempt?.settle(result === "ok" ? "ok" : result === "wrong_current" ? "wrong" : "other");
   if (result !== "ok") return redirect(err(ERROR_SLUG[result]), 303);
 
   // 🛑 A password change ends every other session, as a reset does: somebody who
@@ -49,6 +52,8 @@ export const POST: APIRoute = async ({ cookies, request, locals, redirect }) => 
   // person signed in. Their own session is kept, as signing them out of the tab
   // they are using gains nothing. The count travels back so the page can say
   // what happened.
+  // The password changed, so earlier device cookies are dead: this browser gets a fresh one.
+  await setDeviceCookie(cookies, { memberId: locals.actor.id! }, url.protocol === "https:");
   const ended = await invalidateOtherSessions(locals.actor.id!, cookies.get(SESSION_COOKIE)?.value ?? null);
   const suffix = ended > 0 ? `&signedout=${ended}` : "";
   return redirect(`${ok}${suffix}`, 303);

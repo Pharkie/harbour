@@ -45,7 +45,7 @@ const membersOnly = Astro.url.searchParams.get("reason") === MEMBERS_ONLY_REASON
 // (each of its links would come straight back here) and no "Join": joining
 // is one of the doors the mode closes.
 const gated = (await siteMode()) === "signed_in_only";
-// While sign-in is under attack and Turnstile is set up, the form carries its check.
+// With Turnstile set up (both keys), the form always carries its check.
 const check = (await turnstileRequired()) ? turnstileSiteKey() : undefined;
 ---
 

@@ -23,7 +23,7 @@ export const POST: APIRoute = async ({ request, redirect, clientAddress }) => {
   const form = await request.formData();
   const email = String(form.get("email") ?? "");
 
-  // Under attack (services/sign-in-guard.ts) a request for a link passes the
+  // With Turnstile set up (services/sign-in-guard.ts) a request for a link passes the
   // same Turnstile check as a sign-in.
   const ip = clientIp(request, clientAddress);
   if ((await turnstileCheck(form, ip, "welcome-request")) === "fail") return redirect("/welcome?error=check", 303);

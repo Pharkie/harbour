@@ -15,7 +15,7 @@ export const prerender = false;
 
 export const POST: APIRoute = async ({ request, url, redirect, clientAddress }) => {
   const form = await request.formData();
-  // Under attack (services/sign-in-guard.ts) a reset request passes the same check
+  // With Turnstile set up (services/sign-in-guard.ts) a reset request passes the same check
   // as a sign-in. A failed check says so, and sends nothing: unlike an unknown
   // address, it leaks nothing about who is a member.
   const ip = clientIp(request, clientAddress);

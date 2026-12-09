@@ -54,7 +54,7 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
   }
   const accountKey = `2fa-member:${memberId}`;
   const dayKey = `2fa-day:${memberId}`;
-  if (await isLimited(dayKey, DAY_LIMIT, DAY)) return redirect(`${verifyBack("rate")}&wait=3600`, 303);
+  if (await isLimited(dayKey, DAY_LIMIT, DAY)) return redirect(`${verifyBack("rate")}&wait=${Math.max(await windowLeft(dayKey, DAY), 1)}`, 303);
   // 🛑 COUNTED BEFORE IT IS JUDGED, so a burst of parallel attempts cannot all
   // slip under the limit; given back below when it was not a wrong code. A
   // refused attempt gives back the count still under its limit, so a locked-out
@@ -81,6 +81,12 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
     // an attacker here already holds the password.
     const who = await staffAccountById(memberId);
     if (who) await recordAudit({ actor: who, action: "auth.staff_2fa_failed", subjectId: who.id });
+    // Counted BEFORE the burn below returns, so the fifth wrong code of a
+    // challenge counts toward the day's cap like the other four.
+    if ((await hit(dayKey, DAY)) === DAY_LIMIT) {
+      const { sendStaffNotice } = await import("../../../services/staff-change-notice.js");
+      await sendStaffNotice({ headline: "Repeated wrong sign-in codes", what: `${DAY_LIMIT} wrong two-factor codes have been entered for one account today, so its code step is refused until the day's window ends or the member resets their password.`, at: new Date() });
+    }
     // The fifth wrong code burns this challenge: the password has to be entered
     // again before any more guesses.
     const challengeKey = `2fa-challenge:${createHash("sha256").update(challenge).digest("hex")}`;
@@ -88,10 +94,6 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
       await clearLoginChallenge(challenge);
       cookies.delete(CHALLENGE_COOKIE, { path: "/" });
       return redirect(`/sign-in?error=codes${next ? `&next=${encodeURIComponent(next)}` : ""}`, 303);
-    }
-    if ((await hit(dayKey, DAY)) === DAY_LIMIT) {
-      const { sendStaffNotice } = await import("../../../services/staff-change-notice.js");
-      await sendStaffNotice({ headline: "Repeated wrong sign-in codes", what: `${DAY_LIMIT} wrong two-factor codes have been entered for one account today, so its code step is refused for the rest of the day.`, at: new Date() });
     }
     return redirect(verifyBack("1"), 303);
   }
@@ -106,7 +108,7 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect, clientAd
   cookies.set(SESSION_COOKIE, token, { httpOnly: true, sameSite: "lax", path: "/", expires: expiresAt, secure: url.protocol === "https:" });
 
   const me = await validateSessionToken(token);
-  if (me?.email) setDeviceCookie(cookies, me.email, url.protocol === "https:");
+  await setDeviceCookie(cookies, { memberId }, url.protocol === "https:");
   // The password step recorded auth.staff_2fa_pending; THIS is where a 2FA
   // staff sign-in actually completes, so this is where "signed in" is true.
   if (me && isStaff(me)) {

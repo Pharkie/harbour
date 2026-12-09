@@ -6,6 +6,7 @@ import { resetPassword } from "../../../services/password-reset.js";
 import { clientIp, consume, isLimited } from "../../../services/rate-limit.js";
 import { WELCOME_TWO_FACTOR_PATH } from "../../../lib/onboarding-steps.js";
 import { recordAudit } from "../../../services/audit.js";
+import { setDeviceCookie } from "../../../services/device-cookie.js";
 import { isTwoFactorEnabled } from "../../../services/two-factor.js";
 
 // Consume a reset token + set a new password. Form POST. On success the member's
@@ -58,6 +59,10 @@ export const POST: APIRoute = async ({ request, redirect, cookies, url }) => {
     if (result === "invalid") await consume(limitKey, 20, 15 * 60);
     return redirect(`${back}?error=${result}`, 303);
   }
+
+  // The member has just proved the mailbox: this browser is theirs, so a pause
+  // from a stranger's guesses at the account does not hold it out.
+  if (memberId) await setDeviceCookie(cookies, { memberId }, url.protocol === "https:");
 
   if (purpose === "welcome" && memberId && !(await isTwoFactorEnabled(memberId))) {
     const staff = await staffAccountById(memberId);

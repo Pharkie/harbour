@@ -1,5 +1,6 @@
-import { deviceCookieValid, deviceKey } from "./device-cookie.js";
-import { addressOf, clearAccountLimits, clearLimit, consume, hit, isLimited, loginAccountKey, networkOf, refreshBlock, refund, startBlock, windowLeft } from "./rate-limit.js";
+import { deviceAccountKey, deviceCookieGood, deviceKey } from "./device-cookie.js";
+import { addressOf, clearAccountLimits, clearLimit, consume, hit, liveKeys, loginAccountKey, networkOf, refreshBlock, refund, siteNetworkOf, startBlock, windowLeft } from "./rate-limit.js";
+import { monitorLoginState } from "./monitor-login.js";
 import { turnstileConfigured, verifyTurnstile, type TurnstileResult } from "./turnstile.js";
 
 // The limits on the password step (api/auth/login.ts), in one place so the route
@@ -13,10 +14,13 @@ import { turnstileConfigured, verifyTurnstile, type TurnstileResult } from "./tu
 //   per account, any address (skipped by a good device cookie)
 //     10 tries / hour       then one try a minute
 //     30 tries / day        then one try every 15 minutes
-//   whole site              more than 30 failures in 15 minutes from at least 5
-//     networks is "attack mode", for an hour after the last: everyone passes
-//     Turnstile (when its keys are set) or else every account takes one try a
-//     minute; and the superadmins are emailed once.
+//   Turnstile               every sign-in, reset request and welcome-link request
+//                           passes a Cloudflare check whenever both keys are set
+//                           (if Cloudflare cannot be reached, the account's
+//                           one-a-minute lane applies instead)
+//   whole site, DETECTION   more than 30 failures in 15 minutes from at least 5
+//                           networks: one email to the superadmins per episode
+//                           and a log line. It changes nothing for anybody.
 //
 // 🛑 EVERY TRY IS COUNTED BEFORE THE PASSWORD IS JUDGED, atomically, and a
 // correct password gives its counts back. Reading first and writing after the
@@ -35,6 +39,7 @@ export const LIMITS = {
   accountHour: { limit: 10, window: HOUR },
   accountDay: { limit: 30, window: DAY },
   device: { limit: 10, window: HOUR },
+  deviceAccount: { limit: 30, window: HOUR },
   site: { limit: 30, window: QUARTER, networks: 5 },
   attackFor: HOUR,
 } as const;
@@ -43,24 +48,40 @@ const pairKey = (addr: string, email: string): string => `login:${addr}:${email.
 const ipKey = (addr: string): string => `login-ip:${addr}`;
 const networkKey = (net: string): string => `login-net:${net}`;
 const SITE_KEY = "login-site";
-const SITE_NETS_KEY = "login-site-nets";
+const SITE_NET_PREFIX = "login-site-net:";
 const ATTACK_KEY = "login-attack";
 
-/** Is the whole site's sign-in in attack mode right now? */
-export async function attackMode(): Promise<boolean> {
+/** Has the detection (`recordSiteFailure`) flagged an episode in the last hour?
+ *  Read by tests and the one-email rule only: nothing a member sees depends on it. */
+export async function episodeOngoing(): Promise<boolean> {
   return (await windowLeft(ATTACK_KEY, LIMITS.attackFor)) > 0;
 }
 
-/** Does a sign-in (and a reset request) need a Turnstile token now? */
+/** Does a sign-in (and a reset or welcome-link request) need a Turnstile token?
+ *  Always, whenever both keys are set. */
 export async function turnstileRequired(): Promise<boolean> {
-  return turnstileConfigured() && (await attackMode());
+  return turnstileConfigured();
 }
 
-/** The Turnstile check for a form that must pass it in attack mode:
- *  "not-needed" outside it; otherwise Cloudflare's verdict. */
-export async function turnstileCheck(form: FormData, ip: string, action: string): Promise<TurnstileResult | "not-needed"> {
+/** The Turnstile check for a form: "not-needed" when no keys are set; otherwise
+ *  Cloudflare's verdict. The uptime monitor's own account (services/monitor-login.ts:
+ *  no membership, no role, a long random password) is let through unchecked, or
+ *  the monitor could never sign in; its account lanes still apply. */
+export async function turnstileCheck(form: FormData, ip: string, action: string, email?: string): Promise<TurnstileResult | "not-needed"> {
   if (!(await turnstileRequired())) return "not-needed";
+  if (email) {
+    const state = await monitorLoginState(email);
+    if (state.kind === "monitor" && !state.archived) return "not-needed";
+  }
   return verifyTurnstile(form.get("cf-turnstile-response"), ip, action);
+}
+
+/** Seconds this address (or its network) is blocked for; 0 when it is not.
+ *  Asked BEFORE Cloudflare is, so a blocked address costs no siteverify call. */
+export async function blockedFor(ip: string): Promise<number> {
+  const addr = addressOf(ip);
+  const net = networkOf(ip);
+  return Math.max(await windowLeft(`block:${ipKey(addr)}`, HOUR), net ? await windowLeft(`block:${networkKey(net)}`, HOUR) : 0);
 }
 
 export type Attempt = {
@@ -74,7 +95,7 @@ export type Attempt = {
 /**
  * Count this try against every limit and say whether it may go ahead.
  * `device` is the device cookie the browser sent; `degraded` is true when
- * Turnstile could not be reached in attack mode (the account's one-a-minute
+ * Turnstile could not be reached (the account's one-a-minute
  * lane applies instead of the check).
  */
 export async function beginAttempt(ip: string, email: string, opts: { device?: string | null; degraded?: boolean } = {}): Promise<Attempt> {
@@ -91,7 +112,7 @@ export async function beginAttempt(ip: string, email: string, opts: { device?: s
     return { wait: Math.max(wait, 1), settle: async () => {} };
   };
 
-  const blocked = Math.max(await windowLeft(`block:${ipKey(addr)}`, HOUR), net ? await windowLeft(`block:${networkKey(net)}`, HOUR) : 0);
+  const blocked = await blockedFor(ip);
   if (blocked > 0) return refuse(blocked);
 
   const pair = pairKey(addr, email);
@@ -110,15 +131,14 @@ export async function beginAttempt(ip: string, email: string, opts: { device?: s
   // The account-wide lanes. A good device cookie (its own failures capped)
   // skips them: a stranger's guesses cannot keep the owner out of their browser.
   const acct = loginAccountKey(email);
-  const device = opts.device && deviceCookieValid(opts.device, email) ? deviceKey(opts.device) : null;
-  const deviceOk = device ? await take(device, LIMITS.device.limit, LIMITS.device.window) : false;
+  const device = opts.device && (await deviceCookieGood(opts.device, email)) ? deviceKey(opts.device) : null;
+  const deviceOk = device ? await takeDevice(take, device, email) : false;
   if (!deviceOk) {
     const hourOk = await take(acct, LIMITS.accountHour.limit, LIMITS.accountHour.window);
     const dayOk = await take(`${acct}:day`, LIMITS.accountDay.limit, LIMITS.accountDay.window);
-    // With no Turnstile keys (or no answer from Cloudflare), attack mode is
-    // the one-a-minute lane for every account.
-    const attackLane = opts.degraded === true || (!turnstileConfigured() && (await attackMode()));
-    const lane = !dayOk ? { key: `${acct}:slow-day`, window: QUARTER } : !hourOk ? { key: `${acct}:slow`, window: MINUTE } : attackLane ? { key: `${acct}:attack`, window: MINUTE } : null;
+    // No answer from Cloudflare: the account takes one try a minute instead of
+    // the check (an outage fallback, not a mode).
+    const lane = !dayOk ? { key: `${acct}:slow-day`, window: QUARTER } : !hourOk ? { key: `${acct}:slow`, window: MINUTE } : opts.degraded === true ? { key: `${acct}:degraded`, window: MINUTE } : null;
     if (lane && !(await consume(lane.key, 1, lane.window))) return refuse(await windowLeft(lane.key, lane.window));
   }
 
@@ -128,7 +148,7 @@ export async function beginAttempt(ip: string, email: string, opts: { device?: s
       if (correct) {
         await clearLimit(pair);
         await clearAccountLimits(email);
-        await Promise.all([ipKey(addr), ...(net ? [networkKey(net)] : []), ...(device ? [device] : [])].map((k) => refund(k)));
+        await Promise.all([ipKey(addr), ...(net ? [networkKey(net)] : []), ...(device ? [device, deviceAccountKey(email)] : [])].map((k) => refund(k)));
       } else {
         await recordSiteFailure(ip);
       }
@@ -136,36 +156,70 @@ export async function beginAttempt(ip: string, email: string, opts: { device?: s
   };
 }
 
-/** A wrong password: feed the whole-site count, and trip attack mode when it
+/** A try on the device path: counted against the cookie's own cap AND the
+ *  account's cap across all cookies. Either full and the cookie is ignored. */
+async function takeDevice(take: (key: string, limit: number, window: number) => Promise<boolean>, device: string, email: string): Promise<boolean> {
+  const own = await take(device, LIMITS.device.limit, LIMITS.device.window);
+  const all = await take(deviceAccountKey(email), LIMITS.deviceAccount.limit, LIMITS.deviceAccount.window);
+  return own && all;
+}
+
+/** A wrong password: feed the whole-site count, and flag an episode when it
  *  has passed its threshold from at least five different networks (two
- *  addresses, or a morning of honest typos, are no attack). */
+ *  addresses, or a morning of honest typos, are no attack). Detection only. */
 async function recordSiteFailure(ip: string): Promise<void> {
   const failures = await hit(SITE_KEY, LIMITS.site.window);
-  if ((await hit(`login-site-net:${networkOf(ip) ?? "unknown"}`, LIMITS.site.window)) === 1) await hit(SITE_NETS_KEY, LIMITS.site.window);
-  if (failures <= LIMITS.site.limit || !(await isLimited(SITE_NETS_KEY, LIMITS.site.networks, LIMITS.site.window))) return;
-  // One statement: only the request that starts attack mode announces it.
+  // Distinct networks: each one's own key opens its window at its first failure,
+  // so the keys still running are the networks that failed in the last 15 minutes
+  // (a sliding count; two failures from one network count once).
+  await hit(`${SITE_NET_PREFIX}${siteNetworkOf(ip) ?? "unknown"}`, LIMITS.site.window);
+  if (failures <= LIMITS.site.limit || (await liveKeys(SITE_NET_PREFIX, LIMITS.site.window)) < LIMITS.site.networks) return;
+  // One statement: only the request that starts an episode announces it.
   if (await refreshBlock(ATTACK_KEY, LIMITS.attackFor)) await announceAttack();
 }
 
+/** How a try from a signed-in session ended: the right password, a wrong
+ *  current password (counts), or something else that never tested it (a weak or
+ *  breached new password: gives the try back). */
+export type AccountOutcome = "ok" | "wrong" | "other";
+
 /** A try at an account from a signed-in session (a current-password guess when
- *  changing a password): the account-wide lanes only. */
-export async function accountAttempt(email: string): Promise<{ wait: number; settle: (correct: boolean) => Promise<void> }> {
+ *  changing a password): the account-wide lanes, skipped by the same good device
+ *  cookie as at the sign-in form. */
+export async function accountAttempt(email: string, deviceCookie?: string | null): Promise<{ wait: number; settle: (outcome: AccountOutcome) => Promise<void> }> {
+  const taken: string[] = [];
+  const take = async (key: string, limit: number, window: number): Promise<boolean> => {
+    const ok = await consume(key, limit, window);
+    if (ok) taken.push(key);
+    return ok;
+  };
   const acct = loginAccountKey(email);
-  const hourOk = await consume(acct, LIMITS.accountHour.limit, LIMITS.accountHour.window);
-  const dayOk = await consume(`${acct}:day`, LIMITS.accountDay.limit, LIMITS.accountDay.window);
-  const lane = !dayOk ? { key: `${acct}:slow-day`, window: QUARTER } : !hourOk ? { key: `${acct}:slow`, window: MINUTE } : null;
-  if (lane && !(await consume(lane.key, 1, lane.window))) return { wait: Math.max(await windowLeft(lane.key, lane.window), 1), settle: async () => {} };
-  return { wait: 0, settle: async (correct) => void (correct && (await clearAccountLimits(email))) };
+  const device = deviceCookie && (await deviceCookieGood(deviceCookie, email)) ? deviceKey(deviceCookie) : null;
+  const deviceOk = device ? await takeDevice(take, device, email) : false;
+  if (!deviceOk) {
+    const hourOk = await take(acct, LIMITS.accountHour.limit, LIMITS.accountHour.window);
+    const dayOk = await take(`${acct}:day`, LIMITS.accountDay.limit, LIMITS.accountDay.window);
+    const lane = !dayOk ? { key: `${acct}:slow-day`, window: QUARTER } : !hourOk ? { key: `${acct}:slow`, window: MINUTE } : null;
+    if (lane && !(await take(lane.key, 1, lane.window))) {
+      const wait = Math.max(await windowLeft(lane.key, lane.window), 1);
+      await Promise.all(taken.map((k) => refund(k)));
+      return { wait, settle: async () => {} };
+    }
+  }
+  return {
+    wait: 0,
+    settle: async (outcome) => {
+      if (outcome === "ok") await clearAccountLimits(email);
+      else if (outcome === "other") await Promise.all(taken.map((k) => refund(k)));
+    },
+  };
 }
 
 async function announceAttack(): Promise<void> {
-  const effect = turnstileConfigured()
-    ? "Every sign-in and password reset request now has to pass a Cloudflare check, until an hour after the failures stop."
-    : "Cloudflare Turnstile is not set up, so every account now takes one sign-in try a minute, until an hour after the failures stop.";
-  console.error(`[sign-in-guard] attack mode on: over ${LIMITS.site.limit} failed sign-ins in 15 minutes from ${LIMITS.site.networks} or more networks`);
+  console.error(`[sign-in-guard] sign-in attack detected: over ${LIMITS.site.limit} failed sign-ins in 15 minutes from ${LIMITS.site.networks} or more networks`);
   try {
     const { sendStaffNotice } = await import("./staff-change-notice.js");
-    await sendStaffNotice({ headline: "Sign-in is under attack", what: `More than ${LIMITS.site.limit} failed sign-ins across the site in 15 minutes, from ${LIMITS.site.networks} or more networks. ${effect}`, at: new Date() });
+    await sendStaffNotice({ headline: "Sign-in is under attack", what: `More than ${LIMITS.site.limit} failed sign-ins across the site in 15 minutes, from ${LIMITS.site.networks} or more networks. Nothing has been changed for members: the per-account, per-address and per-network limits${turnstileConfigured() ? " and the Cloudflare check" : ""} are already working. The failures are in the logs.`, at: new Date() });
   } catch (err) {
     console.error("[sign-in-guard] alert not sent:", err instanceof Error ? err.message : err);
   }

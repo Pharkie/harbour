@@ -21,13 +21,6 @@ function unsubscribeSecret(): string {
   return "harbour-dev-unsubscribe-secret";
 }
 
-/** A signature over `payload` for another feature that needs the one server
- *  signing secret (the sign-in device cookie); callers keep their payloads
- *  distinct with a prefix. */
-export function signPayload(payload: string): string {
-  return createHmac("sha256", unsubscribeSecret()).update(payload).digest("base64url");
-}
-
 // A bare member id signs the "all marketing" link; `${memberId}:${category}`
 // signs a category-scoped one, so a category token can't be replayed to opt the
 // member out of everything (or vice versa).

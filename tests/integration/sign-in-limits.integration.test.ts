@@ -26,6 +26,8 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
 
   const RIGHT_ONE = "a long and unguessable sentence";
   const EMAIL = "ada.harrow@example.org";
+  const NEW_PHRASE = ["a brand new", "passphrase"].join(" ");
+  const MONITOR_PHRASE = ["a long monitor", "phrase", "1234"].join(" ");
 
   beforeAll(async () => {
     db = await getTestDb();
@@ -45,6 +47,7 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
     notices.length = 0;
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+    vi.stubEnv("UNSUBSCRIBE_SECRET", "test-device-cookie-secret-value");
     const [m] = await db.insert(schema.members).values({ email: EMAIL, firstName: "Ada", lastName: "Harrow" }).returning();
     await db.insert(schema.authCredentials).values({ memberId: m!.id, type: "password", hashedPassword: auth.hashPassword(RIGHT_ONE) });
   });
@@ -146,6 +149,48 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
       expect(await signIn("someone.else@example.org", "x", "192.0.2.87", {}, { harbour_device: device })).toContain("error=1");
     });
 
+    it("a cookie stops working after the password changes", async () => {
+      const device = await deviceOf();
+      await db.update(schema.authCredentials).set({ hashedPassword: auth.hashPassword(NEW_PHRASE) });
+      await setCount(`login-acct:${EMAIL}:day`, 30);
+      await signIn(EMAIL, "guess", "192.0.2.89");
+      expect(await signIn(EMAIL, NEW_PHRASE, "192.0.2.92", {}, { harbour_device: device })).toContain("error=rate");
+    });
+
+    it("with no signing secret on the box, no cookie is set and none is honoured", async () => {
+      vi.unstubAllEnvs();
+      vi.stubEnv("UNSUBSCRIBE_SECRET", "");
+      vi.stubEnv("TWO_FACTOR_KEY", "");
+      expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.93")).toBe("/account");
+      expect(setCookies["harbour_device"]).toBeUndefined();
+    });
+
+    it("a stranger holding the account lane does not block the owner's password change from their browser", async () => {
+      const device = await deviceOf();
+      await setCount(`login-acct:${EMAIL}:day`, 30);
+      await signIn(EMAIL, "guess", "192.0.2.94"); // takes the lane's one try
+      expect((await guard.accountAttempt(EMAIL)).wait).toBeGreaterThan(0);
+      expect((await guard.accountAttempt(EMAIL, device)).wait).toBe(0);
+    });
+
+    it("a weak or breached new password gives its try back; only a wrong current password counts", async () => {
+      const count = async () => (await db.select().from(schema.rateLimits)).find((r) => r.key === `login-acct:${EMAIL}`)?.count ?? 0;
+      await (await guard.accountAttempt(EMAIL)).settle("other");
+      expect(await count()).toBe(0);
+      await (await guard.accountAttempt(EMAIL)).settle("wrong");
+      expect(await count()).toBe(1);
+      await (await guard.accountAttempt(EMAIL)).settle("ok");
+      expect(await count()).toBe(0);
+    });
+
+    it("a correct password gives the address and network counts back", async () => {
+      expect(await signIn(EMAIL, "wrong", "192.0.2.95")).toContain("error=1");
+      expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.95")).toBe("/account");
+      const rows = await db.select().from(schema.rateLimits);
+      expect(rows.find((r) => r.key === "login-ip:192.0.2.95")?.count ?? 0).toBe(1); // the wrong one stays, the right one is given back
+      expect(rows.find((r) => r.key === "login-net:192.0.2.0/24")?.count ?? 0).toBe(1);
+    });
+
     it("never skips the per-address limit, and its own failures are capped at ten an hour", async () => {
       const device = await deviceOf();
       await setCount("login-ip:192.0.2.88", 20);
@@ -156,6 +201,26 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
       await signIn(EMAIL, "wrong", "192.0.2.120");
       expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.121", {}, { harbour_device: device })).toContain("error=rate");
     });
+  });
+
+  it("a blocked address is refused before Cloudflare is asked", async () => {
+    vi.stubEnv("TURNSTILE_SITE_KEY", "1x00000000000000000000AA");
+    vi.stubEnv("TURNSTILE_SECRET_KEY", "1x0000000000000000000000000000000AA");
+    await db.insert(schema.rateLimits).values({ key: "block:login-ip:192.0.2.96", count: 1 });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await signIn(EMAIL, "x", "192.0.2.96")).toContain("error=rate");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("the uptime monitor's own account signs in with no token", async () => {
+    const mon = await import("../../src/services/monitor-login.js");
+    vi.stubEnv("TURNSTILE_SITE_KEY", "1x00000000000000000000AA");
+    vi.stubEnv("TURNSTILE_SECRET_KEY", "1x0000000000000000000000000000000AA");
+    expect((await mon.setMonitorLogin(mon.MONITOR_LOGIN_EMAIL, MONITOR_PHRASE)).ok).toBe(true);
+    expect(await signIn(mon.MONITOR_LOGIN_EMAIL, MONITOR_PHRASE, "192.0.2.97")).toBe("/account");
+    // A real member still needs the check.
+    expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.98")).toBe("/sign-in?error=check");
   });
 
   it("a burst of parallel posts cannot all slip under a limit", async () => {
@@ -178,47 +243,54 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
   });
 
   describe("the whole site", () => {
+    /** Networks that have failed in the window: one live key each. */
+    const nets = async (n: number) => {
+      for (let i = 0; i < n; i++) await setCount(`login-site-net:198.51.${100 + i}.0/24`, 1);
+    };
+
     /** Thirty failures from four networks already counted; one more from a fifth. */
     const trip = async () => {
       await setCount("login-site", 30);
-      await setCount("login-site-nets", 4);
+      await nets(4);
       await signIn("x@example.org", "wrong", "192.0.2.60");
     };
 
     it("thirty-one failures from fewer than five networks are not an attack", async () => {
       await setCount("login-site", 40);
-      await setCount("login-site-nets", 2);
+      await nets(2);
       await signIn("x@example.org", "wrong", "192.0.2.61");
-      expect(await guard.attackMode()).toBe(false);
+      expect(await guard.episodeOngoing()).toBe(false);
       expect(notices).toHaveLength(0);
     });
 
-    it("over thirty failures in 15 minutes is attack mode, and the superadmins are told once", async () => {
-      expect(await guard.attackMode()).toBe(false);
+    it("two failures from one network count once: neither five failures nor a /24 repeated makes five networks", async () => {
+      await setCount("login-site", 40);
+      await nets(3);
+      await signIn("x@example.org", "wrong", "192.0.2.62");
+      await signIn("y@example.org", "wrong", "192.0.2.63"); // same /24
+      expect(await guard.episodeOngoing()).toBe(false);
+      await signIn("z@example.org", "wrong", "203.0.113.9"); // the fifth network
+      expect(await guard.episodeOngoing()).toBe(true);
+    });
+
+    it("over thirty failures in 15 minutes from five networks is flagged ONCE, and changes nothing for anybody", async () => {
+      expect(await guard.episodeOngoing()).toBe(false);
       await trip();
-      expect(await guard.attackMode()).toBe(true);
+      expect(await guard.episodeOngoing()).toBe(true);
       expect(notices).toHaveLength(1);
       expect(notices[0]!.headline).toBe("Sign-in is under attack");
-      expect(notices[0]!.what).toContain("one sign-in try a minute");
+      expect(notices[0]!.what).toContain("Nothing has been changed for members");
       await signIn("y@example.org", "wrong", "192.0.2.61");
       expect(notices).toHaveLength(1);
-    });
-
-    it("with no Turnstile keys every account takes one try a minute", async () => {
-      await trip();
+      // No slower lane, no check: the member signs in as on any day, and again at once.
       expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.62")).toBe("/account");
-      // A sign-in clears the account's counts, the lane included; so the next try is a fresh lane's one.
-      expect(await signIn(EMAIL, "wrong", "192.0.2.63")).toContain("error=1");
-      const where = await signIn(EMAIL, RIGHT_ONE, "192.0.2.64");
-      expect(where).toContain("error=rate");
-      expect(waitOf(where)).toBeGreaterThan(0);
-      expect(waitOf(where)).toBeLessThanOrEqual(60);
+      expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.64")).toBe("/account");
     });
 
-    it("attack mode lasts an hour from the last over-limit failure", async () => {
+    it("the flag lasts an hour from the last over-limit failure", async () => {
       await trip();
       await db.execute((await import("drizzle-orm")).sql`UPDATE rate_limits SET window_start = now() - interval '61 minutes' WHERE key = 'login-attack'`);
-      expect(await guard.attackMode()).toBe(false);
+      expect(await guard.episodeOngoing()).toBe(false);
     });
 
     describe("with Turnstile keys", () => {
@@ -230,9 +302,7 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
         vi.stubEnv("TURNSTILE_SECRET_KEY", "1x0000000000000000000000000000000AA");
       });
 
-      it("a sign-in must pass the check, and a failed check counts as no failed password", async () => {
-        await trip();
-        expect(notices[0]!.what).toContain("Cloudflare check");
+      it("a sign-in always has to pass the check, and a failed check counts as no failed password", async () => {
         expect(await guard.turnstileRequired()).toBe(true);
         vi.stubGlobal("fetch", siteverify(false));
         expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.70")).toBe("/sign-in?error=check");
@@ -241,12 +311,10 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
         const f = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
         expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.70", { "cf-turnstile-response": "good" })).toBe("/account");
         expect(String((f.mock.calls[0] as unknown[])[0])).toContain("challenges.cloudflare.com/turnstile/v0/siteverify");
-        // No slow lane on top: the keys replace it.
-        expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.71", { "cf-turnstile-response": "good" })).toBe("/account");
+        expect((await db.select().from(schema.rateLimits)).filter((r) => r.key.startsWith("login") && r.count > 0)).toEqual([]);
       });
 
       it("when Cloudflare cannot be reached nobody is locked out: the account's one-a-minute lane applies", async () => {
-        await trip();
         vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("offline"))));
         expect(await signIn(EMAIL, "wrong", "192.0.2.72", { "cf-turnstile-response": "good" })).toContain("error=1");
         expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.73", { "cf-turnstile-response": "good" })).toContain("error=rate");
@@ -254,14 +322,12 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
 
       it("the check comes BEFORE the lane: a bot with no token cannot spend the owner's try", async () => {
         await setCount(`login-acct:${EMAIL}:day`, 30);
-        await trip();
         expect(await signIn(EMAIL, "guess", "192.0.2.75")).toBe("/sign-in?error=check");
         vi.stubGlobal("fetch", siteverify(true));
         expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.76", { "cf-turnstile-response": "good" })).toBe("/account");
       });
 
       it("a password reset request needs the check too", async () => {
-        await trip();
         vi.stubGlobal("fetch", siteverify(false));
         const res = await forgot.POST({
           request: new Request("http://localhost/x", { method: "POST", body: new URLSearchParams({ email: EMAIL }) }),
@@ -272,10 +338,22 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
         expect(res.headers.get("location")).toBe("/forgot-password?error=check");
       });
 
-      it("outside attack mode no check is asked for", async () => {
-        expect(await guard.turnstileRequired()).toBe(false);
-        expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.74")).toBe("/account");
+      it("the welcome-link request needs the check too", async () => {
+        vi.stubGlobal("fetch", siteverify(false));
+        const welcome = await import("../../src/pages/api/welcome/request.js");
+        const res = await welcome.POST({
+          request: new Request("http://localhost/x", { method: "POST", body: new URLSearchParams({ email: EMAIL }) }),
+          url: new URL("http://localhost/api/welcome/request"),
+          clientAddress: "192.0.2.77",
+          redirect: (to: string, status = 302) => new Response(null, { status, headers: { location: to } }),
+        } as never);
+        expect(res.headers.get("location")).toBe("/welcome?error=check");
       });
+    });
+
+    it("with no keys no check is asked for", async () => {
+      expect(await guard.turnstileRequired()).toBe(false);
+      expect(await signIn(EMAIL, RIGHT_ONE, "192.0.2.74")).toBe("/account");
     });
   });
 

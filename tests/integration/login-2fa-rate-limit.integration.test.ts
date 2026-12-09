@@ -100,8 +100,49 @@ describe.skipIf(!hasDb)("two-factor sign-in step, per-account limit (integration
     expect(notices).toHaveLength(1);
     expect(notices[0]!.headline).toBe("Repeated wrong sign-in codes");
     const where = await submit(totp(secret), "198.51.100.9");
-    expect(where).toContain("error=rate&wait=3600");
+    const wait = Number(/wait=(\d+)/.exec(where)![1]);
+    expect(wait).toBeGreaterThan(3600); // the real time to the end of the day, not an hour
+    expect(wait).toBeLessThanOrEqual(86400);
     expect(notices).toHaveLength(1);
+  });
+
+  it("counts the challenge-burning wrong code toward the day's cap too", async () => {
+    const { createHash } = await import("node:crypto");
+    await db.insert(schema.rateLimits).values([
+      { key: `2fa-day:${who.id}`, count: 29 },
+      { key: `2fa-challenge:${createHash("sha256").update(challenge).digest("hex")}`, count: 4 },
+    ]);
+    expect(await submit("000000", "203.0.113.9", challenge)).toBe("/sign-in?error=codes");
+    expect(notices).toHaveLength(1);
+  });
+
+  it("a completed password reset clears the day's cap and the account's code count", async () => {
+    await db.insert(schema.rateLimits).values([{ key: `2fa-day:${who.id}`, count: 30 }, { key: `2fa-member:${who.id}`, count: 10 }]);
+    const resets = await import("../../src/services/password-reset.js");
+    const path = await resets.issueSetPasswordToken(who.id);
+    expect((await resets.resetPassword(path.split("/").pop()!, "a sentence nobody has used before")).result).toBe("ok");
+    const keys = (await db.select().from(schema.rateLimits)).map((r) => r.key);
+    expect(keys).not.toContain(`2fa-day:${who.id}`);
+    expect(keys).not.toContain(`2fa-member:${who.id}`);
+  });
+
+  it("the password step sets no device cookie while the code is still to come", async () => {
+    vi.stubEnv("UNSUBSCRIBE_SECRET", "test-device-cookie-secret-value");
+    const auth = await import("../../src/services/auth.js");
+    await db.insert(schema.authCredentials).values({ memberId: who.id, type: "password", hashedPassword: auth.hashPassword("a long and unguessable sentence") });
+    const login = await import("../../src/pages/api/auth/login.js");
+    const set: Record<string, string> = {};
+    const res = await login.POST({
+      request: new Request("http://localhost/x", { method: "POST", body: new URLSearchParams({ email: "iris.mendel@example.org", password: "a long and unguessable sentence" }), headers: { "content-type": "application/x-www-form-urlencoded" } }),
+      url: new URL("http://localhost/api/auth/login"),
+      clientAddress: "192.0.2.44",
+      cookies: { set: (n: string, v: string) => void (set[n] = v), get: () => undefined, delete: () => {}, has: () => false },
+      redirect: (to: string, status = 302) => new Response(null, { status, headers: { location: to } }),
+    } as never);
+    expect(res.headers.get("location")).toContain("/sign-in/verify");
+    expect(set[tf.CHALLENGE_COOKIE]).toBeTruthy();
+    expect(set["harbour_device"]).toBeUndefined();
+    vi.unstubAllEnvs();
   });
 
   it("keeps ?next when it burns a challenge", async () => {

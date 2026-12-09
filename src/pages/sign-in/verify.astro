@@ -22,9 +22,11 @@ const next = Astro.url.searchParams.get("next") ?? "";
     {
       error && (
         <p class="notice notice-danger mt-5 text-caption">
-          {error === "rate"
-            ? `${pausedSentence(waitFromQuery(Astro.url.searchParams.get("wait")))}.`
-            : error === "used"
+          {error === "rate" ? (
+            <>
+              {pausedSentence(waitFromQuery(Astro.url.searchParams.get("wait")))}, or <a href="/forgot-password">reset your password</a>.
+            </>
+          ) : error === "used"
               ? "That code has been used. Wait for the next code and enter that."
               : "That code didn’t match. Enter the current app code, or one of your backup codes."}
         </p>

@@ -12,7 +12,7 @@ import { recordAudit } from "./audit.js";
 import { hashPassword } from "./auth.js";
 import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
 import { hasCurrentMembership } from "./membership-check.js";
-import { clearAccountLimits, consume } from "./rate-limit.js";
+import { clearAccountLimits, clearLimit, consume } from "./rate-limit.js";
 import { sendSystemEmail } from "./system-emails.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
 
@@ -444,6 +444,8 @@ export async function resetPassword(token: string, newPassword: string): Promise
   // with the new password at once (the per-account counter, api/auth/login.ts).
   const [owner] = await db.select({ email: members.email }).from(members).where(eq(members.id, row.memberId)).limit(1);
   if (owner) await clearAccountLimits(owner.email);
+  // And past the code step's day cap (api/auth/login-2fa.ts): a reset proves the mailbox.
+  await Promise.all([clearLimit(`2fa-day:${row.memberId}`), clearLimit(`2fa-member:${row.memberId}`)]);
   // The actor IS the subject: whoever held the emailed link acted as them, and
   // the audit line is what a member disputing "I never reset it" is answered
   // with. `existing` distinguishes a first password from a replacement, which

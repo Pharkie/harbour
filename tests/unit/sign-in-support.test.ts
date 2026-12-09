@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { pausedSentence, waitFromQuery, waitText } from "../../src/lib/sign-in-pause.js";
 import { passwordProblem, PASSWORD_MESSAGES, rangeHasSuffix } from "../../src/lib/password-rules.js";
@@ -14,7 +14,10 @@ describe("the paused message", () => {
     expect(waitText(900)).toBe("15\u00a0minutes");
     expect(waitText(3540)).toBe("59\u00a0minutes");
     expect(waitText(3541)).toBe("1\u00a0hour");
-    expect(waitText(99999)).toBe("1\u00a0hour");
+    expect(waitText(7200)).toBe("2\u00a0hours");
+    expect(waitText(7201)).toBe("3\u00a0hours");
+    expect(waitText(86400)).toBe("24\u00a0hours");
+    expect(waitText(999999)).toBe("24\u00a0hours");
   });
   it("is the agreed sentence", () => {
     expect(pausedSentence(60)).toBe("For your security, sign-in is paused. Try again in 1\u00a0minute");
@@ -53,21 +56,31 @@ describe("addressOf", () => {
 
 describe("the device cookie", () => {
   const email = "ada.harrow@example.org";
-  it("is good for its own account until it expires, and for nobody else", () => {
+  const stamp = "0123456789abcdef";
+  beforeEach(() => vi.stubEnv("UNSUBSCRIBE_SECRET", "test-device-cookie-secret-value"));
+  afterEach(() => vi.unstubAllEnvs());
+  it("is good for its own account and password until it expires, and for nobody else", () => {
     const now = Date.now();
-    const value = deviceCookieValue(email, now);
-    expect(deviceCookieValid(value, email, now)).toBe(true);
-    expect(deviceCookieValid(value, " ADA.Harrow@example.org ", now)).toBe(true);
-    expect(deviceCookieValid(value, "someone.else@example.org", now)).toBe(false);
-    expect(deviceCookieValid(value, email, now + 91 * 24 * 3600 * 1000)).toBe(false);
+    const value = deviceCookieValue(email, stamp, now)!;
+    expect(deviceCookieValid(value, email, stamp, now)).toBe(true);
+    expect(deviceCookieValid(value, " ADA.Harrow@example.org ", stamp, now)).toBe(true);
+    expect(deviceCookieValid(value, "someone.else@example.org", stamp, now)).toBe(false);
+    expect(deviceCookieValid(value, email, "fedcba9876543210", now)).toBe(false);
+    expect(deviceCookieValid(value, email, stamp, now + 91 * 24 * 3600 * 1000)).toBe(false);
   });
   it("is refused when forged, truncated or empty", () => {
-    const value = deviceCookieValue(email);
+    const value = deviceCookieValue(email, stamp)!;
     const [expires] = value.split(".");
-    expect(deviceCookieValid(`${expires}.forged`, email)).toBe(false);
-    expect(deviceCookieValid(`${Number(expires) + 1000}.${value.split(".")[1]}`, email)).toBe(false);
-    expect(deviceCookieValid("", email)).toBe(false);
-    expect(deviceCookieValid(null, email)).toBe(false);
+    expect(deviceCookieValid(`${expires}.forged`, email, stamp)).toBe(false);
+    expect(deviceCookieValid(`${Number(expires) + 1000}.${value.split(".")[1]}`, email, stamp)).toBe(false);
+    expect(deviceCookieValid("", email, stamp)).toBe(false);
+    expect(deviceCookieValid(null, email, stamp)).toBe(false);
+  });
+  it("does not exist without a real signing secret", () => {
+    vi.stubEnv("UNSUBSCRIBE_SECRET", "");
+    vi.stubEnv("TWO_FACTOR_KEY", "");
+    expect(deviceCookieValue(email, stamp)).toBeNull();
+    expect(deviceCookieValid("1999999999.anything", email, stamp)).toBe(false);
   });
 });
 

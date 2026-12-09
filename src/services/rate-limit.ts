@@ -1,4 +1,4 @@
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, like, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { rateLimits } from "../db/schema/index.js";
@@ -92,7 +92,7 @@ export const loginAccountKey = (email: string): string => `login-acct:${email.tr
 export async function clearAccountLimits(email: string): Promise<void> {
   const base = loginAccountKey(email);
   try {
-    await db.delete(rateLimits).where(inArray(rateLimits.key, [base, `${base}:day`, `${base}:slow`, `${base}:slow-day`, `${base}:attack`]));
+    await db.delete(rateLimits).where(inArray(rateLimits.key, [base, `${base}:day`, `${base}:slow`, `${base}:slow-day`, `${base}:degraded`]));
   } catch {
     // best-effort
   }
@@ -182,6 +182,29 @@ export function networkOf(ip: string): string | null {
   const a = parseAddress(ip);
   if (!a) return null;
   return "v4" in a ? `${a.v4.split(".").slice(0, 3).join(".")}.0/24` : `${a.groups.slice(0, 3).join(":")}::/48`;
+}
+
+/** The network the whole-site attack count tells apart: the /24, or for IPv6 the
+ *  /32 (an attacker rotating through a /48 or a /64 is still one source). */
+export function siteNetworkOf(ip: string): string | null {
+  const a = parseAddress(ip);
+  if (!a) return null;
+  return "v4" in a ? `${a.v4.split(".").slice(0, 3).join(".")}.0/24` : `${a.groups.slice(0, 2).join(":")}::/32`;
+}
+
+/** How many keys under a prefix have a window still running (each started at its
+ *  key's first hit): a sliding count of distinct things seen in the last window. */
+export async function liveKeys(prefix: string, windowSeconds: number): Promise<number> {
+  try {
+    const [row] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(rateLimits)
+      .where(and(like(rateLimits.key, `${prefix}%`), sql`${rateLimits.windowStart} > now() - (${windowSeconds} * interval '1 second')`));
+    return row?.n ?? 0;
+  } catch (err) {
+    console.error("rate-limit live count failed (failing open):", err);
+    return 0;
+  }
 }
 
 /** What counts as ONE address for a per-address limit: the IPv4 address, or the

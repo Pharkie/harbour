@@ -7,7 +7,7 @@ import { passwordProblem } from "../lib/password-rules.js";
 import { hashPassword, staffAccountFor } from "./auth.js";
 import { archiveMemberSystem } from "./member-archive.js";
 import { findOrCreateMemberByEmail } from "./members-create.js";
-import { clearLimit, loginAccountKey } from "./rate-limit.js";
+import { clearAccountLimits } from "./rate-limit.js";
 
 // THE MONITOR'S OWN SIGN-IN (docs/monitoring.md, "The monitor's sign-in").
 //
@@ -95,7 +95,7 @@ export async function setMonitorLogin(email: string, password: string): Promise<
       detail: { via: "monitor-login", firstPassword: !replaced },
     });
   });
-  await clearLimit(loginAccountKey(email));
+  await clearAccountLimits(email);
   return { ok: true, memberId: id, created };
 }
 
