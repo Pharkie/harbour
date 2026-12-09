@@ -7,16 +7,16 @@ import { isBreachedPassword } from "../../src/services/breached-passwords.js";
 
 describe("the paused message", () => {
   it("reads the wait as a minute, minutes or an hour", () => {
-    expect(waitText(1)).toBe("1 minute");
-    expect(waitText(60)).toBe("1 minute");
-    expect(waitText(61)).toBe("2 minutes");
-    expect(waitText(900)).toBe("15 minutes");
-    expect(waitText(3540)).toBe("59 minutes");
-    expect(waitText(3541)).toBe("1 hour");
-    expect(waitText(99999)).toBe("1 hour");
+    expect(waitText(1)).toBe("1\u00a0minute");
+    expect(waitText(60)).toBe("1\u00a0minute");
+    expect(waitText(61)).toBe("2\u00a0minutes");
+    expect(waitText(900)).toBe("15\u00a0minutes");
+    expect(waitText(3540)).toBe("59\u00a0minutes");
+    expect(waitText(3541)).toBe("1\u00a0hour");
+    expect(waitText(99999)).toBe("1\u00a0hour");
   });
   it("is the agreed sentence", () => {
-    expect(pausedSentence(60)).toBe("For your security, sign-in is paused. Try again in 1 minute");
+    expect(pausedSentence(60)).toBe("For your security, sign-in is paused. Try again in 1\u00a0minute");
   });
   it("falls back to 15 minutes for a query it cannot read", () => {
     expect(waitFromQuery(null)).toBe(900);
