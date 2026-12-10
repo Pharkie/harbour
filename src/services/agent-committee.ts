@@ -17,7 +17,7 @@ import { addAppointment, createPosition, deleteAppointment, deletePosition, upda
 // changed or deleted. Each goes through the screen's own service
 // (services/committee.ts), so its gate (People at Edit), its refusals and its
 // audit are the screen's. The committee page is public, and an executive post
-// brings its holder a free event place (`isOnExco`), so every card says what
+// brings its holder a free event place where the setting allows (`isOnExco`), so every card says what
 // shows on /committee and whose free place starts or ends.
 //
 // 🛑 NOT HERE, as no sign-in follows a post (services/oidc.ts `canUseOidc` is

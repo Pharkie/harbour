@@ -198,7 +198,8 @@ describe.skipIf(!hasDb)("the ExCo ticket comp (integration)", () => {
     const res = await events.bookEvent({ id: chair, role: "member" }, await categorisedEvent("webinar", "Webinar"), { ticketLabel: "Member" });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
-    expect(res.chargeablePennies).toBeGreaterThan(0);
+    expect(res.chargeablePennies).toBe(6500);
+    expect((await contributionFor(chair))!.amountPennies).toBe(6500);
     expect((await contributionFor(chair))!.metadata).not.toHaveProperty("comp");
   });
 
@@ -255,13 +256,22 @@ describe.skipIf(!hasDb)("the ExCo ticket comp (integration)", () => {
     expect(all).toHaveLength(1);
   });
 
-  it("an unrecognised scope settles on the default rather than storing itself", async () => {
+  it("🛑 saving “no events” is audited as No events, from and to", async () => {
+    const settings = await import("../../src/services/settings.js");
+    const [who] = await db.insert(schema.members).values({ email: `chair-none${n++}@example.org`, firstName: "Ada", lastName: "Chair" }).returning({ id: schema.members.id });
+    await settings.updateSettings({ id: who!.id, role: "superadmin" as const }, { events: { committeeTicketScope: "none" } });
+    expect(await settings.committeeTicketScope()).toBe("none");
+    const [entry] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "event.committee_ticket_scope_changed"));
+    expect(entry!.detail).toMatchObject({ from: "All events except conferences", to: "No events" });
+  });
+
+  it("an unrecognised scope is refused, not turned into the default", async () => {
     // /api/settings is the out-of-process entry point, so a PATCH can carry
     // anything. A stored value matching neither branch would be a comp rule
     // nobody could reason about.
     const settings = await import("../../src/services/settings.js");
     const admin = { id: "00000000-0000-0000-0000-0000000000c9", role: "superadmin" as const };
-    await settings.updateSettings(admin, { events: { committeeTicketScope: "sometimes" } });
+    await expect(settings.updateSettings(admin, { events: { committeeTicketScope: "sometimes" } })).rejects.toMatchObject({ code: "invalid" });
     expect(await settings.committeeTicketScope()).toBe("except_conferences");
   });
 

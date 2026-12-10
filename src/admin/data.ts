@@ -335,7 +335,7 @@ export interface SettingsView {
   events: {
     /** Which events the committee's free ticket applies to. The vocabulary is
      *  in client-safe lib/event-comp.ts, imported by both sides — never
-     *  hand-copied, because a fourth spelling of these two strings is the drift
+     *  hand-copied, because a further spelling of these strings is the drift
      *  that rule exists to stop. */
     committeeTicketScope: CommitteeTicketScope;
   };

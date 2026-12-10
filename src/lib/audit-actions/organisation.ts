@@ -5,7 +5,7 @@ import type { AuditKind } from "../audit-actions.js";
 
 export const ORGANISATION_AUDIT_ACTIONS = [
   // People → Committee and People → Institutions, People at Edit since 2 Nov
-  // 2026. An executive post brings a free event place (`isOnExco`), so who
+  // 2026. An executive post may bring a free event place (`isOnExco`, per the Events setting), so who
   // appointed whom, and when it ended, is on the trail. An appointment's
   // subject is the person; a post's or an institution's, its name.
   "committee.post_added",

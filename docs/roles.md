@@ -166,7 +166,7 @@ access. It is derived from the committee record: an active position in the
 `exec` grouping with the person linked to it (`isOnExco`,
 `services/committee.ts`). Every post a person holds shows on their record as its
 own badge, naming the post and whether it is ExCo or Subcommittee; only the
-free event place is ExCo's alone. No expiry: term dates are shown, not read, so it ends when
+free event place (where the Events setting grants one) is ExCo's alone. No expiry: term dates are shown, not read, so it ends when
 someone removes the appointment (`tests/integration/exco-badge.integration.test.ts`).
 
 Positions are edited only on the committee page (`/admin/committee`, in the
@@ -176,19 +176,16 @@ appoints. That is no escalation, since a post grants no access. A
 person's record shows the positions they hold and links there. Every
 appointment belongs to a person record; someone who is not a member gets one.
 
-**What it gives: no free event place, by the committee's decision (December
-2026).** Whoever runs an event is added to it as a host; hosts and speakers
-never book (they are sent the details and joining link). The machinery for a
-free place stays, as a setting the committee may change: Events → Event settings
-→ Booking, "Committee members’ free ticket applies to", *All events*, *All
-events except conferences* (the default of a fresh install) or *No events* (the
-Society's answer). When it reaches an event, the place is one free place per
-event, applied at booking (`bookEvent`), whatever their membership status; a
-second place on the same event is paid. They pay their membership subscription
-like anyone else. Where it does not reach, they pay what their membership
-entitles them to. The
-rule is `excoCompApplies` in [`src/lib/event-comp.ts`](../src/lib/event-comp.ts),
-shared by `bookEvent` and the booking panel, and changing the setting is audited
+**What it gives: a free place per event, where the setting reaches.** How far
+it reaches is a setting: Events → Event settings → Booking, "Committee members’
+free ticket applies to", *All events*, *All events except conferences* (the
+default) or *No events*. Where it reaches an event, one place per event is free,
+applied at booking (`bookEvent`), whatever their membership status; a second
+place on the same event is paid. Under *No events* there is no free place. They
+pay their membership subscription like anyone else, and where the comp does not
+reach they pay what their membership entitles them to. The rule is
+`excoCompApplies` in [`src/lib/event-comp.ts`](../src/lib/event-comp.ts), shared
+by `bookEvent` and the booking panel, and changing the setting is audited
 (`event.committee_ticket_scope_changed`).
 
 ## Approving a free first year

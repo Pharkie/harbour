@@ -11,7 +11,7 @@ import { listedInDirectory } from "./directory.js";
 // reads (the /committee page) need no auth; management (People → Committee) is
 // People at Edit, the admin list People at View. Holding a post grants no staff
 // role or permission: an executive post brings only the free event place
-// (`isOnExco`). See db/schema/committee.ts for the model.
+// (`isOnExco`), where the committee's free-ticket setting reaches the event. See db/schema/committee.ts for the model.
 
 export type CommitteeHolder = {
   /** Linked member id, or null for a plain-name holder. */

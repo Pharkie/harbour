@@ -25,7 +25,7 @@ export const CONFERENCE_CATEGORY = "conference";
 export const COMMITTEE_TICKET_SCOPES = ["all_events", "except_conferences", "none"] as const;
 export type CommitteeTicketScope = (typeof COMMITTEE_TICKET_SCOPES)[number];
 
-/** The starting position, pending the committee. Mirrors the column default
+/** The starting position for a fresh install. Mirrors the column default
  *  in migration 20260903T182125. */
 export const DEFAULT_COMMITTEE_TICKET_SCOPE: CommitteeTicketScope = "except_conferences";
 
@@ -57,7 +57,7 @@ export function parseCommitteeTicketScope(value: string | null | undefined): Com
  * included): the committee's answer when ExCo get no free place.
  *
  * `null` is not a conference. An event with no category at all keeps the comp
- * under either scope. Withholding it on a missing field would take a benefit
+ * under any scope that grants one. Withholding it on a missing field would take a benefit
  * away by accident, which is the wrong way round for a rule with one named
  * exception.
  *

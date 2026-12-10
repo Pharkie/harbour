@@ -29,7 +29,7 @@ export function EventSettings() {
                 conference is the committee's call, so their answer is a change
                 here rather than a deploy.
 
-                🛑 AND NO NOTE UNDER IT. The label and the two options say the whole
+                🛑 AND NO NOTE UNDER IT. The label and the options say the whole
                 rule between them, and a sentence explaining that the committee gets
                 one free place per event is a restatement, not a help: rationale
                 belongs in a code comment, never on screen. What one place per
