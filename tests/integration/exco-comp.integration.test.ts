@@ -114,7 +114,7 @@ describe.skipIf(!hasDb)("the ExCo ticket comp (integration)", () => {
    *  every test starts at `except_conferences` and only the ones testing the
    *  other answer call this. Written straight to the row: `configRow()` does
    *  not cache under vitest, so nothing has to be invalidated. */
-  const setScope = async (scope: "all_events" | "except_conferences") => {
+  const setScope = async (scope: "all_events" | "except_conferences" | "none") => {
     await db.update(schema.appSettings).set({ committeeTicketScope: scope });
   };
 
@@ -189,6 +189,17 @@ describe.skipIf(!hasDb)("the ExCo ticket comp (integration)", () => {
     if (!res.ok) return;
     expect(res.chargeablePennies).toBe(0);
     expect((await contributionFor(lapsed))!.metadata).toMatchObject({ comp: "exco", compPlaces: 1 });
+  });
+
+  it("🛑 set to “no events”, a committee member pays at a webinar too — no comp anywhere", async () => {
+    await setScope("none");
+    const chair = await person("None");
+    await appointToExco(chair);
+    const res = await events.bookEvent({ id: chair, role: "member" }, await categorisedEvent("webinar", "Webinar"), { ticketLabel: "Member" });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.chargeablePennies).toBeGreaterThan(0);
+    expect((await contributionFor(chair))!.metadata).not.toHaveProperty("comp");
   });
 
   // ── The other answer ───────────────────────────────────────────────────────

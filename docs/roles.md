@@ -176,12 +176,17 @@ appoints. That is no escalation, since a post grants no access. A
 person's record shows the positions they hold and links there. Every
 appointment belongs to a person record; someone who is not a member gets one.
 
-**What it gives: one free place per event**, applied at booking (`bookEvent`),
-whatever their membership status. A second place on the same event is paid.
-They pay their membership subscription like anyone else. How far it reaches is
-a setting: Events → Event settings → Booking, "Committee members’ free ticket
-applies to", *All events* or *All events except conferences* (the default).
-Where it does not reach, they pay what their membership entitles them to. The
+**What it gives: no free event place, by the committee's decision (December
+2026).** Whoever runs an event is added to it as a host; hosts and speakers
+never book (they are sent the details and joining link). The machinery for a
+free place stays, as a setting the committee may change: Events → Event settings
+→ Booking, "Committee members’ free ticket applies to", *All events*, *All
+events except conferences* (the default of a fresh install) or *No events* (the
+Society's answer). When it reaches an event, the place is one free place per
+event, applied at booking (`bookEvent`), whatever their membership status; a
+second place on the same event is paid. They pay their membership subscription
+like anyone else. Where it does not reach, they pay what their membership
+entitles them to. The
 rule is `excoCompApplies` in [`src/lib/event-comp.ts`](../src/lib/event-comp.ts),
 shared by `bookEvent` and the booking panel, and changing the setting is audited
 (`event.committee_ticket_scope_changed`).
