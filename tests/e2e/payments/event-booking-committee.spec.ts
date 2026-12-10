@@ -107,7 +107,7 @@ test("the scope is a control on the Events settings page, at its default", async
 
   const scope = page.getByLabel("Committee members’ free ticket applies to");
   await expect(scope).toBeVisible();
-  await expect(scope.locator("option")).toHaveText(["All events", "All events except conferences"]);
+  await expect(scope.locator("option")).toHaveText(["All events", "All events except conferences", "No events"]);
   // 🛑 THE DEFAULT IS THE DECISION SHIPPING, so it is asserted on the screen and
   // not only in the constant: this is what the office sees when they first open
   // the page, and what is in force until the committee says otherwise.

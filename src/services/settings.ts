@@ -6,6 +6,7 @@ import { db } from "../db/client.js";
 import { ORG_CHARITY_NUMBER, ORG_CONTACT_EMAIL, ORG_NAME, ORG_POSTAL_ADDRESS, mailbox } from "../lib/org.js";
 import { appSettings } from "../db/schema/index.js";
 import {
+  COMMITTEE_TICKET_SCOPES,
   COMMITTEE_TICKET_SCOPE_LABEL,
   DEFAULT_COMMITTEE_TICKET_SCOPE,
   parseCommitteeTicketScope,
@@ -734,10 +735,9 @@ export async function updateSettings(actor: Actor, input: SettingsUpdate): Promi
 
   const evs = input.events ?? {};
   // Which events the committee's free ticket applies to. An unrecognised value
-  // parses back to the default rather than being written through — the same
-  // permissiveness `parseCommitteeTicketScope` gives the public page, because a
-  // typo in an out-of-process PATCH must not be able to store a scope that
-  // matches neither branch.
+  // is refused: turning a typo into the default would quietly re-enable the
+  // comp, and as an audited change at that. (Reads stay permissive, see
+  // `parseCommitteeTicketScope`.)
   //
   // 🛑 THE PREVIOUS VALUE IS CAPTURED HERE, BEFORE THE WRITE. "Changed from what,
   // to what" is the whole content of the audit entry below, and this is a rule
@@ -745,7 +745,10 @@ export async function updateSettings(actor: Actor, input: SettingsUpdate): Promi
   // works out which answer was in force when a booking was taken.
   let scopeChange: { from: CommitteeTicketScope; to: CommitteeTicketScope } | null = null;
   if (evs.committeeTicketScope !== undefined) {
-    const to = parseCommitteeTicketScope(evs.committeeTicketScope);
+    if (!(COMMITTEE_TICKET_SCOPES as readonly string[]).includes(evs.committeeTicketScope)) {
+      throw new ServiceError("invalid", "That is not one of the choices for the committee's free ticket.");
+    }
+    const to = evs.committeeTicketScope as CommitteeTicketScope;
     const from = parseCommitteeTicketScope(existing?.committeeTicketScope);
     if (to !== from) {
       patch.committeeTicketScope = to;

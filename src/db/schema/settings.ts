@@ -84,8 +84,8 @@ export const appSettings = pgTable("app_settings", {
   journalCallDefaults: text("journal_call_defaults")
     .notNull()
     .default('{"sendAtTime":"09:00","audienceKey":"","calls":[{"offsetDays":84,"template":"call"},{"offsetDays":14,"template":"reminder"}]}'),
-  /** Which events the ExCo ticket comp applies to: 'all_events' or
-   *  'except_conferences'. Read and written through src/lib/event-comp.ts.
+  /** Which events the ExCo ticket comp applies to: 'all_events',
+   *  'except_conferences' or 'none'. Read and written through src/lib/event-comp.ts.
    *
    *  A SETTING because it is the committee's decision, not the code's. The
    *  default is that a committee member does not get a free conference ticket;

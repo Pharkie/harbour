@@ -22,10 +22,10 @@ export const CONFERENCE_CATEGORY = "conference";
  * setting, their answer flips a switch rather than needing a developer, a
  * branch and a deploy, and the code is right either way.
  */
-export const COMMITTEE_TICKET_SCOPES = ["all_events", "except_conferences"] as const;
+export const COMMITTEE_TICKET_SCOPES = ["all_events", "except_conferences", "none"] as const;
 export type CommitteeTicketScope = (typeof COMMITTEE_TICKET_SCOPES)[number];
 
-/** The starting position, pending the committee. Mirrors the column default
+/** The starting position for a fresh install. Mirrors the column default
  *  in migration 20260903T182125. */
 export const DEFAULT_COMMITTEE_TICKET_SCOPE: CommitteeTicketScope = "except_conferences";
 
@@ -34,6 +34,7 @@ export const DEFAULT_COMMITTEE_TICKET_SCOPE: CommitteeTicketScope = "except_conf
 export const COMMITTEE_TICKET_SCOPE_LABEL: Record<CommitteeTicketScope, string> = {
   all_events: "All events",
   except_conferences: "All events except conferences",
+  none: "No events",
 };
 
 /** A stored or posted value → a scope. Anything unrecognised falls back to the
@@ -52,8 +53,11 @@ export function parseCommitteeTicketScope(value: string | null | undefined): Com
  * does not reach simply books like anyone else: whatever their membership
  * status entitles them to.
  *
+ * `none` withholds the comp from every event, whatever its category (null
+ * included): the committee's answer when ExCo get no free place.
+ *
  * `null` is not a conference. An event with no category at all keeps the comp
- * under either scope. Withholding it on a missing field would take a benefit
+ * under any scope that grants one. Withholding it on a missing field would take a benefit
  * away by accident, which is the wrong way round for a rule with one named
  * exception.
  *
@@ -61,6 +65,7 @@ export function parseCommitteeTicketScope(value: string | null | undefined): Com
  * is also what every report that counts conferences assumes.
  */
 export function excoCompApplies(category: string | null | undefined, scope: CommitteeTicketScope): boolean {
+  if (scope === "none") return false;
   if (scope === "all_events") return true;
   return category !== CONFERENCE_CATEGORY;
 }

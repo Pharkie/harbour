@@ -71,7 +71,7 @@ export function registerOrganisationTools(server: McpServer, caller: McpCaller):
   server.registerTool(
     "appoint_to_committee",
     {
-      description: `Appoint someone to a committee post (post_id from committee, person_id from search_people), with an optional term (term_start, term_end, YYYY-MM-DD); or change the term of an appointment (appointment_id, with term_start, term_end or both; null clears one). An executive post brings its holder a free event place. A holder's name as shown, a move to another person and the order of holders are changed in Harbour.`,
+      description: `Appoint someone to a committee post (post_id from committee, person_id from search_people), with an optional term (term_start, term_end, YYYY-MM-DD); or change the term of an appointment (appointment_id, with term_start, term_end or both; null clears one). An executive post brings its holder a free event place wherever the committee's free ticket applies (Event settings; it may be set to no events). A holder's name as shown, a move to another person and the order of holders are changed in Harbour.`,
       annotations: COMMITTEE_WRITE,
       inputSchema: { post_id: uuid.optional(), person_id: uuid.optional(), appointment_id: uuid.optional(), term_start: term, term_end: term, ...WRITE_ARGS },
     },
@@ -86,7 +86,7 @@ export function registerOrganisationTools(server: McpServer, caller: McpCaller):
   server.registerTool(
     "end_committee_appointment",
     {
-      description: `End a committee appointment by appointment_id (from committee): the person leaves that post, and an executive post's free event place ends with it unless they hold another; places already booked stay booked. Their person record stays.`,
+      description: `End a committee appointment by appointment_id (from committee): the person leaves that post, and an executive post's free event place, if the committee has one, ends with it unless they hold another; places already booked stay booked. Their person record stays.`,
       annotations: { ...COMMITTEE_WRITE, idempotentHint: true },
       inputSchema: { appointment_id: uuid, ...WRITE_ARGS },
     },
