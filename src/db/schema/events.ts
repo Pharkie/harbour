@@ -350,6 +350,10 @@ export const eventPeople = pgTable(
     isHost: boolean("is_host").notNull().default(false),
     /** The Hosts list's own order. */
     hostPosition: integer("host_position").notNull().default(0),
+    /** Whether this person attended, for their CPD certificate (services/cpd-certificates.ts).
+     *  Null: undecided, so attended by default once the event has passed.
+     *  False: the organiser left them out. */
+    attended: boolean("attended"),
   },
   (t) => [uniqueIndex("event_people_event_member_unique").on(t.eventId, t.memberId), index("event_people_member_idx").on(t.memberId)],
 );

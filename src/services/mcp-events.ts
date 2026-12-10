@@ -311,7 +311,7 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
   server.registerTool(
     "event_attendees",
     {
-      description: `One event's booked places, each with its id (what mark_attendance takes) and only the fields you name (for example ["name", "email"]). Cancelled places are left out unless include_cancelled is true. count: ${BOOKED_IN_HARBOUR}. certificate is "issued" once the person has a CPD certificate for it, "due" when they are owed one, else null. ${UNTRUSTED_NOTE}`,
+      description: `One event's booked places, each with its id (what mark_attendance takes) and only the fields you name (for example ["name", "email"]). Cancelled places are left out unless include_cancelled is true. count: ${BOOKED_IN_HARBOUR}. certificate is "issued" once the person has a CPD certificate for it, "due" when they are owed one, else null. programme lists the event's hosts and speakers who have a person record (no place, so no id: mark_attendance takes their member_id), with role, attended and certificate as above, because issue_cpd_certificates issues to them too. ${UNTRUSTED_NOTE}`,
       annotations: READ_ONLY,
       inputSchema: { event_id: uuid, fields: z.array(z.enum(ATTENDEE_FIELDS)).min(1), include_cancelled: z.boolean().optional() },
     },
@@ -353,9 +353,18 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
           }
         };
         const { wpPlacesFor } = await import("./wp-event-places.js");
+        await countPeople(actor, list.programme.map((p) => p.memberId));
         return {
           event: { id: list.event.id, title: untrusted(list.event.title), date: list.event.date, past: list.event.past },
           count: rows.length,
+          programme: list.programme.map((p) => ({
+            member_id: p.memberId,
+            ...(args.fields.includes("name") ? { name: p.name } : {}),
+            ...(args.fields.includes("email") ? { email: p.email } : {}),
+            role: p.role,
+            attended: list.event.past ? p.attended : null,
+            certificate: p.certificateIssued ? "issued" : list.event.past && p.attended ? "due" : null,
+          })),
           wordpress_places: await wpPlacesFor(list.event.id),
           attendees: rows.map((a) => ({ id: a.id, ...Object.fromEntries(args.fields.map((f) => [f, value(a, f)])) })),
         };
@@ -714,7 +723,7 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
   server.registerTool(
     "issue_cpd_certificates",
     {
-      description: `Issue an event's CPD certificates, by id, as the Attendees tab's Issue CPD certificates: to everyone owed one (event_attendees' certificate field says "due": attended, their own place, none issued yet), at the event's own CPD hours, each with its own number, and email each person once with the way to download it. Only an event that has happened, is not cancelled and records CPD hours (set in Harbour). It can't be undone.`,
+      description: `Issue an event's CPD certificates, by id, as the Attendees tab's Issue CPD certificates: to everyone owed one (event_attendees' certificate field says "due": attended, their own place, none issued yet, and the event's hosts and speakers who have a person record), at the event's own CPD hours, each with its own number, and email each person once with the way to download it. Only an event that has happened, is not cancelled and records CPD hours (set in Harbour). It can't be undone.`,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: { event_id: uuid, ...WRITE_ARGS },
     },
@@ -803,9 +812,9 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
   server.registerTool(
     "mark_attendance",
     {
-      description: "Mark who attended an event that has happened, by the event's id and the ids of booked places (from event_attendees): attended true or false for each. A cancelled place can't be marked. Ten places or more in one call wait for the key's owner to allow them. Returns how many changed.",
+      description: "Mark who attended an event that has happened, by the event's id and the ids of booked places (from event_attendees) and/or the member_ids of its programme people (hosts and speakers listed in event_attendees' programme): attended true or false for each. A cancelled place can't be marked. Ten places or more in one call wait for the key's owner to allow them. Returns how many changed.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      inputSchema: { event_id: uuid, ticket_ids: z.array(uuid).min(1).max(200), attended: z.boolean(), ...WRITE_ARGS },
+      inputSchema: { event_id: uuid, ticket_ids: z.array(uuid).min(1).max(200).optional(), member_ids: z.array(uuid).min(1).max(200).optional(), attended: z.boolean(), ...WRITE_ARGS },
     },
     (args) => {
       // Every place named is a live one on this event, which has happened.
@@ -817,20 +826,30 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
         if (!list) throw new ServiceError("not_found", "No such event.");
         if (!list.event.past) throw new ServiceError("invalid", "Attendance is marked once the event has happened.");
         const byId = new Map(list.rows.map((r) => [r.id, r]));
-        const ids = [...new Set(args.ticket_ids)];
+        const ids = [...new Set(args.ticket_ids ?? [])];
+        const peopleIds = [...new Set(args.member_ids ?? [])];
+        if (ids.length + peopleIds.length === 0) throw new ServiceError("invalid", "Name the places (ticket_ids) or programme people (member_ids) to mark.");
+        const onProgramme = new Set(list.programme.map((p) => p.memberId));
+        const notOn = peopleIds.filter((id) => !onProgramme.has(id));
+        const ticketed = peopleIds.filter((id) => list.programme.find((p) => p.memberId === id)?.byTicket);
+        if (ticketed.length > 0) throw new ServiceError("invalid", `Their own booked place decides: mark it with ticket_ids instead (${ticketed.join(", ")}).`);
+        if (notOn.length > 0) throw new ServiceError("invalid", `Not on this event's programme with a record: ${notOn.join(", ")}. Read them with event_attendees.`);
         const wrong = ids.filter((id) => !byId.get(id) || byId.get(id)!.cancelledAt);
         if (wrong.length > 0) throw new ServiceError("invalid", `Not a live booking on this event: ${wrong.join(", ")}. Read the places' ids with event_attendees.`);
         const changes = ids.filter((id) => byId.get(id)!.attended !== args.attended).map((id) => ({ id, from: byId.get(id)!.attended, to: args.attended }));
-        return { title: list.event.title, ids, changes };
+        const peopleChanges = peopleIds.filter((id) => list.programme.find((p) => p.memberId === id)!.attended !== args.attended);
+        return { title: list.event.title, ids, peopleIds, changes: [...changes, ...peopleChanges.map((id) => ({ id, from: !args.attended, to: args.attended }))] };
       };
       return screened(caller, "mark_attendance", args, async () => {
-        const { title, ids, changes } = await plan();
+        const { title, ids, peopleIds, changes } = await plan();
         const { setTicketAttendance } = await import("./event-attendees.js");
+        const { setProgrammeAttendance } = await import("./cpd-certificates.js");
+        for (const id of peopleIds) await setProgrammeAttendance(actor, args.event_id, id, args.attended);
         // Each place through the screen's own save, which stamps the mark as a
         // decision even where it agrees with the default.
         for (const id of ids) await setTicketAttendance(actor, id, args.attended);
-        await auditKeyWrite(actor, "event.attendance_marked", title, { eventId: args.event_id, attended: args.attended, places: ids.length, changed: changes.length, tickets: ids });
-        return { marked: ids.length, changed: changes.length, attended: args.attended, event: { id: args.event_id, title: untrusted(title) }, harbour_link: `${baseUrl()}/admin/events/${args.event_id}?tab=attendees` };
+        await auditKeyWrite(actor, "event.attendance_marked", title, { eventId: args.event_id, attended: args.attended, places: ids.length + peopleIds.length, changed: changes.length, tickets: ids, people: peopleIds });
+        return { marked: ids.length + peopleIds.length, changed: changes.length, attended: args.attended, event: { id: args.event_id, title: untrusted(title) }, harbour_link: `${baseUrl()}/admin/events/${args.event_id}?tab=attendees` };
       }, async () => {
         const { changes } = await plan();
         return { id: args.event_id, changes };

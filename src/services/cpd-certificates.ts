@@ -9,7 +9,9 @@ import { eventHasPassed, ticketAttended } from "../lib/event-attendance.js";
 import { UUID_RE } from "../lib/ids.js";
 import { certificateName, hasDistinctLegalName, nameOf } from "../lib/member-name.js";
 import { MARK_PRINT_PATH, ORG_CHARITY_NUMBER, ORG_FOUNDED_YEAR, ORG_NAME, ORG_SHORT_NAME } from "../lib/org.js";
-import { authCredentials, cpdCertificateNumbers, events, eventTickets, memberCommunications, members } from "../db/schema/index.js";
+import { authCredentials, cpdCertificateNumbers, eventPeople, events, eventTickets, memberCommunications, members } from "../db/schema/index.js";
+import { EVENT_PERSON_ROLE_LABEL } from "../lib/event-people.js";
+import { isEventHost } from "./event-organisers.js";
 import { type Actor } from "./authz.js";
 import { assertEventAccess } from "./event-access.js";
 import { certificateLinkToken, verifyCertificateLink } from "./unsubscribe.js";
@@ -355,7 +357,90 @@ export type CertRecipient = {
   email: string | null;
   attended: boolean;
   printsLegalName: boolean;
+  /** "Host", "Speaker" or "Host, Speaker" for somebody on the event's
+   *  programme; null for a ticket holder who is not. */
+  programme: string | null;
+  /** A certificate number already allocated for this event. */
+  issued: boolean;
 };
+
+/** `byTicket`: their own place decides (a decided attendance on it), so the
+ *  programme tick does nothing. `stored`: the organiser's tick, null if never made. */
+export type ProgrammePerson = { label: string; attended: boolean; byTicket: boolean; stored: boolean | null };
+
+/**
+ * The event's programme people who have a person record (hosts and speakers
+ * picked from People; a guest speaker typed in as free text has no record and
+ * is not here), each with the roles to show beside their name and whether they
+ * are owed a certificate. They run the event and never book, so they carry no
+ * ticket and `event_people.attended` stands in for the tick: null is attended
+ * by default once the event has passed, false is left out. A live ticket with
+ * a decided attendance wins over both (somebody who booked and was marked a
+ * no-show is one). Empty for an event that is missing, cancelled or not
+ * published: nothing was run. Live records only.
+ */
+export async function programmePeople(eventId: string, now: Date = new Date()): Promise<Map<string, ProgrammePerson>> {
+  const out = new Map<string, ProgrammePerson>();
+  if (!UUID_RE.test(eventId)) return out;
+  const [ev] = await db.select({ startsAt: events.startsAt, endsAt: events.endsAt, cancelledAt: events.cancelledAt, published: events.published }).from(events).where(eq(events.id, eventId)).limit(1);
+  if (!ev || ev.cancelledAt || !ev.published) return out;
+  const passed = eventHasPassed(ev, now);
+  const rows = await db
+    .select({ memberId: eventPeople.memberId, role: eventPeople.role, host: isEventHost, attended: eventPeople.attended })
+    .from(eventPeople)
+    .innerJoin(members, and(eq(members.id, eventPeople.memberId), isNull(members.deletedAt)))
+    .where(eq(eventPeople.eventId, eventId));
+  const tickets = await db
+    .select({ memberId: eventTickets.memberId, attended: eventTickets.attended, attendedAt: eventTickets.attendedAt })
+    .from(eventTickets)
+    .where(and(eq(eventTickets.eventId, eventId), isNotNull(eventTickets.memberId), isNull(eventTickets.cancelledAt), isNotNull(eventTickets.attendedAt)));
+  const decided = new Map<string, boolean>();
+  for (const t of tickets) decided.set(t.memberId!, (decided.get(t.memberId!) ?? false) || t.attended);
+  const roles = new Map<string, { set: Set<string>; attended: boolean | null }>();
+  for (const r of rows) {
+    const e = roles.get(r.memberId) ?? { set: new Set<string>(), attended: r.attended };
+    if (r.host) e.set.add(EVENT_PERSON_ROLE_LABEL.host);
+    if (r.role === "speaker") e.set.add(EVENT_PERSON_ROLE_LABEL.speaker);
+    roles.set(r.memberId, e);
+  }
+  for (const [id, e] of roles) {
+    const attended = passed && (decided.has(id) ? decided.get(id)! : e.attended ?? true);
+    out.set(id, { label: [...e.set].join(", "), attended, byTicket: decided.has(id), stored: e.attended });
+  }
+  return out;
+}
+
+export type ProgrammeAttendee = { memberId: string; name: string; email: string | null; role: string; attended: boolean; byTicket: boolean; certificateIssued: boolean };
+
+/** The programme people as the Attendees screen and `event_attendees` list
+ *  them, in the programme's order. */
+export async function programmeAttendees(eventId: string, now: Date = new Date()): Promise<ProgrammeAttendee[]> {
+  const people = await programmePeople(eventId, now);
+  if (people.size === 0) return [];
+  const ids = [...people.keys()];
+  const rows = await db
+    .select({ id: members.id, first: members.firstName, last: members.lastName, fullName: members.fullName, email: members.email, position: eventPeople.position })
+    .from(eventPeople)
+    .innerJoin(members, eq(members.id, eventPeople.memberId))
+    .where(and(eq(eventPeople.eventId, eventId), inArray(eventPeople.memberId, ids)))
+    .orderBy(eventPeople.position);
+  const issued = new Set((await db.select({ memberId: cpdCertificateNumbers.memberId }).from(cpdCertificateNumbers).where(eq(cpdCertificateNumbers.eventId, eventId))).map((r) => r.memberId));
+  return rows.map((r) => {
+    const p = people.get(r.id)!;
+    return { memberId: r.id, name: nameOf({ fullName: r.fullName, firstName: r.first, lastName: r.last }), email: r.email, role: p.label, attended: p.attended, byTicket: p.byTicket, certificateIssued: issued.has(r.id) };
+  });
+}
+
+/**
+ * Tick or untick a programme person's attendance, as a ticket's tick does for
+ * a place. Events write on the event; only somebody on its programme.
+ */
+export async function setProgrammeAttendance(actor: Actor, eventId: string, memberId: string, attended: boolean): Promise<boolean> {
+  if (!UUID_RE.test(eventId) || !UUID_RE.test(memberId)) return false;
+  await assertEventAccess(actor, eventId, "write");
+  const done = await db.update(eventPeople).set({ attended }).where(and(eq(eventPeople.eventId, eventId), eq(eventPeople.memberId, memberId))).returning({ id: eventPeople.id });
+  return done.length > 0;
+}
 
 /** Stored default: once an event has passed, every ticket-holder whose attendance
  *  was never decided (attendedAt IS NULL) defaults to attended. Idempotent, and it
@@ -413,10 +498,36 @@ export async function getCertContext(actor: Actor, eventId: string): Promise<Cer
         email: r.email,
         attended: r.attended,
         printsLegalName: hasDistinctLegalName(parts),
+        programme: null,
+        issued: false,
       });
     }
   }
-  return { title: ev.title, date: fullDate(ev.startsAt), passed: eventHasPassed(ev, new Date()), cpdHours: ev.cpdHours, recipients: [...byId.values()] };
+  const passed = eventHasPassed(ev, new Date());
+  const programme = await programmePeople(eventId);
+  const missing = [...programme.keys()].filter((id) => !byId.has(id));
+  if (missing.length > 0) {
+    const people = await db
+      .select({ id: members.id, first: members.firstName, last: members.lastName, fullName: members.fullName, legalName: members.legalName, email: members.email })
+      .from(members)
+      .where(inArray(members.id, missing));
+    for (const r of people) {
+      const parts = { fullName: r.fullName, firstName: r.first, lastName: r.last, legalName: r.legalName };
+      byId.set(r.id, { memberId: r.id, name: nameOf(parts), firstName: r.first, certificateName: certificateName(parts), email: r.email, attended: false, printsLegalName: hasDistinctLegalName(parts), programme: null, issued: false });
+    }
+  }
+  for (const [id, p] of programme) {
+    const r = byId.get(id);
+    if (!r) continue;
+    r.programme = p.label;
+    r.attended = p.attended;
+  }
+  const issued = await db.select({ memberId: cpdCertificateNumbers.memberId }).from(cpdCertificateNumbers).where(eq(cpdCertificateNumbers.eventId, eventId));
+  for (const i of issued) {
+    const r = byId.get(i.memberId);
+    if (r) r.issued = true;
+  }
+  return { title: ev.title, date: fullDate(ev.startsAt), passed, cpdHours: ev.cpdHours, recipients: [...byId.values()] };
 }
 
 export type SendCertResult = { ok: true; sent: number } | { ok: false; reason: "not_found" | "no_recipients" | "bad_hours" };
@@ -434,7 +545,7 @@ export async function sendCpdCertificates(actor: Actor, eventId: string, memberI
   const wanted = new Set(memberIds.filter((id) => UUID_RE.test(id)));
   // Only those whose box is ticked: an unticked no-show has no certificate to
   // download, so an email offering one would lead nowhere.
-  const recipients = ctx.recipients.filter((r) => wanted.has(r.memberId) && r.attended);
+  const recipients = ctx.recipients.filter((r) => wanted.has(r.memberId) && r.attended && !r.issued);
   if (recipients.length === 0) return { ok: false, reason: "no_recipients" };
 
   const sentBy = actor?.id ?? null;
@@ -509,6 +620,23 @@ export async function listOwnCpdCertificates(actor: Actor, now: Date = new Date(
     if (!ticketAttended(r, r, now)) continue;
     byEvent.set(r.eventId, { eventId: r.eventId, title: r.title, date: fullDate(r.startsAt), hours: r.cpdHours });
   }
+  // Events they ran or spoke at, on their own record, with no ticket.
+  // Only those that could owe one: published, live, with hours, already over.
+  const ran = (
+    await db
+      .select({ eventId: eventPeople.eventId, startsAt: events.startsAt, endsAt: events.endsAt })
+      .from(eventPeople)
+      .innerJoin(events, and(eq(events.id, eventPeople.eventId), eq(events.published, true), isNull(events.cancelledAt), isNotNull(events.cpdHours)))
+      .where(eq(eventPeople.memberId, actor.id))
+  ).filter((r) => eventHasPassed(r, now));
+  for (const { eventId } of ran) {
+    if (byEvent.has(eventId)) continue;
+    const mine = (await programmePeople(eventId, now)).get(actor.id);
+    if (!mine?.attended) continue;
+    const [ev] = await db.select({ title: events.title, startsAt: events.startsAt, cpdHours: events.cpdHours }).from(events).where(eq(events.id, eventId)).limit(1);
+    if (!ev?.cpdHours || ev.cpdHours <= 0) continue;
+    byEvent.set(eventId, { eventId, title: ev.title, date: fullDate(ev.startsAt), hours: ev.cpdHours });
+  }
   return [...byEvent.values()];
 }
 
@@ -547,7 +675,7 @@ async function attendedCertFile(eventId: string, memberId: string, now: Date): P
     .innerJoin(events, eq(events.id, eventTickets.eventId))
     .innerJoin(members, eq(members.id, eventTickets.memberId))
     .where(and(eq(eventTickets.eventId, eventId), eq(eventTickets.memberId, memberId), isNull(members.deletedAt)));
-  const row = rows.find((r) => ticketAttended(r, r, now));
+  const row = rows.find((r) => ticketAttended(r, r, now)) ?? (await programmeCertRow(eventId, memberId, now));
   if (!row || !row.cpdHours || row.cpdHours <= 0) return null;
   return generateCpdCertificate({
     memberName: certificateName({ fullName: row.fullName, firstName: row.first, lastName: row.last, legalName: row.legalName }),
@@ -563,20 +691,33 @@ async function attendedCertFile(eventId: string, memberId: string, now: Date): P
   });
 }
 
+/** The same row for somebody on the event's programme who is owed one. */
+async function programmeCertRow(eventId: string, memberId: string, now: Date) {
+  if (!(await programmePeople(eventId, now)).get(memberId)?.attended) return undefined;
+  const [row] = await db
+    .select({ title: events.title, startsAt: events.startsAt, endsAt: events.endsAt, cpdHours: events.cpdHours, cpdActivityType: events.cpdActivityType, first: members.firstName, last: members.lastName, fullName: members.fullName, legalName: members.legalName })
+    .from(events)
+    .innerJoin(members, and(eq(members.id, memberId), isNull(members.deletedAt)))
+    .where(eq(events.id, eventId))
+    .limit(1);
+  return row;
+}
+
 /** Generate a member's certificate on demand for the admin to download/verify
  *  (not stored). Events read on the event. */
 export async function getCertFile(actor: Actor, eventId: string, memberId: string): Promise<Uint8Array | null> {
   if (!UUID_RE.test(eventId) || !UUID_RE.test(memberId)) return null;
   await assertEventAccess(actor, eventId, "read");
-  const [row] = await db
+  const now = new Date();
+  const [ticketRow] = await db
     .select({ title: events.title, startsAt: events.startsAt, cpdHours: events.cpdHours, cpdActivityType: events.cpdActivityType, first: members.firstName, last: members.lastName, fullName: members.fullName, legalName: members.legalName })
     .from(eventTickets)
     .innerJoin(events, eq(events.id, eventTickets.eventId))
     .innerJoin(members, eq(members.id, eventTickets.memberId))
     .where(and(eq(eventTickets.eventId, eventId), eq(eventTickets.memberId, memberId)))
     .limit(1);
+  const row = ticketRow ?? (await programmeCertRow(eventId, memberId, now));
   if (!row || !row.cpdHours || row.cpdHours <= 0) return null;
-  const now = new Date();
   return generateCpdCertificate({
     memberName: certificateName({ fullName: row.fullName, firstName: row.first, lastName: row.last, legalName: row.legalName }),
     eventName: row.title,

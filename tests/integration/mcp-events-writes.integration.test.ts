@@ -161,6 +161,41 @@ describe.skipIf(!hasDb)("MCP events: ordinary writes (integration)", () => {
     expect((await db.select().from(schema.eventTickets).where(eq(schema.eventTickets.id, a!.id)))[0]!.attended).toBe(true);
   });
 
+  it("marks a programme person's attendance by member_ids, lists them in event_attendees, and refuses others", async () => {
+    const made = await keyFor(ed);
+    const ev = await newEvent({ published: true, cpdHours: 2 });
+    const other = await newEvent();
+    const host = "00000000-0000-0000-0000-00000000aa02";
+    const booked = "00000000-0000-0000-0000-00000000aa03";
+    await db.insert(schema.members).values([
+      { id: host, email: "host@example.com", firstName: "Hazel", lastName: "Host" },
+      { id: booked, email: "booked@example.com", firstName: "Bea", lastName: "Booked" },
+    ]);
+    await db.insert(schema.eventPeople).values([
+      { eventId: ev.id, memberId: host, role: "host", isHost: true },
+      { eventId: ev.id, memberId: booked, role: "host", isHost: true },
+    ]);
+    await db.insert(schema.eventTickets).values({ eventId: ev.id, memberId: booked, attendeeEmail: "booked@example.com", attended: false, attendedAt: new Date() });
+
+    const listed = await call(made.secret, "event_attendees", { event_id: ev.id, fields: ["name"] });
+    // Text a person could have typed comes back wrapped as data.
+    const plain = (v: unknown): unknown => (v && typeof v === "object" && "untrusted_member_text" in v ? (v as { untrusted_member_text: unknown }).untrusted_member_text : v);
+    const programme = (listed.json().programme as Record<string, unknown>[]).map((p) => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, plain(v)]))) as { member_id: string; role: string; attended: boolean; certificate: string | null }[];
+    expect(programme.find((p) => p.member_id === host)).toMatchObject({ role: "Host", attended: true, certificate: "due" });
+    expect(programme.find((p) => p.member_id === booked)).toMatchObject({ attended: false, certificate: null });
+
+    const off = await call(made.secret, "mark_attendance", { event_id: ev.id, member_ids: [host], attended: false, request: ASK });
+    expect(off.isError, off.text).toBe(false);
+    expect(off.json()).toMatchObject({ marked: 1, changed: 1 });
+    expect((await db.select().from(schema.eventPeople).where(eq(schema.eventPeople.memberId, host)))[0]!.attended).toBe(false);
+
+    expect((await call(made.secret, "mark_attendance", { event_id: other.id, member_ids: [host], attended: true })).isError).toBe(true);
+    // Their own booked place decides: said so, not a silent no-op.
+    const decided = await call(made.secret, "mark_attendance", { event_id: ev.id, member_ids: [booked], attended: true });
+    expect(decided.isError).toBe(true);
+    expect(decided.text).toMatch(/booked place decides/);
+  });
+
   it("links a guest's proposal to the member with its address", async () => {
     const made = await keyFor(ed);
     const ev = await newEvent({ category: "conference", published: true, startsAt: new Date("2027-03-13T10:00:00Z") });

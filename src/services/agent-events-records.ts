@@ -163,6 +163,18 @@ async function owed(ev: Pick<EventRow, "id" | "startsAt" | "endsAt" | "format" |
     const parts = { fullName: r.fullName, firstName: r.firstName ?? "", lastName: r.lastName ?? "", legalName: r.legalName };
     byId.set(r.memberId, { memberId: r.memberId, name: nameOf(parts), certificateName: certificateName(parts), printsLegal: hasDistinctLegalName(parts), email: r.email, account: false, why: why.get(r.id)! });
   }
+  // The event's hosts and speakers with a person record: no ticket, attended
+  // by default (`programmePeople`, services/cpd-certificates.ts).
+  const { programmePeople } = await import("./cpd-certificates.js");
+  const programme = await programmePeople(ev.id, now);
+  const ranIds = [...programme].filter(([id, p]) => p.attended && !issued.has(id) && !byId.has(id)).map(([id]) => id);
+  if (ranIds.length > 0) {
+    const people = await db.select({ id: members.id, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, legalName: members.legalName, email: members.email }).from(members).where(inArray(members.id, ranIds));
+    for (const p of people) {
+      const parts = { fullName: p.fullName, firstName: p.firstName, lastName: p.lastName, legalName: p.legalName };
+      byId.set(p.id, { memberId: p.id, name: nameOf(parts), certificateName: certificateName(parts), printsLegal: hasDistinctLegalName(parts), email: p.email, account: false, why: `on the programme (${programme.get(p.id)!.label.toLowerCase()}): ${programme.get(p.id)!.stored === true ? "marked attended" : "attended by default"}` });
+    }
+  }
   const ids = [...byId.keys()];
   if (ids.length > 0) {
     const signIn = new Set((await db.select({ memberId: authCredentials.memberId }).from(authCredentials).where(inArray(authCredentials.memberId, ids))).map((c) => c.memberId));
@@ -182,6 +194,7 @@ export async function assertCertificates(actor: Actor, eventId: string, now: Dat
   const ev = await eventRow(eventId);
   if (!ev) throw new ServiceError("not_found", NO_EVENT);
   if (ev.cancelledAt) throw new ServiceError("invalid", "This event was cancelled.");
+  if (!ev.published) throw new ServiceError("invalid", "This event was never published.");
   if (!eventHasPassed(ev, now)) throw new ServiceError("invalid", "Certificates are issued once the event has happened.");
   if (!(ev.cpdHours != null && ev.cpdHours > 0)) throw new ServiceError("invalid", `This event records no CPD hours: set them on the event's page in Harbour first: ${eventInHarbour(eventId)}`);
   const list = (await owed(ev, now)).owed;

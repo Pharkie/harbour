@@ -85,6 +85,8 @@ type AttendeeList = {
     certificatesDue: number;
   };
   rows: Attendee[];
+  /** Hosts and speakers with a person record: no place, but owed a certificate. */
+  programme: { memberId: string; name: string; role: string; attended: boolean; byTicket: boolean; certificateIssued: boolean }[];
 };
 
 /**
@@ -104,7 +106,7 @@ type AttendeeList = {
  * Both optional in this type: absent, the flag is falsy and the dialog says
  * nothing extra.
  */
-type CertRecipient = { memberId: string; name: string; certificateName?: string; attended: boolean; printsLegalName?: boolean };
+type CertRecipient = { memberId: string; name: string; certificateName?: string; attended: boolean; printsLegalName?: boolean; programme?: string | null; issued?: boolean };
 
 /** The chips. Each is a predicate over one row plus the count that goes on its
  *  face — one definition, so a chip reading "3" can never show four rows. */
@@ -297,9 +299,9 @@ export function AttendeesPanel({ id, takenLabel }: { id: string; takenLabel?: st
               type="button"
               ref={certBtn}
               className="btn btn-secondary btn-sm"
-              disabled={c.attended === 0}
+              disabled={c.certificatesDue === 0 && !data.programme.some((p) => !p.certificateIssued)}
               onClick={() => setCertOpen(true)}
-              title={c.attended === 0 ? "Nobody is marked as attended yet" : undefined}
+              title={c.certificatesDue === 0 && !data.programme.some((p) => !p.certificateIssued) ? "No certificates are due" : undefined}
             >
               Issue CPD certificates…
             </button>
@@ -628,12 +630,21 @@ function IssueCertificates({
   // here — it owns what the document prints, and two places deciding that is
   // how the answer drifts.
   const [certNames, setCertNames] = useState<Record<string, string>>({});
+  // Held until the certificate service has said what each name prints as.
+  const [ctx, setCtx] = useState<"loading" | "ready" | "error">("loading");
+  // A programme person's tick, as just changed here (saved as it is made).
+  const [ticks, setTicks] = useState<Record<string, boolean>>({});
   useEffect(() => {
     let live = true;
     fetch(`/api/events/${eventId}/cpd-certificates`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { recipients?: CertRecipient[] } | null) => {
-        if (!live || !d?.recipients) return;
+        if (!live) return;
+        if (!d?.recipients) {
+          setCtx("error");
+          return;
+        }
+        setCtx("ready");
         // Only where the two DIFFER. Printing "prints as Joan Bardwell" beside
         // Joan Bardwell is noise on every row, and noise on every row is how the
         // one row that matters stops being read.
@@ -643,7 +654,9 @@ function IssueCertificates({
           ),
         );
       })
-      .catch(() => {});
+      .catch(() => {
+        if (live) setCtx("error");
+      });
     return () => {
       live = false;
     };
@@ -652,6 +665,22 @@ function IssueCertificates({
   // Dedupe by person: a member holding two seats gets one certificate.
   const { due, uncertifiable: guestsAttended } = useMemo(() => certificatePool(list.rows), [list.rows]);
 
+  const dueIds = new Set(due.map((d) => d.memberId));
+  const roleOf = new Map(list.programme.map((p) => [p.memberId, p.role]));
+  // Hosts and speakers with no place of their own to be ticked on.
+  const extra = list.programme.filter((p) => !p.certificateIssued && !dueIds.has(p.memberId));
+  const ticked = (p: { memberId: string; attended: boolean }) => ticks[p.memberId] ?? p.attended;
+  const chosen = [...due.map((d) => d.memberId as string), ...extra.filter(ticked).map((p) => p.memberId)];
+
+  const tick = async (memberId: string, attended: boolean) => {
+    setTicks((t) => ({ ...t, [memberId]: attended }));
+    const r = await fetch(`/api/events/${eventId}/attendees`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ memberId, attended }) }).catch(() => null);
+    if (!r?.ok) {
+      setTicks((t) => ({ ...t, [memberId]: !attended }));
+      setMsg("Couldn’t save that.");
+    }
+  };
+
   const issue = async () => {
     setBusy(true);
     setMsg(null);
@@ -659,12 +688,13 @@ function IssueCertificates({
       const r = await fetch(`/api/events/${eventId}/cpd-certificates`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ memberIds: due.map((d) => d.memberId), hours: Number(hours) }),
+        body: JSON.stringify({ memberIds: chosen, hours: Number(hours) }),
       });
       const d = (await r.json()) as { error?: string; sent?: number };
       if (!r.ok) throw new Error(d.error ?? `HTTP ${r.status}`);
       setMsg(`Issued ${d.sent ?? 0}.`);
       onDone();
+      setTicks({});
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "Couldn’t issue those.");
     } finally {
@@ -677,14 +707,14 @@ function IssueCertificates({
       open
       onClose={onClose}
       title="Issue CPD certificates"
-      consequence={`${due.length} attended and don’t have one yet.`}
+      consequence={`${chosen.length} attended and don’t have one yet.`}
       size="inventory"
       initialFocusRef={hoursRef}
       returnFocusRef={returnFocusRef}
       actions={
         <>
-          <button type="button" className="btn btn-primary px-4 py-2 text-ui-sm" disabled={busy || due.length === 0 || !(Number(hours) > 0)} onClick={() => void issue()}>
-            {busy ? "Issuing…" : `Issue ${due.length}`}
+          <button type="button" className="btn btn-primary px-4 py-2 text-ui-sm" disabled={busy || ctx !== "ready" || chosen.length === 0 || !(Number(hours) > 0)} onClick={() => void issue()}>
+            {busy ? "Issuing…" : `Issue ${chosen.length}`}
           </button>
           <button type="button" className="btn btn-ghost px-4 py-2 text-ui-sm" onClick={onClose}>
             Not yet
@@ -708,7 +738,11 @@ function IssueCertificates({
       <ul className="mt-4 max-h-64 divide-y divide-border overflow-y-auto">
         {due.map((a) => (
           <li key={a.id} className="py-1.5 text-ui-sm">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked disabled aria-label={`${a.name} attended`} />
+              <span>
             {a.name}
+            {a.memberId && roleOf.has(a.memberId) && <span className="ml-2 text-ui-xs text-foreground-muted">{roleOf.get(a.memberId)}</span>}
             {/* BEFORE issuing, not after (§76). A member discovering an old name
                 on a PDF that has already been sent is exactly the harm the two
                 name fields exist to prevent, and a warning after the fact is
@@ -716,6 +750,20 @@ function IssueCertificates({
             {a.memberId && certNames[a.memberId] && (
               <span className="ml-2 text-ui-xs text-foreground-muted">prints as {certNames[a.memberId]}</span>
             )}
+              </span>
+            </label>
+          </li>
+        ))}
+        {extra.map((p) => (
+          <li key={p.memberId} className="py-1.5 text-ui-sm">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={ticked(p)} disabled={p.byTicket} onChange={(e) => void tick(p.memberId, e.target.checked)} aria-label={`${p.name} attended`} />
+              <span>
+                {p.name}
+                <span className="ml-2 text-ui-xs text-foreground-muted">{p.role}</span>
+                {certNames[p.memberId] && <span className="ml-2 text-ui-xs text-foreground-muted">prints as {certNames[p.memberId]}</span>}
+              </span>
+            </label>
           </li>
         ))}
       </ul>
@@ -725,6 +773,7 @@ function IssueCertificates({
           {guestsAttended} attended without a record and can’t be certificated.
         </p>
       )}
+      {ctx === "error" && <p className="mt-3 text-ui-xs text-foreground-muted">Couldn’t load the certificate names. Close this and try again.</p>}
       {msg && <p className="mt-3 text-ui-xs text-foreground-muted">{msg}</p>}
     </Dialog>
   );

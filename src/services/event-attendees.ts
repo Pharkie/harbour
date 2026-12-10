@@ -15,6 +15,7 @@ import { cpdCertificateNumbers, eventPeople, eventTicketTypes, eventTickets, eve
 import { recordAudit } from "./audit.js";
 import { ServiceError, type Actor } from "./authz.js";
 import { assertEventAccess, assertTicketAccess } from "./event-access.js";
+import type { ProgrammeAttendee } from "./cpd-certificates.js";
 import { ticketTypeOf } from "./event-ticket-type.js";
 import { toCsv, type ExportResult } from "./exports.js";
 import { currentMemberIds } from "./membership-check.js";
@@ -116,6 +117,9 @@ export type AttendeeList = {
     certificatesDue: number;
   };
   rows: Attendee[];
+  /** The event's hosts and speakers with a person record: no ticket, so not in
+   *  `rows`, but owed a certificate like an attendee (services/cpd-certificates.ts). */
+  programme: ProgrammeAttendee[];
 };
 
 /**
@@ -264,6 +268,11 @@ export async function listAttendees(actor: Actor, eventId: string, now: Date = n
     // only a place with somebody in it: nobody else has a record to carry one.
     certificatesDue: attendees.filter(certificateOwed).length,
   };
+  const { programmeAttendees } = await import("./cpd-certificates.js");
+  const programme = await programmeAttendees(eventId, now);
+  // Programme people the dialog offers on top of the ticket holders it lists.
+  const dueOnTicket = new Set(attendees.filter(certificateOwed).map((a) => a.memberId));
+  counts.certificatesDue += programme.filter((p) => p.attended && !p.certificateIssued && !dueOnTicket.has(p.memberId)).length;
 
   return {
     event: {
@@ -285,6 +294,7 @@ export async function listAttendees(actor: Actor, eventId: string, now: Date = n
     // For a key: names and emails need Name and email, access needs Private
     // details, who is a member Membership (lib/api-key-grants.ts `forKey`).
     rows: forKey(actor, attendees, { basic: ["name", "email"], private: ["accessNeeds", "dietary"], membership: ["isMember"] }),
+    programme: forKey(actor, programme, { basic: ["name", "email"] }),
   };
 }
 
