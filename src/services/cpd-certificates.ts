@@ -614,8 +614,7 @@ async function attendedCertFile(eventId: string, memberId: string, now: Date): P
     .innerJoin(events, eq(events.id, eventTickets.eventId))
     .innerJoin(members, eq(members.id, eventTickets.memberId))
     .where(and(eq(eventTickets.eventId, eventId), eq(eventTickets.memberId, memberId), isNull(members.deletedAt)));
-  let row = rows.find((r) => ticketAttended(r, r, now));
-  if (!row) row = await programmeCertRow(eventId, memberId, now);
+  const row = rows.find((r) => ticketAttended(r, r, now)) ?? (await programmeCertRow(eventId, memberId, now));
   if (!row || !row.cpdHours || row.cpdHours <= 0) return null;
   return generateCpdCertificate({
     memberName: certificateName({ fullName: row.fullName, firstName: row.first, lastName: row.last, legalName: row.legalName }),
