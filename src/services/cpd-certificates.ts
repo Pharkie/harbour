@@ -364,7 +364,9 @@ export type CertRecipient = {
   issued: boolean;
 };
 
-export type ProgrammePerson = { label: string; attended: boolean };
+/** `byTicket`: their own place decides (a decided attendance on it), so the
+ *  programme tick does nothing. `stored`: the organiser's tick, null if never made. */
+export type ProgrammePerson = { label: string; attended: boolean; byTicket: boolean; stored: boolean | null };
 
 /**
  * The event's programme people who have a person record (hosts and speakers
@@ -403,12 +405,12 @@ export async function programmePeople(eventId: string, now: Date = new Date()): 
   }
   for (const [id, e] of roles) {
     const attended = passed && (decided.has(id) ? decided.get(id)! : e.attended ?? true);
-    out.set(id, { label: [...e.set].join(", "), attended });
+    out.set(id, { label: [...e.set].join(", "), attended, byTicket: decided.has(id), stored: e.attended });
   }
   return out;
 }
 
-export type ProgrammeAttendee = { memberId: string; name: string; email: string | null; role: string; attended: boolean; certificateIssued: boolean };
+export type ProgrammeAttendee = { memberId: string; name: string; email: string | null; role: string; attended: boolean; byTicket: boolean; certificateIssued: boolean };
 
 /** The programme people as the Attendees screen and `event_attendees` list
  *  them, in the programme's order. */
@@ -425,7 +427,7 @@ export async function programmeAttendees(eventId: string, now: Date = new Date()
   const issued = new Set((await db.select({ memberId: cpdCertificateNumbers.memberId }).from(cpdCertificateNumbers).where(eq(cpdCertificateNumbers.eventId, eventId))).map((r) => r.memberId));
   return rows.map((r) => {
     const p = people.get(r.id)!;
-    return { memberId: r.id, name: nameOf({ fullName: r.fullName, firstName: r.first, lastName: r.last }), email: r.email, role: p.label, attended: p.attended, certificateIssued: issued.has(r.id) };
+    return { memberId: r.id, name: nameOf({ fullName: r.fullName, firstName: r.first, lastName: r.last }), email: r.email, role: p.label, attended: p.attended, byTicket: p.byTicket, certificateIssued: issued.has(r.id) };
   });
 }
 
@@ -619,7 +621,14 @@ export async function listOwnCpdCertificates(actor: Actor, now: Date = new Date(
     byEvent.set(r.eventId, { eventId: r.eventId, title: r.title, date: fullDate(r.startsAt), hours: r.cpdHours });
   }
   // Events they ran or spoke at, on their own record, with no ticket.
-  const ran = await db.select({ eventId: eventPeople.eventId }).from(eventPeople).where(eq(eventPeople.memberId, actor.id));
+  // Only those that could owe one: published, live, with hours, already over.
+  const ran = (
+    await db
+      .select({ eventId: eventPeople.eventId, startsAt: events.startsAt, endsAt: events.endsAt })
+      .from(eventPeople)
+      .innerJoin(events, and(eq(events.id, eventPeople.eventId), eq(events.published, true), isNull(events.cancelledAt), isNotNull(events.cpdHours)))
+      .where(eq(eventPeople.memberId, actor.id))
+  ).filter((r) => eventHasPassed(r, now));
   for (const { eventId } of ran) {
     if (byEvent.has(eventId)) continue;
     const mine = (await programmePeople(eventId, now)).get(actor.id);

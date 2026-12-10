@@ -831,6 +831,8 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
         if (ids.length + peopleIds.length === 0) throw new ServiceError("invalid", "Name the places (ticket_ids) or programme people (member_ids) to mark.");
         const onProgramme = new Set(list.programme.map((p) => p.memberId));
         const notOn = peopleIds.filter((id) => !onProgramme.has(id));
+        const ticketed = peopleIds.filter((id) => list.programme.find((p) => p.memberId === id)?.byTicket);
+        if (ticketed.length > 0) throw new ServiceError("invalid", `Their own booked place decides: mark it with ticket_ids instead (${ticketed.join(", ")}).`);
         if (notOn.length > 0) throw new ServiceError("invalid", `Not on this event's programme with a record: ${notOn.join(", ")}. Read them with event_attendees.`);
         const wrong = ids.filter((id) => !byId.get(id) || byId.get(id)!.cancelledAt);
         if (wrong.length > 0) throw new ServiceError("invalid", `Not a live booking on this event: ${wrong.join(", ")}. Read the places' ids with event_attendees.`);

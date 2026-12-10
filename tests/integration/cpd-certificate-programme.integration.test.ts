@@ -157,4 +157,32 @@ describe.skipIf(!hasDb)("CPD certificates for hosts and speakers (integration)",
     expect(await svc.sendCpdCertificates(admin, eventId, [other], 2)).toEqual({ ok: true, sent: 1 });
     expect(await svc.sendCpdCertificates(admin, eventId, [other], 2)).toEqual({ ok: false, reason: "no_recipients" });
   });
+
+  it("saves a tick through POST /api/events/[id]/attendees with a memberId, and counts them as due", async () => {
+    const host = await hostOf();
+    const attendees = await import("../../src/services/event-attendees.js");
+    expect((await attendees.listAttendees(admin, eventId, after))!.counts.certificatesDue).toBe(1);
+    const route = await import("../../src/pages/api/events/[id]/attendees.js");
+    const post = (memberId: string, attended: boolean) =>
+      (route.POST as unknown as (c: unknown) => Promise<Response>)({
+        params: { id: eventId },
+        request: new Request("http://x/", { method: "POST", body: JSON.stringify({ memberId, attended }) }),
+        locals: { actor: admin },
+      });
+    expect((await post(host, false)).status).toBe(200);
+    const list = await attendees.listAttendees(admin, eventId, after);
+    expect(list!.programme).toMatchObject([{ memberId: host, attended: false, certificateIssued: false }]);
+    expect(list!.counts.certificatesDue).toBe(0);
+    expect((await post(host, true)).status).toBe(200);
+    expect((await attendees.listAttendees(admin, eventId, after))!.counts.certificatesDue).toBe(1);
+    const stranger = await mkMember("stranger@example.org", "Sid");
+    expect((await post(stranger, true)).status).toBe(404);
+  });
+
+  it("leaves out an erased person", async () => {
+    const host = await hostOf();
+    await db.update(schema.members).set({ deletedAt: new Date() }).where(eq(schema.members.id, host));
+    expect((await svc.getCertContext(admin, eventId))!.recipients).toEqual([]);
+    expect(await svc.getOwnCertFile(asMember(host), eventId, after)).toBeNull();
+  });
 });

@@ -172,7 +172,7 @@ async function owed(ev: Pick<EventRow, "id" | "startsAt" | "endsAt" | "format" |
     const people = await db.select({ id: members.id, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, legalName: members.legalName, email: members.email }).from(members).where(inArray(members.id, ranIds));
     for (const p of people) {
       const parts = { fullName: p.fullName, firstName: p.firstName, lastName: p.lastName, legalName: p.legalName };
-      byId.set(p.id, { memberId: p.id, name: nameOf(parts), certificateName: certificateName(parts), printsLegal: hasDistinctLegalName(parts), email: p.email, account: false, why: `on the programme (${programme.get(p.id)!.label.toLowerCase()}): attended by default` });
+      byId.set(p.id, { memberId: p.id, name: nameOf(parts), certificateName: certificateName(parts), printsLegal: hasDistinctLegalName(parts), email: p.email, account: false, why: `on the programme (${programme.get(p.id)!.label.toLowerCase()}): ${programme.get(p.id)!.stored === true ? "marked attended" : "attended by default"}` });
     }
   }
   const ids = [...byId.keys()];

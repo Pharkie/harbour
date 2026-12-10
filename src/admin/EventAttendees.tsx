@@ -86,7 +86,7 @@ type AttendeeList = {
   };
   rows: Attendee[];
   /** Hosts and speakers with a person record: no place, but owed a certificate. */
-  programme: { memberId: string; name: string; role: string; attended: boolean; certificateIssued: boolean }[];
+  programme: { memberId: string; name: string; role: string; attended: boolean; byTicket: boolean; certificateIssued: boolean }[];
 };
 
 /**
@@ -299,9 +299,9 @@ export function AttendeesPanel({ id, takenLabel }: { id: string; takenLabel?: st
               type="button"
               ref={certBtn}
               className="btn btn-secondary btn-sm"
-              disabled={c.certificatesDue === 0}
+              disabled={c.certificatesDue === 0 && !data.programme.some((p) => !p.certificateIssued)}
               onClick={() => setCertOpen(true)}
-              title={c.certificatesDue === 0 ? "No certificates are due" : undefined}
+              title={c.certificatesDue === 0 && !data.programme.some((p) => !p.certificateIssued) ? "No certificates are due" : undefined}
             >
               Issue CPD certificates…
             </button>
@@ -757,7 +757,7 @@ function IssueCertificates({
         {extra.map((p) => (
           <li key={p.memberId} className="py-1.5 text-ui-sm">
             <label className="flex items-center gap-2">
-              <input type="checkbox" checked={ticked(p)} onChange={(e) => void tick(p.memberId, e.target.checked)} aria-label={`${p.name} attended`} />
+              <input type="checkbox" checked={ticked(p)} disabled={p.byTicket} onChange={(e) => void tick(p.memberId, e.target.checked)} aria-label={`${p.name} attended`} />
               <span>
                 {p.name}
                 <span className="ml-2 text-ui-xs text-foreground-muted">{p.role}</span>
