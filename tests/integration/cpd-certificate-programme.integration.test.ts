@@ -50,7 +50,7 @@ describe.skipIf(!hasDb)("CPD certificates for hosts and speakers (integration)",
       { eventId, memberId: booker, attendeeEmail: "booker@example.org" },
       { eventId, memberId: both, attendeeEmail: "both@example.org" },
     ]);
-    await db.update(schema.events).set({ speakers: "Dr Guest Speaker" }).where((await import("drizzle-orm")).eq(schema.events.id, eventId));
+    await db.update(schema.events).set({ speakers: [{ name: "Dr Guest Speaker", bio: "", imageId: null }] }).where((await import("drizzle-orm")).eq(schema.events.id, eventId));
 
     const ctx = await svc.getCertContext(admin, eventId);
     const by = new Map(ctx!.recipients.map((r) => [r.memberId, r]));
