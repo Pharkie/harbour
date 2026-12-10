@@ -714,7 +714,7 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
   server.registerTool(
     "issue_cpd_certificates",
     {
-      description: `Issue an event's CPD certificates, by id, as the Attendees tab's Issue CPD certificates: to everyone owed one (event_attendees' certificate field says "due": attended, their own place, none issued yet), at the event's own CPD hours, each with its own number, and email each person once with the way to download it. Only an event that has happened, is not cancelled and records CPD hours (set in Harbour). It can't be undone.`,
+      description: `Issue an event's CPD certificates, by id, as the Attendees tab's Issue CPD certificates: to everyone owed one (event_attendees' certificate field says "due": attended, their own place, none issued yet, and the event's hosts and speakers who have a person record), at the event's own CPD hours, each with its own number, and email each person once with the way to download it. Only an event that has happened, is not cancelled and records CPD hours (set in Harbour). It can't be undone.`,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: { event_id: uuid, ...WRITE_ARGS },
     },

@@ -104,7 +104,7 @@ type AttendeeList = {
  * Both optional in this type: absent, the flag is falsy and the dialog says
  * nothing extra.
  */
-type CertRecipient = { memberId: string; name: string; certificateName?: string; attended: boolean; printsLegalName?: boolean };
+type CertRecipient = { memberId: string; name: string; certificateName?: string; attended: boolean; printsLegalName?: boolean; programme?: string | null; issued?: boolean };
 
 /** The chips. Each is a predicate over one row plus the count that goes on its
  *  face — one definition, so a chip reading "3" can never show four rows. */
@@ -297,9 +297,7 @@ export function AttendeesPanel({ id, takenLabel }: { id: string; takenLabel?: st
               type="button"
               ref={certBtn}
               className="btn btn-secondary btn-sm"
-              disabled={c.attended === 0}
               onClick={() => setCertOpen(true)}
-              title={c.attended === 0 ? "Nobody is marked as attended yet" : undefined}
             >
               Issue CPD certificates…
             </button>
@@ -628,12 +626,17 @@ function IssueCertificates({
   // here — it owns what the document prints, and two places deciding that is
   // how the answer drifts.
   const [certNames, setCertNames] = useState<Record<string, string>>({});
+  // The event's hosts and speakers with a person record: no ticket, so not in
+  // the attendee rows. Ticked by default; the organiser unticks to leave one out.
+  const [programme, setProgramme] = useState<CertRecipient[]>([]);
+  const [left, setLeft] = useState<Set<string>>(new Set());
   useEffect(() => {
     let live = true;
     fetch(`/api/events/${eventId}/cpd-certificates`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { recipients?: CertRecipient[] } | null) => {
         if (!live || !d?.recipients) return;
+        setProgramme(d.recipients.filter((r) => r.programme));
         // Only where the two DIFFER. Printing "prints as Joan Bardwell" beside
         // Joan Bardwell is noise on every row, and noise on every row is how the
         // one row that matters stops being read.
@@ -652,6 +655,11 @@ function IssueCertificates({
   // Dedupe by person: a member holding two seats gets one certificate.
   const { due, uncertifiable: guestsAttended } = useMemo(() => certificatePool(list.rows), [list.rows]);
 
+  const dueIds = new Set(due.map((d) => d.memberId));
+  const roleOf = new Map(programme.map((p) => [p.memberId, p.programme!]));
+  const extra = programme.filter((p) => !p.issued && p.attended && !dueIds.has(p.memberId));
+  const chosen = [...due.map((d) => d.memberId as string), ...extra.filter((p) => !left.has(p.memberId)).map((p) => p.memberId)];
+
   const issue = async () => {
     setBusy(true);
     setMsg(null);
@@ -659,7 +667,7 @@ function IssueCertificates({
       const r = await fetch(`/api/events/${eventId}/cpd-certificates`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ memberIds: due.map((d) => d.memberId), hours: Number(hours) }),
+        body: JSON.stringify({ memberIds: chosen, hours: Number(hours) }),
       });
       const d = (await r.json()) as { error?: string; sent?: number };
       if (!r.ok) throw new Error(d.error ?? `HTTP ${r.status}`);
@@ -677,14 +685,14 @@ function IssueCertificates({
       open
       onClose={onClose}
       title="Issue CPD certificates"
-      consequence={`${due.length} attended and don’t have one yet.`}
+      consequence={`${chosen.length} attended and don’t have one yet.`}
       size="inventory"
       initialFocusRef={hoursRef}
       returnFocusRef={returnFocusRef}
       actions={
         <>
-          <button type="button" className="btn btn-primary px-4 py-2 text-ui-sm" disabled={busy || due.length === 0 || !(Number(hours) > 0)} onClick={() => void issue()}>
-            {busy ? "Issuing…" : `Issue ${due.length}`}
+          <button type="button" className="btn btn-primary px-4 py-2 text-ui-sm" disabled={busy || chosen.length === 0 || !(Number(hours) > 0)} onClick={() => void issue()}>
+            {busy ? "Issuing…" : `Issue ${chosen.length}`}
           </button>
           <button type="button" className="btn btn-ghost px-4 py-2 text-ui-sm" onClick={onClose}>
             Not yet
@@ -709,6 +717,7 @@ function IssueCertificates({
         {due.map((a) => (
           <li key={a.id} className="py-1.5 text-ui-sm">
             {a.name}
+            {a.memberId && roleOf.has(a.memberId) && <span className="ml-2 text-ui-xs text-foreground-muted">{roleOf.get(a.memberId)}</span>}
             {/* BEFORE issuing, not after (§76). A member discovering an old name
                 on a PDF that has already been sent is exactly the harm the two
                 name fields exist to prevent, and a warning after the fact is
@@ -716,6 +725,29 @@ function IssueCertificates({
             {a.memberId && certNames[a.memberId] && (
               <span className="ml-2 text-ui-xs text-foreground-muted">prints as {certNames[a.memberId]}</span>
             )}
+          </li>
+        ))}
+        {extra.map((p) => (
+          <li key={p.memberId} className="py-1.5 text-ui-sm">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={!left.has(p.memberId)}
+                onChange={(e) =>
+                  setLeft((prev) => {
+                    const next = new Set(prev);
+                    if (e.target.checked) next.delete(p.memberId);
+                    else next.add(p.memberId);
+                    return next;
+                  })
+                }
+              />
+              <span>
+                {p.name}
+                <span className="ml-2 text-ui-xs text-foreground-muted">{p.programme}</span>
+                {p.printsLegalName && p.certificateName && <span className="ml-2 text-ui-xs text-foreground-muted">prints as {p.certificateName}</span>}
+              </span>
+            </label>
           </li>
         ))}
       </ul>

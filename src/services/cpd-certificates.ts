@@ -9,7 +9,9 @@ import { eventHasPassed, ticketAttended } from "../lib/event-attendance.js";
 import { UUID_RE } from "../lib/ids.js";
 import { certificateName, hasDistinctLegalName, nameOf } from "../lib/member-name.js";
 import { MARK_PRINT_PATH, ORG_CHARITY_NUMBER, ORG_FOUNDED_YEAR, ORG_NAME, ORG_SHORT_NAME } from "../lib/org.js";
-import { authCredentials, cpdCertificateNumbers, events, eventTickets, memberCommunications, members } from "../db/schema/index.js";
+import { authCredentials, cpdCertificateNumbers, eventPeople, events, eventTickets, memberCommunications, members } from "../db/schema/index.js";
+import { EVENT_PERSON_ROLE_LABEL } from "../lib/event-people.js";
+import { isEventHost } from "./event-organisers.js";
 import { type Actor } from "./authz.js";
 import { assertEventAccess } from "./event-access.js";
 import { certificateLinkToken, verifyCertificateLink } from "./unsubscribe.js";
@@ -355,7 +357,36 @@ export type CertRecipient = {
   email: string | null;
   attended: boolean;
   printsLegalName: boolean;
+  /** "Host", "Speaker" or "Host, Speaker" for somebody on the event's
+   *  programme; null for a ticket holder who is not. */
+  programme: string | null;
+  /** A certificate number already allocated for this event. */
+  issued: boolean;
 };
+
+/**
+ * The event's programme people who have a person record (hosts and speakers
+ * picked from People; a guest speaker typed in as free text has no record and
+ * is not here), each with the roles to show beside their name. They run the
+ * event and never book, so they carry no ticket: for a certificate they count
+ * as attended once the event has passed, and the organiser leaves one out by
+ * not ticking them. Live records only.
+ */
+export async function programmeRoles(eventId: string): Promise<Map<string, string>> {
+  const rows = await db
+    .select({ memberId: eventPeople.memberId, role: eventPeople.role, host: isEventHost })
+    .from(eventPeople)
+    .innerJoin(members, and(eq(members.id, eventPeople.memberId), isNull(members.deletedAt)))
+    .where(eq(eventPeople.eventId, eventId));
+  const roles = new Map<string, Set<string>>();
+  for (const r of rows) {
+    const set = roles.get(r.memberId) ?? new Set<string>();
+    if (r.host) set.add(EVENT_PERSON_ROLE_LABEL.host);
+    if (r.role === "speaker") set.add(EVENT_PERSON_ROLE_LABEL.speaker);
+    roles.set(r.memberId, set);
+  }
+  return new Map([...roles].map(([id, set]) => [id, [...set].join(", ")]));
+}
 
 /** Stored default: once an event has passed, every ticket-holder whose attendance
  *  was never decided (attendedAt IS NULL) defaults to attended. Idempotent, and it
@@ -413,10 +444,36 @@ export async function getCertContext(actor: Actor, eventId: string): Promise<Cer
         email: r.email,
         attended: r.attended,
         printsLegalName: hasDistinctLegalName(parts),
+        programme: null,
+        issued: false,
       });
     }
   }
-  return { title: ev.title, date: fullDate(ev.startsAt), passed: eventHasPassed(ev, new Date()), cpdHours: ev.cpdHours, recipients: [...byId.values()] };
+  const passed = eventHasPassed(ev, new Date());
+  const programme = await programmeRoles(eventId);
+  const missing = [...programme.keys()].filter((id) => !byId.has(id));
+  if (missing.length > 0) {
+    const people = await db
+      .select({ id: members.id, first: members.firstName, last: members.lastName, fullName: members.fullName, legalName: members.legalName, email: members.email })
+      .from(members)
+      .where(inArray(members.id, missing));
+    for (const r of people) {
+      const parts = { fullName: r.fullName, firstName: r.first, lastName: r.last, legalName: r.legalName };
+      byId.set(r.id, { memberId: r.id, name: nameOf(parts), firstName: r.first, certificateName: certificateName(parts), email: r.email, attended: false, printsLegalName: hasDistinctLegalName(parts), programme: null, issued: false });
+    }
+  }
+  for (const [id, label] of programme) {
+    const r = byId.get(id);
+    if (!r) continue;
+    r.programme = label;
+    r.attended = passed;
+  }
+  const issued = await db.select({ memberId: cpdCertificateNumbers.memberId }).from(cpdCertificateNumbers).where(eq(cpdCertificateNumbers.eventId, eventId));
+  for (const i of issued) {
+    const r = byId.get(i.memberId);
+    if (r) r.issued = true;
+  }
+  return { title: ev.title, date: fullDate(ev.startsAt), passed, cpdHours: ev.cpdHours, recipients: [...byId.values()] };
 }
 
 export type SendCertResult = { ok: true; sent: number } | { ok: false; reason: "not_found" | "no_recipients" | "bad_hours" };
@@ -509,6 +566,16 @@ export async function listOwnCpdCertificates(actor: Actor, now: Date = new Date(
     if (!ticketAttended(r, r, now)) continue;
     byEvent.set(r.eventId, { eventId: r.eventId, title: r.title, date: fullDate(r.startsAt), hours: r.cpdHours });
   }
+  // Events they ran or spoke at, on their own record, with no ticket.
+  const ran = await db
+    .select({ eventId: events.id, title: events.title, startsAt: events.startsAt, endsAt: events.endsAt, cpdHours: events.cpdHours })
+    .from(eventPeople)
+    .innerJoin(events, eq(events.id, eventPeople.eventId))
+    .where(eq(eventPeople.memberId, actor.id));
+  for (const r of ran) {
+    if (!r.cpdHours || r.cpdHours <= 0 || byEvent.has(r.eventId) || !eventHasPassed(r, now)) continue;
+    byEvent.set(r.eventId, { eventId: r.eventId, title: r.title, date: fullDate(r.startsAt), hours: r.cpdHours });
+  }
   return [...byEvent.values()];
 }
 
@@ -547,7 +614,8 @@ async function attendedCertFile(eventId: string, memberId: string, now: Date): P
     .innerJoin(events, eq(events.id, eventTickets.eventId))
     .innerJoin(members, eq(members.id, eventTickets.memberId))
     .where(and(eq(eventTickets.eventId, eventId), eq(eventTickets.memberId, memberId), isNull(members.deletedAt)));
-  const row = rows.find((r) => ticketAttended(r, r, now));
+  let row = rows.find((r) => ticketAttended(r, r, now));
+  if (!row) row = await programmeCertRow(eventId, memberId, now);
   if (!row || !row.cpdHours || row.cpdHours <= 0) return null;
   return generateCpdCertificate({
     memberName: certificateName({ fullName: row.fullName, firstName: row.first, lastName: row.last, legalName: row.legalName }),
@@ -563,20 +631,33 @@ async function attendedCertFile(eventId: string, memberId: string, now: Date): P
   });
 }
 
+/** The same row for somebody on the event's programme, once it has passed. */
+async function programmeCertRow(eventId: string, memberId: string, now: Date) {
+  if (!(await programmeRoles(eventId)).has(memberId)) return undefined;
+  const [row] = await db
+    .select({ title: events.title, startsAt: events.startsAt, endsAt: events.endsAt, cpdHours: events.cpdHours, cpdActivityType: events.cpdActivityType, first: members.firstName, last: members.lastName, fullName: members.fullName, legalName: members.legalName })
+    .from(events)
+    .innerJoin(members, and(eq(members.id, memberId), isNull(members.deletedAt)))
+    .where(eq(events.id, eventId))
+    .limit(1);
+  return row && eventHasPassed(row, now) ? row : undefined;
+}
+
 /** Generate a member's certificate on demand for the admin to download/verify
  *  (not stored). Events read on the event. */
 export async function getCertFile(actor: Actor, eventId: string, memberId: string): Promise<Uint8Array | null> {
   if (!UUID_RE.test(eventId) || !UUID_RE.test(memberId)) return null;
   await assertEventAccess(actor, eventId, "read");
-  const [row] = await db
+  const now = new Date();
+  const [ticketRow] = await db
     .select({ title: events.title, startsAt: events.startsAt, cpdHours: events.cpdHours, cpdActivityType: events.cpdActivityType, first: members.firstName, last: members.lastName, fullName: members.fullName, legalName: members.legalName })
     .from(eventTickets)
     .innerJoin(events, eq(events.id, eventTickets.eventId))
     .innerJoin(members, eq(members.id, eventTickets.memberId))
     .where(and(eq(eventTickets.eventId, eventId), eq(eventTickets.memberId, memberId)))
     .limit(1);
+  const row = ticketRow ?? (await programmeCertRow(eventId, memberId, now));
   if (!row || !row.cpdHours || row.cpdHours <= 0) return null;
-  const now = new Date();
   return generateCpdCertificate({
     memberName: certificateName({ fullName: row.fullName, firstName: row.first, lastName: row.last, legalName: row.legalName }),
     eventName: row.title,

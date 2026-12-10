@@ -163,6 +163,18 @@ async function owed(ev: Pick<EventRow, "id" | "startsAt" | "endsAt" | "format" |
     const parts = { fullName: r.fullName, firstName: r.firstName ?? "", lastName: r.lastName ?? "", legalName: r.legalName };
     byId.set(r.memberId, { memberId: r.memberId, name: nameOf(parts), certificateName: certificateName(parts), printsLegal: hasDistinctLegalName(parts), email: r.email, account: false, why: why.get(r.id)! });
   }
+  // The event's hosts and speakers with a person record: no ticket, attended
+  // by default (`programmeRoles`, services/cpd-certificates.ts).
+  const { programmeRoles } = await import("./cpd-certificates.js");
+  const programme = await programmeRoles(ev.id);
+  const ranIds = [...programme.keys()].filter((id) => !issued.has(id) && !byId.has(id));
+  if (ranIds.length > 0 && eventHasPassed(ev, now)) {
+    const people = await db.select({ id: members.id, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, legalName: members.legalName, email: members.email }).from(members).where(inArray(members.id, ranIds));
+    for (const p of people) {
+      const parts = { fullName: p.fullName, firstName: p.firstName, lastName: p.lastName, legalName: p.legalName };
+      byId.set(p.id, { memberId: p.id, name: nameOf(parts), certificateName: certificateName(parts), printsLegal: hasDistinctLegalName(parts), email: p.email, account: false, why: `on the programme (${programme.get(p.id)!.toLowerCase()}): attended by default` });
+    }
+  }
   const ids = [...byId.keys()];
   if (ids.length > 0) {
     const signIn = new Set((await db.select({ memberId: authCredentials.memberId }).from(authCredentials).where(inArray(authCredentials.memberId, ids))).map((c) => c.memberId));
