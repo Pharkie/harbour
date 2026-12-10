@@ -14,7 +14,7 @@ export const EVENTS_ACTIONS: Record<string, Record<string, Entry>> = {
   "agent-events-calls": { assertCallChange: "event edit", changeCallForKey: "event edit", callsForKey: "event read" },
   "conference-calls": { listConferenceCalls: "event read", syncConferenceCalls: "none", addConferenceCall: "event edit", updateConferenceCall: "event edit",
     removeConferenceCall: "event edit" },
-  "cpd-certificates": { getCertContext: "event read", sendCpdCertificates: "event edit", listOwnCpdCertificates: "self", getOwnCertFile: "self",
+  "cpd-certificates": { getCertContext: "event read", sendCpdCertificates: "event edit", setProgrammeAttendance: "event edit", listOwnCpdCertificates: "self", getOwnCertFile: "self",
     getCertFile: "event read" },
   "event-access": { assertEventsReach: "none", assertEventsChange: "none", assertEventAccess: "none", assertTicketAccess: "none", assertReminderAccess: "none", assertRecordingAccess: "none", eventRefusal: "none" },
   "event-attendees": { listAttendees: "event read", setTicketAttendance: "event edit", readZoomRecord: "event edit", exportEventAttendees: "event edit", cateringList: "event read", exportCateringList: "event edit" },
