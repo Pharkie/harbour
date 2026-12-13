@@ -97,6 +97,37 @@ const pick = (el: HTMLElement): Promise<void> =>
   });
 
 describe("a venue draft survives the postcode lookup's late reply", () => {
+  it.each(["clear", "replace", "reopen"])("ignores an old town and postcode after %s", async (action) => {
+    const pending = Promise.withResolvers<{ postcode: string; town: string }>();
+    lookupPostcode.mockReturnValueOnce(pending.promise);
+    searchPostcodes.mockResolvedValue(["SW1A 1AA"]);
+    await render(<VenueManager venues={[]} setVenues={() => {}} value={null} onChange={() => {}} />);
+    await manageVenues();
+    await click(button("+ New venue"));
+
+    if (action === "clear") {
+      await typeInto(field("Postcode"), "SW1A 1AA");
+      await settle();
+      await typeInto(field("Postcode"), "");
+    } else {
+      await typeInto(field("Postcode"), "SW1A");
+      await settle();
+      await pick(document.querySelector<HTMLElement>('[role="option"]')!);
+      if (action === "reopen") {
+        await click(button("Cancel"));
+        await click(button("+ New venue"));
+      } else {
+        await typeInto(field("Postcode"), "N5 1CK");
+      }
+    }
+    expect(lookupPostcode).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      pending.resolve({ postcode: "SW1A 1AA", town: "London" });
+    });
+    expect(field("Postcode").value).toBe(action === "replace" ? "N5 1CK" : "");
+    expect(field("City").value).toBe("");
+  });
+
   it("🛑 keeps a name typed while the lookup was still in flight", async () => {
     searchPostcodes.mockResolvedValue(["SW1A 1AA"]);
     // Held open deliberately: the gap between picking a postcode and the town
