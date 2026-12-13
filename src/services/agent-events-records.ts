@@ -5,16 +5,10 @@ import {
   auditLog,
   authCredentials,
   cpdCertificateNumbers,
-  eventOrganisers,
-  eventPeople,
-  eventProposalCalls,
   eventProposals,
   eventRecordings,
-  eventReminders,
   events,
   eventTickets,
-  eventTicketTypes,
-  eventWaitingList,
   members,
 } from "../db/schema/index.js";
 import { eventHasPassed, ticketAttended, zoomRecordDecides } from "../lib/event-attendance.js";

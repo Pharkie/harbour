@@ -41,7 +41,7 @@ const PHOTO_REFUSALS: Record<string, string> = {
 export function photoRefusal(reason: string | null): string {
   return reason && Object.hasOwn(PHOTO_REFUSALS, reason) ? PHOTO_REFUSALS[reason]! : "Upload failed";
 }
-const MAX_PHOTO_WIDTH = 512; // a directory headshot; retina for the ~256px display
+export const MAX_PHOTO_WIDTH = 512; // a directory headshot; retina for the ~256px display
 
 /** The member themself, or somebody who may WRITE people.
  *

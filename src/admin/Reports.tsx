@@ -2,7 +2,7 @@ import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState, type 
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { BarList, ColumnChart, LineChart, Meter, Sparkline } from "../components/charts";
-import { HarbourTabs } from "./HarbourTabs";
+import { HarbourTabs, useTabKeys } from "./HarbourTabs";
 import { defaultPeriod, displayGroupHeading, inMembershipReport, MEMBERSHIP_REPORT, REPORT_DISPLAY_GROUPS, type ExternalReport, type ReportAction, type ReportDef, type ReportDownload, type ReportKey, type ReportSpark, type ReportStat, type ReportTable } from "../lib/reports";
 import { shortDayKey } from "../lib/format";
 import { HISTORY_RANGES, isHistoryRange, type HistoryRangeKey } from "../lib/membership-history";
@@ -54,6 +54,7 @@ const CountryMap = lazy(() => import("../components/charts/CountryMap"));
 
 /** The Map / Table switch, drawn as People's List / Map switch is. */
 function ViewSwitch({ view, onChange }: { view: "map" | "table"; onChange: (v: "map" | "table") => void }) {
+  const viewTab = useTabKeys(["map", "table"] as const, view, onChange);
   return (
     <div className="inline-flex shrink-0 rounded border border-border p-0.5" role="tablist" aria-label="View">
       {(["map", "table"] as const).map((v) => (
@@ -61,8 +62,7 @@ function ViewSwitch({ view, onChange }: { view: "map" | "table"; onChange: (v: "
           key={v}
           type="button"
           role="tab"
-          aria-selected={view === v}
-          onClick={() => onChange(v)}
+          {...viewTab(v)}
           className={`inline-flex min-h-11 items-center gap-1.5 rounded px-3 py-1 text-[14px] pointer-fine:min-h-8 ${view === v ? "bg-recessed font-semibold text-foreground" : "text-foreground-subtle hover:text-foreground"}`}
         >
           <span aria-hidden="true">{v === "table" ? "☰" : "⌖"}</span>

@@ -53,6 +53,18 @@ test("§10.1 London, two languages: Italian, then French, each number the list i
   await expect(rows(page)).toHaveCount(frenchAfter);
 });
 
+test("§4.3 unticking after a reload restores the full language group", async ({ page }) => {
+  await open(page, "Cambridge");
+  const before = await groupCounts(page, "lang");
+  const [lang] = live(before).sort((a, b) => a[1] - b[1])[0]!;
+  await tick(page, "lang", lang);
+  await page.reload();
+  expect(Object.keys(await groupCounts(page, "lang")).length).toBeLessThan(Object.keys(before).length);
+  await option(page, "lang", lang).uncheck();
+  await page.waitForURL((url) => !url.searchParams.has("lang"));
+  expect(await groupCounts(page, "lang")).toEqual(before);
+});
+
 test("§4.3 Cambridge, one language leaving the rest at 0: they stay greyed where they were, 3 shown and the rest under More (N)", async ({ page }) => {
   await open(page, "Cambridge");
   const group = page.locator("#dir-filters fieldset").filter({ has: page.locator('input[name="lang"]') }).first();

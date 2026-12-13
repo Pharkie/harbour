@@ -1,3 +1,4 @@
+import { useTabKeys } from "./HarbourTabs";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
@@ -871,7 +872,8 @@ export function PeopleList({
 
   // Keyboard row-nav over the current page (↓/↑/↵/Esc). The highlight resets
   // when the filter signal or sort changes.
-  const kbd = useRowKeyboard(pageRows, { onEnter: (p) => navigate(p.href), query: filters.q, setQuery: setQ, resetKey: `${activeKey}|${sort.key}|${sort.dir}` });
+  const viewTab = useTabKeys(["list", "map"] as const, view, setView);
+  const kbd = useRowKeyboard(view === "list" ? pageRows : [], { onEnter: (p) => navigate(p.href), query: filters.q, setQuery: setQ, resetKey: `${view}|${activeKey}|${sort.key}|${sort.dir}` });
 
   const viewCount = (v: ServerView) => {
     const e = evalOf(v);
@@ -1443,8 +1445,7 @@ export function PeopleList({
                 key={v}
                 type="button"
                 role="tab"
-                aria-selected={view === v}
-                onClick={() => setView(v)}
+                {...viewTab(v)}
                 // 44px (§61): this is the only route to the map on a phone.
                 // A TAB, SET AS ONE: sentence case at 14px, the chosen one in
                 // 600, like HarbourTabs. Never kicker capitals: a control is

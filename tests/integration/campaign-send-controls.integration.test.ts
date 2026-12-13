@@ -130,6 +130,50 @@ describe.skipIf(!hasDb)("campaign send controls (integration)", () => {
 
   // ── The countdown ──────────────────────────────────────────────────────────
 
+  it("only offers Undo once the entire audience can be removed", async () => {
+    const id = await draftFor(2);
+    const audience = await import("../../src/services/campaigns-audience.js");
+    const resolve = audience.audienceForFilter;
+    const during = vi.spyOn(audience, "audienceForFilter").mockImplementationOnce(async (...args) => {
+      expect((await campaigns.activeSends(admin)).some((row) => row.id === id)).toBe(false);
+      return resolve(...args);
+    });
+    await campaigns.sendCampaign(admin, id);
+    expect(during).toHaveBeenCalled();
+    await campaigns.cancelCampaign(admin, id);
+    expect(await recipientStatuses(id)).toEqual({});
+    await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.email, "p1@folk.test"));
+    await campaigns.sendCampaign(admin, id);
+    await campaigns.startCampaignNow(admin, id);
+    await campaigns.drainCampaign(id);
+    expect(await timeline(id)).toEqual(["p0@folk.test"]);
+  });
+
+  it("discards the resolved audience if someone edited the draft during lookup", async () => {
+    const id = await draftFor(2);
+    const audience = await import("../../src/services/campaigns-audience.js");
+    const resolve = audience.audienceForFilter;
+    vi.spyOn(audience, "audienceForFilter").mockImplementationOnce(async (...args) => {
+      await db.update(schema.emailCampaigns).set({ subject: "Revised" }).where(eq(schema.emailCampaigns.id, id));
+      return resolve(...args);
+    });
+    await expect(campaigns.sendCampaign(admin, id)).rejects.toThrow(/draft changed/i);
+    expect(await campaignRow(id)).toMatchObject({ status: "draft", subject: "Revised" });
+    expect(await recipientStatuses(id)).toEqual({});
+  });
+
+  it.each(["delivered", "clicked", "failed"] as const)("tallies a restarted drain with one %s and one failure", async (status) => {
+    const id = await draftFor(2);
+    await campaigns.sendCampaign(admin, id);
+    await campaigns.startCampaignNow(admin, id);
+    const recipients = schema.emailRecipients;
+    await db.update(recipients).set({ status: "failed" }).where(eq(recipients.campaignId, id));
+    await db.update(recipients).set({ status }).where(eq(recipients.email, "p0@folk.test"));
+    await campaigns.drainCampaign(id);
+    expect((await campaignRow(id)).status).toBe(status === "failed" ? "failed" : "sent");
+    expect(sends).toBe(0);
+  });
+
   it("holds everything for the default 30 seconds — a send starts as 'starting', not 'sending'", async () => {
     const id = await draftFor(4);
     const res = await campaigns.sendCampaign(admin, id);

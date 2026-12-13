@@ -48,60 +48,48 @@ export function PostcodeInput({
   const [options, setOptions] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
-  // Picking a suggestion changes `value`, which would otherwise re-open the list
-  // with the thing that was just chosen.
-  const skipNext = useRef(false);
-  /** The last value we asked the API about, so a re-render doesn't ask again. */
-  const resolvedFor = useRef("");
+  // A picked postcode can resolve immediately. Only typing needs the debounce.
+  const picked = useRef<string | null>(null);
   // Held in a ref: every call site passes an inline arrow, so depending on it
   // directly would restart the debounce on each render of the surrounding editor.
   const resolve = useRef(onResolved);
   resolve.current = onResolved;
-  const inFlight = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (skipNext.current) {
-      skipNext.current = false;
-      return;
-    }
-    if (!shouldSuggest(value)) {
-      setOptions([]);
-      setOpen(false);
-      // A postcode typed out in full is the same intent as picking one from the
-      // list — most people know their own and never see a suggestion.
-      if (resolve.current && isCompletePostcode(value) && value !== resolvedFor.current) {
-        const timer = setTimeout(() => {
-          resolvedFor.current = value;
-          void lookupPostcode(value)
-            .then((detail) => detail && resolve.current?.(detail))
-            .catch(() => {
-              /* the postcode still saves; only the offered town is lost */
-            });
-        }, DEBOUNCE_MS);
-        return () => clearTimeout(timer);
-      }
-      return;
-    }
-    const timer = setTimeout(() => {
-      inFlight.current?.abort();
-      const controller = new AbortController();
-      inFlight.current = controller;
-      searchPostcodes(value, { signal: controller.signal })
-        .then((found) => {
-          if (controller.signal.aborted) return;
+    const selected = picked.current === value;
+    picked.current = null;
+    setOptions([]);
+    setOpen(false);
+    setActive(-1);
+    const suggest = !selected && shouldSuggest(value);
+    if (!suggest && (!resolve.current || (!selected && !isCompletePostcode(value)))) return;
+
+    // The reply belongs to this value in this editor. Clearing the box,
+    // changing the postcode or closing the editor invalidates it immediately.
+    const controller = new AbortController();
+    const { signal } = controller;
+    const request = async () => {
+      try {
+        if (suggest) {
+          const found = await searchPostcodes(value, { signal });
+          if (signal.aborted) return;
           setOptions(found);
           setOpen(found.length > 0);
-          setActive(-1);
-        })
-        .catch(() => {
-          /* superseded, or the service is unreachable — leave the field alone */
-        });
-    }, DEBOUNCE_MS);
-    return () => clearTimeout(timer);
+        } else {
+          const detail = await lookupPostcode(value, { signal });
+          if (!signal.aborted && detail) resolve.current?.(detail);
+        }
+      } catch {
+        /* superseded, or the service is unreachable — leave the field alone */
+      }
+    };
+    const timer = selected ? undefined : setTimeout(request, DEBOUNCE_MS);
+    if (selected) void request();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [value]);
-
-  // An editor can be closed mid-lookup; don't resolve into an unmounted tree.
-  useEffect(() => () => inFlight.current?.abort(), []);
 
   const close = () => {
     setOpen(false);
@@ -109,18 +97,9 @@ export function PostcodeInput({
   };
 
   const commit = (postcode: string) => {
-    skipNext.current = true;
-    resolvedFor.current = postcode;
+    picked.current = postcode;
     onChange(postcode); // already canonically spaced by the API
     close();
-    if (!onResolved) return;
-    void lookupPostcode(postcode)
-      .then((detail) => {
-        if (detail) onResolved(detail);
-      })
-      .catch(() => {
-        /* the postcode still saves; only the offered town is lost */
-      });
   };
 
   return (

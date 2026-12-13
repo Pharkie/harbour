@@ -78,8 +78,7 @@ function levelEntries(tree: readonly NavTreeEntry[], ids: readonly string[], ext
   const seen = new Map<string, number>();
   for (const e of shown) if (e) seen.set(said(e.label), (seen.get(said(e.label)) ?? 0) + 1);
   if (extra) seen.set(said(extra.label), (seen.get(said(extra.label)) ?? 0) + 1);
-  return ids.map((id, i) => {
-    const e = shown[i];
+  return shown.map((e) => {
     const label = upFirst(e ? named(e, (seen.get(said(e.label)) ?? 0) > 1) : said(extra!.label));
     return { label };
   });

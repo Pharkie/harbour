@@ -5,12 +5,8 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
 const hasDb = await testDbAvailable();
 
-// What this pins: sendCampaign claims the draft with a conditional UPDATE
-// before any work, which is atomic in Postgres. A check-then-act (read the row,
-// check `status !== "draft"`, resolve the audience, then write the status)
-// leaves a window as wide as the audience resolution, and concurrent sends each
-// queue the whole campaign to every recipient. This test drives the SERVICE
-// concurrently, which is the same race one layer down.
+// Multiple callers can resolve the same audience. Only the caller whose
+// conditional UPDATE claims the draft may commit its recipients.
 describe.skipIf(!hasDb)("a campaign cannot be sent twice (integration)", () => {
   let db: Awaited<ReturnType<typeof getTestDb>>;
   let campaigns: typeof import("../../src/services/campaigns.js");
@@ -78,11 +74,7 @@ describe.skipIf(!hasDb)("a campaign cannot be sent twice (integration)", () => {
     expect((await rowsFor(id)).recipients).toBe(3);
   });
 
-  it("a draft whose audience has become unmailable goes BACK to draft, not stuck sending", async () => {
-    // The claim is taken before the audience is resolved, so a refusal after it
-    // would otherwise strand the campaign as "sending" with no recipients and
-    // nothing to drain it — unsendable and un-editable, since editing requires a
-    // draft.
+  it("an unmailable audience leaves the draft editable with no recipients queued", async () => {
     const id = await draftFor(2);
     const [everyone] = await db
       .insert(schema.savedViews)

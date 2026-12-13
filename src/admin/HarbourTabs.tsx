@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, type KeyboardEvent } from "react";
 
 // Harbour's ONE tab strip (design §50, §64). Three strips — a desktop
 // underline, a scrolling mobile one, and the record's lifted tabs — were three
@@ -49,6 +49,40 @@ export type TabItem = {
   // a caption would be the help file baked into the strip.
 };
 
+export function useTabKeys<T extends string>(keys: readonly T[], value: T, onChange: (value: T) => void) {
+  // Roving focus: ← → move between tabs, Home/End jump to the ends. Without it
+  // a tab strip is a row of buttons you have to Tab through one at a time, which
+  // is the thing the ARIA pattern exists to avoid (docs/keyboard.md).
+  // 🛑 IDS ARE SCOPED PER STRIP. They were `tab-<key>` globally, which is a
+  // collision waiting for the first screen that shows two strips (or a strip
+  // beside the record's mobile chooser, which renders the same keys). useId
+  // gives each instance its own namespace and costs nothing.
+  const uid = useId();
+  const tabId = (key: string) => `${uid}-tab-${key}`;
+
+  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+    const i = keys.indexOf(value);
+    let next: T;
+    switch (e.key) {
+      case "ArrowRight": next = keys[(i + 1) % keys.length]!; break;
+      case "ArrowLeft": next = keys[(i + keys.length - 1) % keys.length]!; break;
+      case "Home": next = keys[0]!; break;
+      case "End": next = keys[keys.length - 1]!; break;
+      default: return;
+    }
+    e.preventDefault();
+    onChange(next);
+    document.getElementById(tabId(next))?.focus();
+  };
+  return (key: T) => ({
+    id: tabId(key),
+    tabIndex: key === value ? 0 : -1,
+    "aria-selected": key === value,
+    onClick: () => onChange(key),
+    onKeyDown,
+  });
+}
+
 export function HarbourTabs({
   items,
   value,
@@ -60,22 +94,7 @@ export function HarbourTabs({
   onChange: (key: string) => void;
   label: string;
 }) {
-  // Roving focus: ← → move between tabs, Home/End jump to the ends. Without it
-  // a tab strip is a row of buttons you have to Tab through one at a time, which
-  // is the thing the ARIA pattern exists to avoid (docs/keyboard.md).
-  // 🛑 IDS ARE SCOPED PER STRIP. They were `tab-<key>` globally, which is a
-  // collision waiting for the first screen that shows two strips (or a strip
-  // beside the record's mobile chooser, which renders the same keys). useId
-  // gives each instance its own namespace and costs nothing.
-  const uid = useId();
-  const tabId = (key: string) => `${uid}-tab-${key}`;
-
-  const move = (delta: number) => {
-    const i = items.findIndex((t) => t.key === value);
-    const next = items[(i + delta + items.length) % items.length]!;
-    onChange(next.key);
-    document.getElementById(tabId(next.key))?.focus();
-  };
+  const tabProps = useTabKeys(items.map((t) => t.key), value, onChange);
 
   // 🛑 NO `overflow-x-auto`. §64 is explicit: "sideways-scrolling nav hides
   // the option you did not pick, which is the one thing a tab bar is for."
@@ -92,19 +111,10 @@ export function HarbourTabs({
         return (
           <button
             key={t.key}
-            id={tabId(t.key)}
+            {...tabProps(t.key)}
             role="tab"
             type="button"
-            aria-selected={on}
             aria-controls={t.panelId}
-            tabIndex={on ? 0 : -1}
-            onClick={() => onChange(t.key)}
-            onKeyDown={(e) => {
-              if (e.key === "ArrowRight") { e.preventDefault(); move(1); }
-              else if (e.key === "ArrowLeft") { e.preventDefault(); move(-1); }
-              else if (e.key === "Home") { e.preventDefault(); onChange(items[0]!.key); document.getElementById(tabId(items[0]!.key))?.focus(); }
-              else if (e.key === "End") { e.preventDefault(); const l = items[items.length - 1]!; onChange(l.key); document.getElementById(tabId(l.key))?.focus(); }
-            }}
             // 🛑 44px UNLESS THE POINTER IS A MOUSE (ds/space.html): a tab
             // strip is the most-tapped control on the screen. With a mouse the
             // strip keeps its own, denser height.
