@@ -10,6 +10,7 @@ import { campaignBodyText } from "./email-templates.js";
 import { DEFAULT_CAMPAIGN_CATEGORY, isEmailCategory } from "../lib/email-prefs.js";
 import { nameOf } from "../lib/member-name.js";
 import { liveViewReach } from "./campaigns-audience.js";
+import { orgFileName } from "../lib/org.js";
 
 // Reading campaigns: the list, one campaign with its recipients, and the
 // recipients export.
@@ -185,5 +186,5 @@ export async function exportCampaignRecipients(actor: Actor, campaignId: string,
     rows.map((r) => [r.name, r.email, r.status]),
   );
   await recordAudit({ actor, action: "export.campaign_recipients", subjectLabel: c.subject, detail: { campaignId: c.id, rows: rows.length } });
-  return { filename: "sea-campaign-recipients.csv", csv, count: rows.length };
+  return { filename: orgFileName("campaign-recipients.csv"), csv, count: rows.length };
 }

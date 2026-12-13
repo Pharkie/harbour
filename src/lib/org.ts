@@ -28,6 +28,14 @@ import { env } from "./env.js";
 export const ORG_NAME = siteConfig.org.name;
 /** Short form for UI labels where the full name is too long ("<short name> no-reply"). */
 export const ORG_SHORT_NAME = siteConfig.org.shortName;
+/** A short name as a file-name prefix: lower case, anything else a hyphen. */
+export const filePrefix = (shortName: string): string => shortName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
+/** A file name for a download, carrying the organisation's short name as its
+ *  prefix: `orgFileName("payments.csv")` is "acme-payments.csv" for a short name
+ *  of "ACME". */
+export const orgFileName = (name: string): string => `${filePrefix(ORG_SHORT_NAME)}-${name}`;
+
 /** The domain every role mailbox and hostname is derived from. A plain constant,
  *  not an env read: `mailbox()` results must match on the server and the client. */
 export const ORG_DOMAIN = siteConfig.org.domain;

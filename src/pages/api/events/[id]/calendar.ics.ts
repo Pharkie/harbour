@@ -4,6 +4,7 @@ import { buildIcs } from "../../../../lib/ical.js";
 import { getEventById } from "../../../../services/events.js";
 import { eventUid, ICS_PROD_ID } from "../../../../services/events-read.js";
 import { contentDisposition } from "../../../../lib/content-disposition.js";
+import { orgFileName } from "../../../../lib/org";
 
 // Universal "add to calendar" (.ics) for one event — Apple Calendar, Outlook,
 // and anything else RFC 5545. Public for published events.
@@ -51,7 +52,7 @@ export const GET: APIRoute = async ({ params, url }) => {
   return new Response(ics, {
     headers: {
       "content-type": "text/calendar; charset=utf-8",
-      "content-disposition": contentDisposition("attachment", "sea-event.ics"),
+      "content-disposition": contentDisposition("attachment", orgFileName("event.ics")),
       "cache-control": "public, max-age=300",
     },
   });
