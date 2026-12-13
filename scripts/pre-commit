@@ -111,11 +111,27 @@ echo ""
 echo -e "${BLUE}4. Running ggshield secret scan...${NC}"
 if ! command -v ggshield &>/dev/null; then
     echo -e "    ${RED}WARNING${NC}: ggshield not installed (install: pipx install ggshield)"
-elif ! ggshield secret scan pre-commit 2>/dev/null; then
-    echo -e "    ${RED}FAIL${NC}: ggshield detected secrets"
-    ERRORS=$((ERRORS + 1))
 else
-    echo -e "    ${GREEN}OK${NC}: ggshield found no secrets"
+    # ggshield's exit codes: 0 clean, 1 secrets found, anything else it could
+    # not run or scan (2 usage, 3 auth or unexpected; the shell's 126/127 when
+    # its interpreter is gone). Both block; only the message differs. Keep
+    # stderr: it holds the real error.
+    GGSHIELD_ERR=$(mktemp)
+    GGSHIELD_STATUS=0
+    ggshield secret scan pre-commit 2>"$GGSHIELD_ERR" || GGSHIELD_STATUS=$?
+    if [[ $GGSHIELD_STATUS -eq 0 ]]; then
+        echo -e "    ${GREEN}OK${NC}: ggshield found no secrets"
+    elif [[ $GGSHIELD_STATUS -eq 1 ]]; then
+        cat "$GGSHIELD_ERR" >&2
+        echo -e "    ${RED}FAIL${NC}: ggshield detected secrets"
+        ERRORS=$((ERRORS + 1))
+    else
+        echo -e "    ${RED}FAIL${NC}: ggshield could not run (exit $GGSHIELD_STATUS)"
+        echo "    $(grep -v '^[[:space:]]*$' "$GGSHIELD_ERR" | head -1)"
+        echo "    Fix: pipx reinstall ggshield"
+        ERRORS=$((ERRORS + 1))
+    fi
+    rm -f "$GGSHIELD_ERR"
 fi
 echo ""
 

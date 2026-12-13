@@ -98,7 +98,7 @@ beforeAll(() => {
   stubBin = join(stubHome, "bin");
   mkdirSync(stubBin);
   const ggshield = join(stubBin, "ggshield");
-  writeFileSync(ggshield, "#!/bin/sh\nexit 0\n");
+  writeFileSync(ggshield, '#!/bin/sh\n[ -n "$GG_ERR" ] && echo "$GG_ERR" >&2\nexit "${GG_EXIT:-0}"\n');
   chmodSync(ggshield, 0o755);
 });
 
@@ -192,6 +192,33 @@ describe("pre-commit hook, on a branch behind origin/main", () => {
     expect(output).toContain("not documented anywhere");
     expect(output).toContain("- BRAND_NEW_VAR");
     expect(output).not.toContain("this branch is behind");
+    expect(status).toBe(1);
+  });
+});
+
+describe("pre-commit hook, ggshield's exit codes", () => {
+  let tmp: string;
+  beforeAll(() => {
+    tmp = makeFixture(false);
+    dirs.push(tmp);
+    stageWith(tmp, "FOO_TOKEN=\n");
+  });
+
+  it("says secrets were found on exit 1, and blocks", () => {
+    const { status, output } = runHook(tmp, { GG_EXIT: "1", GG_ERR: "1 secret found" });
+    expect(output).toContain("ggshield detected secrets");
+    expect(output).toContain("1 secret found");
+    expect(output).not.toContain("could not run");
+    expect(status).toBe(1);
+  });
+
+  it("says it could not run on any other non-zero exit, shows the first error line and the fix, and blocks", () => {
+    const { status, output } = runHook(tmp, { GG_EXIT: "127", GG_ERR: "\nbad interpreter: no such file\nsecond line" });
+    expect(output).toContain("ggshield could not run (exit 127)");
+    expect(output).toContain("bad interpreter: no such file");
+    expect(output).not.toContain("second line");
+    expect(output).toContain("pipx reinstall ggshield");
+    expect(output).not.toContain("detected secrets");
     expect(status).toBe(1);
   });
 });
