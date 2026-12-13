@@ -295,10 +295,13 @@ export function londonDayRange(from: string, to: string): { start: Date; endExcl
 export function timeRange(start: Date, end: Date | null): string {
   const hm = (d: Date) =>
     new Intl.DateTimeFormat("en-GB", { timeZone: LONDON, hour: "2-digit", minute: "2-digit", hour12: false }).format(d);
-  const tz = (d: Date) =>
-    new Intl.DateTimeFormat("en-GB", { timeZone: LONDON, timeZoneName: "short" })
+  const tz = (d: Date) => {
+    const name = new Intl.DateTimeFormat("en-GB", { timeZone: LONDON, timeZoneName: "short" })
       .formatToParts(d)
       .find((p) => p.type === "timeZoneName")?.value ?? "";
+    // ICU can spell the same winter offset differently under Bun and Node.
+    return name === "GMT+0" ? "GMT" : name;
+  };
   if (!end) return `${hm(start)} ${tz(start)}`.trim();
   if (tz(end) !== tz(start)) return `${hm(start)} ${tz(start)} – ${hm(end)} ${tz(end)}`;
   return `${hm(start)} – ${hm(end)} ${tz(start)}`.trim();

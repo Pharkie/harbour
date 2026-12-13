@@ -187,7 +187,8 @@ describe.skipIf(!hasDb)("reports (integration)", () => {
     expect(t.rows).toHaveLength(3);
     const stat = (label: string) => t.stats?.find((s) => s.label === label)?.value;
     expect(stat("Renewals due")).toBe(3);
-    expect(stat("Manual")).toBe(1);
+    expect(stat("Manual")).toBe(2);
+    expect(t.chart?.series.find((s) => s.key === "manual")?.values.reduce((sum, n) => sum + n, 0)).toBe(stat("Manual"));
     expect(stat("Card failing")).toBe(1);
 
     // A failing card won't renew on its own whatever the renewal type says, so it

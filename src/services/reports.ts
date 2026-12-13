@@ -902,7 +902,8 @@ async function renewalsDue(period: Period, now: Date): Promise<ReportTable> {
   // upcoming. Left unlabelled it reads as a forward schedule, which is how a room
   // full of people end up planning around renewals that have already slipped.
   const overdue = rows.filter((r) => r.currentPeriodEnd != null && r.currentPeriodEnd < now).length;
-  const manual = rows.filter((r) => r.renewalType === "manual").length;
+  const isManual = (r: (typeof rows)[number]) => r.paymentFailedAt != null || r.renewalType === "manual";
+  const manual = rows.filter(isManual).length;
   const failing = rows.filter((r) => r.paymentFailedAt != null).length;
   const soon = rows.filter((r) => {
     const d = r.currentPeriodEnd;
@@ -927,7 +928,6 @@ async function renewalsDue(period: Period, now: Date): Promise<ReportTable> {
   // one shows as quiet rather than missing.
   const months = monthsBetween(period.from, period.to);
   const monthOf = (d: Date) => londonDayKey(d).slice(0, 7);
-  const isManual = (r: (typeof rows)[number]) => r.paymentFailedAt != null || r.renewalType === "manual";
   const perMonth = (manual: boolean) => months.map((m) => rows.filter((r) => r.currentPeriodEnd && monthOf(r.currentPeriodEnd) === m && isManual(r) === manual).length);
   const chart: ReportTable["chart"] = rows.length > 0
     ? {
@@ -952,7 +952,7 @@ async function renewalsDue(period: Period, now: Date): Promise<ReportTable> {
       { label: "Overdue", value: overdue, kind: "number", hint: "Period ended, still active" },
       { label: "Next 30 days", value: soon, kind: "number", hint: "From today" },
       { label: "Manual", value: manual, kind: "number", hint: "Need chasing by hand" },
-      { label: "Card failing", value: failing, kind: "number", hint: "Won't renew on their own" },
+      { label: "Card failing", value: failing, kind: "number", hint: "Included in Manual" },
     ],
     columns: [
       { key: "member", label: "Member", kind: "text" },
