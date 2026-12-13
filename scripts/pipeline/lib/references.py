@@ -282,7 +282,7 @@ def pattern_reading(raw: str, issue: str | None = None, hints: Hints | None = No
                     if am2 and am2.end() >= len(pre) - 1:
                         ym = m2
         else:
-            ym = re.search(r'(?<=[\s,.])(?:19|20)\d{2}[a-z]?\.?(?=[\s,]|$)', window)
+            ym = re.search(r'(?<=[\s,.])(?:19|20)\d{2}[a-z]?(?:\s?/\s?\d{4}[a-z]?)?\.?(?=[\s,]|$)', window)
         if ym:
             break
     rest_start = 0
@@ -592,7 +592,7 @@ def _book_tail(add, body: str, start: int, chapter: bool) -> bool:
     ct = ''.join(clean)
     place = pub = None
     pm = re.search(
-        r"(?<![\w])((?:N\.Y\.|[A-Z][\w'’-]*)(?:\s[A-Z][\w'’-]*){0,2}(?:,\s(?:[A-Z]{2}|[A-Z]\.[A-Z]\.|N\.Y\.|England|UK|USA))?)\s*:\s*"
+        r"(?<![\w])((?:N\.Y\.|[A-Z][\w'’-]*)(?:\s[A-Z][\w'’-]*){0,2}(?:,\s(?:[A-Z]{2}|[A-Z]\.[A-Z]\.|N\.Y\.|England|UK|USA|New (?:Jersey|York|Hampshire|Mexico)))?)\s*:\s*"
         r"([^\W\d_][^:]*?)(?=\s*(?:(?<![\s.:][A-Z])\.(?:\s|$)|,\s*(?:\d{4}|pp)|\s*$|\.\s*\())", ct)
     if pm:
         place, pub = (pm.start(1), pm.end(1)), (pm.start(2), pm.end(2))
@@ -626,6 +626,15 @@ def _book_tail(add, body: str, start: int, chapter: bool) -> bool:
                 pub = (pm5.start(1), pm5.end(1))          # a publisher named by initials: "D. Van Nostrand"
     if pub:
         pub = (pub[0], pub[0] + len(ct[pub[0]:pub[1]].rstrip(' ,;')))
+        # a range after the publisher is pages, a series name after it is the series: "Cassell, 340-368"
+        tail_pg = re.search(r',\s*(\d{1,4}\s?[-–—]\s?\d{1,4})$', ct[pub[0]:pub[1]])
+        if tail_pg:
+            add('pages', off + pub[0] + tail_pg.start(1), off + pub[0] + tail_pg.end(1), conf=0.8)
+            pub = (pub[0], pub[0] + tail_pg.start())
+        tail_sr = re.search(r',\s*([A-Z][^,]*\b(?:Library|Series|Collection|Studies|Classics|Monographs)\b[^,]*)$', ct[pub[0]:pub[1]])
+        if tail_sr:
+            add('series', off + pub[0] + tail_sr.start(1), off + pub[0] + tail_sr.end(1), conf=0.7)
+            pub = (pub[0], pub[0] + tail_sr.start())
         add('publisher', off + pub[0], off + pub[1], conf=0.75)
     if place:
         add('place', off + place[0], off + place[1], conf=0.75)
