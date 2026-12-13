@@ -978,8 +978,12 @@ const railGroups = groups
     const optionsIn = (root: ParentNode) =>
       Array.from(root.querySelectorAll<HTMLInputElement>(`input[name="${CSS.escape(group)}"]`)).map((el) => el.closest("label")).filter((l): l is HTMLLabelElement => l != null);
     const live = new Map(optionsIn(fresh).map((l) => [l.querySelector("input")!.value, l]));
-    let placed = 0;
-    for (const label of optionsIn(old)) {
+    // Unticking after a reload can bring back options missing from the old
+    // group. Keep the whole server drawing then, before moving any labels.
+    const previous = optionsIn(old);
+    const known = new Set(previous.map((label) => label.querySelector("input")!.value));
+    if (!live.size || [...live.keys()].some((value) => !known.has(value))) return;
+    for (const label of previous) {
       const value = label.querySelector("input")!.value;
       const now = live.get(value);
       const dep = label.nextElementSibling?.hasAttribute("data-facet-dependent") ? label.nextElementSibling : null;
@@ -989,8 +993,6 @@ const railGroups = groups
         if (dep && nowDep) dep.replaceWith(nowDep);
         else if (nowDep) now.after(nowDep);
         else dep?.remove();
-        live.delete(value);
-        placed++;
         continue;
       }
       const box = label.querySelector("input")!;
@@ -1009,8 +1011,6 @@ const railGroups = groups
       n.textContent = "0";
       dep?.remove();
     }
-    // An option the old drawing never had (rare): the server's drawing stands.
-    if (live.size > 0 || placed === 0) return;
     for (const more of old.querySelectorAll<HTMLDetailsElement>(":scope details.facet-more")) {
       const summary = more.querySelector(":scope > summary");
       const n = more.querySelectorAll(`:scope > div > label`).length;
