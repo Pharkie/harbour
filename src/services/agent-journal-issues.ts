@@ -1,7 +1,7 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { contributions, journalArticles, journalIssueCalls, journalIssues, journalSections, members, savedViews } from "../db/schema/index.js";
+import { journalArticles, journalIssueCalls, journalIssues, journalSections, savedViews } from "../db/schema/index.js";
 import { baseUrl } from "../lib/env.js";
 import { londonDayKey } from "../lib/format.js";
 import { UUID_RE } from "../lib/ids.js";

@@ -18,7 +18,7 @@ import { sanitizeRichTextHtml } from "../lib/html-sanitize.js";
 import { UUID_RE } from "../lib/ids.js";
 import { nameOf } from "../lib/member-name.js";
 import { roleCan } from "../lib/capabilities.js";
-import { asCompared, assertSpansShown, assertVisible, keyWords, linksIn, lookalikesIn, phonesIn, QUOTED, textChangeShown, type TextChange } from "./agent-changes.js";
+import { asCompared, assertSpansShown, assertVisible, keyWords, linksIn, lookalikesIn, phonesIn, QUOTED, type TextChange } from "./agent-changes.js";
 import { ServiceError, type Actor } from "./authz.js";
 import { assertEventAccess, assertTicketAccess } from "./event-access.js";
 

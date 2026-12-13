@@ -2,7 +2,7 @@
 import { and, eq, isNotNull, or, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { auditLog, authCredentials, contributions, members, memberships, memberTwoFactor, sessions } from "../db/schema/index.js";
+import { auditLog, authCredentials, members, memberships, memberTwoFactor, sessions } from "../db/schema/index.js";
 import { baseUrl } from "../lib/env.js";
 import { UUID_RE } from "../lib/ids.js";
 import { nameOf } from "../lib/member-name.js";

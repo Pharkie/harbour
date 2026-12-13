@@ -1,4 +1,4 @@
-import { and, inArray, or } from "drizzle-orm";
+import { inArray } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { journalArticles } from "../db/schema/index.js";

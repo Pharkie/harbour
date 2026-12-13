@@ -2,7 +2,7 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { auditLog, contributions, emailCampaigns, erasureRequests, events, members, savedViews } from "../db/schema/index.js";
+import { auditLog, emailCampaigns, erasureRequests, events, members, savedViews } from "../db/schema/index.js";
 import { ARRIVAL_ROUTES, isArrivalRoute, type ArrivalRoute } from "../lib/erasure.js";
 import { DEFAULT_CAMPAIGN_CATEGORY, emailCategoryLabel, isEmailCategory } from "../lib/email-prefs.js";
 import { baseUrl } from "../lib/env.js";

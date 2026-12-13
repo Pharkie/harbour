@@ -61,8 +61,6 @@ async function readCommittee(): Promise<Committee> {
   return { posts, appointments, names };
 }
 
-const brings = (p: Post): boolean => p.active && p.grouping === "exec";
-
 const str = (v: unknown): string | null | undefined => (v === undefined ? undefined : v === null ? null : String(v));
 
 // ── Appointments ────────────────────────────────────────────────────────────
