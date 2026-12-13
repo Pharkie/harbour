@@ -18,7 +18,7 @@ import { assertSection, type Actor } from "./authz.js";
 import { listedTherapistCount } from "./directory.js";
 import { activeMemberCount } from "./members.js";
 import { getObject } from "./storage.js";
-import { ORG_SHORT_NAME } from "../lib/org.js";
+import { ORG_SHORT_NAME, orgFileName } from "../lib/org.js";
 import { NEWSLETTER } from "../lib/modules.js";
 
 /**
@@ -301,7 +301,7 @@ ${missing.length ? `\n**Missing files.** The database lists these and storage di
   await recordAudit({ actor, action: "export.website", subjectLabel: `${pageCount} pages`, detail: { pages: pageCount, images: images.length, files: documents.length } });
 
   return {
-    filename: `sea-website-${now.toISOString().slice(0, 10)}.zip`,
+    filename: orgFileName(`website-${now.toISOString().slice(0, 10)}.zip`),
     bytes: await makeZip(entries, now),
     counts: { pages: pageCount, images: images.length, files: documents.length },
   };

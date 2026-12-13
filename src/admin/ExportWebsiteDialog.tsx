@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { moduleOn } from "../lib/modules";
 import { Dialog } from "./Dialog";
 import { ExportDocsLink } from "./ExportDocsLink";
+import { orgFileName } from "../lib/org";
 
 // The website as files. docs/website-editing.md, "The off-ramp obligation this
 // creates"; the archive itself is services/site-export.ts.
@@ -87,7 +88,7 @@ export function ExportWebsiteDialog({
       const objectUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = objectUrl;
-      a.download = match?.[1] ?? "sea-website.zip";
+      a.download = match?.[1] ?? orgFileName("website.zip");
       document.body.appendChild(a);
       a.click();
       a.remove();
