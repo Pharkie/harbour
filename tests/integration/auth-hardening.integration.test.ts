@@ -179,6 +179,8 @@ describe.skipIf(!hasDb)("sign-in and password-link hardening (integration)", () 
     });
 
     it("sends one member at most three welcome links a day, counted with the expired page's resend", async () => {
+      // Only somebody still owing their first password is due a welcome.
+      await db.delete(schema.authCredentials);
       for (let i = 0; i < 5; i++) await resets.requestWelcomeLink(EMAIL, { baseUrl: "https://example.test" });
       expect(sent.filter((m) => m.to === EMAIL)).toHaveLength(3);
     });

@@ -51,6 +51,9 @@ const failedCheck = Astro.url.searchParams.get("error") === "check";
           <p class="mt-4 text-small text-foreground-muted">
             Nothing arrived? Check the spam folder, or <a href="/contact" class="text-primary underline">send us a message</a>.
           </p>
+          <p class="mt-4 text-small text-foreground-muted">
+            Already set up? <a href="/forgot-password" class="text-primary underline">Forgotten your password?</a>
+          </p>
         </>
       ) : (
         <>
