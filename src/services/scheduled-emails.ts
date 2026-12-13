@@ -306,7 +306,7 @@ export async function listCalls<P extends CallParent>(def: CallDef<P>, p: P, now
 
   const nextRun = nextDailyRun(now, HOUSEKEEPING_UTC);
   const hold = def.hold?.(p) ?? null;
-  const openAtNextRun = def.hold ? p.closeDay != null && londonDayKey(nextRun) <= p.closeDay : undefined;
+  const openAtNextRun = p.closeDay != null && londonDayKey(nextRun) <= p.closeDay;
   const live = liveCalls(rows.map((x) => ({ ...x.call, campaignScheduledAt: x.campaignScheduledAt })));
   // 🛑 AN UNSENT CALL SHOWS WHO IT WOULD REACH TODAY, from its campaign's own
   // audience, which is what the send will resolve. The count stored at
@@ -623,7 +623,7 @@ export async function runCall<P extends CallParent>(def: CallDef<P>, callId: str
   const p = await def.load(r.parentId);
   if (!p?.closeDay) return; // no closing day: the sync removes the row
   if (!def.canSend(scheduler, p)) return refuse("🛑 the person who scheduled it can no longer send it, so the send has no authority behind it");
-  const hold = def.hold ? (def.hold(p) ?? (londonDayKey(now) > p.closeDay ? "closed" : null)) : null;
+  const hold = def.hold?.(p) ?? (londonDayKey(now) > p.closeDay ? "closed" : null);
   if (hold) return refuse(`the call is not open (${hold})`);
 
   try {

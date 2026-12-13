@@ -171,8 +171,8 @@ export const dailyCron = (utc: { hour: number; minute: number }): string => `${u
  * `skipped`: a later email of the same call came due first (`callOvertaken`).
  *
  * 🛑 `late` IS NOT "MISSED". A row whose moment passed unsent goes with the next
- * morning's net, so it reads as scheduled with that day. Only a conference
- * email whose call will have closed by then is `past`.
+ * morning's net, so it reads as scheduled with that day. An email whose
+ * call will have closed by then is `past`.
  */
 export type CallStatus = "scheduled" | "late" | "sent" | "past" | "blocked" | "held" | "unscheduled" | "skipped";
 
