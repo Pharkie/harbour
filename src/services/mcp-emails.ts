@@ -234,7 +234,7 @@ export function registerEmailTools(server: McpServer, caller: McpCaller): void {
   server.registerTool(
     "system_emails",
     {
-      description: `Every email Harbour sends by itself, by key and name, with when each goes and whether a key may change its wording (change_system_email: every one with wording but the API key alert, password reset and the two sign-in email change emails). Each also carries the words the System emails screen shows: sending_status (Sending, Not sending or Never sent), and if not sending, why and where in Harbour it is switched on; trigger (what sets it off, such as Sent on user action or Sent by staff); opt_out (the email preference a member can turn it off with, as Opt-out: Events, or null: sent regardless); sending_record (such as Sent 6 in the last 30 days); and the counts behind it: last 30 days, last year, held back by the beta's sending limit, and the last send. With email_key, that email's wording now: subject, heading, body, button and footer note, each as {"${UNTRUSTED}": ...}, and the {placeholders} it may use; the two event reminders are built from the event, with no wording of their own. Only a superadmin's key, with Emails.`,
+      description: `Every email Harbour sends by itself, by key and name, with when each goes and whether a key may change its wording (change_system_email: every one with wording but the API key alert, password reset and the two sign-in email change emails). Each also carries the words the System emails screen shows: sending_status (Sending, Not sending or Never sent), and if not sending, why and where in Harbour it is switched on; trigger (what sets it off, such as Sent on user action or Sent by staff); opt_out (the email preference a member can turn it off with, as Opt-out: Events, or null: sent regardless); sending_record (such as Sent 6 in the last 30 days); and the counts behind it: last 30 days, last year, held back by the beta's sending limit, and the last send. With email_key, that one email with the same status words (sending_status, trigger, opt_out, sending_record and the counts) and its wording now: subject, heading, body, button and footer note, each as {"${UNTRUSTED}": ...}, and the {placeholders} it may use; the two event reminders are built from the event, with no wording of their own. Only a superadmin's key, with Emails.`,
       annotations: READ_ONLY,
       inputSchema: { email_key: z.string().max(100).optional() },
     },
@@ -242,26 +242,29 @@ export function registerEmailTools(server: McpServer, caller: McpCaller): void {
       screened(caller, "system_emails", args, async () => {
         const { getEditableEmail, keyMayEditEmail, listSystemEmails, systemEmailFactsByKey } = await import("./system-emails.js");
         const { EMAIL_STATE_LABEL, SENT_BY_LABEL, emailState, optOutLabel, usageLine } = await import("../lib/system-email-status.js");
+        const statusFields = (f: Awaited<ReturnType<typeof systemEmailFactsByKey>>[string]) => ({
+          sending_status: EMAIL_STATE_LABEL[emailState(f.status, f.usage)],
+          ...(f.status.sends ? {} : { not_sending: { why: f.status.why, switch_on_in: f.status.where.label } }),
+          trigger: SENT_BY_LABEL[f.sentBy], opt_out: optOutLabel(f.preference), sending_record: usageLine(f.usage),
+          sent_last_30_days: f.usage.month, sent_last_year: f.usage.year, held_last_year: f.usage.held, last_sent: f.usage.last,
+        });
         if (!args.email_key) {
           const facts = await systemEmailFactsByKey(actor);
           return {
             emails: listSystemEmails(actor).map((e) => {
-              const f = facts[e.key]!;
               return {
                 key: e.key, name: e.name, when: e.when, category: e.category, has_wording: e.editable, key_may_change: e.editable && keyMayEditEmail(e.key),
-                sending_status: EMAIL_STATE_LABEL[emailState(f.status, f.usage)],
-                ...(f.status.sends ? {} : { not_sending: { why: f.status.why, switch_on_in: f.status.where.label } }),
-                trigger: SENT_BY_LABEL[f.sentBy], opt_out: optOutLabel(f.preference), sending_record: usageLine(f.usage),
-                sent_last_30_days: f.usage.month, sent_last_year: f.usage.year, held_last_year: f.usage.held, last_sent: f.usage.last,
+                ...statusFields(facts[e.key]!),
               };
             }),
           };
         }
+        const facts = (await systemEmailFactsByKey(actor))[args.email_key];
         const view = await getEditableEmail(actor, args.email_key);
         if (!view) {
           const built = listSystemEmails(actor).find((e) => e.key === args.email_key);
           if (!built) throw new ServiceError("not_found", "No such system email: system_emails lists them by key.");
-          return { key: built.key, name: built.name, when: built.when, has_wording: false, key_may_change: false };
+          return { key: built.key, name: built.name, when: built.when, has_wording: false, key_may_change: false, ...(facts ? statusFields(facts) : {}) };
         }
         const c = view.effective;
         return {
@@ -271,6 +274,7 @@ export function registerEmailTools(server: McpServer, caller: McpCaller): void {
           changed_from_default: view.override !== null,
           has_wording: true,
           key_may_change: keyMayEditEmail(view.def.key),
+          ...(facts ? statusFields(facts) : {}),
           wording: { subject: untrusted(c.subject), heading: untrusted(c.heading), body: untrusted(c.body), button: untrusted(c.ctaLabel), footer_note: untrusted(c.footerNote) },
           placeholders: view.def.placeholders.map((p) => `{${p.token}}`),
         };

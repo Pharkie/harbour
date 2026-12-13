@@ -164,6 +164,14 @@ describe.skipIf(!hasDb)("MCP Emails reads (integration)", () => {
     }
     expect((await call(k.secret, "system_emails", { email_key: "event-reminder" })).json()).toMatchObject({ has_wording: false });
 
+    // One email carries the same status words as its row in the list.
+    for (const email_key of ["payment-refunded", "event-reminder"]) {
+      const row = list.emails.find((e) => e.key === email_key) as Record<string, unknown>;
+      const one = (await call(k.secret, "system_emails", { email_key })).json() as Record<string, unknown>;
+      for (const f of ["sending_status", "trigger", "opt_out", "sending_record", "sent_last_30_days", "sent_last_year", "held_last_year", "last_sent"]) expect(one[f], `${email_key}.${f}`).toEqual(row[f]);
+      expect(one.sending_status, email_key).toEqual(expect.objectContaining({ untrusted_member_text: expect.any(String) }));
+    }
+
     // Reading is not changing: the API key alert stays a person's to reword.
     const full = await keyFor(boss, { emails: "edit" });
     const refused = await call(full.secret, "change_system_email", { email_key: "api-key-alert", subject: "x" });
