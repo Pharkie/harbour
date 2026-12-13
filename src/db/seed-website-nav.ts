@@ -26,6 +26,10 @@ export type NavSeed = {
   leaveMenu: string[];
   /** Menu entries moved up to the top level, out of another page's rail. */
   liftToTop: string[];
+  /** Pages that also stand at the top level, renamed for the menu: the page is
+   *  found in the seeded menu by slug, given the title, and linked from the top
+   *  level as well as where it already is. */
+  topLevelPages?: { slug: string; title: string }[];
   /** A section filed under a top-level page, with one page moved into it. */
   section: {
     /** The menu page it goes under, by slug. */
@@ -76,6 +80,18 @@ export async function seedWebsiteNav(actor: Actor): Promise<string> {
   for (const slug of navSeed.liftToTop) {
     const entry = tree.find((e) => e.root === "menu" && e.slug === slug);
     if (entry && entry.parentId !== null) tree = await moveNavEntry(actor, entry.id, { root: "menu", parentId: null });
+  }
+  for (const { slug, title } of navSeed.topLevelPages ?? []) {
+    const placed = tree.find((e) => e.root === "menu" && e.slug === slug && e.pageId);
+    if (!placed?.pageId) continue;
+    const page = (await getPage(actor, placed.pageId))!;
+    if (page.draft.title !== title || page.published?.title !== title) {
+      await saveDraft(actor, page.id, { content: { ...page.draft, title } });
+      await publishPage(actor, page.id);
+    }
+    if (!topLevel(tree, "menu").some((e) => e.pageId === page.id)) {
+      tree = await addNavEntry(actor, { root: "menu", parentId: null }, { pageId: page.id });
+    }
   }
   const menu = topLevel(tree, "menu");
   const menuOrder = MENU.map((slug) => menu.find((e) => e.slug === slug)?.id).filter((id): id is string => !!id);

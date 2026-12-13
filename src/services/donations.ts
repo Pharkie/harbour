@@ -14,6 +14,7 @@ import { nameOf } from "../lib/member-name.js";
 import { memberAtInstant } from "./membership-history.js";
 import type { DeclarantDetails } from "../lib/gift-aid.js";
 import type { DeclarationRecord } from "./gift-aid.js";
+import { orgFileName } from "../lib/org.js";
 
 // The money list: a view over `contributions`, ALL of them, with a kind filter
 // (the donations-only view is one setting of it), and the public giving flow
@@ -357,7 +358,7 @@ export async function exportPayments(actor: Actor, ids: readonly string[]): Prom
   );
   const { recordAudit } = await import("./audit.js");
   await recordAudit({ actor, action: "export.payments", detail: { rows: rows.length, requested: ids.length } });
-  return { filename: "sea-payments.csv", csv, count: rows.length };
+  return { filename: orgFileName("payments.csv"), csv, count: rows.length };
 }
 
 /**
