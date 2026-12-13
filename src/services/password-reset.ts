@@ -338,7 +338,9 @@ export async function lookupResetToken(token: string, purposes: readonly TokenPu
  * credential: a migrated member has none.
  *
  * Current members only, matching the send: somebody long lapsed typing their
- * address in should not be handed an account.
+ * address in should not be handed an account. And only those who have not set a
+ * password yet (`resendWelcome`): the welcome is for the migrated, not for a
+ * member who is already set up.
  *
  * 🛑 "Current member" is `hasCurrentMembership`'s to define, not this file's
  * (services/membership-check.ts): its archived clause matters here, since a late
@@ -374,6 +376,10 @@ export async function resendWelcome(memberId: string, opts: { baseUrl: string })
     .where(and(eq(members.id, memberId), isNull(members.deletedAt)))
     .limit(1);
   if (!m) return false;
+  // 🛑 Only a member who has not yet set a password is sent a welcome; anyone
+  // else uses /forgot-password. Both public doors end here (`requestWelcomeLink`
+  // and the expired page).
+  if (await hasPassword(m.id)) return false;
   const path = await issueWelcomeToken(m.id);
   const { welcomeVars } = await import("./onboarding.js");
   const { result } = await sendSystemEmail("member-welcome", m.email, {
