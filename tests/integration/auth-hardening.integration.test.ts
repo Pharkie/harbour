@@ -166,11 +166,12 @@ describe.skipIf(!hasDb)("sign-in and password-link hardening (integration)", () 
       expect(left[0]!.purpose).toBe("welcome");
     });
 
-    it("still replaces an expired welcome link", async () => {
+    it("adds a reset link beside an expired welcome link, which no longer opens anything", async () => {
       await resets.issueWelcomeToken(memberId);
       await db.update(schema.passwordResetTokens).set({ expiresAt: new Date(Date.now() - 1000) });
       await resets.requestPasswordReset(EMAIL, { baseUrl: "https://example.test" });
-      expect((await tokens()).map((t) => t.purpose)).toEqual(["reset"]);
+      const rows = await tokens();
+      expect(rows.filter((t) => t.expiresAt.getTime() > Date.now()).map((t) => t.purpose)).toEqual(["reset"]);
     });
 
     it("sends one person at most three reset emails a day, whatever the IPs", async () => {

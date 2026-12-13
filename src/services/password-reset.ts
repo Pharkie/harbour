@@ -47,9 +47,6 @@ const TOKEN_TTL = TOKEN_TTL_BY_PURPOSE.reset;
 const LINKS_PER_DAY = 3;
 const DAY_SECONDS = 24 * 60 * 60;
 
-/** An unused, unexpired cut-over welcome link. */
-const liveWelcome = and(eq(passwordResetTokens.purpose, "welcome"), isNull(passwordResetTokens.usedAt), gt(passwordResetTokens.expiresAt, sql`now()`))!;
-
 /**
  * The purposes whose link sets a password. Every purpose shares this table, so
  * each door names the ones it opens for.
@@ -97,13 +94,11 @@ export async function requestPasswordReset(email: string, opts: { baseUrl: strin
   // IPs cannot fill one inbox with reset emails. Silent, like the route's.
   if (!(await consume(`reset-to:${m.id}`, LINKS_PER_DAY, DAY_SECONDS))) return;
 
-  // Invalidate the outstanding tokens before issuing a fresh one, except a live
-  // cut-over welcome link: anybody can ask for a reset for any address, and that
-  // must not kill the link already in the member's inbox. Whichever link is used
-  // first ends the other (`resetPassword`).
-  await db.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, m.id), not(liveWelcome)));
-  const token = randomBytes(32).toString("base64url");
-  await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId: m.id, expiresAt: new Date(Date.now() + TOKEN_TTL), purpose: "reset" });
+  // Anybody can ask for a reset for any address, so a request adds a link and
+  // ends none: every live link already with the member keeps working, and past
+  // the cap nothing more is sent (`addPublicLinkToken`).
+  const token = await addPublicLinkToken(m.id, "reset");
+  if (!token) return;
 
   const link = `${opts.baseUrl}/reset-password/${token}`;
   await sendSystemEmail("password-reset", normalised, { vars: { first_name: m.firstName }, ctaUrl: link });
@@ -162,6 +157,40 @@ export async function issueWelcomeToken(memberId: string): Promise<string> {
   const token = randomBytes(32).toString("base64url");
   await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE.welcome), purpose: "welcome" });
   return `/welcome/${token}`;
+}
+
+/** How many unexpired links of one kind a member can hold at once from the public doors. */
+const LIVE_LINKS_MAX = 5;
+
+/**
+ * A further link for a member, added beside the ones they already hold. Used by
+ * the public doors (`requestPasswordReset`, `resendWelcome`), where the person
+ * asking is not known to be the member: every other unexpired link on the
+ * account keeps working, and only a spent or expired link of the same kind is
+ * cleared. At `LIVE_LINKS_MAX` live links of the kind nothing is added (null):
+ * the member already holds working ones. Whichever link is used first ends the
+ * others (`resetPassword`).
+ *
+ * Runs under the member's advisory lock, the one `resetPassword` takes, so
+ * concurrent requests cannot pass the cap, and `requireNoPassword` is judged
+ * after any password was set rather than before.
+ */
+async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome", opts: { requireNoPassword?: boolean } = {}): Promise<string | null> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${memberId}, 0))`);
+    if (opts.requireNoPassword) {
+      const [cred] = await tx.select({ id: authCredentials.id }).from(authCredentials).where(and(eq(authCredentials.memberId, memberId), eq(authCredentials.type, "password"))).limit(1);
+      if (cred) return null;
+    }
+    const ofKind = and(eq(passwordResetTokens.memberId, memberId), eq(passwordResetTokens.purpose, purpose))!;
+    const live = and(isNull(passwordResetTokens.usedAt), gt(passwordResetTokens.expiresAt, sql`now()`))!;
+    await tx.delete(passwordResetTokens).where(and(ofKind, not(live)));
+    const held = await tx.select({ id: passwordResetTokens.id }).from(passwordResetTokens).where(and(ofKind, live));
+    if (held.length >= LIVE_LINKS_MAX) return null;
+    const token = randomBytes(32).toString("base64url");
+    await tx.insert(passwordResetTokens).values({ id: tokenId(token), memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE[purpose]), purpose });
+    return token;
+  });
 }
 
 /**
@@ -356,6 +385,8 @@ export async function requestWelcomeLink(email: string, opts: { baseUrl: string 
     .where(and(eq(members.email, normalised), isNull(members.deletedAt)))
     .limit(1);
   if (!m || !(await hasCurrentMembership(m.id))) return;
+  // Somebody already set up is not sent a welcome and does not spend the count.
+  if (await hasPassword(m.id)) return;
   // Per person as well as per IP, and the same count as a resend from the
   // expired page (api/welcome/resend.ts): either way it is a welcome email to
   // this member.
@@ -380,7 +411,9 @@ export async function resendWelcome(memberId: string, opts: { baseUrl: string })
   // else uses /forgot-password. Both public doors end here (`requestWelcomeLink`
   // and the expired page).
   if (await hasPassword(m.id)) return false;
-  const path = await issueWelcomeToken(m.id);
+  const token = await addPublicLinkToken(m.id, "welcome", { requireNoPassword: true });
+  if (!token) return false;
+  const path = `/welcome/${token}`;
   const { welcomeVars } = await import("./onboarding.js");
   const { result } = await sendSystemEmail("member-welcome", m.email, {
     vars: { first_name: m.firstName, ...(await welcomeVars(opts.baseUrl)) },

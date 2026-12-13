@@ -40,8 +40,8 @@ export const POST: APIRoute = async ({ request, redirect }) => {
   const ipOk = await consume(`welcome-resend-ip:${clientIp(request)}`, 60, 60 * 60);
   if (memberOk && ipOk) await resendWelcome(lookup.member.id, { baseUrl: baseUrl() });
 
-  // 🛑 NOT back to /welcome/<token>. Issuing the new link deleted the row this
-  // token points at, so that page would answer "we don't recognise this link"
+  // 🛑 NOT back to /welcome/<token>. Asking for a new link clears this expired
+  // token's row, so that page would answer "we don't recognise this link"
   // one redirect after telling the member it worked. And the confirmation is
   // identical whether or not the limit stopped the send, because a different
   // page for "you have had three already" confirms the address is live.
