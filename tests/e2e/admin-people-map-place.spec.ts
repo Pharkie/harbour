@@ -60,3 +60,23 @@ test("a postcode on the People map moves the map there and lists members nearest
   await expect(line).toBeVisible();
   await expect(page.getByRole("tab", { name: "Map", selected: true })).toBeVisible();
 });
+
+test("map search never opens a hidden People row and the view tabs share one tab stop", async ({ page }) => {
+  await page.goto("/admin");
+  await expect(page.locator("[data-row]").first()).toBeVisible();
+  const list = page.getByRole("tab", { name: "List", exact: true });
+  const map = page.getByRole("tab", { name: "Map", exact: true });
+  await expect(map).toHaveAttribute("tabindex", "-1");
+  await list.press("ArrowRight");
+  await expect(map).toBeFocused();
+  await expect(list).toHaveAttribute("tabindex", "-1");
+  const search = page.getByRole("searchbox", { name: "Filter the map", exact: true });
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await search.fill("London");
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+  await map.press("Home");
+  await expect(list).toBeFocused();
+  await expect(page.locator("[data-row]").first()).toBeVisible();
+});
