@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { baseUrl } from "../lib/env.js";
 import { UUID_RE } from "../lib/ids.js";
@@ -153,7 +153,10 @@ export async function saveDraft(actor: Actor, input: SaveDraftInput): Promise<{ 
     // A person signed in may edit a scheduled email: what it will send is now this.
     const scheduledDigest = c.scheduledAt ? scheduleDigest(values, c.scheduledAt) : null;
     const scheduledRecipients = c.scheduledAt ? await liveReach(values) : null;
-    await db.update(emailCampaigns).set({ ...values, scheduledDigest, scheduledRecipients }).where(eq(emailCampaigns.id, input.id));
+    const [saved] = await db.update(emailCampaigns).set({ ...values, scheduledDigest, scheduledRecipients })
+      .where(and(eq(emailCampaigns.id, input.id), eq(emailCampaigns.status, "draft")))
+      .returning({ id: emailCampaigns.id });
+    if (!saved) throw new ServiceError("invalid", "This campaign has already been sent — it can't be edited.");
     return { id: input.id };
   }
   const [camp] = await db.insert(emailCampaigns).values({ subject, blocks, category, segment, recipientCount, audienceViewId, audienceEventId, audienceMemberIds, testEmails, fromAddress, respectOptOut, status: "draft" }).returning({ id: emailCampaigns.id });

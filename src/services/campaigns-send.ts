@@ -1,4 +1,4 @@
-import { desc, eq, sql, and, inArray } from "drizzle-orm";
+import { desc, eq, sql, and, inArray, getTableColumns } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { deliveryStamp } from "../lib/email-only-to.js";
 import { countOf } from "../lib/format.js";
@@ -167,20 +167,36 @@ export async function sendConferenceCallCampaign(actor: Actor, id: string, event
  *  which clears a stamp a key left. */
 async function performSend(actor: Actor, id: string, scheduledByKey: string | null = null): Promise<{ recipientCount: number; sendsAt: string }> {
   if (!UUID_RE.test(id)) throw new ServiceError("not_found", "Unknown campaign");
-  const [camp] = await db.select().from(emailCampaigns).where(eq(emailCampaigns.id, id)).limit(1);
+  // Resolve the audience before starting the countdown. Postgres changes xmin on
+  // every update, so the claim can reject an edit or an intervening send and
+  // undo without holding a connection open while the audience queries run.
+  const [camp] = await db.select({ ...getTableColumns(emailCampaigns), revision: sql<string>`xmin::text` })
+    .from(emailCampaigns).where(eq(emailCampaigns.id, id)).limit(1);
   if (!camp) throw new ServiceError("not_found", "Unknown campaign");
   const { audience } = assertSendable(camp);
 
-  /**
-   * 🛑 CLAIM THE DRAFT BEFORE DOING ANY WORK, and claim it with the status in the
-   * WHERE clause. A read-then-write check leaves a window as wide as an audience
-   * resolution, and every concurrent caller passes it: concurrent POSTs to
-   * /api/campaigns/<id>/send would each queue a full copy to every recipient.
-   * A conditional UPDATE is atomic in Postgres, so exactly one caller moves the
-   * row out of "draft" and the losers see the usual refusal. Same shape as the
-   * refund claim in services/stripe.ts, for the same reason: the action cannot
-   * be taken back once it has happened.
-   */
+  const category = isEmailCategory(camp.category) ? camp.category : DEFAULT_CAMPAIGN_CATEGORY;
+  let recips: { id: string; email: string; first: string; last: string }[];
+  let total: number;
+  let audienceName: string;
+  if (audience.kind === "view") {
+    const view = (await listSavedViews(actor)).find((v) => v.id === audience.id);
+    if (!view) throw new ServiceError("not_found", "Unknown audience");
+    // A draft can point at a view that is not mailable (one saved before the view
+    // was withdrawn from the picker). The picker not OFFERING it doesn't stop a
+    // draft RESOLVING it, so refuse here too, at the moment of sending.
+    if (notEmailableView(view)) throw new ServiceError("invalid", `"${view.name}" is not a mailable audience — choose a specific one.`);
+    recips = await audienceForFilter(view.filter, category, view.searchReadsPlace);
+    total = await audienceCount(view.filter, false, undefined, undefined, view.searchReadsPlace);
+    audienceName = view.name;
+  } else if (audience.kind === "event") {
+    ({ recips, total, name: audienceName } = await audienceForEvent(audience.id, category));
+  } else {
+    recips = await audienceForMembers(audience.memberIds, audience.respectOptOut, category);
+    total = await audienceCountForMembers(audience.memberIds, false, audience.respectOptOut);
+    audienceName = `${audience.memberIds.length} selected ${audience.memberIds.length === 1 ? "person" : "people"}`;
+  }
+
   /**
    * 🛑 THE WAIT IS A SETTING, READ HERE at the moment of the send, not at
    * import: Emails → Email settings → "Delay before a live send", 0, 10, 30 or
@@ -209,52 +225,33 @@ async function performSend(actor: Actor, id: string, scheduledByKey: string | nu
   const countdownSecs = await sendCountdownSeconds();
   const startedAt = new Date();
   const sendsAt = new Date(startedAt.getTime() + countdownSecs * 1000);
-  const claimed = await db
-    .update(emailCampaigns)
-    .set({ status: isCountdownOff(countdownSecs) ? "sending" : "starting", sendsAt, sentBy: await actorLabel(actor), sentAt: startedAt, scheduledByKey: byKey })
-    .where(and(eq(emailCampaigns.id, id), eq(emailCampaigns.status, "draft"), byKey ? keyLive(sql`${byKey}::uuid`) : sql`true`))
-    .returning({ id: emailCampaigns.id });
-  if (claimed.length === 0) throw new ServiceError("invalid", CLAIM_REFUSED);
-
-  const category = isEmailCategory(camp.category) ? camp.category : DEFAULT_CAMPAIGN_CATEGORY;
-  let recips: { id: string; email: string; first: string; last: string }[];
-  let total: number;
-  let audienceName: string;
-  try {
-  if (audience.kind === "view") {
-    const view = (await listSavedViews(actor)).find((v) => v.id === audience.id);
-    if (!view) throw new ServiceError("not_found", "Unknown audience");
-    // A draft can point at a view that is not mailable (one saved before the view
-    // was withdrawn from the picker). The picker not OFFERING it doesn't stop a
-    // draft RESOLVING it, so refuse here too, at the moment of sending.
-    if (notEmailableView(view)) throw new ServiceError("invalid", `"${view.name}" is not a mailable audience — choose a specific one.`);
-    recips = await audienceForFilter(view.filter, category, view.searchReadsPlace);
-    total = await audienceCount(view.filter, false, undefined, undefined, view.searchReadsPlace);
-    audienceName = view.name;
-  } else if (audience.kind === "event") {
-    ({ recips, total, name: audienceName } = await audienceForEvent(audience.id, category));
-  } else {
-    recips = await audienceForMembers(audience.memberIds, audience.respectOptOut, category);
-    total = await audienceCountForMembers(audience.memberIds, false, audience.respectOptOut);
-    audienceName = `${audience.memberIds.length} selected ${audience.memberIds.length === 1 ? "person" : "people"}`;
-  }
-  } catch (e) {
-    // Resolution can legitimately refuse — a draft pointing at a view that is no
-    // longer mailable, or one carrying a filter key the predicate doesn't know.
-    // Release the claim so the campaign is a draft again and the office can fix
-    // the audience and retry, rather than a permanently "starting" row with no
-    // recipients that nothing will ever drain.
-    await db.update(emailCampaigns).set({ status: "draft", sentBy: null, sentAt: null, sendsAt: null }).where(eq(emailCampaigns.id, id));
-    throw e;
-  }
-
+  const sentBy = await actorLabel(actor);
   const suppressedCount = Math.max(0, total - recips.length);
-  await db.update(emailCampaigns).set({ segment: audienceName, recipientCount: recips.length, suppressedCount }).where(eq(emailCampaigns.id, id));
-  // Each member's timeline row is written by `drainCampaign` as SES accepts
-  // their message, not here: a row on a timeline is an email somebody received.
-  if (recips.length) {
-    await db.insert(emailRecipients).values(recips.map((r) => ({ campaignId: id, memberId: r.id, email: r.email, status: "queued" as const })));
-  }
+
+  // The controls may undo or start the send as soon as it appears. Publish
+  // the claim and its entire recipient list together, or neither.
+  await db.transaction(async (tx) => {
+    const [claimed] = await tx
+      .update(emailCampaigns)
+      .set({
+        status: isCountdownOff(countdownSecs) ? "sending" : "starting", sendsAt, sentBy, sentAt: startedAt, scheduledByKey: byKey,
+        segment: audienceName, recipientCount: recips.length, suppressedCount,
+      })
+      .where(and(
+        eq(emailCampaigns.id, id), eq(emailCampaigns.status, "draft"),
+        sql`xmin::text = ${camp.revision}`, byKey ? keyLive(sql`${byKey}::uuid`) : sql`true`,
+      ))
+      .returning({ id: emailCampaigns.id });
+    if (!claimed) {
+      const [edited] = await tx.select({ id: emailCampaigns.id }).from(emailCampaigns)
+        .where(and(eq(emailCampaigns.id, id), eq(emailCampaigns.status, "draft"), sql`xmin::text <> ${camp.revision}`));
+      if (edited) throw new ServiceError("invalid", "The draft changed. Reload it and check the audience before sending.");
+      throw new ServiceError("invalid", CLAIM_REFUSED);
+    }
+    if (recips.length) {
+      await tx.insert(emailRecipients).values(recips.map((r) => ({ campaignId: id, memberId: r.id, email: r.email, status: "queued" as const })));
+    }
+  });
   // Drain on the durable queue (pg-boss) rather than a fire-and-forget call, so a
   // restart mid-send resumes the still-queued recipients (every deploy restarts
   // the box). In tests this enqueue is a no-op; the recipients stay queued.
@@ -384,21 +381,24 @@ async function undoCountdown(actor: Actor, id: string): Promise<boolean> {
   // gets its DRAFT back to fix the typo and send again. Leaving a dead
   // `cancelled` campaign with 0 sent would make them rebuild it from scratch,
   // which defeats the countdown.
-  const unstarted = await db
-    .update(emailCampaigns)
-    .set({ status: "draft", sendsAt: null, sentAt: null, sentBy: null, recipientCount: 0, suppressedCount: 0 })
-    .where(and(eq(emailCampaigns.id, id), eq(emailCampaigns.status, "starting")))
-    .returning({ id: emailCampaigns.id, subject: emailCampaigns.subject });
-  if (unstarted.length > 0) {
-    // The queued rows describe a send that never happened. They go, or the
-    // draft carries them into its next attempt and that send doubles them.
-    // Nothing is on any member's timeline yet: `drainCampaign` writes those
-    // rows only as messages leave.
-    await db.delete(emailRecipients).where(eq(emailRecipients.campaignId, id));
-    await recordAudit({ actor, action: "campaign.cancelled", subjectLabel: unstarted[0]!.subject, detail: { campaignId: id, during: "countdown", sent: 0, returnedToDraft: true } });
-    return true;
-  }
-  return false;
+  // A fresh send must only see the draft after the old queue is gone.
+  return db.transaction(async (tx) => {
+    const unstarted = await tx
+      .update(emailCampaigns)
+      .set({ status: "draft", sendsAt: null, sentAt: null, sentBy: null, recipientCount: 0, suppressedCount: 0 })
+      .where(and(eq(emailCampaigns.id, id), eq(emailCampaigns.status, "starting")))
+      .returning({ id: emailCampaigns.id, subject: emailCampaigns.subject });
+    if (unstarted.length > 0) {
+      // The queued rows describe a send that never happened. They go, or the
+      // draft carries them into its next attempt and that send doubles them.
+      // Nothing is on any member's timeline yet: `drainCampaign` writes those
+      // rows only as messages leave.
+      await tx.delete(emailRecipients).where(eq(emailRecipients.campaignId, id));
+      await recordAuditIn(tx, { actor, action: "campaign.cancelled", subjectLabel: unstarted[0]!.subject, detail: { campaignId: id, during: "countdown", sent: 0, returnedToDraft: true } });
+      return true;
+    }
+    return false;
+  });
 }
 
 /** Skip the rest of the countdown and start sending now. Only from `starting` —
@@ -673,13 +673,14 @@ export async function drainCampaign(campaignId: string, opts: { clock?: Clock } 
   // Final status reflects what actually happened, not just "we tried":
   //  - any recipients still queued (SES dormant) → nothing was delivered, so stay
   //    "sending" rather than mislabel it "sent" (a re-drain finishes it later);
-  //  - none sent but some failed → "failed";
+  //  - none sent but some failed → "failed". Delivery and click callbacks
+  //    can already have advanced a successful row beyond "sent";
   //  - otherwise (≥1 delivered) → "sent". Per-recipient failures stay visible on
   //    the campaign detail.
   const [tally] = await db
     .select({
       queued: sql<number>`count(*) filter (where ${emailRecipients.status} = 'queued')`,
-      sent: sql<number>`count(*) filter (where ${emailRecipients.status} = 'sent')`,
+      sent: sql<number>`count(*) filter (where ${emailRecipients.status} in ('sent', 'delivered', 'clicked'))`,
       failed: sql<number>`count(*) filter (where ${emailRecipients.status} = 'failed')`,
     })
     .from(emailRecipients)
