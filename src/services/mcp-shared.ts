@@ -82,8 +82,12 @@ export const PLAIN_KEYS: ReadonlySet<string> = new Set([
   "issue",
   "fields",
   "parts",
-  // Harbour links
+  // Harbour links, and an agent's own upload and preview links
   "harbour_link",
+  "upload_url",
+  "upload_id",
+  "preview_url",
+  "expires_at",
   // Harbour's own fixed sentences
   "note",
   "would_be_refused",

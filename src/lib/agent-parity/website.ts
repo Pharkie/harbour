@@ -39,10 +39,15 @@ export const WEBSITE_PARITY: AreaParity = {
     "GET /api/website/files/[id]": ["delete_file"],
     "PATCH /api/website/folders/[id]": ["organise_files", "folder_access"],
     "DELETE /api/website/folders/[id]": ["folder_access"],
+    // 14 Dec 2026: uploads, and the bin.
+    "POST /api/website/files": ["upload_link", "upload_file"],
+    "POST /api/website/files/[id]/replace": ["upload_link", "upload_file"],
+    "GET /api/website/bin": ["website_files"],
+    "POST /api/website/bin/[id]": ["organise_files"],
   },
   websiteOnly: {
-    "POST /api/website/files": "Not planned: uploading a file (W19)",
-    "POST /api/website/files/[id]/replace": "Not planned: replacing a file's bytes, an upload like W19",
+    "DELETE /api/website/bin/[id]": "Risk 3: a file deleted from the bin for good can't be restored (14 Dec)",
+    "DELETE /api/website/bin": "Risk 3: emptying the bin deletes every file in it for good, which can't be undone (14 Dec)",
     "GET /api/website/export": "Not planned: the website as a zip (W25)",
   },
   knownGaps: {},

@@ -150,7 +150,7 @@ export async function stopRedirectForKey(actor: Actor, id: string): Promise<{ fr
 // ── The file library where the website shows it ──────────────────────────────
 
 export const FILES_LINK = (): string => `${baseUrl()}/admin/website/files`;
-export const ORGANISE_ACTS = ["change_file", "move_files", "create_folder", "change_folder"] as const;
+export const ORGANISE_ACTS = ["change_file", "move_files", "create_folder", "change_folder", "restore_file"] as const;
 export type OrganiseArgs = {
   act: (typeof ORGANISE_ACTS)[number];
   file_id?: string;
@@ -235,6 +235,9 @@ export function organiseCheck(lib: FileLibrary, a: OrganiseArgs): void {
     keepsAccess([...new Set(need(a.file_ids, "the file_ids"))].map(lib.fileOrRefuse));
   } else if (a.act === "create_folder") {
     assertVisible("folder's name", "", need(a.name, "the folder's name"));
+  } else if (a.act === "restore_file") {
+    // Out of the bin, back where it was (services/site-file-bin.ts checks the rest).
+    need(a.file_id, "the file_id");
   } else {
     const folder = lib.folderOrRefuse(need(a.folder_id, "the folder_id"));
     if (a.name === undefined && a.into === undefined && a.order === undefined) throw new ServiceError("invalid", "Nothing to change");

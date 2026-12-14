@@ -460,6 +460,12 @@ export async function authenticateKey(secret: string): Promise<KeyAuth> {
   return (await checkedKey(eq(apiKeys.secretHash, sha256(secret)), true)).auth;
 }
 
+/** A key's checks by its id, for a link it was given (services/agent-links.ts):
+ *  a link dies when its key is revoked, paused, expired or loses its owner. */
+export async function checkKeyById(keyId: string): Promise<KeyAuth> {
+  return (await checkedKey(eq(apiKeys.id, keyId), false)).auth;
+}
+
 /** One key's checks, as every request makes them (`authenticateKey`), found
  *  by `where`, with its secret's hash for its in-flight place. */
 async function checkedKey(where: SQL, touch: boolean): Promise<{ auth: KeyAuth; secretHash: string | null }> {

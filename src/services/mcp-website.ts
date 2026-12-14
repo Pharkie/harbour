@@ -10,6 +10,9 @@ import { FILES_LINK, ORGANISE_ACTS, type OrganiseArgs } from "./agent-website.js
 import { FOLDER_ACTS } from "./agent-website-files.js";
 import { pageInHarbour } from "./agent-changes.js";
 import { changesOf, DRAFT_NOTE, READ_ONLY, screened, UNTRUSTED, untrusted, uuid, WRITE_ARGS, type McpCaller } from "./mcp-shared.js";
+import { BIN_DAYS } from "./site-file-bin.js";
+import { PREVIEW_LINK_MINUTES, UPLOAD_LINK_MINUTES, UPLOAD_MAX_BYTES, UPLOAD_TYPES } from "./agent-links.js";
+import { DOCUMENT_MAX_BYTES, IMAGE_MAX_BYTES } from "../lib/site-blocks.js";
 
 // THE MCP ENDPOINT'S WEBSITE TOOLS (services/mcp.ts): draft pages
 // (services/agent-drafts.ts), the words of a page on the site
@@ -253,7 +256,7 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
   server.registerTool(
     "website_files",
     {
-      description: `The website's file library, as the Files screen shows it. folders: the folder tree, each folder's id, name, how many files it holds, whether it is members only (set on it, or on a folder above), and the pages whose document list shows it. files: by folder (a folder's id, or "unfiled"), part of the name, and kind (image, pdf, spreadsheet, document, other), sorted by name, newest, oldest, largest or year; each file's id, name, file name, folder, kind, format, size in bytes, year, when it was added, whether it is members only, and the pages it appears on. Up to 50 files (limit) and the total; titles_only true gives each file's id and name alone, without the folders. organise_files renames and moves them. Names and addresses come back as {"${UNTRUSTED}": ...}.`,
+      description: `The website's file library, as the Files screen shows it; bin true lists the Files screen's bin instead (each deleted file's id, name, the folder it was in, when it was deleted and by whom, and when it goes for good). folders: the folder tree, each folder's id, name, how many files it holds, whether it is members only (set on it, or on a folder above), and the pages whose document list shows it. files: by folder (a folder's id, or "unfiled"), part of the name, and kind (image, pdf, spreadsheet, document, other), sorted by name, newest, oldest, largest or year; each file's id, name, file name, folder, kind, format, size in bytes, year, when it was added, whether it is members only, and the pages it appears on. Up to 50 files (limit) and the total; titles_only true gives each file's id and name alone, without the folders. organise_files renames and moves them. Names and addresses come back as {"${UNTRUSTED}": ...}.`,
       annotations: READ_ONLY,
       inputSchema: {
         folder: z.union([uuid, z.literal("unfiled")]).optional(),
@@ -262,10 +265,20 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
         sort: z.enum(FILE_SORTS).optional(),
         limit: z.number().int().min(1).max(50).optional(),
         titles_only: z.boolean().optional(),
+        bin: z.boolean().optional(),
       },
     },
     (args) =>
       screened(caller, "website_files", args, async () => {
+        if (args.bin) {
+          const { listBin } = await import("./site-file-bin.js");
+          const bin = await listBin(actor);
+          return {
+            total: bin.length,
+            bin: bin.slice(0, args.limit ?? 50).map((b) => ({ id: b.id, name: b.title, was_in: b.folderName, content_type: b.contentType, size_bytes: b.sizeBytes, deleted_at: b.deletedAt, deleted_by: b.deletedBy, goes_for_good: b.goesAt })),
+            harbour_link: `${baseUrl()}/admin/website/files`,
+          };
+        }
         const { listFilesWithLists, listFoldersWithLists } = await import("./site-media.js");
         const [{ files, listedOn }, folderList] = await Promise.all([
           listFilesWithLists(actor, { ...(args.folder ? { folderId: args.folder } : {}), ...(args.query ? { query: args.query } : {}), ...(args.kind ? { kinds: [args.kind] } : {}), ...(args.sort ? { sort: args.sort } : {}) }),
@@ -359,6 +372,12 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
       return { moving: files.map((f) => ({ id: f.id, name: f.title, from: folderName(f.folderId), to: folderName(a.into) })) };
     }
     if (a.act === "create_folder") return { would_create: { name: a.name, in: folderName(a.into) } };
+    if (a.act === "restore_file") {
+      const { listBin } = await import("./site-file-bin.js");
+      const binned = (await listBin(actor)).find((b) => b.id === a.file_id);
+      if (!binned) throw new ServiceError("not_found", "That file is not in the bin");
+      return { would_restore: { id: binned.id, name: binned.title, into: binned.folderName } };
+    }
     const folder = lib.folderOrRefuse(a.folder_id!);
     return { id: folder.id, changes: changesOf({ name: folder.name, into: folderName(folder.parentId), order: undefined }, { name: a.name, into: a.into === undefined ? undefined : folderName(a.into), order: a.order }, { name: "name", into: "into", order: "order" }) };
   };
@@ -366,7 +385,7 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
   server.registerTool(
     "organise_files",
     {
-      description: `Organise the website's file library, as the Files screen does, by act. change_file: a file (file_id) given a new name, a picture's description (its alt text), a year (null clears it), a document's cover picture (cover_id, a picture's id; null clears it), or a folder (into). move_files: files (file_ids, up to 50) into one folder (into). create_folder: a folder called name, inside into or at the top. change_folder: a folder (folder_id) renamed (name), put inside another (into), or moved one place up or down among its neighbours (order). into is a folder's id from website_files, or null for the top level (a file then sits in no folder). A move that would change who may open a file (members only) is refused and made in Harbour. Deleting a file is delete_file; making a folder members only, opening it, or deleting it is folder_access. Names come back as {"${UNTRUSTED}": ...}.`,
+      description: `Organise the website's file library, as the Files screen does, by act. change_file: a file (file_id) given a new name, a picture's description (its alt text), a year (null clears it), a document's cover picture (cover_id, a picture's id; null clears it), or a folder (into). move_files: files (file_ids, up to 50) into one folder (into). create_folder: a folder called name, inside into or at the top. change_folder: a folder (folder_id) renamed (name), put inside another (into), or moved one place up or down among its neighbours (order). restore_file: a file in the bin (file_id, from website_files with bin true) put back where it was, with the same id, so links to it work again; an earlier version (the bytes a replace took off a file) goes back on its file. A restore that would change who may open it (its members-only folder has gone) is refused and made in Harbour. into is a folder's id from website_files, or null for the top level (a file then sits in no folder). A move that would change who may open a file (members only) is refused and made in Harbour. Adding a file is upload_file; deleting one is delete_file; making a folder members only, opening it, or deleting it is folder_access. Names come back as {"${UNTRUSTED}": ...}.`,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         act: z.enum(ORGANISE_ACTS),
@@ -402,6 +421,11 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
           return { changed: true, id: f.id, name: f.title, file_name: f.filename, description: f.alt, year: f.year, folder: f.folderId ? { id: f.folderId, name: f.folderName } : null, harbour_link: link };
         }
         if (a.act === "move_files") return { moved: await media.moveFiles(actor, a.file_ids!, a.into ?? null), harbour_link: link };
+        if (a.act === "restore_file") {
+          const { restoreFile } = await import("./site-file-bin.js");
+          const back = await restoreFile(actor, a.file_id!);
+          return { restored: true, id: back.id, name: back.title, folder: back.folderId ? { id: back.folderId, name: lib.folders.find((x) => x.id === back.folderId)?.name ?? null } : null, harbour_link: link };
+        }
         if (a.act === "create_folder") {
           const made = await media.createFolder(actor, { name: a.name!, parentId: a.into ?? null });
           const { noteKeyCreated } = await import("./api-key-guard.js");
@@ -614,12 +638,85 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
       }),
   );
 
+  // 14 Dec 2026: a file added or replaced, and a page looked at, as on
+  // screen (services/agent-links.ts).
+  server.registerTool(
+    "upload_link",
+    {
+      description: `A link to send one file's bytes to, for upload_file: an HTTP POST of the file as the body with its Content-Type (${UPLOAD_TYPES.join(", ")}), for example curl --data-binary @report.pdf -H "Content-Type: application/pdf" <upload_url>. Single use, good for ${UPLOAD_LINK_MINUTES} minutes, at most ${UPLOAD_MAX_BYTES / 1024 / 1024} MB. Then call upload_file with its upload_id. Harbour never fetches a file from an address you give it.`,
+      annotations: READ_ONLY,
+      inputSchema: {},
+    },
+    (args) =>
+      screened(caller, "upload_link", args, async () => {
+        const { assertLibraryUpload } = await import("./site-media.js");
+        assertLibraryUpload(actor);
+        const { createUploadLink } = await import("./agent-links.js");
+        return createUploadLink(caller.key.id);
+      }),
+  );
+
+  server.registerTool(
+    "upload_file",
+    {
+      description: `Add a file to the website's library, as the Files screen's Upload does, with the same checks: a picture (JPEG or PNG, ${IMAGE_MAX_BYTES / 1024 / 1024} MB) is resized to fit a page; a document (PDF, Word, Excel or CSV, ${DOCUMENT_MAX_BYTES / 1024 / 1024} MB) must be what its type says; the same file twice is refused. The bytes: upload_id, after sending them to upload_link's address (any size), or content_base64 with content_type for a small file. file_name is the file's own name, with its extension. name is what the library calls it (from file_name if left out), into a folder's id from website_files (top level if left out), year and description as organise_files. replace_file_id puts the new bytes in an existing file instead, keeping its id, name, folder and every page that shows it: a picture for a picture, a document of the same type for a document. The old bytes go to the bin as an earlier version, which organise_files (restore_file) puts back. Returns the file's id, and its address on the site.`,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      inputSchema: {
+        upload_id: uuid.optional(),
+        content_base64: z.string().min(1).max(Math.ceil((UPLOAD_MAX_BYTES * 4) / 3) + 4).optional(),
+        content_type: z.enum(UPLOAD_TYPES as [string, ...string[]]).optional(),
+        file_name: z.string().min(1).max(200),
+        name: z.string().min(1).max(200).optional(),
+        into: uuid.nullable().optional(),
+        year: z.number().int().min(1000).max(9999).nullable().optional(),
+        description: z.string().max(1_000).optional(),
+        replace_file_id: uuid.optional(),
+        ...WRITE_ARGS,
+      },
+    },
+    (args) =>
+      screened(caller, "upload_file", args, async () => {
+        const { uploadForKey } = await import("./agent-website-files.js");
+        const out = await uploadForKey(actor, caller.key.id, args);
+        if (!args.replace_file_id) {
+          const { noteKeyCreated } = await import("./api-key-guard.js");
+          await noteKeyCreated(caller.key.id, mcpToolRequest("upload_file", args).path, out.id);
+        }
+        return out;
+      }, async () => {
+        const { uploadCheck } = await import("./agent-website-files.js");
+        return uploadCheck(actor, caller.key.id, args);
+      }),
+  );
+
+  server.registerTool(
+    "page_preview",
+    {
+      description: `A link to look at a website page by page_id, as a signed-out visitor would see it: version draft (its saved draft, as the editor's Preview shows it) or live (what the site shows now). Read-only, good for ${PREVIEW_LINK_MINUTES} minutes, and works while the site is Signed-in only, pictures included: open it in your own browser to check how a change looks. Not the homepage, whose named fields change_named_page's dry_run shows. Nothing on the page changes.`,
+      annotations: READ_ONLY,
+      inputSchema: { page_id: uuid, version: z.enum(["draft", "live"]).optional() },
+    },
+    (args) =>
+      screened(caller, "page_preview", args, async () => {
+        const { getPage } = await import("./site-pages.js");
+        const page = await getPage(actor, args.page_id);
+        if (!page) throw new ServiceError("not_found", "That page no longer exists");
+        // The homepage is drawn from its named fields by its own route, not as a page of blocks.
+        const { isFieldPage } = await import("../lib/site-fields.js");
+        if (isFieldPage(page.slug)) throw new ServiceError("invalid", "The homepage can't be previewed here: change_named_page's dry_run shows each field before and after.");
+        const draft = (args.version ?? "draft") === "draft";
+        if (!draft && !page.published) throw new ServiceError("invalid", "That page is not on the site: ask for its draft.");
+        const { createPreviewLink } = await import("./agent-links.js");
+        return { ...(await createPreviewLink(caller.key.id, page.id, draft)), version: draft ? "draft" : "live", address: `/${page.slug}`, harbour_link: pageInHarbour(page.id, page.slug) };
+      }),
+  );
+
   // Phase 3b: a file deleted, and a folder's access or the folder itself
   // (services/agent-website-files.ts).
   server.registerTool(
     "delete_file",
     {
-      description: `Delete a file from the website's library for good, by file_id (from website_files). A file placed on a page or event, or a document's cover, is refused: take it off there first.`,
+      description: `Delete a file from the website's library, by file_id (from website_files), into the Files screen's bin: nothing serves it from then on, and organise_files (restore_file) puts it back for ${BIN_DAYS} days, after which it goes for good. A file placed on a page or event, or a document's cover, is refused: take it off there first. Deleting from the bin for good is done in Harbour.`,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       inputSchema: { file_id: uuid, ...WRITE_ARGS },
     },
@@ -627,7 +724,15 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
       screened(caller, "delete_file", args, async () => {
         const { deleteFileForKey } = await import("./agent-website-files.js");
         const done = await deleteFileForKey(actor, args.file_id);
-        return { deleted: true, name: done.name, harbour_link: FILES_LINK() };
+        const { roleCan } = await import("../lib/capabilities.js");
+        // A home role's key deletes into a bin it does not reach: Website staff put it back.
+        const restore = roleCan(actor, "website", "write") ? "organise_files, act restore_file" : "Website staff can restore it from the Files screen's bin";
+        return { deleted: true, in_bin: true, name: done.name, restore_with: restore, harbour_link: FILES_LINK() };
+      }, async () => {
+        const { assertFileDelete } = await import("./agent-website-files.js");
+        await assertFileDelete(actor, args.file_id);
+        const { fileLinkLines } = await import("./site-media.js");
+        return { id: args.file_id, into_bin: true, links_that_stop_working: await fileLinkLines(actor, args.file_id) };
       }),
   );
 

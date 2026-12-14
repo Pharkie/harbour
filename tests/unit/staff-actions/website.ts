@@ -1,7 +1,7 @@
 // What Website's staff actions need, by the service file that holds
 // each (staff-actions-table.ts). Not a test file.
 
-import type { Entry } from "./types.js";
+import { NOTHING, type Entry } from "./types.js";
 
 export const WEBSITE_ACTIONS: Record<string, Record<string, Entry>> = {
   "agent-menu": { menuTree: "website read", assertMenuReorder: "website edit", reorderMenuForKey: "website edit", assertMenuMove: "website edit", moveMenuEntryForKey: "website edit",
@@ -10,13 +10,17 @@ export const WEBSITE_ACTIONS: Record<string, Record<string, Entry>> = {
     assertPageDelete: "website edit", deletePageForKey: "website edit", assertRedirectStop: "website edit", stopRedirectForKey: "website edit", assertOrganise: "website edit",
     assertNamedPageChange: "website edit", changeNamedPageForKey: "website edit", assertSectionSwitch: "website edit", switchSectionForKey: "website edit",
     assertSiteSwitchForKey: "settings edit", switchSiteForKey: "settings edit" },
-  "agent-website-files": { assertFileDelete: "website edit", deleteFileForKey: "website edit", assertFolderAccess: "website edit", folderAccessForKey: "website edit" },
+  "agent-website-files": { assertFileDelete: "website edit", deleteFileForKey: "website edit", assertFolderAccess: "website edit", folderAccessForKey: "website edit",
+    // content_base64 with no content_type: refused as invalid once the door is passed.
+    uploadCheck: ["website part or journal edit", NOTHING, { file_name: "x.csv", content_base64: "YQ==" }],
+    uploadForKey: ["website part or journal edit", NOTHING, { file_name: "x.csv", content_base64: "YQ==" }] },
+  "site-file-bin": { listBin: "website edit", restoreFile: "website edit", purgeFile: "website edit", emptyBin: "website edit" },
   "content-links": { brokenLinkReport: "website read", brokenLinkCounts: "website read", markLink: "website edit" },
   "site-addresses": { auditAddresses: "none", assertKeyKeepsForward: "none", assertAddressesFree: "none", auditDroppedForwards: "none" },
   "site-export": { exportWebsite: "website read" },
   "site-media": { listFolders: "website read", listFoldersWithLists: "website part or journal edit", listFilesWithLists: "website part or journal edit", assertLibraryUpload: "website part or journal edit", createFolder: "website edit", renameFolder: "website edit", setFolderMembersOnly: "website edit", moveFolder: "website edit",
-    moveFolderTo: "website edit", deleteFolder: "website edit", ensureFolder: "website edit", ensureFolderById: "website edit", listFiles: "website read", uploadFile: "website part or journal edit",
-    updateFile: "website edit", replaceFile: "website edit", moveFiles: "website edit", fileLinkLines: "website edit", deleteFile: "website edit", canReadMembersOnly: "none", listImages: "website read", listPictures: ["website read", "website"],
+    moveFolderTo: "website edit", deleteFolder: "website edit", ensureFolder: "website edit", ensureFolderById: "website edit", listFiles: "website read", uploadFile: "website part or journal edit", checkUpload: ["website part or journal edit", { bytes: new Uint8Array(), mime: "text/csv" }],
+    updateFile: "website edit", replaceFile: "website edit", replaceFileKeeping: "website edit", moveFiles: "website edit", fileLinkLines: "website edit", deleteFile: "website edit", canReadMembersOnly: "none", listImages: "website read", listPictures: ["website read", "website"],
     uploadPicture: ["website edit", "website"], describePicture: ["website edit", "website"] },
   "site-nav": { listNavTree: "website read", listNav: "website read", navTargets: "website read", setNav: "website edit", reorderNavLevel: "website edit", moveNavEntry: "website edit", planNavMove: "website edit",
     addNavEntry: "website edit", removeNavEntry: "website edit", planNavAdd: "website edit", planNavRemoval: "website edit" },

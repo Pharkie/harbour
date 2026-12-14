@@ -683,6 +683,17 @@ export async function dailyHousekeeping(now: Date = new Date()): Promise<void> {
         return n > 0 ? `cleared what Undo keeps from ${n} agent change(s)` : null;
       },
     ],
+    [
+      // A website file in the bin goes for good 30 days on
+      // (services/site-file-bin.ts), and a key's upload and preview links once
+      // they expire, with any bytes still waiting (services/agent-links.ts).
+      "website-bin",
+      async () => {
+        const n = await (await import("./site-file-bin.js")).purgeExpiredBin();
+        const l = await (await import("./agent-links.js")).pruneAgentLinks();
+        return n + l > 0 ? `deleted ${n} binned file(s) for good, ${l} expired agent link(s)` : null;
+      },
+    ],
   ];
   const failed: string[] = [];
   for (const [name, step] of steps) {

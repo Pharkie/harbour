@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
-import { circularOnly } from "../lib/capabilities";
+import { circularOnly, roleCan } from "../lib/capabilities";
+import { useBin, WebsiteFilesBin } from "./WebsiteFilesBin";
 import { Dialog } from "./Dialog";
 import { MeContext } from "./me-context";
 import { ListSearchBar } from "./ListSearchBar";
@@ -134,6 +135,9 @@ type Filters = typeof EMPTY_FILTERS;
 /** The tree's id for "in no folder at all". Not a uuid, so it can't collide
  *  with one. */
 const UNFILED = "unfiled";
+
+/** The tree's id for the bin (WebsiteFilesBin.tsx): a place, not a folder. */
+const BIN = "bin";
 
 /** Where the list is looking: everything, one folder's own files, or the
  *  unfiled pile. Navigation, not a facet — one place at a time, like Finder.
@@ -450,6 +454,7 @@ function FolderTree({
   onToggle,
   allCount,
   unfiledCount,
+  binCount,
 }: {
   tree: FolderNode<SiteFolderRow>[];
   sel: FolderSel;
@@ -458,8 +463,10 @@ function FolderTree({
   onToggle: (id: string) => void;
   allCount: number;
   unfiledCount: number;
+  /** Null for a role that has no bin (Website at Edit has it). */
+  binCount: number | null;
 }) {
-  const row = (selected: boolean, label: string, count: number, onClick: () => void, depth: number, disclosure?: { open: boolean; name: string; toggle: () => void }) => (
+  const row = (selected: boolean, label: string, count: number, onClick: () => void, depth: number, disclosure?: { open: boolean; name: string; toggle: () => void }, icon?: React.ReactNode) => (
     <div className="flex items-center" style={{ paddingLeft: `${depth * 14}px` }}>
       {/* 🛑 44px WITH A FINGER, COMPACT WITH A MOUSE (§61). On a phone the
           tree IS how you move between folders, so its rows are the
@@ -484,7 +491,7 @@ function FolderTree({
         onClick={onClick}
         className={`flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded px-1.5 py-1 text-left hover:bg-surface pointer-fine:min-h-0 ${selected ? "bg-surface font-medium" : ""}`}
       >
-        <span className="text-foreground-subtle">{selected ? <FolderOpen /> : <Folder />}</span>
+        <span className="text-foreground-subtle">{icon ?? (selected ? <FolderOpen /> : <Folder />)}</span>
         <span className="min-w-0 flex-1 break-words leading-snug">{label}</span>
         <span className="mono text-ui-xs text-foreground-subtle">{count}</span>
       </button>
@@ -516,6 +523,7 @@ function FolderTree({
         {row(sel === null, "All files", allCount, () => onSelect(null), 0)}
         {renderNodes(tree)}
         {unfiledCount > 0 && row(sel === UNFILED, "Unfiled", unfiledCount, () => onSelect(UNFILED), 0)}
+        {binCount !== null && row(sel === BIN, "Bin", binCount, () => onSelect(BIN), 0, undefined, <Trash />)}
       </div>
     </nav>
   );
@@ -610,6 +618,8 @@ export function WebsiteFiles() {
   // that make folders are not drawn.
   const me = useContext(MeContext);
   const own = !!me && circularOnly(me.roles);
+  const canBin = !!me && roleCan(me.roles, "website", "write");
+  const bin = useBin(canBin);
   const pickerItems = useMemo(() => folderPickerItems(own ? folders.filter((x) => x.system) : folders), [folders, own]);
 
   // What the cover picker offers: every picture in the library, whatever folder
@@ -669,14 +679,14 @@ export function WebsiteFiles() {
    *  anybody means by "click into the folder". None during a search: a result
    *  list is results. */
   const childFolders = useMemo(() => {
-    if (searching || effectiveSel === UNFILED) return [];
+    if (searching || effectiveSel === UNFILED || effectiveSel === BIN) return [];
     return effectiveSel === null ? tree : (selNode?.children ?? []);
   }, [searching, effectiveSel, tree, selNode]);
 
   // A selection has to stay visible: expand its ancestors whenever the tree
   // changes under it, and drop it if another session deleted the folder.
   useEffect(() => {
-    if (!sel || sel === UNFILED) return;
+    if (!sel || sel === UNFILED || sel === BIN) return;
     const node = flat.find((n) => n.id === sel);
     if (!node) {
       setSel(null);
@@ -744,7 +754,7 @@ export function WebsiteFiles() {
   // ── Folder acts, all inline ───────────────────────────────────────────────
 
   const [creating, setCreating] = useState(false);
-  const createIn = effectiveSel && effectiveSel !== UNFILED ? effectiveSel : null;
+  const createIn = effectiveSel && effectiveSel !== UNFILED && effectiveSel !== BIN ? effectiveSel : null;
   const createFolder = async (name: string) => {
     if (!name.trim()) return;
     const ok = await run(() => api("POST", "/api/website/folders", { name, parentId: createIn }));
@@ -790,11 +800,12 @@ export function WebsiteFiles() {
    *  Document list that shows it. */
   const fileDeleteConsequence = (file: SiteFile): string => {
     const lists = fileLists[file.id] ?? [];
-    const from = lists.length ? ` and from the Document ${lists.length === 1 ? "list" : "lists"} on ${joinAnd(lists)}` : "";
-    const removed = `The file is removed from the library${from}.`;
+    const from = lists.length ? `, and comes off the Document ${lists.length === 1 ? "list" : "lists"} on ${joinAnd(lists)}` : "";
+    // A home role deletes into a bin only Website reaches (services/site-file-bin.ts).
+    const removed = `The file goes to the bin${from}.${canBin ? "" : " Website staff can restore it."}`;
     if (confirmLinks === "failed") return `${removed} Couldn't check what links to this file.`;
-    if (confirmLinks?.length) return `${removed} ${confirmLinks.length === 1 ? "This links" : "These link"} to it and will stop working: ${confirmLinks.join("; ")}.`;
-    return `${removed} Any link to it stops working.`;
+    if (confirmLinks?.length) return `${removed} ${confirmLinks.length === 1 ? "This links" : "These link"} to it and will stop working until it is restored: ${confirmLinks.join("; ")}.`;
+    return `${removed} Any link to it stops working until it is restored.`;
   };
 
   // Position among siblings, for the reorder arrows.
@@ -841,6 +852,7 @@ export function WebsiteFiles() {
       await api("DELETE", `/api/website/files/${confirming.id}`);
       setConfirming(null);
       await reload();
+      await bin.reload();
     } catch (e) {
       // Most often "that file is on /a and /b" — the service refusing rather
       // than a failure, so it belongs on the page, not in the dialog.
@@ -874,6 +886,7 @@ export function WebsiteFiles() {
         onToggle={(id) => setExpanded((prev) => toggleIn(prev, id))}
         allCount={files?.length ?? 0}
         unfiledCount={(files ?? []).filter((file) => file.folderId === null).length}
+        binCount={bin.files === null ? null : bin.files.length}
       />
       <hr />
     </>
@@ -979,6 +992,10 @@ export function WebsiteFiles() {
         </label>
       </ListSearchBar>
 
+      {effectiveSel === BIN ? (
+        <WebsiteFilesBin files={bin.files} reload={bin.reload} onRestored={reload} folders={pickerItems.map((f) => ({ id: f.id, label: f.label }))} />
+      ) : (
+      <>
       {/* The place being looked at, and everything you can do to it. This bar
           IS the folder manager — there is no other screen. */}
       <div className="flex min-h-12 flex-wrap items-center gap-2 border-b border-border px-7 py-2">
@@ -1503,6 +1520,9 @@ export function WebsiteFiles() {
           </>
         )}
       </div>
+
+      </>
+      )}
 
       <Dialog
         open={!!confirming}

@@ -1,0 +1,22 @@
+---
+import PageBlocks from "../../components/site/PageBlocks.astro";
+import ProseLayout from "../../layouts/ProseLayout.astro";
+import { browserTitle } from "../../lib/site-blocks.js";
+import { previewCovers, previewPage } from "../../services/agent-links.js";
+
+// A key's preview link (services/agent-links.ts, `page_preview`): a page, its
+// draft or what the site shows, as a signed-out visitor sees it, for 15
+// minutes. Read-only, never indexed, never cached. The token is the whole of
+// the authority, so it passes the Signed-in only gate (lib/site-offline.ts).
+export const prerender = false;
+
+const found = await previewPage(Astro.params.token ?? "");
+Astro.response.headers.set("X-Robots-Tag", "noindex, nofollow");
+Astro.response.headers.set("Cache-Control", "no-store");
+if (!found) return Astro.rewrite("/404");
+---
+
+{/* Drawn as EditablePage draws a page, kept out of search. */}
+<ProseLayout noindex title={browserTitle(found.page)} heading={found.page.heading} description={found.page.description || undefined} date={found.page.date} draftPreview={found.draft}>
+  <PageBlocks content={found.page} slug={found.slug} pictureUrl={previewCovers(Astro.params.token ?? "")} />
+</ProseLayout>

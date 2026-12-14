@@ -76,6 +76,15 @@ describe("signed-in only: what a signed-out visitor may still reach", () => {
     expect(signedInOnlyExempt("/events/x/%66eedback")).toBe(true);
   });
 
+  it("lets a key's preview and upload links through, their tokens their authority, and nothing beside them", () => {
+    expect(signedInOnlyExempt("/agent-preview/abc")).toBe(true);
+    expect(signedInOnlyExempt("/agent-preview/abc/image/00000000-0000-0000-0000-000000000001")).toBe(true);
+    expect(signedInOnlyExempt("/api/agent-upload/abc")).toBe(true);
+    for (const path of ["/agent-preview", "/agent-preview/abc/more", "/agent-preview/abc/image", "/agent-preview/abc/image/x/y", "/api/agent-upload", "/api/agent-upload/abc/more", "/agent-previews/abc"]) {
+      expect(signedInOnlyExempt(path), `${path} must be gated`).toBe(false);
+    }
+  });
+
   it("🛑 gates the new mark's files, by the same list the build leaves out of the static files", async () => {
     const { GATED_BRAND_FILES: built } = await import("../../src/integrations/site-public.mjs");
     expect([...built].sort()).toEqual([...GATED_BRAND_FILES].sort());

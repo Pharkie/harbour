@@ -47,6 +47,9 @@ export const PUBLIC_API_ROUTES = [
   "POST /api/email-preferences",
   "POST /api/events/[id]/dietary",
   "POST /api/events/[id]/feedback/answer",
+  // An API key's upload link: an agent's shell sends a file's bytes with no
+  // session, and the token is its authority (services/agent-links.ts).
+  "POST /api/agent-upload/[token]",
 
   // The public site's forms.
   "POST /api/contact",
@@ -130,6 +133,8 @@ const OWN_BODY_LIMIT = new Set<(typeof PUBLIC_API_ROUTES)[number]>([
   "POST /api/ext/[key]/webhook",
   "POST /api/oidc/token",
   "POST /api/events/[id]/proposals",
+  // Caps itself at the library's largest file (agent-links.ts UPLOAD_MAX_BYTES).
+  "POST /api/agent-upload/[token]",
 ]);
 
 /** The body cap for this request, or null when it has none here. */

@@ -130,11 +130,17 @@ const SIGNED_IN_ONLY_API: readonly RegExp[] = [
   /^\/api\/subscribe\/confirm$/,
   /^\/api\/email-preferences$/,
   /^\/api\/events\/[^/]+\/(dietary|feedback\/answer)$/,
+  // An API key's upload link, its token its authority (services/agent-links.ts).
+  /^\/api\/agent-upload\/[^/]+$/,
 ];
 
 /** An event's own emailed links: the feedback form and the speaker's dietary
  *  form, each carrying its token in the query. */
 const EVENT_TOKEN_PAGE = /^\/events\/[^/]+\/(feedback|dietary)$/;
+
+/** An API key's preview link to a page, its token its authority
+ *  (services/agent-links.ts `page_preview`). */
+const AGENT_PREVIEW_PAGE = /^\/agent-preview\/[^/]+(\/image\/[^/]+)?$/;
 
 /**
  * 🛑 THE GATED BRAND FILES (not shown signed out before launch).
@@ -160,5 +166,5 @@ export function signedInOnlyExempt(pathname: string): boolean {
   if (GATED_BRAND_FILES.includes(path.replace(/\/+$/, ""))) return false;
   if (siteOfflineExempt(path)) return true;
   if (path === "/api" || path.startsWith("/api/")) return SIGNED_IN_ONLY_API.some((re) => re.test(path));
-  return EVENT_TOKEN_PAGE.test(path) || SIGNED_IN_ONLY_PAGES.some((p) => path === p || path.startsWith(`${p}/`));
+  return EVENT_TOKEN_PAGE.test(path) || AGENT_PREVIEW_PAGE.test(path) || SIGNED_IN_ONLY_PAGES.some((p) => path === p || path.startsWith(`${p}/`));
 }

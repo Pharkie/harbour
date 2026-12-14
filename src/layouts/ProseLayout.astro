@@ -27,15 +27,17 @@ interface Props {
   date?: string;
   /** Forwarded to SiteLayout — the draft-preview warning bar. */
   draftPreview?: boolean;
+  /** Forwarded to SiteLayout: kept out of search, as an agent's preview is. */
+  noindex?: boolean;
 }
-const { title, active = "", kicker, heading, lead, description, date, draftPreview = false } = Astro.props;
+const { title, active = "", kicker, heading, lead, description, date, draftPreview = false, noindex = false } = Astro.props;
 const path = Astro.url.pathname.replace(/\/$/, "") || "/";
 // A page is its heading, then its text: with no lead between them the head
 // gives up its bottom space and the text sits a short step below.
 const placed = sectionOfPage(await publicSections(), path);
 ---
 
-<SiteLayout title={title} active={active} description={description ?? lead} draftPreview={draftPreview}>
+<SiteLayout title={title} active={active} description={description ?? lead} draftPreview={draftPreview} noindex={noindex}>
   {
     placed ? (
       <>
