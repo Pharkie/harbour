@@ -506,8 +506,17 @@ export const eventTickets = pgTable("event_tickets", {
    *  but every "who's coming" query excludes it and the seat is freed. */
   cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
   cancellationReason: text("cancellation_reason"),
+  /** Where the seat came from: the WordPress payments import's
+   *  `wp:item:<line item id>:<place number>`, unique so a re-run never doubles
+   *  a seat. Null on a seat Harbour made. */
+  sourceRef: text("source_ref"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [index("event_tickets_member_idx").on(t.memberId), index("event_tickets_zoom_registrant_idx").on(t.zoomRegistrantId), index("event_tickets_ticket_type_idx").on(t.ticketTypeId)]);
+}, (t) => [
+  index("event_tickets_member_idx").on(t.memberId),
+  index("event_tickets_zoom_registrant_idx").on(t.zoomRegistrantId),
+  index("event_tickets_ticket_type_idx").on(t.ticketTypeId),
+  uniqueIndex("event_tickets_source_ref_idx").on(t.sourceRef).where(sql`${t.sourceRef} is not null`),
+]);
 
 // Automated reminders for an event. Two KINDS share this table + the pg-boss
 // schedule:
