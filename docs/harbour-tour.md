@@ -1,60 +1,73 @@
-# One conference. Two sides of membership.
+# Your membership organisation, all in one place
 
-[Watch the film](media/harbour-tour.mp4?raw=1) · [Try Harbour yourself](getting-started.md)
+[Watch the Harbour tour](media/harbour-tour.mp4?raw=1) · [Try Harbour yourself](getting-started.md)
 
-The film follows a fictional conference team and Sam, a student member.
-It uses Harbour’s sample database with a travel grants page and a free
-member ticket added for the film. The soundtrack is instrumental.
+The film uses fictional records in Harbour. The music is instrumental, with no
+narration. The AI example uses scripted edits in the application, and the card
+payment is simulated.
 
-## The organisers
+## For organisers
 
-**00:00 · Harbour**
-The team sets the price. Sam books a place. Harbour keeps both sides up to date.
+**00:06 · Manage your members**
 
-**00:08 · Website**
-An organiser opens the existing Conference travel grants page, adds “Apply by
-1 February” and saves the draft.
+An organiser searches for Sam Trainee, opens Sam’s record and changes the
+sign-in email address.
 
-**00:18 · Events**
-The organiser opens the annual conference and checks the ticket types.
-Admission is free for members. The standard ticket costs £95.
+**00:14 · Collect membership fees automatically**
 
-**00:29 · Email campaigns**
-The team looks back at last spring’s invitation. The campaign shows that
-132 people clicked and 41 booked.
+The organiser changes the annual student fee from £35 to £40. Stripe collects
+recurring fees and Harbour sends renewal reminders.
 
-**00:37 · AI assistant**
-An example request to a [connected assistant](agents.md) reads “Draft an
-invitation to the conference. Tell members their ticket is free and link to
-the travel grants page.” The organiser reviews and sends it in Harbour.
+**00:23 · Edit your website**
 
-## Sam’s experience
+The organiser adds “Apply by 1 February” to the Travel grants page, publishes
+the change and checks the page on the website.
 
-**00:45 · My account**
-Sam’s account shows an active student membership. Sam follows the link
-from bookings to the events calendar.
+**00:31 · Create an event**
 
-**00:53 · Booking**
-Sam opens the conference. Harbour has already selected the free member ticket.
-Sam chooses **Register · free** and sees the confirmation. The booking is in
-Sam’s account.
+The Reading Group will meet on Tuesday 9 March. The organiser sets the price
+at £20 for the public and £15 for members, then opens bookings.
 
-**01:08 · Journal**
-The same sign-in gives Sam full access to the journal. Sam opens “The
-unsayable in clinical practice” and scrolls from the abstract into the article.
+**00:41 · Send email campaigns**
 
-## Back in the office
+The organiser chooses active members, writes an invitation and checks the
+preview before saving the draft.
 
-**01:18 · People**
-The organiser searches for Sam Trainee and opens History. The annual
-conference booking appears alongside the date Sam joined.
+**00:49 · Publish an academic journal**
 
-**01:28 · Reports**
-The organiser opens Conference tickets. The report now shows one ticket,
-one member and no non-members.
+The editor reviews the articles in an issue of the Journal of Example Studies.
+On the website, a reader opens “Mourning as a mode of attention”, an
+open-access article.
 
-**01:39 · Harbour**
-One booking. One record. [github.com/Pharkie/harbour](https://github.com/Pharkie/harbour).
+**00:57 · View live reports**
+
+The membership report shows how many active members belong to each tier.
+
+**01:04 · Built for AI agents**
+
+An organiser asks a [connected agent](agents.md) to help.
+
+> Our event speaker is ill. Move the reading group to next Tuesday and
+> revise the draft email.
+
+The event moves from 9 to 16 March. The invitation now shows the new date
+and explains why it changed. It stays in drafts for review.
+
+## For members
+
+**01:16 · Book and pay online**
+
+Sam books the Reading Group for 16 March. Harbour has already selected the
+£15 member rate. Sam pays by card and sees the booking confirmation.
+
+**01:26 · Put members in control**
+
+Sam finds the booking in the same account as the membership details, then
+updates and saves a new home address.
+
+**01:35 · More time for what brings you together**
+
+Free, open-source membership software. [Try Harbour](getting-started.md).
 
 Music in the film is [Upbeat by atlasaudio](https://pixabay.com/music/upbeat-upbeat-613343/)
 under the [Pixabay Content License](https://pixabay.com/service/license-summary/).

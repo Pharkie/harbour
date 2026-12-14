@@ -13,7 +13,7 @@ member price, and Harbour stops sending them reminders to book. Once the
 organiser records attendance, the member can download their certificate from
 the same account they use to renew and read your journal.
 
-[![One conference, two sides of membership. Watch the Harbour film (1 minute 42 seconds).](docs/images/harbour-tour.svg)](docs/media/harbour-tour.mp4?raw=1)
+[![Your membership organisation, all in one place. Watch the Harbour tour (1 minute 42 seconds).](docs/images/harbour-tour.svg)](docs/media/harbour-tour.mp4?raw=1)
 
 [Watch the film](docs/media/harbour-tour.mp4?raw=1) ·
 [Read the tour](docs/harbour-tour.md) ·
@@ -74,17 +74,16 @@ authentication for staff and combine [roles](docs/roles.md) when a volunteer
 takes on more than one job. When the next organiser takes over, the bookings
 and correspondence are already there.
 
-### Run Harbour through your AI assistant
+### Built for AI agents
 
-> Copy last year’s conference as a draft. Keep the ticket prices, speakers
-> and booking questions. Draft an invitation for members.
+> Our event speaker is ill. Move the reading group to next Tuesday and
+> revise the draft email.
 
 Staff can do this in plain language without opening the admin website. Harbour
 has a [built-in Model Context Protocol (MCP) server](docs/agents.md). Connect a
-compatible assistant to look up members, edit drafts, prepare events and draft
-campaigns.
+compatible AI agent to look up members, update events and draft campaigns.
 
-You decide who can connect and what each assistant can do. An expiring,
+You decide who can connect and what each agent can do. An expiring,
 revocable key can narrow a staff member’s permissions, never expand them. Staff
 can review an agent’s actions in Harbour. Sending a campaign, moving money and
 changing permissions still require a person signed in to Harbour.
