@@ -49,12 +49,15 @@ export function EraseDialog({
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Set when the person is erased but Mailchimp refused: the office must act.
+  const [mailchimpLeft, setMailchimpLeft] = useState(false);
   const nameFieldRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setTyped("");
     setError(null);
+    setMailchimpLeft(false);
     setLoadError(null);
     setInventory(null);
     fetch(`/api/members/${memberId}/filing`)
@@ -93,8 +96,13 @@ export function EraseDialog({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ action: "erase", typedName: typed }),
       });
-      const d: { ok?: boolean; error?: string } = await r.json();
+      const d: { ok?: boolean; error?: string; mailchimpFailed?: number } = await r.json();
       if (!r.ok || !d.ok) throw new Error(d.error ?? `HTTP ${r.status}`);
+      if (d.mailchimpFailed) {
+        setMailchimpLeft(true);
+        setBusy(false);
+        return;
+      }
       onErased();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn’t erase this record.");
@@ -116,19 +124,32 @@ export function EraseDialog({
         <>
           {/* Destructive FIRST in the markup: on mobile the footer reverses so
               the way out takes the bottom edge, where a thumb lands by accident. */}
-          <button type="button" className="btn btn-destructive-solid" disabled={!matches || busy || !inventory} onClick={erase}>
-            {busy ? "Erasing…" : "Erase this record"}
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
-            Keep the record
-          </button>
+          {mailchimpLeft ? (
+            <button type="button" className="btn btn-ghost" onClick={onErased}>
+              Done
+            </button>
+          ) : (
+            <>
+              <button type="button" className="btn btn-destructive-solid" disabled={!matches || busy || !inventory} onClick={erase}>
+                {busy ? "Erasing…" : "Erase this record"}
+              </button>
+              <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
+                Keep the record
+              </button>
+            </>
+          )}
         </>
       }
     >
+      {mailchimpLeft && (
+        <p className="text-ui-sm text-danger" role="alert">
+          Erased, but Mailchimp refused to delete their contact. Delete it in Mailchimp by hand.
+        </p>
+      )}
       {loadError && <p className="text-ui-sm text-danger">{loadError}</p>}
       {!inventory && !loadError && <p className="text-ui-sm text-foreground-subtle">Working out what would be erased…</p>}
 
-      {inventory && (
+      {inventory && !mailchimpLeft && (
         <>
           <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
             <div>

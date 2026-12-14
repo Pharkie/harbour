@@ -152,6 +152,7 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
   // Seeing the inventory is a people:write action, not an admin one.
   const [cfg] = await db.select({ years: appSettings.retentionYears }).from(appSettings).limit(1);
   const years = cfg?.years ?? 6;
+  const mailchimp = await (await import("./mailchimp-sync.js")).mailchimpErasureApplies();
 
   const kept = [
     ...keptLinks.map(({ kept: k }, i) => ({ label: countOf(linked[i]!, ...k.label), count: linked[i]!, reason: k.reason(years) })),
@@ -178,6 +179,7 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
       // (photograph, insurance certificates, CPD evidence, supervision
       // confirmations), which the erase removes from storage.
       { label: countOf(files, "uploaded file"), count: files },
+      ...(mailchimp ? [{ label: "Mailchimp contact, permanently", count: null }] : []),
       // The duplicates merged into them go too: the same person, so the same erasure.
       ...(duplicates.length
         ? [{ label: `${countOf(duplicates.length, "merged record")}: ${duplicates.map((d) => nameOf(d) || "(no name)").join(", ")}`, count: null }]
@@ -190,7 +192,7 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
 
 /** `storage`: a file could not be deleted, so nothing was erased.
  *  `still_a_member`: the membership is live (or a join is in flight). */
-export type EraseResult = { ok: true } | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "still_a_member" };
+export type EraseResult = { ok: true; mailchimpFailed?: number } | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "still_a_member" };
 
 /**
  * The one definition of an erased person's email fingerprint.
@@ -270,6 +272,12 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   const removed = await Promise.all(keys.map((k) => deleteObject(k, { everywhere: true })));
   if (removed.includes(false)) return { ok: false, reason: "storage" };
 
+  // 🛑 MAILCHIMP, WHILE THE ADDRESSES CAN STILL BE READ: once the rows go, no
+  // sync can find them to archive, and archiving would keep name and email
+  // anyway. A failure does not stop the erase (no retry queue): it is recorded
+  // below and told to the office, who remove the contact by hand.
+  const { failed: mailchimpFailed } = await (await import("./mailchimp-sync.js")).deleteFromMailchimpForErasure(records.map((r) => r.email));
+
   // Audit before any row changes, and deliberately: `audit_log.subject_id` is
   // `on delete set null`, so the row survives the person and keeps
   // `subject_label`. Writing it afterwards would work too, but writing it first
@@ -280,7 +288,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     action: "member.deleted",
     subjectId: memberId,
     subjectLabel: nameOf(person),
-    detail: { erased: true, restorable: false, files: keys.length, ...(duplicates.length ? { mergedRecords: duplicates.length } : {}) },
+    detail: { erased: true, restorable: false, files: keys.length, ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpFailed ? { mailchimpFailed } : {}) },
   });
 
   for (const record of records) await eraseRecord(record, record === person);
@@ -294,7 +302,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     const { noticeStaffRecordEnded } = await import("./staff-change-notice.js");
     void noticeStaffRecordEnded({ actor, kind: "erased", name: nameOf(person), roles: heldStaffRoles, email: person.email });
   }
-  return { ok: true };
+  return mailchimpFailed ? { ok: true, mailchimpFailed } : { ok: true };
 }
 
 type ErasedRecord = { id: string; email: string; sourceRef: string | null; fullName: string | null; firstName: string | null; lastName: string | null };

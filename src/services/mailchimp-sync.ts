@@ -4,7 +4,7 @@ import { db } from "../db/client.js";
 import { emailSuppressions, mailchimpCampaigns, memberCommunications, memberNotes, members } from "../db/schema/index.js";
 import { consentingPeople, mailableSharedViews } from "./campaigns.js";
 import { extensionConfig, extensionLive, recordExtensionSync } from "./extensions.js";
-import { accountBillableContacts, archiveMember, audienceStats, campaignRecipients, isMailchimpConfigured, listAudienceEmails, listSentCampaigns, planHeadroom, setMemberTags, upsertMember, verifyAudience } from "./mailchimp.js";
+import { accountBillableContacts, archiveMember, audienceStats, campaignRecipients, deleteMemberPermanently, isMailchimpConfigured, listAudienceEmails, listSentCampaigns, planHeadroom, setMemberTags, upsertMember, verifyAudience } from "./mailchimp.js";
 
 // Harbour → Mailchimp projection (docs/extensions.md). services/mailchimp.ts is the
 // dumb API client; this decides WHO to sync and WHICH tags they get.
@@ -220,6 +220,31 @@ async function archiveNoLongerConsenting(audienceId: string, reachable: Set<stri
     if (res.ok) archived += 1;
   }
   return archived;
+}
+
+/** Whether erasing a person reaches Mailchimp (live extension, key, audience, and
+ *  a write the audience rules allow). Unconfigured, as on dev, is quietly no. */
+export async function mailchimpErasureApplies(): Promise<boolean> {
+  const state = await ready();
+  return state.ok && !refusesLiveWrite(state.audienceId, undefined);
+}
+
+/**
+ * Permanently delete these addresses from the audience, for erasure. Returns how
+ * many could not be deleted; unconfigured is zero (nothing to do). Never throws.
+ */
+export async function deleteFromMailchimpForErasure(emails: string[]): Promise<{ failed: number }> {
+  const state = await ready();
+  if (!state.ok || refusesLiveWrite(state.audienceId, undefined)) return { failed: 0 };
+  let failed = 0;
+  for (const email of new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean))) {
+    try {
+      if (!(await deleteMemberPermanently(state.audienceId, email)).ok) failed += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  return { failed };
 }
 
 /** Sync one person immediately — for the moment their consent changes, so an
