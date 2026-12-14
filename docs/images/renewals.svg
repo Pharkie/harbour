@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 536" role="img" aria-labelledby="title desc">
   <title id="title">From the renewals report to a member’s record</title>
-  <desc id="desc">An illustrated example. The report separates automatic and manual renewals. Opening Ruth Marchant’s overdue row shows her active membership, manual renewal date and the option to send a message.</desc>
+  <desc id="desc">An illustrated example. The report separates automatic and manual renewals. Opening Ruth Marchant’s row shows that she is still active during the grace period.</desc>
   <style>
     text { font: 17px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #332b25 }
     .serif { font: bold 27px Georgia, serif }
@@ -42,9 +42,10 @@
     <text x="188" y="36" class="muted">People</text>
     <text x="270" y="36" class="muted">Website</text>
     <text x="363" y="36" class="muted">Events</text>
-    <text x="445" y="36" class="muted">Emails</text>
-    <text x="528" y="36" class="white">Reports</text>
-    <path d="M528 46h62" stroke="#fff" stroke-width="2"/>
+    <text x="445" y="36" class="muted">Journal</text>
+    <text x="534" y="36" class="muted">Emails</text>
+    <text x="614" y="36" class="white">Reports</text>
+    <path d="M614 46h62" stroke="#fff" stroke-width="2"/>
     <text x="758" y="36" class="muted">View site ↗</text>
     <text x="863" y="36" class="muted">Settings</text>
     <circle cx="958" cy="29" r="18" fill="#176f71"/>
@@ -81,16 +82,17 @@
     <text x="50" y="450">Ruth Marchant</text><text x="302" y="450">International member</text>
     <text x="565" y="450">4 Dec 2026 (overdue)</text><text x="836" y="450">Manual</text>
     <rect y="482" width="1000" height="54" fill="#155e61"/>
-    <text x="32" y="516" class="white bold">Who needs a reminder? Look for an overdue manual renewal.</text>
+    <text x="32" y="516" class="white bold">Harbour sends renewal reminders automatically. Open a name to check the details.</text>
     <path class="pointer" d="M0 0L2 28L9 21L15 34L21 31L15 18L25 17Z" fill="#16120f" stroke="white" stroke-width="2"/>
     <g class="profile">
-      <rect x="165" width="450" height="58" fill="#16120f"/>
+      <rect x="165" width="545" height="58" fill="#16120f"/>
       <text x="188" y="36" class="white">People</text>
       <path d="M188 46h54" stroke="white" stroke-width="2"/>
       <text x="270" y="36" class="muted">Website</text>
       <text x="363" y="36" class="muted">Events</text>
-      <text x="445" y="36" class="muted">Emails</text>
-      <text x="528" y="36" class="muted">Reports</text>
+      <text x="445" y="36" class="muted">Journal</text>
+      <text x="534" y="36" class="muted">Emails</text>
+      <text x="614" y="36" class="muted">Reports</text>
       <rect y="58" width="1000" height="478" fill="white"/>
       <text x="32" y="98" class="small">People　 /　 ← back　 /　 R. Marchant</text>
       <path d="M0 117H1000" class="rule"/>
@@ -110,7 +112,7 @@
       <text x="50" y="395">Tier</text><text x="294" y="395">International member</text>
       <text x="50" y="442">Renews</text><text x="294" y="442" class="bold">Fri 4 Dec 2026, manual</text>
       <rect y="482" width="1000" height="54" fill="#155e61"/>
-      <text x="32" y="516" class="white bold">Ruth is still active. Check her renewal date and message her from here.</text>
+      <text x="32" y="516" class="white bold">Ruth’s renewal is overdue, but her membership is still active during the grace period.</text>
     </g>
   </g>
   <rect x=".5" y=".5" width="999" height="535" rx="14" fill="none" stroke="#807568" stroke-opacity=".35"/>

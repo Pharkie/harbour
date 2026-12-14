@@ -2,90 +2,138 @@
   <img src="docs/images/harbour-wordmark.svg" alt="Harbour" width="310">
 </h1>
 
-<p align="center"><strong>Open-source membership software for societies and professional associations</strong></p>
+<p align="center"><strong>Free, open-source CRM for membership organisations</strong></p>
 
 <p align="center">
   <a href="#try-harbour-locally">Try locally</a> ·
-  <a href="docs/self-hosting.md">Self-host</a> ·
-  <a href="docs/architecture.md">Architecture</a>
+  <a href="#publish-an-academic-journal">Journal publishing</a> ·
+  <a href="#hosting-and-costs">Hosting and costs</a>
 </p>
 
-Harbour brings your member register, renewals, event bookings and email together.
-When a member asks about a missed renewal, you can check their membership,
-see what you’ve already sent and reply from the same record.
+Harbour helps professional associations, learned societies and member networks
+manage people, collect membership fees, take event bookings and send email
+campaigns. Organisations that publish an academic journal can run it in
+Harbour too.
 
-Members can renew, update their details and book events on your own website.
-Your team runs the office from a browser. You host Harbour yourself and can
+**One membership connects it all.** Someone joins on your website, books a
+conference at the member rate and reads the latest issue of your journal
+with the same sign-in. When their membership renews, nobody has to update
+a separate ticketing list or journal subscription.
+
+## Is Harbour a good fit?
+
+Harbour is for teams that have outgrown spreadsheets or spend hours keeping
+separate systems in sync. A volunteer committee can run membership and events
+together. A professional body can give its finance team, membership office
+and journal editors different views of the same organisation.
+
+- **Manage people in one place.** A member can also be a speaker, donor and
+  committee officer. [One record](docs/people-model.md) connects their
+  bookings, payments and correspondence. Members can update their own details
+  online.
+
+- **Collect fees and manage renewals.** Set membership tiers and prices.
+  Stripe collects recurring fees automatically. Harbour sends renewal
+  reminders and tracks overdue renewals and failed payments. Treasurers can
+  report on income from subscriptions, ticket sales and donations, and manage
+  Gift Aid.
+- **Manage events and bookings.** Offer member and public prices,
+  concessions and waiting lists. Attendees can find their bookings and
+  online joining links in their account. Organisers can record attendance
+  and collect feedback.
+- **Keep your organisation connected.** Email one person or send a campaign
+  to a group. Harbour keeps message history, consent and unsubscribe
+  preferences with each person’s record.
+- **Publish a searchable member directory.** Let visitors find members by
+  name or location. Members choose whether to appear. Harbour obscures exact
+  locations by deliberately offsetting each map pin. The included directory
+  is designed for therapists and uses practice-specific filters.
+- **Set fine-grained permissions.** A conference organiser can manage just
+  the conference. A committee chair can see trends without opening individual
+  records. Combine [staff roles](docs/roles.md) when one person has several jobs.
+
+## Publish an academic journal
+
+Harbour can publish and host your journal without a separate installation of
+Open Journal Systems (OJS). Make articles open access or include them in
+membership. Harbour checks access against the same membership record used
+for renewals and event prices.
+
+**For readers**, full-text search reaches inside articles across the archive.
+Narrow results by decade, article type or access, then read in the browser,
+jump between sections or download a PDF where available.
+
+**For editorial teams**, manage issues, articles, authors and DOIs, and see
+which articles people read. The [publishing tools](scripts/pipeline/README.md)
+can turn a whole-issue PDF into individual articles in HTML, PDF and JATS XML.
+
+## See how the records connect
+
+**Illustrated walkthrough with fictional data.** This simplified animation
+shows the staff interface with Journal enabled. Harbour sends reminders
+automatically. Staff can open a renewal to answer a member’s question.
+
+![Illustration of the Renewals due report and Ruth Marchant’s record. Her renewal date has passed, but her membership is still active during the grace period.](docs/images/renewals.svg)
+
+## Hosting and costs
+
+Harbour is free to use and modify under the [Apache 2.0 licence](LICENSE).
+There are no per-member or staff licence fees. You run one installation for
+your organisation, under your own domain, and can
 [export your membership records](docs/data-export.md).
 
-![Illustrated demo of the Renewals due report. Ruth Marchant’s manual renewal is overdue. Opening her record shows she’s still active and offers a button to message her.](docs/images/renewals.svg)
+You’ll need someone comfortable administering Linux, Docker and PostgreSQL
+to handle updates, backups and recovery. As a starting point, budget
+**£20 a month** for a Linux virtual server. A small installation can run on
+2 vCPUs and 4 GB of RAM if you build the Docker image elsewhere.
 
-*One example with fictional data. Select a name in the renewals report to check
-the member’s status before sending a reminder.*
-
-## What can your team do with Harbour?
-
-- **Run the renewal round.** See who renews automatically, who needs a reminder
-  and whose payment failed. Manage membership tiers, lapses and Gift Aid.
-- **Fill an event.** Set member and public prices, offer concessions, manage a
-  waiting list and track attendance. Members can find their online joining
-  links in their account.
-- **Keep in touch.** Send a personal reply or a campaign. See past messages
-  on each person’s record and keep newsletter preferences and unsubscribes
-  together.
-- **Share the work.** Give a treasurer, events organiser or membership
-  secretary [access for their role](docs/roles.md). A member who also speaks
-  at an event or joins the committee still has [one record](docs/people-model.md).
-
-Harbour also includes a searchable therapist directory with approximate map
-locations. Societies that publish a journal can offer searchable articles,
-assign DOIs and see readership figures.
+Budget separately for your domain, off-site backups, Amazon SES email
+delivery and Stripe payment processing. See the
+[self-hosting guide](docs/self-hosting.md) for the production setup.
 
 ## Try Harbour locally
 
-The demo includes 700 fictional members, sample events and staff logins.
-You need [Bun](https://bun.sh), Git and Docker with Compose. No payment or
-email account is needed. Without Stripe, people can reserve a place. Without
-Amazon SES, Harbour records email without delivering it.
+This demo includes 700 fictional members, six events and a journal with
+six issues and 21 articles. You need [Bun](https://bun.sh), Git and Docker
+with Compose. No external accounts are required. Without Stripe, people can
+reserve a place. Without Amazon SES, Harbour records messages locally.
 
-In a fresh checkout, run these commands in a Mac or Linux terminal.
-The `sed` step puts uploaded files in the project’s local development folder.
+Run these commands in a fresh checkout on macOS or Linux. They put uploads
+in a local folder and enable the optional journal before loading the demo.
 
 ```bash
 git clone https://github.com/Pharkie/harbour.git
 cd harbour
 bun install
 sed 's|^STORAGE_DIR=.*|STORAGE_DIR=./.dev-uploads|' .env.example > .env
+sed 's/journal: false/journal: true/' src/site/config.example.ts > src/site/config.ts
 docker compose up -d --wait postgres
 bun run db:migrate
 bun run db:seed
 bun run dev
 ```
 
-### Follow a renewal
+### Three things to try
 
-1. Open [Sign in](http://localhost:4321/sign-in) and use the local
-   [superadmin login](docs/roles.md#local-development-logins).
-2. Choose **Open the admin → Reports → Renewals due**. Look for **Ruth
-   Marchant**. If you’re early in the month, move **From** back a month
-   to include her renewal.
-3. Select Ruth’s name. Her renewal date passed ten days before the demo was
-   seeded, but she’s still active during her grace period. **At a glance**
-   shows that she renews manually. Choose **Send a message** to follow up.
+1. **Read an article.** Visit the [local journal](http://localhost:4321/journal)
+   and search for **Bowlby**. Open *Mourning as a mode of attention*. The
+   match is in the article text, outside its title and abstract.
+2. **Answer a membership question.** [Sign in](http://localhost:4321/sign-in)
+   with the local [superadmin login](docs/roles.md#local-development-logins).
+   Choose **Open the admin → People** and search for **Ruth Marchant**.
+   Compare her renewal date with her active status. She’s in her grace period.
+3. **Explore the editor’s view.** Choose **Journal** and open an issue.
+   Compare it with the reader’s view, then try the
+   [journal admin login](docs/roles.md#local-development-logins) to see
+   how the navigation changes with the role.
 
-You can also find Ruth by searching **People**. Try another
-[staff login](docs/roles.md#local-development-logins) to see how the tools
-change with the job. Keep the demo accounts on your local machine.
+Keep demo accounts on your local machine.
 
-## Run Harbour for your organisation
+## Configure Harbour
 
-Each installation serves one organisation. Start with the
-[self-hosting guide](docs/self-hosting.md) for server requirements,
-configuration, email delivery and payments.
-
-The demo creates `src/site/config.ts` from the
-[example configuration](src/site/config.example.ts). Set your organisation’s
-name, domain and address there. These optional modules start switched off.
+Set your organisation’s name, domain and address in `src/site/config.ts`.
+The [example configuration](src/site/config.example.ts) starts with these
+modules switched off. The demo above enables the first one.
 
 | Enable | Adds |
 | --- | --- |
