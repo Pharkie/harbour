@@ -365,7 +365,7 @@ export type UpdateOwnProfileResult =
   /** Saved. `optInBlockedReason` is set when the save went through but the
    *  Find-a-therapist toggle could NOT be turned on for want of an address. */
   | { ok: true; optInBlockedReason?: string }
-  | { ok: false; reason: "email_taken" | "email_invalid" | "email_too_many" | "invalid_postcode" | "name_required" | "website_invalid" | "website_not_public" };
+  | { ok: false; reason: "email_taken" | "email_invalid" | "email_too_many" | "email_unproven" | "invalid_postcode" | "name_required" | "website_invalid" | "website_not_public" };
 
 const PROFILE_EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
@@ -461,7 +461,7 @@ export async function updateOwnProfile(actor: Actor, patch: OwnProfilePatch): Pr
         if (clash) refuse("email_taken");
         else {
           const asked = await requestEmailChange(actor.id, email);
-          if (!asked.ok) refuse("email_too_many");
+          if (!asked.ok) refuse(asked.reason === "unproven" ? "email_unproven" : "email_too_many");
         }
       }
     }

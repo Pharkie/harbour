@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -64,6 +66,36 @@ describe.skipIf(!hasDb)("changing your own sign-in email (integration)", () => {
     const [o] = await db.insert(schema.members).values({ email: "otto.berger@example.org", firstName: "Otto", lastName: "Berger", fullName: "Otto Berger" }).returning();
     memberId = m!.id;
     otherId = o!.id;
+    // Each has signed in with a password of their own, set from an emailed link.
+    await db.insert(schema.authCredentials).values([
+      { memberId, type: "password", hashedPassword: "scrypt$test" },
+      { memberId: otherId, type: "password", hashedPassword: "scrypt$test" },
+    ]);
+  });
+
+  it("🛑 a record whose address nobody has proved keeps it: no request, and an earlier request is not confirmed", async () => {
+    // A guest payment's record: no password, no confirmation link opened.
+    const [g] = await db.insert(schema.members).values({ email: "typed-at-checkout@example.org", firstName: "Guest", lastName: "Payer" }).returning();
+    const guest = { id: g!.id, role: "member" as const };
+
+    expect(await account.updateOwnProfile(guest, { email: "payer@elsewhere.example" })).toEqual({ ok: false, reason: "email_unproven" });
+    expect(sent, "nothing emailed").toHaveLength(0);
+    expect(await change.pendingEmailChange(g!.id)).toBeNull();
+
+    // A link already out (asked for before this rule) does not move it either.
+    const token = "unproven-record-token-0123456789";
+    await db.insert(schema.emailChangeRequests).values({
+      id: createHash("sha256").update(token).digest("hex"),
+      memberId: g!.id,
+      newEmail: "payer@elsewhere.example",
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    expect(await change.confirmEmailChange(guest, token)).toEqual({ state: "invalid" });
+    expect(await emailOf(g!.id)).toBe("typed-at-checkout@example.org");
+
+    // Once the address is proved (here, a confirmation link opened), it may move.
+    await db.update(schema.members).set({ emailVerifiedAt: new Date() }).where(eq(schema.members.id, g!.id));
+    expect(await change.confirmEmailChange(guest, token)).toEqual({ state: "changed", newEmail: "payer@elsewhere.example" });
   });
 
   it("sends a link to the new address and leaves the old one working until it is opened", async () => {

@@ -1150,39 +1150,48 @@ export async function createAuthor(actor: Actor, input: { name: string; affiliat
 // No hardcoded fallback: an unpriced journal can't sell, by design.
 
 /**
- * Can this signed-in account read paywalled content? Staff always; an ACTIVE
- * membership always (the whole archive is included); otherwise a completed
- * single purchase of this article or its issue. A signed-in account is not
- * necessarily a member (a buyer's may not be); this is the check that knows
- * the difference.
+ * Can this reader read paywalled content? Staff always; an ACTIVE membership
+ * always (the whole archive is included); otherwise a completed single
+ * purchase of this article or its issue, held by the account or by this
+ * browser's purchase grant (`grants`, services/purchase-grant.ts: a signed-out
+ * buyer reads what they paid for without being signed in to anything). A
+ * signed-in account is not necessarily a member (a buyer's may not be); this
+ * is the check that knows the difference.
  */
-export async function hasReadAccess(actor: Actor, articleId: string | null, issueId: string | null): Promise<boolean> {
-  if (!actor?.id) return false;
-  if (actor.role !== "member") return true; // admin / exco / registration officer
-  // `isCurrentMember` is the ONE definition of member (services/membership-check.ts).
-  // The role check above stays here rather than moving into it: staff read by
-  // role, which is right, and no one gets a member's PRICE by role, which is
-  // also right — the shared predicate answers only the second question.
-  if (await isCurrentMember(actor)) return true;
-  return articleId || issueId ? hasPurchased(actor.id, articleId ?? "", issueId) : false;
+export async function hasReadAccess(actor: Actor, articleId: string | null, issueId: string | null, grants: readonly string[] = []): Promise<boolean> {
+  if (!articleId && !issueId) return actor?.id ? actor.role !== "member" || (await isCurrentMember(actor)) : false;
+  if (actor?.id) {
+    if (actor.role !== "member") return true; // admin / exco / registration officer
+    // `isCurrentMember` is the ONE definition of member (services/membership-check.ts).
+    // The role check above stays here rather than moving into it: staff read by
+    // role, which is right, and no one gets a member's PRICE by role, which is
+    // also right — the shared predicate answers only the second question.
+    if (await isCurrentMember(actor)) return true;
+    if (await hasPurchased(actor.id, articleId ?? "", issueId)) return true;
+  }
+  return grants.length > 0 && (await purchaseGranted(grants, articleId ?? "", issueId));
+}
+
+/** A succeeded purchase of this article, or of its whole issue. */
+function purchaseOf(articleId: string, issueId: string | null) {
+  return and(
+    eq(contributions.status, "succeeded"),
+    or(
+      articleId ? and(eq(contributions.type, "article_purchase"), sql`${contributions.metadata}->>'articleId' = ${articleId}`) : sql`false`,
+      issueId ? and(eq(contributions.type, "issue_purchase"), sql`${contributions.metadata}->>'issueId' = ${issueId}`) : sql`false`,
+    ),
+  );
 }
 
 /** Has this account bought this article (or its whole issue)? Succeeded only. */
 export async function hasPurchased(memberId: string, articleId: string, issueId: string | null): Promise<boolean> {
-  const rows = await db
-    .select({ id: contributions.id })
-    .from(contributions)
-    .where(
-      and(
-        eq(contributions.memberId, memberId),
-        eq(contributions.status, "succeeded"),
-        or(
-          articleId ? and(eq(contributions.type, "article_purchase"), sql`${contributions.metadata}->>'articleId' = ${articleId}`) : sql`false`,
-          issueId ? and(eq(contributions.type, "issue_purchase"), sql`${contributions.metadata}->>'issueId' = ${issueId}`) : sql`false`,
-        ),
-      ),
-    )
-    .limit(1);
+  const rows = await db.select({ id: contributions.id }).from(contributions).where(and(eq(contributions.memberId, memberId), purchaseOf(articleId, issueId))).limit(1);
+  return rows.length > 0;
+}
+
+/** Is one of the purchases this browser holds this article (or its issue)? */
+async function purchaseGranted(grants: readonly string[], articleId: string, issueId: string | null): Promise<boolean> {
+  const rows = await db.select({ id: contributions.id }).from(contributions).where(and(inArray(contributions.id, [...grants]), purchaseOf(articleId, issueId))).limit(1);
   return rows.length > 0;
 }
 

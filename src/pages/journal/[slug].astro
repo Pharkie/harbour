@@ -6,6 +6,7 @@ import EditablePage from "../../components/site/EditablePage.astro";
 import { editablePageFor } from "../../services/site-pages.js";
 import { canUseChecker } from "../../services/archive-checker.js";
 import { archiveStartYear, getArticleBySlug, getIssueWithToc, hasReadAccess } from "../../services/journal.js";
+import { purchaseGrantsFrom } from "../../services/purchase-grant.js";
 import { usageToken } from "../../services/journal-stats.js";
 import { isFirstTimeMember } from "../../services/membership.js";
 import { longDayKey, pounds } from "../../lib/format.js";
@@ -53,7 +54,7 @@ const nextInIssue = issueToc && tocIndex >= 0 ? (issueToc.toc[tocIndex + 1] ?? n
 // feeds the "On this page" rail, which must stay empty for a gated reader.
 const canReadFull =
   article?.access === "open" ||
-  (article != null && (await hasReadAccess(Astro.locals.actor, article.id, article.issue?.id ?? null)));
+  (article != null && (await hasReadAccess(Astro.locals.actor, article.id, article.issue?.id ?? null, purchaseGrantsFrom(Astro.cookies))));
 
 // 🛑 IS THE READER ALREADY SIGNED IN? /sign-in bounces an already-signed-in
 // visitor to /account, dropping `next` on the way, so a "Sign in" offered to a
@@ -116,6 +117,15 @@ const archiveFrom = showCheckerCta ? await archiveStartYear() : null;
 // The post-click flash: the checkout could not be started.
 const purchaseFailed = Astro.url.searchParams.get("purchase") === "failed";
 const officeEmail = purchaseFailed ? await getOfficeEmail() : null;
+// Back from paying, and reading a paid article by this browser's purchase
+// grant alone: they are told where the link to their account went. Asked only
+// on that return, so an ordinary visit costs no query.
+const readByGrant =
+  Astro.url.searchParams.get("purchased") === "1" &&
+  canReadFull &&
+  article != null &&
+  article.access !== "open" &&
+  !(await hasReadAccess(Astro.locals.actor, article.id, article.issue?.id ?? null));
 const publishedLong = article?.publishedAt
   ? longDayKey(article.publishedAt.toISOString().slice(0, 10))
   : "";
@@ -293,6 +303,7 @@ Astro.csp?.insertScriptHash(citeData.hash);
           {article.subtitle && (
             <p class="mt-4 text-body leading-[1.5] text-foreground md:text-[1.125rem]">{article.subtitle}</p>
           )}
+          {readByGrant && <p class="notice notice-success mt-5 text-caption">We’ve emailed you a link to set a password.</p>}
 
           {article.reviewedWork && (
             <p class="mt-4 text-small leading-relaxed text-foreground-muted">

@@ -1,5 +1,5 @@
 import Stripe from "stripe";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { env } from "../lib/env.js";
@@ -535,7 +535,7 @@ export async function claimCardSetupSession(sessionId: string, memberId: string)
   const plan = planSettlement({ type: "checkout.session.completed", data: { object: session } } as unknown as Stripe.Event);
   // 🛑 WHOSE SESSION IT IS, CHECKED BEFORE IT IS APPLIED. A success URL can be
   // shared or replayed, and the reader is not necessarily the payer — the same
-  // discipline `claimCheckoutSession` applies to the auto-login it grants. It is
+  // discipline `claimCheckoutSession` applies to the purchase grant it gives. It is
   // the ORDER that matters: settling first and refusing afterwards would let
   // anybody holding the link start somebody else's subscription.
   if (plan.kind !== "start_autorenewal" || plan.memberId !== memberId) return false;
@@ -547,20 +547,22 @@ export async function claimCardSetupSession(sessionId: string, memberId: string)
  * Verify a completed Checkout session from the success redirect and settle its
  * contribution immediately (idempotent with the webhook — whoever runs first
  * wins, the other no-ops). Returns the buyer's member id, whether this session
- * was already claimed once, and `signInAs`: the one member the caller may sign
- * the browser in as ("read it now"), or null.
+ * was already claimed once, and `grantable`: the journal purchase this first
+ * claim may let the browser read (services/purchase-grant.ts), or null.
  *
- * 🛑 `signInAs` IS SET ONLY WHEN THIS PAYMENT MADE THE ACCOUNT, on its first
- * claim. The email is whatever the payer typed on Stripe's page, so signing in
- * an existing account would let anybody pay with a member's or staff member's
- * address and come back signed in as them, with no password and no second
- * factor (#818). An existing account gets the purchase recorded against it and
- * signs in the ordinary way; the purchase email carries a link. First claim
- * only, so a shared or replayed success URL mints nothing.
+ * 🛑 NOBODY IS SIGNED IN FROM HERE. The email is whatever the payer typed on
+ * Stripe's page, so it proves nothing about who owns the address: signing in
+ * an existing account would hand it to anybody who paid with its address
+ * (#818), and signing in an account this payment made would hand the payer a
+ * record whose address they never proved, which the real owner's later
+ * payments then land on. The payer reads what they bought by the browser's
+ * purchase grant; the account is reached through the set-password link in the
+ * purchase email. First claim only, so a shared or replayed success URL grants
+ * nothing.
  */
 export async function claimCheckoutSession(
   sessionId: string,
-): Promise<{ ok: true; memberId: string | null; alreadyClaimed: boolean; signInAs: string | null } | { ok: false }> {
+): Promise<{ ok: true; contributionId: string; memberId: string | null; alreadyClaimed: boolean; grantable: string | null } | { ok: false }> {
   if (!isStripeConfigured() || !sessionId.startsWith("cs_")) return { ok: false };
   let session: Stripe.Checkout.Session;
   try {
@@ -582,18 +584,24 @@ export async function claimCheckoutSession(
     amountTotalPennies: typeof session.amount_total === "number" ? session.amount_total : null,
   });
 
-  const [c] = await db.select({ memberId: contributions.memberId, metadata: contributions.metadata }).from(contributions).where(eq(contributions.id, contributionId)).limit(1);
+  const [c] = await db
+    .select({ memberId: contributions.memberId, type: contributions.type, status: contributions.status })
+    .from(contributions)
+    .where(eq(contributions.id, contributionId))
+    .limit(1);
   if (!c) return { ok: false };
-  const meta = (c.metadata ?? {}) as Record<string, unknown>;
-  const alreadyClaimed = Boolean(meta.claimedAt);
-  if (!alreadyClaimed) {
-    await db
-      .update(contributions)
-      .set({ metadata: { ...meta, claimedAt: new Date().toISOString() } })
-      .where(eq(contributions.id, contributionId));
-  }
-  const signInAs = !alreadyClaimed && meta.buyerAccountCreated === true ? c.memberId : null;
-  return { ok: true, memberId: c.memberId, alreadyClaimed, signInAs };
+  // 🛑 ONE FIRST CLAIM, decided by the database: two requests for the same
+  // success URL at once (a double-click, a shared link opened alongside) must
+  // not both be told they were first, or both browsers would get the grant.
+  const firstClaim = await db
+    .update(contributions)
+    .set({ metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || jsonb_build_object('claimedAt', ${new Date().toISOString()}::text)` })
+    .where(and(eq(contributions.id, contributionId), sql`${contributions.metadata}->>'claimedAt' is null`))
+    .returning({ id: contributions.id });
+  const alreadyClaimed = firstClaim.length === 0;
+  const journalPurchase = c.type === "article_purchase" || c.type === "issue_purchase";
+  const grantable = !alreadyClaimed && journalPurchase && c.status === "succeeded" ? contributionId : null;
+  return { ok: true, contributionId, memberId: c.memberId, alreadyClaimed, grantable };
 }
 
 /**

@@ -2,6 +2,7 @@ import type { APIRoute } from "astro";
 
 import { UNPUBLISHED_CACHE_CONTROL } from "../../../../../lib/unpublished-cache.js";
 import { getIssuePdf, hasReadAccess } from "../../../../../services/journal.js";
+import { purchaseGrantsFrom } from "../../../../../services/purchase-grant.js";
 import { getObject } from "../../../../../services/storage.js";
 import { contentDisposition } from "../../../../../lib/content-disposition.js";
 
@@ -9,10 +10,10 @@ import { contentDisposition } from "../../../../../lib/content-disposition.js";
 // so it follows the paywall-galley rule (included for members).
 export const prerender = false;
 
-export const GET: APIRoute = async ({ params, locals, redirect }) => {
+export const GET: APIRoute = async ({ params, locals, cookies, redirect }) => {
   const pdf = await getIssuePdf(params.id ?? "", locals.actor);
   if (!pdf) return new Response("Not found", { status: 404 });
-  if (!(await hasReadAccess(locals.actor, null, params.id ?? ""))) {
+  if (!(await hasReadAccess(locals.actor, null, params.id ?? "", purchaseGrantsFrom(cookies)))) {
     // Never dead-end on raw API text: the issue page carries the sign-in /
     // buy affordances and explains the lock.
     return redirect(`/journal/issues/${pdf.slug}?locked=pdf`, 303);

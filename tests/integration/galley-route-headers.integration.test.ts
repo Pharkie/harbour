@@ -52,6 +52,7 @@ describe.skipIf(!hasDb)("the galley route's response headers", () => {
       params: { id },
       request: new Request(`http://localhost/api/journal/galley/${id}`),
       locals: { actor },
+      cookies: { get: () => undefined },
       redirect: (to: string, status: number) => new Response(null, { status, headers: { location: to } }),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test double for APIContext
     } as any);

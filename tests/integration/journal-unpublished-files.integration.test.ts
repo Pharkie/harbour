@@ -47,6 +47,7 @@ describe.skipIf(!hasDb)("journal files of unpublished articles and issues (integ
       params: { id },
       request: new Request(`http://localhost/api/x/${id}`),
       locals: { actor },
+      cookies: { get: () => undefined },
       redirect: (to: string, status: number) => new Response(null, { status, headers: { location: to } }),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test double for APIContext
     }) as any;
