@@ -1,12 +1,12 @@
 import { and, eq, inArray, ne, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { contributions, membershipPeriods } from "../db/schema/index.js";
+import { contributions, eventTickets, membershipPeriods } from "../db/schema/index.js";
 
 // PLACES WORDPRESS SOLD, counted from the payments import's ticket rows.
 //
-// A WordPress ticket comes across as money, never as a seat
-// (docs/migration/wp-payments-import.md): each paid WooCommerce line is one
+// A WordPress ticket for an event BEFORE the cut-over comes across as money,
+// never as a seat (docs/migration/wp-payments-import.md): each paid WooCommerce line is one
 // `event_ticket` contribution carrying the Harbour event (`metadata.eventId`)
 // and how many tickets the line bought (`metadata.quantity`). This reads that
 // quantity as the event's places, so an event held before Harbour reports a
@@ -18,8 +18,21 @@ import { contributions, membershipPeriods } from "../db/schema/index.js";
 // ticket of a line was returned. A free WordPress ticket was never imported (a
 // line with no money is skipped), so it is not counted here either.
 //
+// 🛑 A LINE THAT HAS A SEAT IS NOT COUNTED HERE. For an event after the
+// freeze the import also makes the seats (`event_tickets` pointing at the line,
+// `source_ref wp:item:…`), and those are counted as seats everywhere: counting
+// the line's quantity too would count every place twice. `lineHasSeat` is the
+// one test, shared with the money reads (services/event-money.ts, reports.ts),
+// which would otherwise add the same payment through its seat and by its
+// metadata.
+//
 // 🛑 DISPLAY AND REPORTING ONLY. Booking's capacity check (`ticketCountFor`)
 // counts Harbour's own seats and nothing else.
+
+/** The imported line has a seat (the import made one for an event after the
+ *  freeze): its places and money are read through the seat, not here. The
+ *  outer column is written out whole, as `memberWhenPaid` below explains. */
+export const lineHasSeat: SQL = sql`exists (select 1 from ${eventTickets} where ${eventTickets.contributionId} = "contributions"."id")`;
 
 /** The imported rows this counts: WordPress tickets (`wpItemId`) still standing. */
 const importedTickets = (eventIds?: string[]): SQL =>
@@ -27,6 +40,7 @@ const importedTickets = (eventIds?: string[]): SQL =>
     eq(contributions.type, "event_ticket"),
     sql`${contributions.metadata}->>'wpItemId' is not null`,
     ne(contributions.status, "refunded"),
+    sql`not ${lineHasSeat}`,
     eventIds ? inArray(sql`${contributions.metadata}->>'eventId'`, eventIds) : sql`${contributions.metadata}->>'eventId' is not null`,
   )!;
 
