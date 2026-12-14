@@ -1,8 +1,6 @@
-<p align="center">
-  <img src="public/harbour.svg" alt="" width="80" height="80">
-</p>
-
-<h1 align="center">Harbour</h1>
+<h1 align="center">
+  <img src="docs/images/harbour-wordmark.svg" alt="Harbour" width="310">
+</h1>
 
 <p align="center"><strong>Open-source membership software for societies and professional associations</strong></p>
 
