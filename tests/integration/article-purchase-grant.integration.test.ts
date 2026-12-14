@@ -289,6 +289,7 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
   it("🛑 the purchase email's link sets the password, and only then does the account sign in", async () => {
     const { sessionId } = await paidGuest("receipt@example.org");
     await openSuccessPage(sessionId);
+    expect(await allSessions(), "paying opened no way into the account").toHaveLength(0);
     const PASSWORD = "a long enough passphrase 7";
 
     const signIn = async () => {
