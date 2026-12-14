@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-import type { AstroCookies } from "astro";
+import type { AstroCookieSetOptions } from "astro";
 
 import { env } from "../lib/env.js";
 import { UUID_RE } from "../lib/ids.js";
@@ -20,6 +20,9 @@ import { UUID_RE } from "../lib/ids.js";
 // asked of the database at read time, so a refund ends it.
 
 export const PURCHASE_GRANT_COOKIE = "harbour_purchases";
+
+/** The part of Astro's cookies this reads and writes. */
+type CookieJar = { get(name: string): { value: string } | undefined; set(name: string, value: string, options?: AstroCookieSetOptions): void };
 const TTL_SECONDS = 30 * 24 * 3600;
 /** The most purchases one browser's cookie carries; the oldest drop off. */
 const MAX_GRANTS = 20;
@@ -60,12 +63,12 @@ export function purchaseGrantValue(ids: readonly string[], now: number = Date.no
 }
 
 /** The purchases this request's browser holds. */
-export function purchaseGrantsFrom(cookies: Pick<AstroCookies, "get">): string[] {
+export function purchaseGrantsFrom(cookies: Pick<CookieJar, "get">): string[] {
   return readPurchaseGrant(cookies.get(PURCHASE_GRANT_COOKIE)?.value);
 }
 
 /** Add one purchase to this browser's grant. Returns whether it was set. */
-export function addPurchaseGrant(cookies: Pick<AstroCookies, "get" | "set">, contributionId: string, secure: boolean): boolean {
+export function addPurchaseGrant(cookies: CookieJar, contributionId: string, secure: boolean): boolean {
   const held = purchaseGrantsFrom(cookies).filter((id) => id !== contributionId);
   const value = purchaseGrantValue([...held, contributionId]);
   if (!value) return false;
