@@ -1,5 +1,5 @@
 import Stripe from "stripe";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { env } from "../lib/env.js";
@@ -585,19 +585,20 @@ export async function claimCheckoutSession(
   });
 
   const [c] = await db
-    .select({ memberId: contributions.memberId, metadata: contributions.metadata, type: contributions.type, status: contributions.status })
+    .select({ memberId: contributions.memberId, type: contributions.type, status: contributions.status })
     .from(contributions)
     .where(eq(contributions.id, contributionId))
     .limit(1);
   if (!c) return { ok: false };
-  const meta = (c.metadata ?? {}) as Record<string, unknown>;
-  const alreadyClaimed = Boolean(meta.claimedAt);
-  if (!alreadyClaimed) {
-    await db
-      .update(contributions)
-      .set({ metadata: { ...meta, claimedAt: new Date().toISOString() } })
-      .where(eq(contributions.id, contributionId));
-  }
+  // 🛑 ONE FIRST CLAIM, decided by the database: two requests for the same
+  // success URL at once (a double-click, a shared link opened alongside) must
+  // not both be told they were first, or both browsers would get the grant.
+  const firstClaim = await db
+    .update(contributions)
+    .set({ metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || jsonb_build_object('claimedAt', ${new Date().toISOString()}::text)` })
+    .where(and(eq(contributions.id, contributionId), sql`${contributions.metadata}->>'claimedAt' is null`))
+    .returning({ id: contributions.id });
+  const alreadyClaimed = firstClaim.length === 0;
   const journalPurchase = c.type === "article_purchase" || c.type === "issue_purchase";
   const grantable = !alreadyClaimed && journalPurchase && c.status === "succeeded" ? contributionId : null;
   return { ok: true, contributionId, memberId: c.memberId, alreadyClaimed, grantable };

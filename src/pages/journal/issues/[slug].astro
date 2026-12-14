@@ -50,6 +50,9 @@ const lockedPdf = Astro.url.searchParams.get("locked") === "pdf";
 const purchaseFailed = Astro.url.searchParams.get("purchase") === "failed";
 const officeEmail = purchaseFailed ? await getOfficeEmail() : null;
 const purchased = Astro.url.searchParams.get("purchased") === "1";
+// Downloading by this browser's purchase grant alone: told where the link to
+// their account went. Asked only on the return from paying.
+const readByGrant = purchased && canDownload && selected != null && !(await hasReadAccess(Astro.locals.actor, null, selected.issue.id));
 
 const issueLabel = selected ? fmtIssue(selected.issue, { withDate: true }) : "";
 const tocGroups = selected ? groupTocBySection(selected.toc) : [];
@@ -84,7 +87,7 @@ const tocGroups = selected ? groupTocBySection(selected.toc) : [];
         {purchased && (
           <p class="notice notice-success mt-5 text-caption">
             <strong class="font-medium">Thank you.</strong> Your purchase is complete. Download away.
-            {!signedIn && " We’ve emailed you a link to set a password, so you can download it again on any device."}
+            {readByGrant && " We’ve emailed you a link to set a password."}
           </p>
         )}
         {selected.issue.pdfFileKey && canDownload ? (

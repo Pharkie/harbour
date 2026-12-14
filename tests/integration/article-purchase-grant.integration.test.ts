@@ -82,6 +82,9 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
   let claimRoute: typeof import("../../src/pages/api/journal/purchase/claim.js");
   let resetRoute: typeof import("../../src/pages/api/auth/reset-password.js");
   let loginRoute: typeof import("../../src/pages/api/auth/login.js");
+  let galleyRoute: typeof import("../../src/pages/api/journal/galley/[id].js");
+  let pdfRoute: typeof import("../../src/pages/api/journal/issues/[id]/pdf.js");
+  let storage: typeof import("../../src/services/storage.js");
   let n = 0;
   let issueId: string;
   let articleId: string;
@@ -99,6 +102,9 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
     claimRoute = await import("../../src/pages/api/journal/purchase/claim.js");
     resetRoute = await import("../../src/pages/api/auth/reset-password.js");
     loginRoute = await import("../../src/pages/api/auth/login.js");
+    galleyRoute = await import("../../src/pages/api/journal/galley/[id].js");
+    pdfRoute = await import("../../src/pages/api/journal/issues/[id]/pdf.js");
+    storage = await import("../../src/services/storage.js");
   });
 
   afterAll(async () => {
@@ -152,11 +158,11 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
   }
 
   /** Open the success page in a signed-out browser holding `browser`'s cookies. */
-  async function openSuccessPage(sessionId: string, browser = jar(), back = "/journal/bought") {
+  async function openSuccessPage(sessionId: string, browser = jar(), back = "/journal/bought", member: { id: string } | null = null) {
     const url = new URL(`http://localhost/api/journal/purchase/claim?back=${encodeURIComponent(back)}&session_id=${sessionId}`);
     const res = await claimRoute.GET({
       url,
-      locals: {},
+      locals: member ? { member, actor: { id: member.id, role: "member" } } : {},
       cookies: browser.cookies,
       redirect: (to: string, status = 302) => new Response(null, { status, headers: { location: to } }),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test double for APIContext
@@ -326,6 +332,113 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
     expect(set.headers.get("location")).toMatch(/^\/sign-in\?reset=/);
 
     expect((await signIn()).session, "the password set from the link signs in").toBe(true);
+  });
+
+  it("🛑 two claims of one success URL at once: exactly one browser gets the grant", async () => {
+    const { sessionId } = await paidGuest("double@example.org");
+
+    const [a, b] = await Promise.all([openSuccessPage(sessionId), openSuccessPage(sessionId)]);
+
+    const granted = [a, b].filter((r) => r.browser.set.includes("harbour_purchases"));
+    expect(granted).toHaveLength(1);
+    expect(await allSessions()).toHaveLength(0);
+  });
+
+  it("signed in to a different account than the address paid with: the browser gets the grant, and no session", async () => {
+    const other = await existing("someone-else@example.org");
+    const { sessionId } = await paidGuest("paid-with@example.org");
+
+    const { res, browser } = await openSuccessPage(sessionId, jar(), "/journal/bought", { id: other });
+
+    expect(res.headers.get("location")).toBe("/journal/bought?purchased=1");
+    expect(browser.set).toEqual(["harbour_purchases"]);
+    expect(await reads(browser, articleId, issueId)).toBe(true);
+    expect(await allSessions()).toHaveLength(0);
+  });
+
+  it("signed in to the account the purchase is on: no cookie, the account reads it", async () => {
+    const owner = await existing("owner@example.org");
+    const { sessionId } = await paidGuest("owner@example.org");
+
+    const { res, browser } = await openSuccessPage(sessionId, jar(), "/journal/bought", { id: owner });
+
+    expect(res.headers.get("location")).toBe("/journal/bought?purchased=1");
+    expect(browser.set).toEqual([]);
+    expect(await journal.hasReadAccess({ id: owner, role: "member" }, articleId, issueId)).toBe(true);
+  });
+
+  it("a second purchase in the same browser keeps the first", async () => {
+    const first = await paidGuest("two-buys@example.org");
+    const { browser } = await openSuccessPage(first.sessionId);
+    const second = await paidGuest("two-buys@example.org", "issue");
+    await openSuccessPage(second.sessionId, browser);
+
+    expect(grant.purchaseGrantsFrom(browser.cookies).sort()).toEqual([first.contributionId, second.contributionId].sort());
+    expect(await reads(browser, otherArticleId, null)).toBe(false);
+    expect(await reads(browser, sameIssueArticleId, issueId), "the issue bought second").toBe(true);
+  });
+
+  it("an expired grant reads nothing, and one browser holds at most the 20 latest purchases", async () => {
+    const { contributionId } = await paidGuest("expired@example.org");
+    const old = grant.purchaseGrantValue([contributionId], Date.now() - 31 * 86_400_000)!;
+    expect(grant.readPurchaseGrant(old)).toEqual([]);
+
+    const ids = Array.from({ length: 21 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
+    expect(grant.readPurchaseGrant(grant.purchaseGrantValue(ids))).toEqual(ids.slice(1));
+  });
+
+  it("a box that sends email with no secret to sign with sets no grant, and sends the buyer to sign in", async () => {
+    vi.stubEnv("EMAIL_SENDING_ENABLED", "true");
+    vi.stubEnv("UNSUBSCRIBE_SECRET", "");
+    vi.stubEnv("TWO_FACTOR_KEY", "");
+    try {
+      const { sessionId } = await paidGuest("no-secret@example.org");
+      const { res, browser } = await openSuccessPage(sessionId);
+      expect(browser.set).toEqual([]);
+      expect(res.headers.get("location")).toBe(`/sign-in?next=${encodeURIComponent("/journal/bought?purchased=1")}`);
+      expect(await allSessions()).toHaveLength(0);
+    } finally {
+      vi.stubEnv("EMAIL_SENDING_ENABLED", "");
+      vi.stubEnv("UNSUBSCRIBE_SECRET", "");
+      vi.stubEnv("TWO_FACTOR_KEY", "");
+    }
+  });
+
+  it("the galley and issue PDF downloads honour the grant for what was bought, and nothing else", async () => {
+    const pdf = new TextEncoder().encode("%PDF-1.4\n%%EOF\n");
+    const galleyFor = async (art: string) => {
+      const key = `journal/${art}/pdf.pdf`;
+      await storage.putObject(key, pdf, "application/pdf");
+      const [g] = await db.insert(schema.articleGalleys).values({ articleId: art, format: "pdf", fileKey: key, mime: "application/pdf", sizeBytes: pdf.length }).returning();
+      return g!.id;
+    };
+    const issueKey = `journal/issues/${issueId}/issue.pdf`;
+    await storage.putObject(issueKey, pdf, "application/pdf");
+    await db.update(schema.journalIssues).set({ pdfFileKey: issueKey }).where(eq(schema.journalIssues.id, issueId));
+    const bought = await galleyFor(articleId);
+    const beside = await galleyFor(sameIssueArticleId);
+
+    const get = (route: typeof galleyRoute | typeof pdfRoute, id: string, browser: ReturnType<typeof jar>) =>
+      route.GET({
+        params: { id },
+        request: new Request(`http://localhost/x/${id}`),
+        locals: { actor: null },
+        cookies: browser.cookies,
+        redirect: (to: string, status: number) => new Response(null, { status, headers: { location: to } }),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test double for APIContext
+      } as any) as Promise<Response>;
+
+    const article = await paidGuest("galley@example.org");
+    const { browser: articleBuyer } = await openSuccessPage(article.sessionId);
+    expect((await get(galleyRoute, bought, articleBuyer)).status, "the bought article's galley").toBe(200);
+    expect((await get(galleyRoute, beside, articleBuyer)).status, "its neighbour's galley").toBe(303);
+    expect((await get(pdfRoute, issueId, articleBuyer)).status, "the issue PDF").toBe(303);
+    expect((await get(galleyRoute, bought, jar())).status, "no grant").toBe(303);
+
+    const issue = await paidGuest("issue-pdf@example.org", "issue");
+    const { browser: issueBuyer } = await openSuccessPage(issue.sessionId);
+    expect((await get(pdfRoute, issueId, issueBuyer)).status, "the bought issue's PDF").toBe(200);
+    expect((await get(galleyRoute, beside, issueBuyer)).status, "an article in it").toBe(200);
   });
 
   it("never redirects off the site, whatever `back` says", async () => {

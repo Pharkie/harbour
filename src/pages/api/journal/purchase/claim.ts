@@ -19,7 +19,11 @@ export const GET: APIRoute = async ({ url, cookies, locals, redirect }) => {
   const claim = await claimCheckoutSession(sessionId);
   if (!claim.ok) return redirect(back, 303);
 
-  const granted = claim.grantable != null && !locals.member && addPurchaseGrant(cookies, claim.grantable, url.protocol === "https:");
+  // Signed in to the account the purchase is on, the account reads it. Anyone
+  // else (signed out, or signed in to a different account than the address
+  // paid with) reads it by this browser's grant.
+  const ownAccount = locals.member != null && claim.memberId === locals.member.id;
+  const granted = claim.grantable != null && !ownAccount && addPurchaseGrant(cookies, claim.grantable, url.protocol === "https:");
   if (!locals.member && claim.memberId && !granted && !heldHere(cookies, claim.contributionId)) {
     // Nothing for this browser to read by (a replay in another browser, say):
     // the purchase is on the account, and they sign in the ordinary way to

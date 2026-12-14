@@ -117,9 +117,15 @@ const archiveFrom = showCheckerCta ? await archiveStartYear() : null;
 // The post-click flash: the checkout could not be started.
 const purchaseFailed = Astro.url.searchParams.get("purchase") === "failed";
 const officeEmail = purchaseFailed ? await getOfficeEmail() : null;
-// Back from paying. A signed-out buyer reads by this browser's purchase grant,
-// so they are told where the link to their account went.
-const purchased = Astro.url.searchParams.get("purchased") === "1" && canReadFull;
+// Back from paying, and reading a paid article by this browser's purchase
+// grant alone: they are told where the link to their account went. Asked only
+// on that return, so an ordinary visit costs no query.
+const readByGrant =
+  Astro.url.searchParams.get("purchased") === "1" &&
+  canReadFull &&
+  article != null &&
+  article.access !== "open" &&
+  !(await hasReadAccess(Astro.locals.actor, article.id, article.issue?.id ?? null));
 const publishedLong = article?.publishedAt
   ? longDayKey(article.publishedAt.toISOString().slice(0, 10))
   : "";
@@ -297,12 +303,7 @@ Astro.csp?.insertScriptHash(citeData.hash);
           {article.subtitle && (
             <p class="mt-4 text-body leading-[1.5] text-foreground md:text-[1.125rem]">{article.subtitle}</p>
           )}
-          {purchased && (
-            <p class="notice notice-success mt-5 text-caption">
-              <strong class="font-medium">Thank you.</strong> Your purchase is complete.
-              {!signedIn && " We’ve emailed you a link to set a password, so you can read it again on any device."}
-            </p>
-          )}
+          {readByGrant && <p class="notice notice-success mt-5 text-caption">We’ve emailed you a link to set a password.</p>}
 
           {article.reviewedWork && (
             <p class="mt-4 text-small leading-relaxed text-foreground-muted">
