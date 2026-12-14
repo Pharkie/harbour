@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 290" width="1120" height="290" role="img" aria-labelledby="title">
+  <title id="title">Watch a conference booking from both sides of Harbour. 1 minute 42 seconds.</title>
+  <rect width="1120" height="290" rx="20" fill="#f7f2ed"/>
+  <g font-family="Arial, sans-serif">
+    <circle cx="78" cy="65" r="28" fill="#233653"/>
+    <path d="M72 53L90 65L72 77Z" fill="#fffdf9"/>
+    <text x="124" y="73" fill="#233653" font-size="23" font-weight="bold" letter-spacing="2">WATCH THE FILM  ·  1:42</text>
+    <g font-family="Lora, Georgia, serif" font-size="55" font-weight="bold">
+      <text x="50" y="162" fill="#16120f">One conference.</text>
+      <text x="50" y="231" fill="#b73b26">Two sides of membership.</text>
+    </g>
+    <g transform="translate(889 149) rotate(11)">
+      <rect x="-123" y="-123" width="250" height="217" rx="8" fill="#233653"/>
+      <text x="-99" y="-83" font-family="Georgia,serif" font-size="31" fill="#fffdf9">Journal</text>
+    </g>
+    <g transform="translate(905 183) rotate(-12)">
+      <rect x="-143" y="-73" width="286" height="150" rx="6" fill="#efb04d"/>
+      <path d="M-141 -67L0 9L141 -67" fill="#fbdba6"/>
+    </g>
+    <g transform="translate(885 142) rotate(-5)">
+      <rect x="-162" y="-77" width="324" height="154" rx="10" fill="#bb402b"/>
+      <path d="M86 -74V76" stroke="#f7f2ed" stroke-width="4" stroke-dasharray="4 8"/>
+      <g fill="#fffdf9" font-weight="bold">
+        <text x="-139" y="-40" font-size="15">ANNUAL CONFERENCE</text>
+        <text x="-140" y="14" font-family="Georgia,serif" font-size="46">12 March</text>
+        <text x="-139" y="54" font-size="17" letter-spacing="1">MEMBER TICKET</text>
+        <text transform="translate(131 0) rotate(-90)" text-anchor="middle" font-size="19">ADMIT ONE</text>
+      </g>
+    </g>
+  </g>
+</svg>

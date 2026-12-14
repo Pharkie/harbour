@@ -20,9 +20,8 @@ commits will be asked to add the sign-off (`git rebase --signoff main`).
 
 ## Setting up
 
-See the quick start in [`README.md`](README.md). In short: `bun install`, copy
-`.env.example` to `.env`, start Postgres with `docker compose up -d postgres`,
-then `bun run db:migrate`, `bun run db:seed` and `bun run dev`.
+Follow the [local setup guide](docs/getting-started.md) to run Harbour
+with fictional members, events and journal articles.
 
 ## Before you open a pull request
 
