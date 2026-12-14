@@ -230,21 +230,28 @@ export async function mailchimpErasureApplies(): Promise<boolean> {
 }
 
 /**
- * Permanently delete these addresses from the audience, for erasure. Returns how
- * many could not be deleted; unconfigured is zero (nothing to do). Never throws.
+ * Permanently delete these addresses from the audience, for erasure. Returns the
+ * addresses the office must delete by hand: those Mailchimp refused, and all of
+ * them where a contact may still exist but we may not or cannot reach it (the
+ * add-on switched off after syncing, or the live audience off production).
+ * No key, or no audience ever set, means nothing was synced: nothing to do.
+ * Never throws.
  */
-export async function deleteFromMailchimpForErasure(emails: string[]): Promise<{ failed: number }> {
-  const state = await ready();
-  if (!state.ok || refusesLiveWrite(state.audienceId, undefined)) return { failed: 0 };
-  let failed = 0;
-  for (const email of new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean))) {
+export async function deleteFromMailchimpForErasure(emails: string[]): Promise<{ byHand: string[] }> {
+  const all = [...new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean))];
+  if (!(await isMailchimpConfigured())) return { byHand: [] };
+  const audienceId = (await extensionConfig(KEY)).audienceId;
+  if (!audienceId) return { byHand: [] };
+  if (!(await extensionLive(KEY)) || refusesLiveWrite(audienceId, undefined)) return { byHand: all };
+  const byHand: string[] = [];
+  for (const email of all) {
     try {
-      if (!(await deleteMemberPermanently(state.audienceId, email)).ok) failed += 1;
+      if (!(await deleteMemberPermanently(audienceId, email)).ok) byHand.push(email);
     } catch {
-      failed += 1;
+      byHand.push(email);
     }
   }
-  return { failed };
+  return { byHand };
 }
 
 /** Sync one person immediately — for the moment their consent changes, so an

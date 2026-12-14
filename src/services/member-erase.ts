@@ -192,7 +192,7 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
 
 /** `storage`: a file could not be deleted, so nothing was erased.
  *  `still_a_member`: the membership is live (or a join is in flight). */
-export type EraseResult = { ok: true; mailchimpFailed?: number } | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "still_a_member" };
+export type EraseResult = { ok: true; mailchimpByHand?: string[] } | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "still_a_member" };
 
 /**
  * The one definition of an erased person's email fingerprint.
@@ -276,7 +276,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // sync can find them to archive, and archiving would keep name and email
   // anyway. A failure does not stop the erase (no retry queue): it is recorded
   // below and told to the office, who remove the contact by hand.
-  const { failed: mailchimpFailed } = await (await import("./mailchimp-sync.js")).deleteFromMailchimpForErasure(records.map((r) => r.email));
+  const { byHand: mailchimpByHand } = await (await import("./mailchimp-sync.js")).deleteFromMailchimpForErasure(records.map((r) => r.email));
 
   // Audit before any row changes, and deliberately: `audit_log.subject_id` is
   // `on delete set null`, so the row survives the person and keeps
@@ -288,7 +288,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     action: "member.deleted",
     subjectId: memberId,
     subjectLabel: nameOf(person),
-    detail: { erased: true, restorable: false, files: keys.length, ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpFailed ? { mailchimpFailed } : {}) },
+    detail: { erased: true, restorable: false, files: keys.length, ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}) },
   });
 
   for (const record of records) await eraseRecord(record, record === person);
@@ -302,7 +302,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     const { noticeStaffRecordEnded } = await import("./staff-change-notice.js");
     void noticeStaffRecordEnded({ actor, kind: "erased", name: nameOf(person), roles: heldStaffRoles, email: person.email });
   }
-  return mailchimpFailed ? { ok: true, mailchimpFailed } : { ok: true };
+  return mailchimpByHand.length ? { ok: true, mailchimpByHand } : { ok: true };
 }
 
 type ErasedRecord = { id: string; email: string; sourceRef: string | null; fullName: string | null; firstName: string | null; lastName: string | null };

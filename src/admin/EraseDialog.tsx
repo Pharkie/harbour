@@ -50,14 +50,14 @@ export function EraseDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Set when the person is erased but Mailchimp refused: the office must act.
-  const [mailchimpLeft, setMailchimpLeft] = useState(false);
+  const [mailchimpLeft, setMailchimpLeft] = useState<string[] | null>(null);
   const nameFieldRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setTyped("");
     setError(null);
-    setMailchimpLeft(false);
+    setMailchimpLeft(null);
     setLoadError(null);
     setInventory(null);
     fetch(`/api/members/${memberId}/filing`)
@@ -96,10 +96,10 @@ export function EraseDialog({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ action: "erase", typedName: typed }),
       });
-      const d: { ok?: boolean; error?: string; mailchimpFailed?: number } = await r.json();
+      const d: { ok?: boolean; error?: string; mailchimpByHand?: string[] } = await r.json();
       if (!r.ok || !d.ok) throw new Error(d.error ?? `HTTP ${r.status}`);
-      if (d.mailchimpFailed) {
-        setMailchimpLeft(true);
+      if (d.mailchimpByHand?.length) {
+        setMailchimpLeft(d.mailchimpByHand);
         setBusy(false);
         return;
       }
@@ -113,7 +113,7 @@ export function EraseDialog({
   return (
     <Dialog
       open={open}
-      onClose={onClose}
+      onClose={mailchimpLeft ? onErased : onClose}
       size="inventory"
       title={`Erase ${memberName}`}
       consequence="This cannot be undone. The record is deleted now, not scheduled — there is no restore window."
@@ -143,7 +143,7 @@ export function EraseDialog({
     >
       {mailchimpLeft && (
         <p className="text-ui-sm text-danger" role="alert">
-          Erased, but Mailchimp refused to delete their contact. Delete it in Mailchimp by hand.
+          Erased. Delete in Mailchimp by hand: {mailchimpLeft.join(", ")}
         </p>
       )}
       {loadError && <p className="text-ui-sm text-danger">{loadError}</p>}

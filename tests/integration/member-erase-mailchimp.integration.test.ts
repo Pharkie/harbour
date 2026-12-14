@@ -70,10 +70,29 @@ describe.skipIf(!hasDb)("erasing a member removes them from Mailchimp (integrati
     refuse = true;
     const { m } = await person();
     const r = await svc.eraseMember(actor, m.id, "Maya Kosch");
-    expect(r).toEqual({ ok: true, mailchimpFailed: 2 });
+    if (r.ok && r.mailchimpByHand) r.mailchimpByHand.sort();
+    expect(r).toEqual({ ok: true, mailchimpByHand: ["maya.old@example.org", "maya@example.org"].sort() });
     expect(await gone(m.id)).toBe(true);
     const audit = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.deleted"));
-    expect((audit[0]!.detail as { mailchimpFailed?: number }).mailchimpFailed).toBe(2);
+    expect((audit[0]!.detail as { mailchimpByHand?: number }).mailchimpByHand).toBe(2);
+  });
+
+  it("the add-on switched off after syncing: nothing is sent, and the addresses are left for the office", async () => {
+    await db.update(schema.extensionSettings).set({ enabled: false });
+    const { m } = await person();
+    const r = await svc.eraseMember(actor, m.id, "Maya Kosch");
+    if (r.ok && r.mailchimpByHand) r.mailchimpByHand.sort();
+    expect(r).toEqual({ ok: true, mailchimpByHand: ["maya.old@example.org", "maya@example.org"] });
+    expect(deleted).toEqual([]);
+  });
+
+  it("the live audience off production: nothing is sent, and the addresses are left for the office", async () => {
+    await db.update(schema.extensionSettings).set({ settings: { audienceId: "0447d7df88" } });
+    const { m } = await person();
+    const r = await svc.eraseMember(actor, m.id, "Maya Kosch");
+    if (r.ok && r.mailchimpByHand) r.mailchimpByHand.sort();
+    expect(r).toEqual({ ok: true, mailchimpByHand: ["maya.old@example.org", "maya@example.org"] });
+    expect(deleted).toEqual([]);
   });
 
   it("with Mailchimp not configured, erasing skips it quietly", async () => {
