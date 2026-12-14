@@ -243,11 +243,10 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
       });
 
     it("settles the contribution and hands back the buyer, ONCE", async () => {
-      // 🛑 FIRST CLAIM ONLY, and it is an authentication boundary rather than a
-      // tidiness rule: the caller signs the browser in as `memberId`. A success
-      // URL is pasted into chats and lives in browser history, so a second claim
-      // that reported `alreadyClaimed: false` would mint a session for whoever
-      // opened the link.
+      // 🛑 FIRST CLAIM ONLY: the caller gives the browser a grant to read the
+      // purchase. A success URL is pasted into chats and lives in browser
+      // history, so a second claim that reported `alreadyClaimed: false` would
+      // give the article to whoever opened the link.
       const [member] = await db
         .insert(schema.members)
         .values({ email: `buyer-${n++}@example.org`, firstName: "A", lastName: "Buyer" })
@@ -256,15 +255,14 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
       paidSession("cs_claim_1", id);
 
       const first = await stripe.claimCheckoutSession("cs_claim_1");
-      // `signInAs` is null: this account existed before the payment, so the
-      // success page records the purchase but signs nobody in.
-      expect(first).toEqual({ ok: true, memberId: member!.id, alreadyClaimed: false, signInAs: null });
+      // Nobody is signed in from here; the first claim may grant the purchase.
+      expect(first).toEqual({ ok: true, contributionId: id, memberId: member!.id, alreadyClaimed: false, grantable: id });
       const [row] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, id));
       expect(row!.status).toBe("succeeded");
       expect(row!.stripePaymentIntentId).toBe("pi_claimed");
 
       const second = await stripe.claimCheckoutSession("cs_claim_1");
-      expect(second).toEqual({ ok: true, memberId: member!.id, alreadyClaimed: true, signInAs: null });
+      expect(second).toEqual({ ok: true, contributionId: id, memberId: member!.id, alreadyClaimed: true, grantable: null });
       const third = await stripe.claimCheckoutSession("cs_claim_1");
       expect(third.ok && third.alreadyClaimed).toBe(true);
     });

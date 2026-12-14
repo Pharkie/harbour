@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import { and, eq, gt, inArray, isNull, ne } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { emailChangeRequests, memberCommunications, members, passwordResetTokens } from "../db/schema/index.js";
+import { authCredentials, emailChangeRequests, memberCommunications, members, passwordResetTokens } from "../db/schema/index.js";
 import { baseUrl } from "../lib/env.js";
 import { ORG_CONTACT_EMAIL } from "../lib/org.js";
 import { EMAIL_CHANGE_TTL_MS } from "../lib/reset-links.js";
@@ -34,7 +34,32 @@ const tokenId = (token: string): string => createHash("sha256").update(token).di
  *  so a script on a signed-in session must not turn it into a mailer. */
 const REQUESTS_PER_HOUR = 5;
 
-export type EmailChangeRequested = { ok: true; path: string; emailed: boolean } | { ok: false; reason: "too_many" };
+export type EmailChangeRequested = { ok: true; path: string; emailed: boolean } | { ok: false; reason: "too_many" | "unproven" };
+
+/**
+ * Has anybody proved this record's address? A sign-in credential (a password is
+ * first set from a link emailed to the address; a session with none cannot add
+ * one, `changeOwnPassword`), or a confirmation link opened (`emailVerifiedAt`).
+ *
+ * 🛑 A RECORD NOBODY HAS PROVED DOES NOT MOVE ITS SIGN-IN ADDRESS. Such a record
+ * was made from an address somebody typed (a guest payment or booking), so a
+ * session on it proves nothing about the address's owner. Moving the address
+ * would hand the record, and everything the owner later pays for under it, to
+ * whoever holds the session, and spend the owner's unused links (below).
+ */
+async function addressProved(memberId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: members.id })
+    .from(members)
+    .where(
+      and(
+        eq(members.id, memberId),
+        or(isNotNull(members.emailVerifiedAt), sql`exists (select 1 from ${authCredentials} where ${authCredentials.memberId} = ${members.id})`),
+      ),
+    )
+    .limit(1);
+  return row != null;
+}
 
 /**
  * Send the confirmation link to `newEmail`. The caller has already checked the
@@ -46,6 +71,7 @@ export type EmailChangeRequested = { ok: true; path: string; emailed: boolean } 
  */
 export async function requestEmailChange(memberId: string, newEmail: string, now: Date = new Date()): Promise<EmailChangeRequested> {
   if (!(await consume(`email-change:${memberId}`, REQUESTS_PER_HOUR, 60 * 60))) return { ok: false, reason: "too_many" };
+  if (!(await addressProved(memberId))) return { ok: false, reason: "unproven" };
   await db.delete(emailChangeRequests).where(eq(emailChangeRequests.memberId, memberId));
   const token = randomBytes(32).toString("base64url");
   await db.insert(emailChangeRequests).values({ id: tokenId(token), memberId, newEmail, expiresAt: new Date(now.getTime() + EMAIL_CHANGE_TTL_MS) });
@@ -101,6 +127,7 @@ export async function confirmEmailChange(actor: Actor, token: string, now: Date 
   if (r.expiresAt.getTime() < now.getTime()) return { state: "invalid" };
   if (!actor?.id) return { state: "sign_in", newEmail: r.newEmail };
   if (actor.id !== r.memberId) return { state: "other_account", newEmail: r.newEmail };
+  if (!(await addressProved(r.memberId))) return { state: "invalid" };
 
   // Somebody else may have taken the address since it was asked for (a guest
   // booking makes a record too). The unique index would refuse the write, so

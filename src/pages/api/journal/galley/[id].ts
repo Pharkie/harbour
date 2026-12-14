@@ -4,6 +4,7 @@ import { UNPUBLISHED_CACHE_CONTROL } from "../../../../lib/unpublished-cache.js"
 import { jsonRoute } from "../../../../services/authz.js";
 import { deleteGalley, getGalleyForDownload } from "../../../../services/galleys.js";
 import { hasReadAccess } from "../../../../services/journal.js";
+import { purchaseGrantsFrom } from "../../../../services/purchase-grant.js";
 import { getObject } from "../../../../services/storage.js";
 import { contentDisposition, type Disposition } from "../../../../lib/content-disposition.js";
 
@@ -46,10 +47,10 @@ const withCharset = (mime: string, format: string): string =>
  */
 const HTML_GALLEY_CSP = "default-src 'none'; img-src data:; sandbox allow-popups allow-popups-to-escape-sandbox";
 
-export const GET: APIRoute = async ({ params, locals, redirect }) => {
+export const GET: APIRoute = async ({ params, locals, cookies, redirect }) => {
   const g = await getGalleyForDownload(params.id ?? "", locals.actor);
   if (!g) return new Response("Not found", { status: 404 });
-  if (g.access === "paywall" && !(await hasReadAccess(locals.actor, g.articleId, g.issueId))) {
+  if (g.access === "paywall" && !(await hasReadAccess(locals.actor, g.articleId, g.issueId, purchaseGrantsFrom(cookies)))) {
     // Never dead-end on raw API text: the article's gate explains the options.
     return redirect(`/journal/${g.slug}`, 303);
   }

@@ -250,16 +250,12 @@ async function applySettleContribution(s: Extract<Settlement, { kind: "settle_co
     if (!c.memberId && s.customerEmail) {
       const { findOrCreateMemberByEmail } = await import("./members.js");
       const buyer = await findOrCreateMemberByEmail(s.customerEmail, s.customerName);
-      // 🛑 WHETHER THIS PAYMENT MADE THE ACCOUNT rides on the row, in the
-      // same UPDATE that links it, because it is what the success page asks
-      // before signing a browser in (`claimCheckoutSession`). Only here is
-      // it known, and the webhook may get here before the browser does.
+      // Linking signs nobody in: the address is only what the payer typed
+      // (`claimCheckoutSession`). The account is reached through the
+      // set-password link below, which proves it.
       const linked = await db
         .update(contributions)
-        .set({
-          memberId: buyer.id,
-          ...(buyer.created ? { metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || '{"buyerAccountCreated": true}'::jsonb` } : {}),
-        })
+        .set({ memberId: buyer.id })
         .where(and(eq(contributions.id, s.contributionId), isNull(contributions.memberId)))
         .returning({ id: contributions.id });
       if (linked[0] && journalPurchase) invite = { memberId: buyer.id, email: s.customerEmail };

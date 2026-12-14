@@ -4,6 +4,7 @@ import SiteLayout from "../../../layouts/SiteLayout.astro";
 import NotFound from "../../../components/site/NotFound.astro";
 import PageHead from "../../../components/site/PageHead.astro";
 import { getIssueWithToc, hasReadAccess } from "../../../services/journal.js";
+import { purchaseGrantsFrom } from "../../../services/purchase-grant.js";
 import { isFirstTimeMember } from "../../../services/membership.js";
 import { usageToken } from "../../../services/journal-stats.js";
 import { groupTocBySection, fmtIssue } from "../../../lib/journal-toc.js";
@@ -28,7 +29,7 @@ if (!selected) Astro.response.status = 404;
 
 // Entitlement decides which affordance renders: the download (members/staff/
 // issue buyers) or the purchase path (everyone else). Never a button that 403s.
-const canDownload = selected ? await hasReadAccess(Astro.locals.actor, null, selected.issue.id) : false;
+const canDownload = selected ? await hasReadAccess(Astro.locals.actor, null, selected.issue.id, purchaseGrantsFrom(Astro.cookies)) : false;
 // The full-issue PDF's download counts from this page's beacon, never from the
 // file's own address (docs/journal-stats.md, "What counts").
 const statsToken = selected?.issue.pdfFileKey && canDownload ? usageToken("issue", selected.issue.id) : null;
@@ -83,6 +84,7 @@ const tocGroups = selected ? groupTocBySection(selected.toc) : [];
         {purchased && (
           <p class="notice notice-success mt-5 text-caption">
             <strong class="font-medium">Thank you.</strong> Your purchase is complete. Download away.
+            {!signedIn && " We’ve emailed you a link to set a password, so you can download it again on any device."}
           </p>
         )}
         {selected.issue.pdfFileKey && canDownload ? (
