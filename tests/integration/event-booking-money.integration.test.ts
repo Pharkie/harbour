@@ -239,6 +239,68 @@ describe.skipIf(!hasDb)("a booking's money, from payment to refund (integration)
     expect(await eventsReportNet(ev.id)).toBe(4500 + 4500);
   });
 
+  // ── A ticket WordPress sold, seated by the payments import ─────────────────
+
+  /** As the payments import writes a line for an event after the freeze: the
+   *  ledger row (`wpItemId`, Stripe or by hand) and a seat a place, keyed by
+   *  `source_ref`, the first the payer's. */
+  async function wpSeated(eventId: string, opts: { places: number; source: "stripe" | "manual"; item: string }) {
+    const payerId = (await db.insert(schema.members).values({ email: `wp-${n++}@example.org`, firstName: "Wanda", lastName: "Press", filingState: "contact" }).returning())[0]!.id;
+    const intent = opts.source === "stripe" ? `pi_wp_${n++}` : null;
+    const [c] = await db
+      .insert(schema.contributions)
+      .values({
+        memberId: payerId,
+        type: "event_ticket",
+        amountPennies: 4500 * opts.places,
+        status: "succeeded",
+        source: opts.source,
+        stripePaymentIntentId: intent,
+        metadata: { wpItemId: opts.item, wpOrderId: "1", eventId, quantity: opts.places },
+      })
+      .returning();
+    const seats = await db
+      .insert(schema.eventTickets)
+      .values(Array.from({ length: opts.places }, (_, i) => ({ eventId, memberId: i === 0 ? payerId : null, contributionId: c!.id, ticketType: "Standard", pricePennies: 4500, sourceRef: `wp:item:${opts.item}:${i + 1}` })))
+      .returning({ id: schema.eventTickets.id });
+    return { contributionId: c!.id, intent, ticketIds: seats.map((t) => t.id) };
+  }
+
+  it("counts an imported seat's money and places once, in the Events report, on the Money rail and in the places", async () => {
+    const ev = await paidEvent();
+    await wpSeated(ev.id, { places: 2, source: "stripe", item: "9001" });
+    const m = await money.getEventMoney(admin, ev.id);
+    expect(m.booked).toBe(2);
+    expect(m.wpPlaces).toBe(0);
+    expect(m.payments.filter((p) => p.kind === "ticket")).toHaveLength(1);
+    expect(m.takenPennies).toBe(9000);
+    expect(await eventsReportNet(ev.id)).toBe(9000);
+  });
+
+  it("cancelling an imported Stripe seat refunds that place's share through Stripe", async () => {
+    const ev = await paidEvent();
+    const b = await wpSeated(ev.id, { places: 1, source: "stripe", item: "9002" });
+    expect(await events.cancelTicket(admin, b.ticketIds[0]!)).toMatchObject({ ok: true, refunded: true });
+    expect(refunds).toEqual([expect.objectContaining({ payment_intent: b.intent, amount: 4500 })]);
+    expect(await row(b.contributionId)).toMatchObject({ status: "refunded", refundAmountPennies: 4500 });
+  });
+
+  it("cancelling an imported seat paid by hand asks Stripe for nothing", async () => {
+    const ev = await paidEvent();
+    const b = await wpSeated(ev.id, { places: 1, source: "manual", item: "9003" });
+    expect(await events.cancelTicket(admin, b.ticketIds[0]!)).toMatchObject({ ok: true, refunded: false });
+    expect(refunds).toEqual([]);
+  });
+
+  it("cancelling one place of an imported line of three refunds that place's share only", async () => {
+    const ev = await paidEvent();
+    const b = await wpSeated(ev.id, { places: 3, source: "stripe", item: "9004" });
+    expect(await events.cancelTicket(admin, b.ticketIds[1]!)).toMatchObject({ ok: true, refunded: true });
+    expect(refunds.map((r) => r.amount)).toEqual([4500]);
+    expect(await row(b.contributionId)).toMatchObject({ status: "succeeded", refundAmountPennies: 4500 });
+    expect((await money.getEventMoney(admin, ev.id)).booked).toBe(2);
+  });
+
   // ── Cancelling a booking with a gift ──────────────────────────────────────
 
   it("cancelling a booking gives back the place's money and leaves the gift given", async () => {

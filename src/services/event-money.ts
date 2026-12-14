@@ -8,7 +8,7 @@ import { UUID_RE } from "../lib/ids.js";
 import { type Actor } from "./authz.js";
 import { assertEventAccess } from "./event-access.js";
 import { bookedByTypeFor } from "./events.js";
-import { wpPlacesFor } from "./wp-event-places.js";
+import { lineHasSeat, wpPlacesFor } from "./wp-event-places.js";
 import { nameOf } from "../lib/member-name.js";
 
 // ONE EVENT'S MONEY: the two totals and the ledger under them in the record's
@@ -135,6 +135,8 @@ export async function getEventMoney(actor: Actor, eventId: string): Promise<Even
         eq(contributions.type, "event_ticket"),
         sql`${contributions.metadata}->>'eventId' = ${eventId}`,
         sql`${contributions.metadata}->>'wpItemId' is not null`,
+        // A line the import gave a seat is already above, through that seat.
+        sql`not ${lineHasSeat}`,
       ),
     );
 

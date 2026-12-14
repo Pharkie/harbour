@@ -4,7 +4,7 @@ import { db } from "../db/client.js";
 import { emailSuppressions, mailchimpCampaigns, memberCommunications, memberNotes, members } from "../db/schema/index.js";
 import { consentingPeople, mailableSharedViews } from "./campaigns.js";
 import { extensionConfig, extensionLive, recordExtensionSync } from "./extensions.js";
-import { accountBillableContacts, archiveMember, audienceStats, campaignRecipients, isMailchimpConfigured, listAudienceEmails, listSentCampaigns, planHeadroom, setMemberTags, upsertMember, verifyAudience } from "./mailchimp.js";
+import { accountBillableContacts, archiveMember, audienceStats, campaignRecipients, deleteMemberPermanently, isMailchimpConfigured, listAudienceEmails, listSentCampaigns, planHeadroom, setMemberTags, upsertMember, verifyAudience } from "./mailchimp.js";
 
 // Harbour → Mailchimp projection (docs/extensions.md). services/mailchimp.ts is the
 // dumb API client; this decides WHO to sync and WHICH tags they get.
@@ -220,6 +220,38 @@ async function archiveNoLongerConsenting(audienceId: string, reachable: Set<stri
     if (res.ok) archived += 1;
   }
   return archived;
+}
+
+/** Whether erasing a person reaches Mailchimp (live extension, key, audience, and
+ *  a write the audience rules allow). Unconfigured, as on dev, is quietly no. */
+export async function mailchimpErasureApplies(): Promise<boolean> {
+  const state = await ready();
+  return state.ok && !refusesLiveWrite(state.audienceId, undefined);
+}
+
+/**
+ * Permanently delete these addresses from the audience, for erasure. Returns the
+ * addresses the office must delete by hand: those Mailchimp refused, and all of
+ * them where a contact may still exist but we may not or cannot reach it (the
+ * add-on switched off after syncing, or the live audience off production).
+ * No audience ever set means nothing was synced: nothing to do.
+ * Never throws.
+ */
+export async function deleteFromMailchimpForErasure(emails: string[]): Promise<{ byHand: string[] }> {
+  const all = [...new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean))];
+  const audienceId = (await extensionConfig(KEY)).audienceId;
+  if (!audienceId) return { byHand: [] };
+  // An audience was set, so a contact may exist: a missing key is no reason to skip.
+  if (!(await isMailchimpConfigured()) || !(await extensionLive(KEY)) || refusesLiveWrite(audienceId, undefined)) return { byHand: all };
+  const byHand: string[] = [];
+  for (const email of all) {
+    try {
+      if (!(await deleteMemberPermanently(audienceId, email)).ok) byHand.push(email);
+    } catch {
+      byHand.push(email);
+    }
+  }
+  return { byHand };
 }
 
 /** Sync one person immediately — for the moment their consent changes, so an
