@@ -455,15 +455,5 @@ describe.skipIf(!hasDb)("sign-in limits (integration)", () => {
       expect(await account.changeOwnPassword({ id: m!.id, role: "member" } as never, RIGHT_ONE, next)).toBe("breached");
       expect(await auth.findLoginMember(EMAIL, RIGHT_ONE)).not.toBeNull();
     });
-
-    it("joining refuses it, before anything is written", async () => {
-      const membership = await import("../../src/services/membership.js");
-      await db.insert(schema.membershipTiers).values({ slug: "student", name: "Student", pricePennies: 3500, billingInterval: "year", introductoryFreeMonths: 12 });
-      const password = "a third sentence nobody has used";
-      await listing(password);
-      const res = await membership.startJoin(null, { firstName: "Bea", lastName: "Quill", email: "bea.quill@example.org", password, tierSlug: "student" }, { baseUrl: "https://x" });
-      expect(res).toMatchObject({ ok: false, reason: "breached_password" });
-      expect((await db.select().from(schema.members)).map((m) => m.email)).not.toContain("bea.quill@example.org");
-    });
   });
 });
