@@ -14,7 +14,7 @@ server with Docker. Nothing here is specific to a host or provider.
   development and for running one-off scripts.
 - **Amazon SES** for all email, with your sending domain verified (Easy DKIM).
   Without it the app runs but mail is recorded and not delivered.
-- **Stripe** is optional. Without keys, paid flows fall back to "reserve now".
+- **Stripe** is optional. Use free event tickets unless you configure Stripe for paid bookings.
 - A container registry if you build in CI (GitHub Container Registry works).
 
 ## Configuration
@@ -42,7 +42,7 @@ of the compose service, because that service has no `env_file`. A unit test
 fails when one is missing.
 
 Set your society's identity, and which modules are on, in
-`src/site/config.ts` (see the README).
+`src/site/config.ts` (see [Configure Harbour](getting-started.md#configure-harbour)).
 
 ## Build the image
 
