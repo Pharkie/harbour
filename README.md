@@ -40,12 +40,13 @@ the queue.
 - **Keep your organisation connected.** Send a personal email or a campaign
   to a group. Each person’s record holds their message history, consent and
   unsubscribe preferences.
-- **Publish an academic journal.** Manage issues, authors, articles and DOIs,
-  and track readership without a separate Open Journal Systems (OJS)
-  installation. Offer open access or include articles in membership. Readers
-  can search the full text of the archive, jump between sections in the
-  browser and download available PDFs. The [publishing tools](scripts/pipeline/README.md)
-  can turn a whole-issue PDF into individual HTML, PDF and JATS XML articles.
+- **Publish an academic journal.** Make articles open access or put them
+  behind a paywall. Active members get the full archive. **Non-members can
+  buy a single article or a complete issue** without joining. Manage authors,
+  issues and DOIs, and track readership without a separate Open Journal
+  Systems (OJS) installation. Readers can search the full text, jump between
+  sections and download available PDFs. The [publishing tools](scripts/pipeline/README.md)
+  turn a whole-issue PDF into HTML, PDF and JATS XML for each article.
 - **Publish a searchable member directory.** Members choose whether to
   appear. Visitors can search by name or location. Harbour offsets map pins
   to protect exact addresses. The included directory has practice-specific
@@ -61,17 +62,32 @@ the renewals report to answer a member’s question about her status.*
 
 ## Why choose Harbour?
 
-**Moving on from WordPress?** Professional associations and learned societies
-often depend on several plugins to manage subscriptions, event tickets and
-access to publications. Harbour brings those jobs together. One membership
-record determines both the ticket price and which articles a member can read.
+**Outgrown Excel or Google Sheets?** When a member renews, who updates the
+spreadsheet, takes them off the reminder list and tells the events team?
+Harbour records the payment and updates the membership everyone works from.
+The next reminder and the next ticket price both reflect that change.
 
-**Outgrown spreadsheets?** If adapting a general-purpose CRM such as
-Salesforce would stretch your budget, you can start with membership tiers,
-recurring payments, a directory and events already built in.
+**Moving on from WordPress?** If you rely on several plugins for subscriptions,
+event tickets and member-only content, Harbour brings those jobs into one
+application. You can publish a new issue of your journal without maintaining
+a separate link between the journal and your membership system.
 
-**Comparing hosted membership services?** Consider how the system will serve
-your organisation as it grows, changes staff or takes on a new publication.
+**Considering a general-purpose CRM such as Salesforce?** If the cost of
+building a membership system around a CRM puts it out of reach, start with
+one designed for membership. Harbour already understands membership tiers,
+grace periods, concessions and renewals.
+
+**Need to do something your own way?** Harbour is open source. Your team
+can change how applications are approved, build a report for your committee
+or write an [extension](docs/extensions.md) to connect another service.
+You have the full source code, so you can change even the core workflows
+without waiting for a supplier’s approval. Keep changes private or
+[contribute them back](#develop-and-contribute).
+
+### Comparing hosted membership services
+
+If you’re weighing up WildApricot or membermojo, consider how your costs
+and options might change as your organisation grows.
 
 - **Grow without licence fees.** [WildApricot](https://www.wildapricot.com/pricing)
   prices plans by contact count. [membermojo](https://membermojo.co.uk/mm/pricing)
@@ -111,21 +127,24 @@ bun run db:seed
 bun run dev
 ```
 
-### Three things to try
+Open [Harbour](http://localhost:4321) and [sign in](http://localhost:4321/sign-in)
+with a [demo account](docs/roles.md#local-development-logins). The superadmin
+can explore every section. Keep these accounts on your local machine.
 
-1. **Read an article.** Visit the [local journal](http://localhost:4321/journal)
-   and search for **Bowlby**. Open *Mourning as a mode of attention*. The
-   match is in the article text, outside its title and abstract.
-2. **Answer a membership question.** [Sign in](http://localhost:4321/sign-in)
-   with the local [superadmin login](docs/roles.md#local-development-logins).
-   Choose **Open the admin → People** and search for **Ruth Marchant**.
-   Compare her renewal date with her active status. She’s in her grace period.
-3. **Explore the editor’s view.** Choose **Journal** and open an issue.
-   Compare it with the reader’s view, then try the
-   [journal admin login](docs/roles.md#local-development-logins) to see
-   how the navigation changes with the role.
+### Configure Harbour
 
-Keep demo accounts on your local machine.
+Set your organisation’s name, domain and address in `src/site/config.ts`.
+The [example configuration](src/site/config.example.ts) starts with these
+modules switched off. The local demo enables the journal.
+
+| Enable | Adds |
+| --- | --- |
+| `modules.journal` | Journal issues, articles, DOIs, OAI harvesting and readership reports |
+| `modules.ukcp` | UKCP renewals, five-year re-accreditation, CPD and the register |
+| `modules.circular` | Printed newsletter subscriptions, a postal list and an editor role |
+
+Staff who use an AI assistant can [connect it through MCP](docs/agents.md)
+with their own role’s permissions.
 
 ## Hosting and costs
 
@@ -146,26 +165,26 @@ A hosted plan may cost less for a small club without technical support.
 If your team or hosting partner is comfortable with Linux, Docker and
 PostgreSQL, see the [self-hosting guide](docs/self-hosting.md).
 
-## Configure Harbour
-
-Set your organisation’s name, domain and address in `src/site/config.ts`.
-The [example configuration](src/site/config.example.ts) starts with these
-modules switched off. The demo above enables the first one.
-
-| Enable | Adds |
-| --- | --- |
-| `modules.journal` | Journal issues, articles, DOIs, OAI harvesting and readership reports |
-| `modules.ukcp` | UKCP renewals, five-year re-accreditation, CPD and the register |
-| `modules.circular` | Printed newsletter subscriptions, a postal list and an editor role |
-
-Staff who use an AI assistant can [connect it through MCP](docs/agents.md)
-with their own role’s permissions.
-
 ## Develop and contribute
 
-Harbour uses TypeScript, Bun, Astro, React and PostgreSQL with Drizzle.
-The optional journal pipeline uses Python. See the
-[architecture](docs/architecture.md) and [coding conventions](docs/conventions.md).
+We welcome contributions to Harbour, from clearer instructions and bug
+reports to new features and extensions. Read the
+[contribution guidelines](CONTRIBUTING.md) to get started.
+
+- **Report a problem.** [Open an issue](https://github.com/Pharkie/harbour/issues)
+  with the steps to reproduce it, what you expected and what happened.
+  Use fictional data. [Report security concerns privately](SECURITY.md).
+- **Suggest a change.** Describe the task your organisation needs to do
+  and where you get stuck. For a larger change, open an issue first so we
+  can discuss the approach before you spend time building it.
+- **Submit a pull request.** [Set up Harbour locally](#try-harbour-yourself),
+  make your change on a branch and sign off each commit with `git commit -s`.
+  Explain what changed and how you tested it. Include a regression test for a
+  bug fix or a screenshot for a visual change.
+
+The [architecture guide](docs/architecture.md) and
+[coding conventions](docs/conventions.md) explain where to make changes.
+Run the checks relevant to your work before opening a pull request.
 
 ```bash
 bun run test        # Vitest unit and integration tests
@@ -174,13 +193,7 @@ bun run lint
 bun run test:e2e    # Playwright against a development database
 ```
 
-Built for a UK learned society, Harbour has one maintainer who reviews
-contributions as time allows. If you’re evaluating it for your organisation,
-[open an issue](https://github.com/Pharkie/harbour/issues) and tell us which
-part of your membership work you’d like to try. Use fictional examples.
-
-[Contributions](CONTRIBUTING.md) require a DCO sign-off. Please
-[report security concerns privately](SECURITY.md).
+Harbour has one maintainer, so reviews can take a little time.
 
 ## Licence
 
