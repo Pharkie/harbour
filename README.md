@@ -1,97 +1,124 @@
-# Harbour
+<p align="center">
+  <img src="public/harbour.svg" alt="" width="80" height="80">
+</p>
 
-Harbour is a membership platform for small societies and professional bodies.
-It runs one society's whole membership office from one application:
+<h1 align="center">Harbour</h1>
 
-- **Members and renewals**: a people register, membership tiers, joining and
-  renewing online, Gift Aid, lapse handling and reminders.
-- **Events**: bookings, concessions, waiting lists, online-event join links,
-  attendance and feedback.
-- **A journal** (optional module): issues, articles, DOIs, a search page and
-  readership figures.
-- **Email**: transactional mail and campaigns, sent through Amazon SES, with
-  consent and unsubscribe handled in one place.
-- **A therapist directory** (a "find a practitioner" map and search with
-  privacy-preserving pins).
-- **An agent interface**: staff can connect their own AI assistant over MCP,
-  acting as themselves, within their role.
+<p align="center"><strong>Open-source membership software for societies and professional associations</strong></p>
 
-## Status
+<p align="center">
+  <a href="#try-harbour-locally">Try locally</a> ·
+  <a href="docs/self-hosting.md">Self-host</a> ·
+  <a href="docs/architecture.md">Architecture</a>
+</p>
 
-Built for and run by one UK learned society. Harbour is open source under the
-Apache-2.0 licence so others can use, learn from and improve it. Review of
-issues and pull requests is best-effort: there is one maintainer and no
-promised response time.
+Harbour brings your member register, renewals, event bookings and email together.
+When a member asks about a missed renewal, you can check their membership,
+see what you’ve already sent and reply from the same record.
 
-## Stack
+Members can renew, update their details and book events on your own website.
+Your team runs the office from a browser. You host Harbour yourself and can
+[export your membership records](docs/data-export.md).
 
-TypeScript (strict), Bun, Astro with React islands, Postgres with Drizzle,
-Stripe Billing, pg-boss for background jobs, Amazon SES for email, Tailwind
-with Shadcn/Radix, Caddy in front, Vitest and Playwright for tests. The
-journal's article pipeline is the one Python part (`scripts/pipeline/`).
+![Illustrated demo of the Renewals due report. Ruth Marchant’s manual renewal is overdue. Opening her record shows she’s still active and offers a button to message her.](docs/images/renewals.svg)
 
-## Quick start (local development)
+*One example with fictional data. Select a name in the renewals report to check
+the member’s status before sending a reminder.*
 
-You need [Bun](https://bun.sh), Docker (for Postgres) and Git.
+## What can your team do with Harbour?
+
+- **Run the renewal round.** See who renews automatically, who needs a reminder
+  and whose payment failed. Manage membership tiers, lapses and Gift Aid.
+- **Fill an event.** Set member and public prices, offer concessions, manage a
+  waiting list and track attendance. Members can find their online joining
+  links in their account.
+- **Keep in touch.** Send a personal reply or a campaign. See past messages
+  on each person’s record and keep newsletter preferences and unsubscribes
+  together.
+- **Share the work.** Give a treasurer, events organiser or membership
+  secretary [access for their role](docs/roles.md). A member who also speaks
+  at an event or joins the committee still has [one record](docs/people-model.md).
+
+Harbour also includes a searchable therapist directory with approximate map
+locations. Societies that publish a journal can offer searchable articles,
+assign DOIs and see readership figures.
+
+## Try Harbour locally
+
+The demo includes 700 fictional members, sample events and staff logins.
+You need [Bun](https://bun.sh), Git and Docker with Compose. No payment or
+email account is needed. Without Stripe, people can reserve a place. Without
+Amazon SES, Harbour records email without delivering it.
+
+In a fresh checkout, run these commands in a Mac or Linux terminal.
+The `sed` step puts uploaded files in the project’s local development folder.
 
 ```bash
 git clone https://github.com/Pharkie/harbour.git
 cd harbour
 bun install
-cp .env.example .env
-docker compose up -d postgres
+sed 's|^STORAGE_DIR=.*|STORAGE_DIR=./.dev-uploads|' .env.example > .env
+docker compose up -d --wait postgres
 bun run db:migrate
 bun run db:seed
 bun run dev
 ```
 
-The seed creates synthetic members, events and one staff login per role
-(see `docs/roles.md`, "Local development logins"). It refuses to run against anything that
-looks like a real deployment.
+### Follow a renewal
 
-Everything works with no outside accounts. Without Stripe keys, paid flows
-fall back to "reserve now"; without SES credentials, email is recorded but not
-sent.
+1. Open [Sign in](http://localhost:4321/sign-in) and use the local
+   [superadmin login](docs/roles.md#local-development-logins).
+2. Choose **Open the admin → Reports → Renewals due**. Look for **Ruth
+   Marchant**. If you’re early in the month, move **From** back a month
+   to include her renewal.
+3. Select Ruth’s name. Her renewal date passed ten days before the demo was
+   seeded, but she’s still active during her grace period. **At a glance**
+   shows that she renews manually. Choose **Send a message** to follow up.
 
-### Tests
+You can also find Ruth by searching **People**. Try another
+[staff login](docs/roles.md#local-development-logins) to see how the tools
+change with the job. Keep the demo accounts on your local machine.
+
+## Run Harbour for your organisation
+
+Each installation serves one organisation. Start with the
+[self-hosting guide](docs/self-hosting.md) for server requirements,
+configuration, email delivery and payments.
+
+The demo creates `src/site/config.ts` from the
+[example configuration](src/site/config.example.ts). Set your organisation’s
+name, domain and address there. These optional modules start switched off.
+
+| Enable | Adds |
+| --- | --- |
+| `modules.journal` | Journal issues, articles, DOIs, OAI harvesting and readership reports |
+| `modules.ukcp` | UKCP renewals, five-year re-accreditation, CPD and the register |
+| `modules.circular` | Printed newsletter subscriptions, a postal list and an editor role |
+
+Staff who use an AI assistant can [connect it through MCP](docs/agents.md)
+with their own role’s permissions.
+
+## Develop and contribute
+
+Harbour uses TypeScript, Bun, Astro, React and PostgreSQL with Drizzle.
+The optional journal pipeline uses Python. See the
+[architecture](docs/architecture.md) and [coding conventions](docs/conventions.md).
 
 ```bash
-bun run test        # unit and integration (Vitest)
-bun run typecheck   # astro check and tsc
+bun run test        # Vitest unit and integration tests
+bun run typecheck   # Astro and TypeScript
 bun run lint
-bun run test:e2e    # Playwright, against a dev database
+bun run test:e2e    # Playwright against a development database
 ```
 
-## Site configuration and modules
+Built for a UK learned society, Harbour has one maintainer who reviews
+contributions as time allows. If you’re evaluating it for your organisation,
+[open an issue](https://github.com/Pharkie/harbour/issues) and tell us which
+part of your membership work you’d like to try. Use fictional examples.
 
-Everything specific to one society (its name, domain, address, journal
-identity) lives in site configuration, `src/site/config.ts`. It also holds the
-module flags:
-
-| Flag | Turns on |
-| --- | --- |
-| `modules.journal` | Issues, articles, DOIs, OAI, readership, the pipeline |
-| `modules.ukcp` | UKCP renewals, five-year re-accreditation, CPD and the register |
-| `modules.circular` | A printed newsletter option: its postal-list report and role. The name comes from `newsletter.name` |
-
-A module that is off has no admin navigation entry, its routes answer 404, its
-scheduled jobs are not registered and its MCP tools are not listed.
-
-## Documentation
-
-- [`docs/self-hosting.md`](docs/self-hosting.md): running Harbour in production.
-- [`docs/architecture.md`](docs/architecture.md): architecture.
-- `docs/conventions.md`: how code is written here.
-- `docs/roles.md`: staff roles and what each can do.
-- `docs/agents.md`: the agent (MCP) interface.
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md).
-
-## Contributing
-
-Issues and pull requests are welcome; read
-[`CONTRIBUTING.md`](CONTRIBUTING.md) first. Contributions are accepted under
-Apache-2.0 with a DCO sign-off. There is no CLA.
+[Contributions](CONTRIBUTING.md) require a DCO sign-off. Please
+[report security concerns privately](SECURITY.md).
 
 ## Licence
 
-Apache-2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+[Apache 2.0](LICENSE) · [Notices](NOTICE)

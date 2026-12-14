@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 536" role="img" aria-labelledby="title desc">
+  <title id="title">From the renewals report to a member’s record</title>
+  <desc id="desc">An illustrated example. The report separates automatic and manual renewals. Opening Ruth Marchant’s overdue row shows her active membership, manual renewal date and the option to send a message.</desc>
+  <style>
+    text { font: 17px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #332b25 }
+    .serif { font: bold 27px Georgia, serif }
+    .small { font-size: 15px }
+    .label { font: 14px monospace; letter-spacing: 1.2px; fill: #64594f }
+    .bold { font-weight: 600 }
+    .white { fill: white }
+    .muted { fill: #c1b9b1 }
+    .teal { fill: #166d70 }
+    .rule { stroke: #dfd6cd; fill: none }
+    .profile, .pointer { opacity: 0 }
+    @media (prefers-reduced-motion: no-preference) {
+      .profile { animation: open 12s ease both }
+      .pointer { animation: point 12s ease both }
+      .row { animation: highlight 12s ease both }
+      @keyframes open {
+        0%, 45%, 96%, 100% { opacity: 0 }
+        48%, 93% { opacity: 1 }
+      }
+      @keyframes point {
+        0%, 24% { opacity: 0; transform: translate(738px,248px) }
+        28% { opacity: 1 }
+        39%, 44% { opacity: 1; transform: translate(188px,450px) }
+        46%, 100% { opacity: 0; transform: translate(188px,450px) }
+      }
+      @keyframes highlight {
+        0%, 37%, 86%, 100% { fill: #fff }
+        40%, 80% { fill: #d7eeeb }
+      }
+    }
+  </style>
+  <defs>
+    <clipPath id="frame"><rect width="1000" height="536" rx="14"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1000" height="536" fill="#fff"/>
+    <rect width="1000" height="58" fill="#16120f"/>
+    <text x="30" y="38" class="white serif">Harbour</text>
+    <text x="188" y="36" class="muted">People</text>
+    <text x="270" y="36" class="muted">Website</text>
+    <text x="363" y="36" class="muted">Events</text>
+    <text x="445" y="36" class="muted">Emails</text>
+    <text x="528" y="36" class="white">Reports</text>
+    <path d="M528 46h62" stroke="#fff" stroke-width="2"/>
+    <text x="758" y="36" class="muted">View site ↗</text>
+    <text x="863" y="36" class="muted">Settings</text>
+    <circle cx="958" cy="29" r="18" fill="#176f71"/>
+    <text x="958" y="34" text-anchor="middle" class="white small">AA</text>
+    <text x="32" y="106" class="serif">Renewals due</text>
+    <rect x="824" y="76" width="144" height="42" class="rule"/>
+    <text x="896" y="103" text-anchor="middle" class="small bold">Download CSV</text>
+    <g fill="#f1ebe4">
+      <rect x="32" y="136" width="222" height="78" rx="5"/>
+      <rect x="270" y="136" width="222" height="78" rx="5"/>
+      <rect x="508" y="136" width="222" height="78" rx="5"/>
+      <rect x="746" y="136" width="222" height="78" rx="5"/>
+    </g>
+    <text x="50" y="171" class="serif">524</text><text x="50" y="196" class="label">RENEWALS DUE</text>
+    <text x="288" y="171" class="serif">30</text><text x="288" y="196" class="label">OVERDUE</text>
+    <text x="526" y="171" class="serif">42</text><text x="526" y="196" class="label">NEXT 30 DAYS</text>
+    <text x="764" y="171" class="serif">90</text><text x="764" y="196" class="label">MANUAL</text>
+    <text x="32" y="250" class="label">RENEWALS BY MONTH</text>
+    <rect x="760" y="238" width="13" height="13" rx="2" fill="#008f94"/>
+    <text x="782" y="250" class="small">Auto</text>
+    <rect x="852" y="238" width="13" height="13" rx="2" fill="#a38c16"/>
+    <text x="874" y="250" class="small">Manual</text>
+    <path d="M32 294H968M32 332H968" class="rule"/>
+    <path fill="#008f94" d="M40 332v-45h56v45zm75 0v-43h56v43zm75 0v-30h56v30zm75 0v-49h56v49zm75 0v-29h56v29zm75 0v-40h56v40zm75 0v-45h56v45zm75 0v-34h56v34zm75 0v-38h56v38zm75 0v-46h56v46zm75 0v-36h56v36zm75 0v-46h56v46z"/>
+    <path fill="#a38c16" d="M40 287v-10h56v10zm75 2v-8h56v8zm75 13v-6h56v6zm75 -19v-10h56v10zm75 20v-10h56v10zm75 -11v-5h56v5zm75 -5v-6h56v6zm75 11v-9h56v9zm75 -4v-7h56v7zm75 -8v-10h56v10zm75 10v-7h56v7zm75 -10v-9h56v9z"/>
+    <rect x="33" y="421" width="934" height="44" class="row" fill="#fff"/>
+    <path d="M32 346H968V466H32ZM32 378H968M32 420H968" class="rule"/>
+    <g class="small">
+      <text x="50" y="368" class="bold">Member</text><text x="302" y="368" class="bold">Tier</text>
+      <text x="565" y="368" class="bold">Renews</text><text x="836" y="368" class="bold">Renewal</text>
+    </g>
+    <text x="50" y="405">Madeleine Nabow</text><text x="302" y="405">UK member</text>
+    <text x="565" y="405">4 Dec 2026 (overdue)</text><text x="836" y="405">Auto</text>
+    <text x="50" y="450">Ruth Marchant</text><text x="302" y="450">International member</text>
+    <text x="565" y="450">4 Dec 2026 (overdue)</text><text x="836" y="450">Manual</text>
+    <rect y="482" width="1000" height="54" fill="#155e61"/>
+    <text x="32" y="516" class="white bold">Who needs a reminder? Look for an overdue manual renewal.</text>
+    <path class="pointer" d="M0 0L2 28L9 21L15 34L21 31L15 18L25 17Z" fill="#16120f" stroke="white" stroke-width="2"/>
+    <g class="profile">
+      <rect x="165" width="450" height="58" fill="#16120f"/>
+      <text x="188" y="36" class="white">People</text>
+      <path d="M188 46h54" stroke="white" stroke-width="2"/>
+      <text x="270" y="36" class="muted">Website</text>
+      <text x="363" y="36" class="muted">Events</text>
+      <text x="445" y="36" class="muted">Emails</text>
+      <text x="528" y="36" class="muted">Reports</text>
+      <rect y="58" width="1000" height="478" fill="white"/>
+      <text x="32" y="98" class="small">People　 /　 ← back　 /　 R. Marchant</text>
+      <path d="M0 117H1000" class="rule"/>
+      <circle cx="74" cy="186" r="42" fill="#526b39"/>
+      <text x="74" y="195" text-anchor="middle" class="white serif">RM</text>
+      <rect x="141" y="140" width="79" height="26" rx="3" fill="#c4e8cd"/>
+      <text x="151" y="159" class="small bold">● Active</text>
+      <text x="141" y="199" class="serif">Ruth Marchant</text>
+      <text x="141" y="228">overdue@example.org</text>
+      <rect x="777" y="148" width="191" height="46" fill="none" stroke="#176f71"/>
+      <text x="872" y="177" text-anchor="middle" class="bold teal">Send a message…</text>
+      <rect y="260" width="1000" height="222" fill="#f1ebe4"/>
+      <text x="32" y="300" class="serif">At a glance</text>
+      <rect x="32" y="318" width="936" height="141" fill="white"/>
+      <path d="M32 365H968M32 412H968" class="rule"/>
+      <text x="50" y="348">Member since</text><text x="294" y="348">2025, 1 year</text>
+      <text x="50" y="395">Tier</text><text x="294" y="395">International member</text>
+      <text x="50" y="442">Renews</text><text x="294" y="442" class="bold">Fri 4 Dec 2026, manual</text>
+      <rect y="482" width="1000" height="54" fill="#155e61"/>
+      <text x="32" y="516" class="white bold">Ruth is still active. Check her renewal date and message her from here.</text>
+    </g>
+  </g>
+  <rect x=".5" y=".5" width="999" height="535" rx="14" fill="none" stroke="#807568" stroke-opacity=".35"/>
+</svg>
