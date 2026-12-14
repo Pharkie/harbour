@@ -302,7 +302,7 @@ describe.skipIf(!hasDb)("membership: one membership, one payment (integration)",
   });
 
   it("a signed-out joiner's second press on the form closes the first page too", async () => {
-    const fields = { firstName: "Elske", lastName: "van Dijken", email: "elske.vd@example.org", password: "correct horse battery staple" };
+    const fields = { firstName: "Elske", lastName: "van Dijken", email: "elske.vd@example.org" };
     expect((await press(null, fields)).headers.get("location")).toBe("https://checkout.stripe.test/1");
     expect((await press(null, fields)).headers.get("location")).toBe("https://checkout.stripe.test/2");
 
@@ -401,7 +401,7 @@ describe.skipIf(!hasDb)("membership: one membership, one payment (integration)",
   it("a new joiner's second page settling late, its invoice first, is still the one given back", async () => {
     // Signed out, two tabs. The first press makes the account; the second
     // resumes the unfinished join.
-    const fields = { firstName: "Irvin", lastName: "Yalom", email: "irvin.yalom@example.org", password: "correct horse battery staple" };
+    const fields = { firstName: "Irvin", lastName: "Yalom", email: "irvin.yalom@example.org" };
     await press(null, fields);
     const [joiner] = await db.select({ id: schema.members.id }).from(schema.members).where(eq(schema.members.email, fields.email));
     await twoOpenPagesAfterFirst(joiner!.id, fields);

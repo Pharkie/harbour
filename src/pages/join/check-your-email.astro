@@ -6,10 +6,9 @@ import { ORG_SHORT_NAME } from "../../lib/org.js";
 
 // Where a free-first-year application ends: an email, not a sign-in form.
 //
-// 🛑 THE PERSON HAS JUST TYPED A PASSWORD, so they are never asked to type it
-// again. Opening the link signs them in, which is the /welcome precedent: they
-// have proved they hold the address AND already chosen the password, so there
-// is no form here and none after it.
+// Opening the link signs them in: it proves they hold the address, so there is
+// no form here and none after it. Their password is set from the welcome email
+// once the office approves the application.
 export const prerender = false;
 
 // Only ever the path this browser was just handed, and only when sending is

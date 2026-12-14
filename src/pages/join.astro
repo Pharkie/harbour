@@ -2,7 +2,6 @@
 import SiteLayout from "../layouts/SiteLayout.astro";
 import { readApplication } from "../services/free-year.js";
 import { isFirstTimeMember, listJoinableTiers, ownMembership } from "../services/membership.js";
-import { MIN_PASSWORD_LENGTH, PASSWORD_MESSAGES } from "../services/account.js";
 import { longDayKey, tierPrice } from "../lib/format.js";
 import { decodeJoinDraft, JOIN_DRAFT_COOKIE } from "../lib/join-draft.js";
 import { lastDayPaidKey } from "../lib/member-admin.js";
@@ -60,7 +59,7 @@ const offersJoin = !alreadyOn && !applied && !alreadyMember;
 
 // What a refused POST handed back, so the form is not blank. One-shot: read
 // once and deleted, so a later visit is a clean form rather than yesterday's
-// attempt. The password is never in it — see src/lib/join-draft.ts.
+// attempt. See src/lib/join-draft.ts.
 const draft = decodeJoinDraft(Astro.cookies.get(JOIN_DRAFT_COOKIE)?.value);
 if (draft) Astro.cookies.delete(JOIN_DRAFT_COOKIE, { path: "/join" });
 // The FOLLOW-ON half only: the headline above it already says "Free · for your
@@ -69,9 +68,7 @@ const freeOffer = introductoryFollowOnLine(tier);
 const signedIn = Boolean(Astro.locals.member);
 const error = Astro.url.searchParams.get("error");
 const MESSAGES: Record<string, string> = {
-  missing_fields: "Please fill in your name, a valid email, and a password.",
-  weak_password: `Please choose a password of at least ${MIN_PASSWORD_LENGTH} characters.`,
-  breached_password: PASSWORD_MESSAGES.breached,
+  missing_fields: "Please fill in your name and a valid email.",
   email_taken: "An account with that email already exists. Please sign in to renew or change your membership.",
   rate: "Too many attempts from this connection. Please wait an hour and try again.",
   missing_course: "Please give your course, where you’re studying it, and the registry’s email address.",
@@ -164,11 +161,9 @@ const message = error && !alreadyOn && !alreadyMember ? (MESSAGES[error] ?? "Som
       {
         !signedIn && (
           <>
-            {/* 🛑 REFILLED FROM THE REFUSED POST. Every field here except the
-                password carries what they typed, so a Stripe outage or a short
-                password does not take the four things they got right with the
-                one they got wrong. The password is left empty on purpose — see
-                src/lib/join-draft.ts. */}
+            {/* 🛑 REFILLED FROM THE REFUSED POST. Every field here carries what
+                they typed, so a Stripe outage does not take what they got right
+                (src/lib/join-draft.ts). */}
             <div class="grid grid-cols-2 gap-3">
               <label class="flex flex-col gap-1.5">
                 <span class="field-label">First name</span>
@@ -182,10 +177,6 @@ const message = error && !alreadyOn && !alreadyMember ? (MESSAGES[error] ?? "Som
             <label class="flex flex-col gap-1.5">
               <span class="field-label">Email</span>
               <input class="field" type="email" name="email" autocomplete="email" value={draft?.email ?? ""} required />
-            </label>
-            <label class="flex flex-col gap-1.5">
-              <span class="field-label">Password</span>
-              <input class="field" type="password" name="password" autocomplete="new-password" minlength={MIN_PASSWORD_LENGTH} required />
             </label>
             {/* Marketing consent — explicit opt-in (unticked), the specific informed
                 consent PECR requires. Honoured by every campaign send; members can

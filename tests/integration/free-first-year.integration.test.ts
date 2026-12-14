@@ -36,7 +36,6 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
    *  a window on WHO was told and about what. */
   const sent: { key: string; to: string | string[] }[] = [];
 
-  const PASSWORD = "correct horse battery staple";
   const OPTS = { baseUrl: "https://harbour.test" };
   const DAY = 86_400_000;
   // The three answers the office judges, stored apart so each is checkable.
@@ -97,7 +96,6 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
     firstName: "Ada",
     lastName: "Bell",
     email,
-    password: PASSWORD,
     tierSlug,
     course: COURSE,
     institution: INSTITUTION,
@@ -128,7 +126,7 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
     expect(res.applied).toBe(true);
     // No date, because nothing has been granted.
     expect(res.freeUntil).toBeNull();
-    // Not a sign-in form after they have just typed a password.
+    // Not a sign-in form: what comes next is an email.
     expect(res.landing).toBe("/join/check-your-email");
     expect(res.checkoutUrl).toBeNull();
     expect(res.verifyPath).toMatch(/^\/verify-email\/.+/);

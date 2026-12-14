@@ -172,7 +172,7 @@ describe.skipIf(!hasDb)("the join form as an oracle (integration)", () => {
   });
 
   it("🛑 does not grow a row per attempt for the unknown address either", async () => {
-    // The first press writes the account, credential and pending membership;
+    // The first press writes the account and pending membership;
     // every press after it re-enters checkout on what is already there. A
     // resumable state that inserted would be a slower version of the same
     // denial-of-service the rate limit above is for.
@@ -185,25 +185,24 @@ describe.skipIf(!hasDb)("the join form as an oracle (integration)", () => {
     const all = await db.select().from(schema.members).where(eq(schema.members.email, "retries@example.org"));
     expect(all).toHaveLength(1);
     const creds = await db.select().from(schema.authCredentials).where(eq(schema.authCredentials.memberId, m!.id));
-    expect(creds).toHaveLength(1);
+    expect(creds).toHaveLength(0);
     const ms = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, m!.id));
     expect(ms).toHaveLength(1);
     expect(ms[0]!.status).toBe("pending");
   });
 
-  it("🛑 never writes the retried password onto the account it did not create", async () => {
-    // Somebody who is NOT this person, pressing again with a password of their
-    // own choosing. The account exists because the first press made it; the
-    // second must not hand it over, here or at the payment.
-    await post("mine.now@example.org");
+  it("🛑 never writes a posted password, on the first press or a retry", async () => {
+    // The form has no password field; a hand-made POST can still carry one.
+    const first = await post("mine.now@example.org");
+    expect(first.location).toBe("https://checkout.stripe.test/session");
+    expect(first.cookiesSet, "the join signs nobody in").toEqual([]);
     const m = await memberBy("mine.now@example.org");
-    const [before] = await db.select().from(schema.authCredentials).where(eq(schema.authCredentials.memberId, m!.id));
 
-    const again = await post("mine.now@example.org", { password: "attacker chosen passphrase" });
+    const again = await post("mine.now@example.org", { password: "a second passphrase" });
 
-    const [after] = await db.select().from(schema.authCredentials).where(eq(schema.authCredentials.memberId, m!.id));
-    expect(after!.hashedPassword).toBe(before!.hashedPassword);
-    expect(await auth.findLoginMember("mine.now@example.org", "attacker chosen passphrase")).toBeNull();
+    expect(await db.select().from(schema.authCredentials).where(eq(schema.authCredentials.memberId, m!.id))).toHaveLength(0);
+    expect(await auth.findLoginMember("mine.now@example.org", PASSWORD)).toBeNull();
+    expect(await auth.findLoginMember("mine.now@example.org", "a second passphrase")).toBeNull();
     // And no session either — a resumed join signs nobody in.
     expect(again.cookiesSet).toEqual([]);
   });

@@ -909,7 +909,7 @@ describe.skipIf(!hasDb)("card capture for a member Stripe has never heard of (in
       expect(res.ok, "their own tier, whatever the shop window says").toBe(true);
 
       // And it is still off the shelf for everybody else.
-      expect(await membership.startJoin(null, { tierSlug: "uk-member", firstName: "A", lastName: "B", email: `stranger-${n}@example.org`, password: "correct-horse-battery" }, { baseUrl: "https://harbour.test" })).toEqual({
+      expect(await membership.startJoin(null, { tierSlug: "uk-member", firstName: "A", lastName: "B", email: `stranger-${n}@example.org` }, { baseUrl: "https://harbour.test" })).toEqual({
         ok: false,
         reason: "bad_tier",
       });

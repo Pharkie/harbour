@@ -58,7 +58,6 @@ describe.skipIf(!hasDb)("a join Stripe will not take (integration)", () => {
   let schema: typeof import("../../src/db/schema/index.js");
   let membership: typeof import("../../src/services/membership.js");
 
-  const PASSWORD = "correct horse battery staple";
   const OPTS = { baseUrl: "https://harbour.test" };
   const DAY = 86_400_000;
   let ukTierId: string;
@@ -95,7 +94,7 @@ describe.skipIf(!hasDb)("a join Stripe will not take (integration)", () => {
 
   const email = () => `joiner-${n++}-${Date.now()}@example.org`;
   const join = (address: string) =>
-    membership.startJoin(null, { tierSlug: "uk-member", email: address, firstName: "Ruth", lastName: "Calder", password: PASSWORD }, OPTS);
+    membership.startJoin(null, { tierSlug: "uk-member", email: address, firstName: "Ruth", lastName: "Calder" }, OPTS);
 
   const auditRows = () => db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "membership.join_payment_unavailable"));
 
@@ -155,7 +154,7 @@ describe.skipIf(!hasDb)("a join Stripe will not take (integration)", () => {
     expect(entry!.subjectId).toBeNull();
     expect(entry!.subjectLabel).toBe("UK member");
     expect(entry!.detail).toMatchObject({ tier: "uk-member", reason: "stripe_error" });
-    // 🛑 NOT THE EMAIL, NOT THE PASSWORD, NOT STRIPE'S MESSAGE. The entry makes
+    // 🛑 NOT THE EMAIL, NOT STRIPE'S MESSAGE. The entry makes
     // an outage countable; it does not file the person who was refused.
     expect(JSON.stringify(entry!.detail)).not.toContain("@");
   });

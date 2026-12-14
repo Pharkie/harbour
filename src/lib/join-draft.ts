@@ -3,7 +3,7 @@
  *
  * `/api/membership/join` answers every refusal with a 303 to
  * `/join?tier=…&error=…`, so a refresh cannot re-submit the POST. Without a
- * draft, a Stripe outage, a short password or a mistyped registry address would
+ * draft, a Stripe outage or a mistyped registry address would
  * clear the joiner's name and email along with the mistake.
  *
  * 🛑 A COOKIE RATHER THAN QUERY PARAMETERS, and the reason is where a query
@@ -12,10 +12,6 @@
  * that did not happen. The one place Harbour accepts that cost is the dormant
  * verify link, and it is argued for in `api/membership/join.ts` because the page
  * has to print the token. Nothing here has to be printed anywhere.
- *
- * 🛑 AND NEVER THE PASSWORD. It is the one field on the form worth stealing, a
- * cookie is readable by anything that can read cookies, and re-typing it is the
- * cheapest of the boxes. The form asks for it again.
  *
  * One-shot: `/join` deletes the cookie as it renders it, so a later visit is a
  * clean form rather than yesterday's attempt. Ten minutes, in case it doesn't.
@@ -26,7 +22,7 @@
 
 export const JOIN_DRAFT_COOKIE = "harbour_join_draft";
 
-/** Ten minutes: long enough to fix a password, short enough that a shared
+/** Ten minutes: long enough to fix a mistake, short enough that a shared
  *  machine does not offer somebody else's name to the next person. */
 export const JOIN_DRAFT_MAX_AGE = 600;
 

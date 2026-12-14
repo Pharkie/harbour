@@ -25,10 +25,8 @@ const rejoined = Astro.url.searchParams.get("rejoined");
 // Where every new joiner lands after paying (services/membership.ts). Nobody is
 // signed in before the payment: the address alone must not hand anybody an
 // account, and a session from the join form would tell a stranger which
-// addresses the Society holds. The password they chose on the form is the one that
-// works, except for somebody who was already on file without one
-// (`joined=emailed`): that password was never written, and theirs is set from
-// the welcome email's link.
+// addresses the Society holds. The join takes no password, so theirs is set
+// from the welcome email's link.
 const joined = Astro.url.searchParams.get("joined");
 const next = Astro.url.searchParams.get("next") ?? "";
 // Why the reader is here, when they did not come looking for a form. A row on a
@@ -90,9 +88,7 @@ const check = (await turnstileRequired()) ? turnstileSiteKey() : undefined;
     {
       joined && !rejoined && !error && (
         <p class="notice notice-success mt-5 text-caption">
-          {joined === "emailed"
-            ? "Your membership is set up. Check your email for a link to set your password."
-            : "Your membership is set up. Sign in with the password you chose."}
+          Your membership is set up. Check your email for a link to set your password.
         </p>
       )
     }

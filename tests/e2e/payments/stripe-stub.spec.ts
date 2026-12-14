@@ -45,12 +45,9 @@ test("a join that reaches Stripe reaches the STUB, not the network", async ({ pa
       tierSlug: "uk-member",
       firstName: "Ruth",
       lastName: "Calder",
-      // The seeded abandoned checkout. Resuming it writes nothing.
-      email: mailbox("abandoned"),
-      // Never written on this branch — the password of an existing record is
-      // left alone — but `startJoin` validates it before it knows that, so it
-      // has to clear the length rule.
-      password: "a few words you will remember",
+      // An address nobody holds. The stub refuses the Session, so the join
+      // writes nothing (join-payment-unavailable.spec.ts pins that).
+      email: mailbox(`stripe-stub-${Date.now()}`),
     },
     // Astro's checkOrigin refuses a form POST without one, and the refusal is a
     // 403 that reads exactly like the route being broken.

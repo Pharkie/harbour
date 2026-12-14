@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
-// Atomicity of startJoin: account + credential + pending membership are one
+// Atomicity of startJoin: account + pending membership are one
 // unit, and a duplicate email is a clean rollback, not two half-accounts.
 // Needs a real Postgres — unique indexes and transaction rollback can't be
 // exercised with mocks. Skipped when no test DB is reachable.
@@ -62,17 +62,16 @@ describe.skipIf(!hasDb)("startJoin (integration)", () => {
     firstName: "Test",
     lastName: "Member",
     email,
-    password: "correct horse battery staple",
   });
 
-  it("creates member + credential + pending membership together", async () => {
+  it("creates member + pending membership together, and no credential", async () => {
     const res = await startJoin(null, input("join@example.org"), { baseUrl: "https://x" });
     expect(res.ok).toBe(true);
 
     const [m] = await db.select().from(schema.members).where(eq(schema.members.email, "join@example.org"));
     expect(m).toBeTruthy();
     const creds = await db.select().from(schema.authCredentials).where(eq(schema.authCredentials.memberId, m!.id));
-    expect(creds).toHaveLength(1);
+    expect(creds).toHaveLength(0);
     const ms = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, m!.id));
     expect(ms).toHaveLength(1);
     expect(ms[0]!.status).toBe("pending");
@@ -118,7 +117,7 @@ describe.skipIf(!hasDb)("startJoin (integration)", () => {
     const members = await db.select().from(schema.members).where(eq(schema.members.email, "dupe@example.org"));
     expect(members).toHaveLength(1);
     const creds = await db.select().from(schema.authCredentials).where(eq(schema.authCredentials.memberId, members[0]!.id));
-    expect(creds).toHaveLength(1);
+    expect(creds).toHaveLength(0);
     const ms = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, members[0]!.id));
     expect(ms).toHaveLength(1);
   });
@@ -139,9 +138,9 @@ describe.skipIf(!hasDb)("startJoin (integration)", () => {
 
     const members = await db.select().from(schema.members).where(eq(schema.members.email, "race@example.org"));
     expect(members).toHaveLength(1);
-    // Exactly one credential + one membership — no orphans from the losers.
+    // No credential, and exactly one membership: no orphans from the losers.
     const creds = await db.select().from(schema.authCredentials).where(eq(schema.authCredentials.memberId, members[0]!.id));
-    expect(creds).toHaveLength(1);
+    expect(creds).toHaveLength(0);
     const ms = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, members[0]!.id));
     expect(ms).toHaveLength(1);
   });
