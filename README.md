@@ -10,28 +10,57 @@
   <a href="#hosting-and-costs">Hosting and costs</a>
 </p>
 
-Harbour helps professional associations, learned societies and member networks
-manage people, collect membership fees, take event bookings and send email
-campaigns. Organisations that publish an academic journal can run it in
-Harbour too.
+Harbour gives professional associations, learned societies and member
+networks one place to manage people, collect fees, take event bookings,
+send email campaigns and publish an academic journal.
 
-**One membership connects it all.** Someone joins on your website, books a
-conference at the member rate and reads the latest issue of your journal
-with the same sign-in. When their membership renews, nobody has to update
-a separate ticketing list or journal subscription.
+**Change your hosting provider or your developer without changing your
+membership system.** You run Harbour on a server you choose, keep the
+source code and pay no software licence fees, however many members join.
 
-## Is Harbour a good fit?
+## Why choose Harbour?
 
-Harbour is for teams that have outgrown spreadsheets or spend hours keeping
-separate systems in sync. A volunteer committee can run membership and events
-together. A professional body can give its finance team, membership office
-and journal editors different views of the same organisation.
+**Moving on from WordPress?** If you depend on separate plugins for
+subscriptions, tickets and member-only content, Harbour can replace that
+combination with one application. A member joins on your website, books a
+conference at the member rate and reads the latest journal issue with the
+same sign-in. Renewing keeps those benefits up to date automatically.
+
+**Outgrown spreadsheets?** If the cost of adapting a general-purpose CRM
+such as Salesforce puts it out of reach, start with a system built for
+membership. Tiers, recurring payments, renewal reminders and a searchable
+directory are ready to try with [sample data](#try-harbour-locally).
+
+**Comparing hosted membership services?** A subscription buys convenience.
+A small club may spend less on a hosted plan than on its own server.
+Before signing up, consider what happens if fees rise, your membership
+doubles or the supplier retires the product.
+
+- **Growth.** [WildApricot](https://www.wildapricot.com/pricing) prices
+  plans by contact count. [membermojo](https://membermojo.co.uk/mm/pricing)
+  uses member limits. With Harbour, adding a thousand members or another
+  administrator never moves you to a higher software plan. Hosting and
+  email costs still depend on usage.
+- **Data location.** [membermojo uses UK data centres](https://membermojo.co.uk/mm/help/sub-processors).
+  [WildApricot says personal data may be stored in the US](https://www.wildapricot.com/legal-center/privacy-policy).
+  With Harbour you choose the country and provider for your database and
+  backups. Check payment and email providers separately.
+- **Continuity.** If a closed-source service shuts down, a data export can
+  help you move, but you still need a replacement system. With Harbour you
+  have the source code as well as the data. You can move the installation
+  to another host, hire a different developer or maintain your own version
+  even if this project stops releasing updates.
+
+The trade-off is responsibility for maintenance. If you want someone else
+to handle every update and restore, budget for a managed installation or
+choose a hosted service.
+
+## What Harbour does
 
 - **Manage people in one place.** A member can also be a speaker, donor and
   committee officer. [One record](docs/people-model.md) connects their
   bookings, payments and correspondence. Members can update their own details
   online.
-
 - **Collect fees and manage renewals.** Set membership tiers and prices.
   Stripe collects recurring fees automatically. Harbour sends renewal
   reminders and tracks overdue renewals and failed payments. Treasurers can
@@ -77,10 +106,9 @@ automatically. Staff can open a renewal to answer a member’s question.
 
 ## Hosting and costs
 
-Harbour is free to use and modify under the [Apache 2.0 licence](LICENSE).
-There are no per-member or staff licence fees. You run one installation for
-your organisation, under your own domain, and can
-[export your membership records](docs/data-export.md).
+Run one installation under your own domain. The [Apache 2.0 licence](LICENSE)
+lets you use and modify Harbour. You can [export your membership records](docs/data-export.md)
+at any time.
 
 You’ll need someone comfortable administering Linux, Docker and PostgreSQL
 to handle updates, backups and recovery. As a starting point, budget
@@ -93,8 +121,9 @@ delivery and Stripe payment processing. See the
 
 ## Try Harbour locally
 
-This demo includes 700 fictional members, six events and a journal with
-six issues and 21 articles. You need [Bun](https://bun.sh), Git and Docker
+There’s no hosted demo yet. Run Harbour on your own machine to explore
+700 fictional members, six events and a journal with six issues and 21 articles.
+You need [Bun](https://bun.sh), Git and Docker
 with Compose. No external accounts are required. Without Stripe, people can
 reserve a place. Without Amazon SES, Harbour records messages locally.
 
