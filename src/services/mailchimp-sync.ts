@@ -234,15 +234,15 @@ export async function mailchimpErasureApplies(): Promise<boolean> {
  * addresses the office must delete by hand: those Mailchimp refused, and all of
  * them where a contact may still exist but we may not or cannot reach it (the
  * add-on switched off after syncing, or the live audience off production).
- * No key, or no audience ever set, means nothing was synced: nothing to do.
+ * No audience ever set means nothing was synced: nothing to do.
  * Never throws.
  */
 export async function deleteFromMailchimpForErasure(emails: string[]): Promise<{ byHand: string[] }> {
   const all = [...new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean))];
-  if (!(await isMailchimpConfigured())) return { byHand: [] };
   const audienceId = (await extensionConfig(KEY)).audienceId;
   if (!audienceId) return { byHand: [] };
-  if (!(await extensionLive(KEY)) || refusesLiveWrite(audienceId, undefined)) return { byHand: all };
+  // An audience was set, so a contact may exist: a missing key is no reason to skip.
+  if (!(await isMailchimpConfigured()) || !(await extensionLive(KEY)) || refusesLiveWrite(audienceId, undefined)) return { byHand: all };
   const byHand: string[] = [];
   for (const email of all) {
     try {

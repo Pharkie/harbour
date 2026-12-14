@@ -86,6 +86,19 @@ describe.skipIf(!hasDb)("erasing a member removes them from Mailchimp (integrati
     expect(deleted).toEqual([]);
   });
 
+  it("the API key gone but an audience still set: nothing is sent, and the addresses are left for the office", async () => {
+    vi.stubEnv("MAILCHIMP_API_KEY", "");
+    try {
+      const { m } = await person();
+      const r = await svc.eraseMember(actor, m.id, "Maya Kosch");
+      if (r.ok && r.mailchimpByHand) r.mailchimpByHand.sort();
+      expect(r).toEqual({ ok: true, mailchimpByHand: ["maya.old@example.org", "maya@example.org"] });
+      expect(deleted).toEqual([]);
+    } finally {
+      vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
+    }
+  });
+
   it("the live audience off production: nothing is sent, and the addresses are left for the office", async () => {
     await db.update(schema.extensionSettings).set({ settings: { audienceId: "0447d7df88" } });
     const { m } = await person();
@@ -95,7 +108,7 @@ describe.skipIf(!hasDb)("erasing a member removes them from Mailchimp (integrati
     expect(deleted).toEqual([]);
   });
 
-  it("with Mailchimp not configured, erasing skips it quietly", async () => {
+  it("with no audience ever set, erasing skips Mailchimp quietly", async () => {
     await db.delete(schema.extensionSettings);
     const { m } = await person();
     expect(await svc.eraseMember(actor, m.id, "Maya Kosch")).toEqual({ ok: true });
