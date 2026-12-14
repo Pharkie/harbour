@@ -210,6 +210,38 @@ export const siteFiles = pgTable(
 );
 
 /**
+ * THE FILES SCREEN'S BIN (services/site-file-bin.ts). A deleted file's
+ * `site_files` row, as it was, kept 30 days so it can be put back with the
+ * same id: every link to it works again. Its stored object stays at its key
+ * until the bin is emptied.
+ *
+ * 🛑 A SEPARATE TABLE, NOT A FLAG ON `site_files`: nothing that reads the
+ * library (the serving route, a page's pictures, the members-only check, the
+ * export) has to remember to leave binned files out, so none can serve one.
+ */
+export const siteFilesBin = pgTable(
+  "site_files_bin",
+  {
+    /** The file's own id, kept for the restore. */
+    id: uuid("id").primaryKey(),
+    /** The `site_files` row as it was, dates as ISO strings. */
+    row: jsonb("row").$type<Record<string, unknown>>().notNull(),
+    title: text("title").notNull(),
+    /** The folder it was in, by name, for the bin's list: the folder may go. */
+    folderName: text("folder_name"),
+    storageKey: text("storage_key").notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }).notNull().defaultNow(),
+    deletedBy: uuid("deleted_by").references(() => members.id, { onDelete: "set null" }),
+    /** Members only when it was deleted: a restore never opens it to everyone. */
+    membersOnly: boolean("members_only").notNull().default(false),
+    /** For the bytes a replace took off a file: the file they are an earlier
+     *  version of. Null for a deleted file. No reference: the file may be binned too. */
+    fileId: uuid("file_id"),
+  },
+  (t) => [index("site_files_bin_deleted_at_idx").on(t.deletedAt)],
+);
+
+/**
  * The site's WHOLE navigation, as one tree: the top menu, both section rails
  * and the footer. `docs/site-navigation.md` is its design; `src/lib/site-nav.ts`
  * holds the seed, the fallback and the caps.

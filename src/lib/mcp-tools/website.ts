@@ -45,6 +45,11 @@ export const WEBSITE_TOOLS = {
   // Phase 3b (services/agent-website-files.ts): a file deleted,
   // and a folder made members only, opened to everyone, or deleted.
   delete_file: { method: "POST", route: "/api/mcp/tools/delete_file/[id]", id: "file_id" },
+  // 14 Dec 2026 (services/agent-links.ts): a file added or new bytes
+  // for one, the link its bytes are sent to, and a page looked at.
+  upload_link: { method: "GET", route: "/api/mcp/tools/upload_link" },
+  upload_file: { method: "POST", route: "/api/mcp/tools/upload_file" },
+  page_preview: { method: "GET", route: "/api/mcp/tools/page_preview/[id]", id: "page_id" },
   folder_access: { method: "POST", route: "/api/mcp/tools/folder_access/[id]", id: "folder_id" },
 } as const satisfies Record<string, McpToolRoute>;
 
@@ -83,9 +88,15 @@ export const WEBSITE_KEY_ROUTES: Record<string, KeyRouteEntry> = {
   "/api/mcp/tools/change_named_page/[id]": { POST: "ordinary" },
   "/api/mcp/tools/take_section_offline": { POST: aloneOf("take a section of the website offline, or put it back", 4, "Website, Pages") },
   "/api/mcp/tools/take_site_offline": { POST: aloneOf("take the website offline, or put it back", 4, "Website, Pages, at the foot") },
-  // Phase 3b: a file deleted can't be undone, on a record nobody is looking
-  // at (risk 3); who may open a folder's files is public, and opening the
-  // members' archive is what a steered key would ask for (risk 1).
-  "/api/mcp/tools/delete_file/[id]": { POST: aloneOf("delete a file", 3, "Website, Files") },
+  // A file deleted goes to the bin, which puts it back (14 Dec 2026);
+  // deleting from the bin for good stays Harbour's (no tool reaches it). Who
+  // may open a folder's files is public, and opening the members' archive is
+  // what a steered key would ask for (risk 1).
+  "/api/mcp/tools/delete_file/[id]": { POST: "ordinary" },
+  // A file added runs the Files screen's checks unchanged: its bytes are
+  // untrusted, as anyone's upload is.
+  "/api/mcp/tools/upload_link": "ordinary",
+  "/api/mcp/tools/upload_file": { POST: "ordinary" },
+  "/api/mcp/tools/page_preview/[id]": "ordinary",
   "/api/mcp/tools/folder_access/[id]": { POST: aloneOf("change who may open a folder's files, or delete it", 4, "Website, Files") },
 };

@@ -36,6 +36,95 @@ export async function deleteFileForKey(actor: Actor, id: string): Promise<{ name
   return { name };
 }
 
+// ── Adding a file, or new bytes for one (14 Dec 2026) ────────────────────────
+
+export type UploadArgs = {
+  upload_id?: string;
+  content_base64?: string;
+  content_type?: string;
+  file_name: string;
+  name?: string;
+  into?: string | null;
+  year?: number | null;
+  description?: string;
+  replace_file_id?: string;
+};
+
+type Bytes = { bytes: Uint8Array; mime: string; done: () => Promise<void> };
+
+/** The bytes, from the upload link or inline; one way, not both. */
+async function bytesOf(keyId: string, a: UploadArgs): Promise<Bytes> {
+  if ((a.upload_id === undefined) === (a.content_base64 === undefined)) throw new ServiceError("invalid", "Give the file as upload_id (from upload_link) or as content_base64, one of the two.");
+  if (a.upload_id) {
+    const { takeUpload } = await import("./agent-links.js");
+    return takeUpload(keyId, a.upload_id);
+  }
+  if (!a.content_type) throw new ServiceError("invalid", "Give content_type with content_base64.");
+  const clean = a.content_base64!.replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) throw new ServiceError("invalid", "content_base64 is not base64.");
+  return { bytes: new Uint8Array(Buffer.from(clean, "base64")), mime: a.content_type, done: async () => {} };
+}
+
+/** What the call would do, refused where it would be refused. */
+async function uploadPlan(actor: Actor, a: UploadArgs): Promise<{ replacing: FileLibrary["files"][number] | null }> {
+  const { assertLibraryUpload } = await import("./site-media.js");
+  assertLibraryUpload(actor);
+  const lib = await fileLibrary();
+  if (a.replace_file_id) {
+    if (a.name !== undefined || a.into !== undefined || a.year !== undefined || a.description !== undefined) {
+      throw new ServiceError("invalid", "replace_file_id changes the file's contents only: change its name, folder, year or description with organise_files.");
+    }
+    return { replacing: lib.fileOrRefuse(a.replace_file_id) };
+  }
+  if (a.into) lib.folderOrRefuse(a.into);
+  return { replacing: null };
+}
+
+/** The dry run: every check the upload makes, nothing stored, the bytes left waiting. */
+export async function uploadCheck(actor: Actor, keyId: string, a: UploadArgs): Promise<Record<string, unknown>> {
+  const { replacing } = await uploadPlan(actor, a);
+  const got = await bytesOf(keyId, a);
+  const { checkUpload } = await import("./site-media.js");
+  const checked = await checkUpload(actor, got);
+  return replacing ? { would_replace: { id: replacing.id, name: replacing.title }, ...checked } : { would_add: { name: a.name ?? null, file_name: a.file_name, into: a.into ?? null }, ...checked };
+}
+
+/** Add it (`uploadFile`), or put its bytes in an existing file (`replaceFile`):
+ *  the Files screen's own services, every check theirs. */
+export async function uploadForKey(actor: Actor, keyId: string, a: UploadArgs): Promise<Record<string, unknown> & { id: string }> {
+  const { replacing } = await uploadPlan(actor, a);
+  const got = await bytesOf(keyId, a);
+  const media = await import("./site-media.js");
+  const { baseUrl } = await import("../lib/env.js");
+  const { isPictureType } = await import("../lib/site-files.js");
+  const kept = replacing ? await media.replaceFileKeeping(actor, replacing.id, { bytes: got.bytes, mime: got.mime, filename: a.file_name }) : null;
+  const saved = kept
+    ? kept.file
+    : await media.uploadFile(actor, {
+        bytes: got.bytes,
+        mime: got.mime,
+        filename: a.file_name,
+        ...(a.name !== undefined ? { title: a.name } : {}),
+        ...(a.description !== undefined ? { alt: a.description } : {}),
+        folderId: a.into ?? null,
+        year: a.year ?? null,
+      });
+  await got.done();
+  const picture = isPictureType(saved.contentType);
+  return {
+    [replacing ? "replaced" : "added"]: true,
+    id: saved.id,
+    name: saved.title,
+    file_name: saved.filename,
+    folder: saved.folderId ? { id: saved.folderId, name: saved.folderName } : null,
+    size_bytes: saved.sizeBytes,
+    address: `${baseUrl()}${picture ? media.imageUrl(saved.id) : media.documentUrl(saved.id)}`,
+    ...(kept?.earlierVersionId ? { earlier_version_in_bin: { id: kept.earlierVersionId }, restore_with: "organise_files, act restore_file, with the earlier version's id" } : {}),
+    ...(picture && !saved.alt ? { still_to_do: "The picture has no description (its alt text): give it one with organise_files, change_file." } : {}),
+    harbour_link: FILES_LINK(),
+  };
+}
+
 // ── A folder: members only or open, or deleted ───────────────────────────────
 
 export const FOLDER_ACTS = ["members_only", "delete"] as const;

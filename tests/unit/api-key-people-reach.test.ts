@@ -42,6 +42,7 @@ const NOT_PEOPLE_TOOLS: Record<string, string> = {
   update_event_draft: "answers with the event's id and title only",
   create_page_draft: "answers with the new page's id and address only; the staff member's own name is for the trail",
   update_page_draft: "answers with the page's id and address only",
+  website_files: "the bin names the staff member who deleted each file, as the Files screen does; no member's record is read",
   create_campaign_draft: "answers with the draft's id, and the audiences by name (saved views, events) and size: no one's details",
   update_campaign_draft: "answers with the draft's id, and its audience by name and size: no one's details",
   create_venue: "answers with the new venue's id only",

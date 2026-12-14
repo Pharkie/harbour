@@ -153,6 +153,7 @@ export const MERGE_AWAY: Record<string, AwayRule> = {
   "site_pages.updated_by": STAFF_WORK,
   "site_page_versions.published_by": STAFF_WORK,
   "site_files.uploaded_by": STAFF_WORK,
+  "site_files_bin.deleted_by": STAFF_WORK,
   "content_links.marked_by": STAFF_WORK,
   "saved_views.owner_id": STAFF_WORK,
   "ai_access.granted_by": STAFF_WORK,

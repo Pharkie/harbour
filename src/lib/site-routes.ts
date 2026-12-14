@@ -58,6 +58,8 @@ export const RESERVED_PATHS: readonly string[] = [
 /** Code routes with a dynamic segment below them (`/events/[slug]`), so the
  *  whole subtree belongs to code, prefix included. */
 export const RESERVED_PREFIXES: readonly string[] = [
+  // An agent's preview of a page (services/agent-links.ts).
+  "agent-preview",
   // The brand files, answered by a route (lib/site-offline.ts GATED_BRAND_FILES).
   "brand",
   "campaign-images",
@@ -128,7 +130,9 @@ const NON_PAGE_EXACT = [
   "oai",
   "journal/archive-checker",
   // Dynamic prefixes that are machinery rather than pages: an email's
-  // view-in-browser link, a supervision confirmation link, a password reset.
+  // view-in-browser link, a supervision confirmation link, a password reset,
+  // an agent's page preview.
+  "agent-preview",
   "campaign-images",
   "confirm-email",
   "confirm-supervision",

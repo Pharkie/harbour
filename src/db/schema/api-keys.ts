@@ -213,3 +213,32 @@ export const agentChangesSeen = pgTable("agent_changes_seen", {
     .references(() => members.id, { onDelete: "cascade" }),
   seenAt: timestamp("seen_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * A key's short-lived links (services/agent-links.ts): an UPLOAD link an agent
+ * sends a file's bytes to, for `upload_file` to add to the library, and a
+ * PREVIEW link that shows a page, draft or live, read-only. The token is
+ * stored hashed; a link dies with its key.
+ */
+export const agentLinks = pgTable(
+  "agent_links",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    purpose: text("purpose").$type<"upload" | "preview">().notNull(),
+    tokenHash: text("token_hash").notNull(),
+    keyId: uuid("key_id")
+      .notNull()
+      .references(() => apiKeys.id, { onDelete: "cascade" }),
+    /** Preview: the page, and whether its draft or what the site shows. */
+    pageId: uuid("page_id"),
+    draft: boolean("draft"),
+    /** Upload: where the bytes wait, the type the sender gave, how many. */
+    storageKey: text("storage_key"),
+    contentType: text("content_type"),
+    sizeBytes: integer("size_bytes"),
+    receivedAt: timestamp("received_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("agent_links_token_idx").on(t.tokenHash), index("agent_links_expires_idx").on(t.expiresAt)],
+);

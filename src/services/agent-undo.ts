@@ -1,7 +1,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { committeeAppointments, committeePositions, emailCampaigns, events, members, memberships, membershipTiers, sitePages } from "../db/schema/index.js";
+import { committeeAppointments, committeePositions, emailCampaigns, events, members, memberships, membershipTiers, siteFiles, sitePages } from "../db/schema/index.js";
 import { CONTACT_ARGS, type McpToolName } from "../lib/mcp-tools.js";
 import { PERSON_ARGS } from "../lib/mcp-tools/people.js";
 import { renewalDayKey } from "../lib/member-admin.js";
@@ -281,6 +281,36 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
     if (row?.publishedAt) throw changedSince("The page");
     await deletePage(actor, id);
   }),
+  // A file added goes to the bin; a file deleted comes back out of it
+  // (services/site-file-bin.ts). New bytes in a file have no Undo: the old
+  // ones are gone, as on the Files screen.
+  upload_file: {
+    before: async (_actor, args) => (args.replace_file_id ? { kind: "replaced", id: args.replace_file_id } : { kind: "made" }),
+    after: async (_actor, _args, out, plan) => {
+      const o = out as { id?: unknown; earlier_version_in_bin?: { id?: unknown } } | null;
+      // A replace: Undo puts the earlier version, kept in the bin, back on the file.
+      if (plan.kind === "replaced") return typeof o?.earlier_version_in_bin?.id === "string" ? { ...plan, version: o.earlier_version_in_bin.id } : null;
+      return typeof o?.id === "string" ? { ...plan, id: o.id } : null;
+    },
+    undo: async (actor, plan) => {
+      if (plan.kind === "replaced") {
+        const { restoreFile } = await import("./site-file-bin.js");
+        await restoreFile(actor, plan.version as string);
+        return;
+      }
+      const [row] = await db.select({ id: siteFiles.id }).from(siteFiles).where(eq(siteFiles.id, plan.id as string)).limit(1);
+      if (!row) throw notFound("file");
+      const { deleteFile } = await import("./site-media.js");
+      await deleteFile(actor, plan.id as string);
+    },
+  },
+  delete_file: {
+    before: async (_actor, args) => (typeof args.file_id === "string" ? { kind: "binned", id: args.file_id } : null),
+    undo: async (actor, plan) => {
+      const { restoreFile } = await import("./site-file-bin.js");
+      await restoreFile(actor, plan.id as string);
+    },
+  },
   create_campaign_draft: madeDraft("draft email", rowStamp(emailCampaigns), async (actor, id) => {
     const { deleteDraftForKey } = await import("./agent-emails.js");
     await deleteDraftForKey(actor, id);

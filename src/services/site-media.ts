@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { asc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { eventPeople, events, hcIssuePage, siteFiles, siteFolders, sitePages } from "../db/schema/index.js";
@@ -823,6 +823,19 @@ async function prepareUpload(input: Pick<UploadFileInput, "bytes" | "mime">): Pr
   return { picture, bytes, contentType, ext, width, height };
 }
 
+/**
+ * An upload's checks with nothing stored: a key's dry run (`upload_file`).
+ * The type, the signature, the caps, the decode, and whether the library
+ * holds the same file already.
+ */
+export async function checkUpload(actor: Actor, input: Pick<UploadFileInput, "bytes" | "mime">): Promise<{ contentType: string; sizeBytes: number; width: number | null; height: number | null }> {
+  assertLibraryReach(actor, "write");
+  const prepared = await prepareUpload(input);
+  const [duplicate] = await db.select({ title: siteFiles.title }).from(siteFiles).where(eq(siteFiles.contentHash, hashOf(prepared.bytes))).limit(1);
+  if (duplicate) throw new ServiceError("invalid", `That file is already in the library, as "${duplicate.title}"`);
+  return { contentType: prepared.contentType, sizeBytes: prepared.bytes.byteLength, width: prepared.width, height: prepared.height };
+}
+
 async function uploadFileInternal(actor: Actor, input: UploadFileInput): Promise<SiteFile> {
   // A blank title is only a mistake when somebody typed one. An upload with no
   // title at all gets a starting point from the filename.
@@ -877,7 +890,7 @@ async function uploadFileInternal(actor: Actor, input: UploadFileInput): Promise
  * cascades). The job, not this request, extracts the text, which takes
  * seconds on a long issue. Nothing for any other file.
  */
-async function afterFileChange(row: { id: string; folderId: string | null; contentType: string }): Promise<void> {
+export async function afterFileChange(row: { id: string; folderId: string | null; contentType: string }): Promise<void> {
   if (row.contentType !== "application/pdf") return;
   if (!row.folderId || row.folderId !== (await systemFolderId("newsletter-archive"))) {
     // Not in the archive (moved out, or never there): no text of it stays in the search.
@@ -903,6 +916,15 @@ async function afterFileChange(row: { id: string; folderId: string | null; conte
  * document), so a PDF cannot silently become a picture on a page that shows it.
  */
 export async function replaceFile(actor: Actor, id: string, input: { bytes: Uint8Array; mime: string; filename: string }): Promise<SiteFile> {
+  return (await replaceFileKeeping(actor, id, input)).file;
+}
+
+/**
+ * `replaceFile`, saying where the old bytes went: into the bin, as an earlier
+ * version of the file (services/site-file-bin.ts), so Restore and a key's
+ * Undo put them back.
+ */
+export async function replaceFileKeeping(actor: Actor, id: string, input: { bytes: Uint8Array; mime: string; filename: string }): Promise<{ file: SiteFile; earlierVersionId: string | null }> {
   if (!isUuid(id)) {
     assertSection(actor, "website", "write");
     throw new ServiceError("not_found", "That file no longer exists");
@@ -924,6 +946,9 @@ export async function replaceFile(actor: Actor, id: string, input: { bytes: Uint
 
   const filename = filenameFor(existing.title, prepared.ext);
   const key = `website/files/${id}/${filename}`;
+  // The old bytes into the bin first: the new ones may go to the same key.
+  const { binVersionRow, copyToBin } = await import("./site-file-bin.js");
+  const kept = await copyToBin(existing);
   if (!(await putObject(key, prepared.bytes, prepared.contentType))) throw new ServiceError("invalid", "The file couldn't be saved");
   const [row] = await db
     .update(siteFiles)
@@ -940,11 +965,12 @@ export async function replaceFile(actor: Actor, id: string, input: { bytes: Uint
     })
     .where(eq(siteFiles.id, id))
     .returning();
-  // Only once the row points at the new copy. See moveObject.
+  if (kept) await binVersionRow(actor?.id ?? null, existing, kept);
+  // Only once the row points at the new copy, and the bin holds the old one. See moveObject.
   if (existing.storageKey !== key) await deleteObject(existing.storageKey);
-  await recordAudit({ actor, action: "website.file_changed", subjectLabel: existing.title, detail: { fileId: id, changed: ["file"], contentType: prepared.contentType } });
+  await recordAudit({ actor, action: "website.file_changed", subjectLabel: existing.title, detail: { fileId: id, changed: ["file"], contentType: prepared.contentType, earlierVersion: kept?.binId ?? null } });
   await afterFileChange(row!);
-  return withFolderName(row!, (await siteUsage()).usedOn.get(id) ?? []);
+  return { file: await withFolderName(row!, (await siteUsage()).usedOn.get(id) ?? []), earlierVersionId: kept?.binId ?? null };
 }
 
 /** One row as the API shape, with the folder's name filled in. */
@@ -1031,6 +1057,10 @@ export async function updateFile(actor: Actor, id: string, input: UpdateFileInpu
     const filename = filenameFor(patch.title, extensionOf(existing.filename));
     if (filename !== existing.filename) {
       const key = keyBeside(existing.storageKey, filename);
+      // Older rows share a directory: another file, or a binned one, may hold that name.
+      const [held] = await db.select({ id: siteFiles.id }).from(siteFiles).where(and(eq(siteFiles.storageKey, key), ne(siteFiles.id, id))).limit(1);
+      const { binHoldsKey } = await import("./site-file-bin.js");
+      if (held || (await binHoldsKey(key))) throw new ServiceError("invalid", "Another file is stored under that name: give it a different one");
       if (!(await moveObject(existing.storageKey, key, existing.contentType))) {
         throw new ServiceError("invalid", "The file couldn't be renamed");
       }
@@ -1142,21 +1172,20 @@ export async function fileLinkLines(actor: Actor, id: string): Promise<string[]>
   return [...new Set(links.map((l) => fileLinkLine(l, (n) => `“${n}”`, (section) => roleCan(actor, section, "read"))))].sort();
 }
 
+/**
+ * Delete a file: INTO THE BIN (services/site-file-bin.ts), from which it can
+ * be put back with the same id for 30 days. Its row leaves the library, so
+ * nothing serves it; its stored object stays until the bin lets it go.
+ */
 export async function deleteFile(actor: Actor, id: string): Promise<void> {
   if (!roleCan(actor, "website", "write")) {
     const [filed] = isUuid(id) ? await db.select({ folderId: siteFiles.folderId }).from(siteFiles).where(eq(siteFiles.id, id)).limit(1) : [];
     await assertInHome(actor, filed?.folderId ?? null);
   }
   const row = await deletableFile(id);
-
-  // ROW FIRST, then the bytes: the same order `updateFile` uses when it moves
-  // an object, and for the same reason. The other way round leaves a row
-  // pointing at a file that is gone if the delete fails part-way, which is a
-  // broken picture; this way the worst case is an orphaned object costing a few
-  // kilobytes.
-  await db.delete(siteFiles).where(eq(siteFiles.id, id));
-  await deleteObject(row.storageKey);
-  await recordAudit({ actor, action: "website.file_deleted", subjectLabel: row.title, detail: { fileId: id } });
+  const { binFileRow } = await import("./site-file-bin.js");
+  await binFileRow(actor?.id ?? null, row);
+  await recordAudit({ actor, action: "website.file_deleted", subjectLabel: row.title, detail: { fileId: id, bin: true } });
 }
 
 /** The titles of the files this picture is the cover for. Empty for almost

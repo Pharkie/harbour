@@ -40,7 +40,11 @@ export const WEBSITE_AUDIT_ACTIONS = [
   // entries carrying them are already in the log and an audit trail that stops
   // being able to name its own history is worse than a long list.
   "website.file_uploaded",
+  // Into the bin (services/site-file-bin.ts); restored from it; and deleted
+  // for good, from the bin by a person or 30 days on.
   "website.file_deleted",
+  "website.file_restored",
+  "website.file_purged",
   // Alt text. Logged because it is the one library change a section OTHER than
   // Website can make (site-media.ts describePicture), and it writes text onto a
   // public page.
@@ -88,6 +92,8 @@ export const WEBSITE_AUDIT_LABELS: Record<WebsiteAuditAction, string> = {
   "website.footer_changed": "Changed the site's footer",
   "website.file_uploaded": "Added a file",
   "website.file_deleted": "Deleted a file",
+  "website.file_restored": "Restored a file from the bin",
+  "website.file_purged": "Deleted a file for good",
   "website.file_described": "Described an image",
   "website.folder_created": "Made a folder",
   "website.folder_deleted": "Deleted a folder",
@@ -121,6 +127,8 @@ export const WEBSITE_AUDIT_KIND: Record<WebsiteAuditAction, AuditKind> = {
   "website.site_signed_in_only": "website",
   "website.file_uploaded": "website",
   "website.file_deleted": "website",
+  "website.file_restored": "website",
+  "website.file_purged": "website",
   "website.file_described": "website",
   "website.folder_created": "website",
   "website.folder_deleted": "website",

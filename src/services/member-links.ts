@@ -161,6 +161,7 @@ export const MEMBER_LINKS: Record<string, MemberLink> = {
   "site_pages.updated_by": not("staff", "move"),
   "site_page_versions.published_by": not("staff", "move"),
   "site_files.uploaded_by": not("staff", "move"),
+  "site_files_bin.deleted_by": not("staff", "move"),
   "content_links.marked_by": not("staff", "move"),
   "saved_views.owner_id": not("staff", "move"),
   // Tied to the merged record's staff role, which the survivor does not inherit.

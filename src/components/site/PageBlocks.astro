@@ -8,7 +8,7 @@ import { listedTherapistCount } from "../../services/directory.js";
 import { offlineSections } from "../../services/settings.js";
 import { pathIsOffline } from "../../lib/site-sections.js";
 import { memberGateHref } from "../../lib/member-gate.js";
-import { canReadMembersOnly, listPublicFolders } from "../../services/site-media.js";
+import { canReadMembersOnly, listPublicFolders, type FolderListing } from "../../services/site-media.js";
 import { isCurrentMember } from "../../services/membership-check.js";
 import { listImageAlts } from "../../services/site-media.js";
 import { resolvePageLinks } from "../../services/site-pages.js";
@@ -37,15 +37,24 @@ interface Props {
   content: SitePageContent;
   /** The page's own address, so a signup embed returns here after subscribing. */
   slug: string;
+  /** Where a Document list's covers are fetched from, when not their own
+   *  address: a key's preview link draws them under its token. */
+  pictureUrl?: (id: string) => string;
 }
-const { content, slug } = Astro.props;
+const { content, slug, pictureUrl } = Astro.props;
 
 const bodyHtml = content.body;
 
 // One query, and only when the page actually asks, so a page of plain prose
 // pays nothing for it. Documents are asked for by FOLDER, by uuid: one query
 // for however many lists the page has.
-const folders = await listPublicFolders(bodyFolderIds(bodyHtml));
+const listed = await listPublicFolders(bodyFolderIds(bodyHtml));
+const coversAt = (l: FolderListing): FolderListing => ({
+  ...l,
+  files: l.files.map((f) => (f.cover && pictureUrl ? { ...f, cover: { ...f.cover, url: pictureUrl(f.cover.id) } } : f)),
+  folders: l.folders.map(coversAt),
+});
+const folders = pictureUrl ? new Map([...listed].map(([id, l]) => [id, coversAt(l)])) : listed;
 
 // Who is reading, resolved ONCE for the page and only when the page actually
 // lists something protected. The rows draw differently per viewer, so a shared
