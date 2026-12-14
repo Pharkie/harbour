@@ -80,7 +80,7 @@ describe.skipIf(!hasDb)("joining a tier priced at nothing (integration)", () => 
   const join = (tierSlug: string) =>
     membership.startJoin(
       null,
-      { tierSlug, firstName: "Jo", lastName: "Iner", email: `joiner-${tierSlug}@example.org`, password: "correct horse battery staple" },
+      { tierSlug, firstName: "Jo", lastName: "Iner", email: `joiner-${tierSlug}@example.org` },
       { baseUrl: "http://localhost:4321" },
     );
 

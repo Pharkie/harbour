@@ -108,7 +108,7 @@ describe.skipIf(!hasDb)("a contact joining online (integration)", () => {
   }
 
   const join = (email: string) =>
-    membership.startJoin(null, { tierSlug: "uk-member", firstName: "Imogen", lastName: "Ashworth", email, password: PASSWORD }, { baseUrl: BASE });
+    membership.startJoin(null, { tierSlug: "uk-member", firstName: "Imogen", lastName: "Ashworth", email }, { baseUrl: BASE });
 
   const tokensOf = (memberId: string) => db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, memberId));
 

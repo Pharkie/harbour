@@ -53,7 +53,6 @@ test("a Stripe that refuses ends in an honest sentence, and no account", async (
         firstName: "Ruth",
         lastName: "Calder",
         email: address,
-        password: "a few words you will remember",
       },
       // Astro's checkOrigin refuses a form POST without one, and the refusal is a
       // 403 that reads exactly like the route being broken.
@@ -81,18 +80,14 @@ test("a Stripe that refuses ends in an honest sentence, and no account", async (
     // dead end for somebody whose only fault was arriving during an outage.
     await expect(page.locator('form[action="/api/membership/join"]')).toHaveCount(1);
 
-    // 🛑 AND IT IS STILL FILLED IN. A Stripe outage — or a password four
-    // characters short — must not make the joiner retype their name and address
-    // as well. The draft rides a
+    // 🛑 AND IT IS STILL FILLED IN. A Stripe outage must not make the joiner
+    // retype their name and address. The draft rides a
     // one-shot cookie set by the refusal; see src/lib/join-draft.ts for why not
     // the query string.
     await expect(page.locator('input[name="firstName"]')).toHaveValue("Ruth");
     await expect(page.locator('input[name="lastName"]')).toHaveValue("Calder");
     await expect(page.locator('input[name="email"]')).toHaveValue(address);
     await expect(page.locator('input[name="marketingOptIn"]'), "they did not tick it, and it must not be ticked for them").not.toBeChecked();
-    // 🛑 NEVER THE PASSWORD. It is the one field worth stealing and the cheapest
-    // to type again.
-    await expect(page.locator('input[name="password"]')).toHaveValue("");
 
     // One-shot: the cookie is read and deleted as the page renders, so a later
     // visit is a clean form rather than yesterday's attempt.

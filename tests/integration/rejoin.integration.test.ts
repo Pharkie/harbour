@@ -270,9 +270,10 @@ describe.skipIf(!hasDb)("self-serve rejoin (integration)", () => {
       // 🛑 SIGN-IN, NOT /account: the join route issues no session before the
       // payment, so a first-time joiner comes back from Stripe with no session —
       // /account would bounce them to a sign-in page carrying no notice at all.
-      // `/sign-in?joined=1` is the page that says their membership is set up and
-      // to use the password they chose, the same landing a resumed join uses.
-      expect(created[0]!.success_url).toBe("https://x/sign-in?joined=1");
+      // `/sign-in?joined=emailed` is the page that says their membership is set
+      // up and that the email sets their password, the same landing a resumed
+      // join uses.
+      expect(created[0]!.success_url).toBe("https://x/sign-in?joined=emailed");
       const ms = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, (res as { memberId: string }).memberId));
       expect(ms[0]!.status).toBe("pending");
     });

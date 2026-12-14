@@ -15,14 +15,14 @@ import { trustedOrigin } from "../../../lib/allowed-hosts.js";
 // 🛑 NO SESSION UNTIL PAID. Signing a new joiner in before the payment would
 // hand out a Set-Cookie only an unknown address gets, telling a stranger which
 // addresses the Society has had: an unknown address and an archived one otherwise
-// get the same 303 to Checkout. The joiner signs in AFTER paying, with the
-// password they chose, from `/sign-in?joined=1` (services/membership.ts builds
-// that success URL); a session handed out at the door is a session handed to
-// whoever typed the address.
+// get the same 303 to Checkout. The joiner lands on `/sign-in?joined=emailed`
+// AFTER paying (services/membership.ts builds that success URL) and sets their
+// password from the welcome email's link; a session handed out at the door is
+// a session handed to whoever typed the address.
 export const prerender = false;
 
 /**
- * Per IP, per hour. The route writes a member, a credential, a `pending`
+ * Per IP, per hour. The route writes a member, a `pending`
  * membership and a live Stripe Checkout Session, which a script could otherwise
  * hold open for every address as fast as it could type.
  *
@@ -54,8 +54,7 @@ export const POST: APIRoute = async ({ request, clientAddress, url, locals, redi
 
   // 🛑 A REFUSAL HANDS THE ANSWERS BACK: every `${back}&error=` below is a 303
   // to the form, and the draft rides a one-shot cookie rather than the query
-  // string so the joiner need not retype it (see src/lib/join-draft.ts for why,
-  // and for why the password is not in it).
+  // string so the joiner need not retype it (see src/lib/join-draft.ts for why).
   const draft: JoinDraft = {
     firstName: String(form.get("firstName") ?? ""),
     lastName: String(form.get("lastName") ?? ""),
@@ -92,7 +91,6 @@ export const POST: APIRoute = async ({ request, clientAddress, url, locals, redi
       firstName: String(form.get("firstName") ?? ""),
       lastName: String(form.get("lastName") ?? ""),
       email: String(form.get("email") ?? ""),
-      password: String(form.get("password") ?? ""),
       marketingOptIn: form.get("marketingOptIn") != null,
       ...(renewal ? { returnTo: renewal } : {}),
       // The three answers the membership secretary judges. Ignored on every join

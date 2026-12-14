@@ -340,7 +340,7 @@ describe.skipIf(!hasDb)("membership: one Stripe customer per member, and a lande
     const email = "lapsed.rejoiner@example.org";
     await db.insert(schema.members).values({ email, firstName: "Edmund", lastName: "Hartley", filingState: "archived", archivedAt: new Date(Date.now() - 90 * DAY), stripeCustomerId: "cus_from_before" });
 
-    const res = await press(null, { fields: { firstName: "Edmund", lastName: "Hartley", email, password: "correct horse battery staple" } });
+    const res = await press(null, { fields: { firstName: "Edmund", lastName: "Hartley", email } });
     expect(res.headers.get("location")).toBe("https://checkout.stripe.test/1");
     expect(created[0]!.metadata.rejoinMemberId, "the rejoin branch").toBeTruthy();
     expect(payerOf(created[0]!)).toEqual({ customer: null, customerEmail: email });

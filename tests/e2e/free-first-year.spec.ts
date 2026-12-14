@@ -96,7 +96,6 @@ test("a student applies for a free first year, confirms their address, is approv
     await page.getByRole("textbox", { name: "First name" }).fill("Probe");
     await page.getByRole("textbox", { name: "Last name" }).fill("Approved");
     await page.getByRole("textbox", { name: "Email", exact: true }).fill(PROBE_EMAIL);
-    await page.getByLabel("Password").fill("correct horse battery staple");
     await page.getByRole("textbox", { name: "Course", exact: true }).fill(COURSE);
     await page.getByRole("textbox", { name: "Institution", exact: true }).fill(INSTITUTION);
     await page.getByRole("textbox", { name: "Registry email (we may write to confirm)" }).fill(REGISTRY);

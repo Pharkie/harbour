@@ -7,10 +7,10 @@ import { clientIp, consume, isLimited } from "../../../services/rate-limit.js";
 
 // Confirm an email address from the link in a free-first-year application.
 //
-// 🛑 IT SIGNS THEM IN, and the reason is `/welcome`'s: whoever opens the link
-// has proved they hold the address, and they chose their password at the join
-// form minutes ago — so a sign-in form here would be a step that tests nothing
-// and asks somebody to type a password they have typed once already.
+// 🛑 IT SIGNS THEM IN: whoever opens the link has proved they hold the address,
+// and a signed-out join takes no password (services/membership.ts,
+// `createJoiner`), so there is none to ask for. The welcome email sent on
+// approval sets it (`accountPathFor`).
 //
 // 🛑 IT DOES NOT MAKE THEM A MEMBER. The membership stays `pending` until the
 // membership secretary approves it, so the account this session opens shows an

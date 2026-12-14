@@ -14,9 +14,6 @@ import { baseUrl } from "../lib/env.js";
 import { cardLabel, fullDate, longDayKey, tierPrice, londonDayKey } from "../lib/format.js";
 import { lastDayPaidKey } from "../lib/member-admin.js";
 import { authCredentials, memberCommunications, members, membershipPeriods, membershipTierChanges, membershipTiers, memberships } from "../db/schema/index.js";
-import { validateNewPassword } from "./account.js";
-import { isBreachedPassword } from "./breached-passwords.js";
-import { hashPassword } from "./auth.js";
 import { memberSlugBase, memberSlugTaken, uniqueMemberSlug } from "./directory.js";
 import { fileAsMember, fileBackAsContact } from "./member-archive.js";
 import { currentMembershipFirst, currentMembershipId, isAbandonedJoin, liveMembership } from "./membership-check.js";
@@ -228,7 +225,6 @@ export type JoinInput = {
   firstName?: string;
   lastName?: string;
   email?: string;
-  password?: string;
   tierSlug: string;
   marketingOptIn?: boolean;
   /**
@@ -283,7 +279,7 @@ export type JoinResult =
        *  Price these keys have never heard of. Nothing was written and nothing
        *  was charged, so the person goes back to the form they filled in, told
        *  to try again. See `startJoin`'s Checkout block. */
-      reason: "bad_tier" | "missing_fields" | "weak_password" | "breached_password" | "email_taken" | "payments_not_live" | "payment_unavailable" | "already_member" | "missing_course" | "bad_registry_email";
+      reason: "bad_tier" | "missing_fields" | "email_taken" | "payments_not_live" | "payment_unavailable" | "already_member" | "missing_course" | "bad_registry_email";
     };
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -370,7 +366,7 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
    *  Session carries `memberId` in its metadata, which is how the webhook finds
    *  the membership to activate. `members.id` defaults to a random UUID, so
    *  supplying one changes nothing about the row. */
-  let createNew: null | { id: string; firstName: string; lastName: string; password: string } = null;
+  let createNew: null | { id: string; firstName: string; lastName: string } = null;
   /** The Stripe customer the payment bills. Only the signed-in holder's: a
    *  Checkout given a customer shows their saved card and billing address,
    *  so the signed-out branches, where all anybody has proved is that they
@@ -395,10 +391,7 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
     const firstName = input.firstName?.trim() ?? "";
     const lastName = input.lastName?.trim() ?? "";
     email = (input.email ?? "").trim().toLowerCase();
-    const password = input.password ?? "";
     if (!firstName || !lastName || !EMAIL_RE.test(email)) return { ok: false, reason: "missing_fields" };
-    if (!validateNewPassword(password)) return { ok: false, reason: "weak_password" };
-    if (await isBreachedPassword(password)) return { ok: false, reason: "breached_password" };
 
     const [existing] = await db
       .select({ id: members.id, filingState: members.filingState, deletedAt: members.deletedAt })
@@ -426,11 +419,10 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
         // password), whose "please sign in" is advice they can act on.
         //
         // 🛑 THIS BRANCH WRITES NOTHING EITHER:
-        //  - the password is not written, so a stranger typing somebody's address
-        //    cannot take an account they don't own (and the route signs nobody in,
-        //    on any branch);
-        //  - no row is added, so a hundred presses leave one member, one credential
-        //    and one `pending` membership. The webhook stamps the tier they actually
+        //  - no credential: no signed-out join writes one (`createJoiner`), and
+        //    the route signs nobody in, on any branch;
+        //  - no row is added, so a hundred presses leave one member and one
+        //    `pending` membership. The webhook stamps the tier they actually
         //    bought onto that row (services/stripe.ts, `activate_membership`), so a
         //    different tier on the retry needs no write here.
         if (await isAbandonedJoin(existing.id)) {
@@ -443,8 +435,8 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
           // guest booker, a mailing-list sign-up, an office-made record. They
           // have no password, so "please sign in" is advice they cannot act on.
           //
-          // As the rejoin below, the PASSWORD THEY TYPED IS NEVER WRITTEN: the
-          // address alone must not hand anybody the record. A paid join writes
+          // As on every signed-out branch, NO PASSWORD IS TAKEN: the address
+          // alone must not hand anybody the record. A paid join writes
           // nothing at all here (`activate_membership` makes their first
           // membership row on payment and files them a member), and the welcome
           // email's button sets their password (`accountPathFor`), which proves
@@ -464,16 +456,15 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
         //
         // 1. A failure mid-checkout must leave nothing behind: the person is still
         //    archived, consented to nothing, with no half-made membership.
-        // 2. THE PASSWORD THEY TYPED IS NEVER WRITTEN TO THIS RECORD. An archived
-        //    record holds a real person's name, address, membership history and
-        //    possibly their UKCP submissions; writing a password because somebody
-        //    typed the address would hand all of that to whoever typed it. Once the
-        //    payment reinstates them, the password they ALREADY have works, and
-        //    "Forgotten your password?" proves ownership by email.
+        // 2. NO PASSWORD IS WRITTEN TO THIS RECORD. An archived record holds a
+        //    real person's name, address, membership history and possibly their
+        //    UKCP submissions. Once the payment reinstates them, the password they
+        //    ALREADY have works, and "Forgotten your password?" proves ownership
+        //    by email.
         //
-        // The form still validates the password it will ignore, so a rejoin looks
-        // identical to an ordinary join right up to the payment: this must not
-        // become a way to ask the site whether an address was once a member.
+        // The form is the same for everybody, so a rejoin looks identical to an
+        // ordinary join right up to the payment: this must not become a way to
+        // ask the site whether an address was once a member.
         memberId = existing.id;
         // 🛑 DELIBERATELY NOT `existingMemberId`, so a rejoin can never take
         // the free-year branch below. See the guard's second paragraph.
@@ -485,7 +476,7 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
       // the tier AND on the joiner being first-time, so the details are held and
       // `createJoiner` runs after the guard: a refused join leaves no member, no
       // credential and no membership row.
-      createNew = { id: randomUUID(), firstName, lastName, password };
+      createNew = { id: randomUUID(), firstName, lastName };
       memberId = "";
       isNew = true;
     }
@@ -567,14 +558,13 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
     // one screen must not end in two different places.
     const successUrl = rejoin
       ? `${opts.baseUrl}/sign-in?rejoined=1`
-      : // A contact has no password yet: theirs is set from the welcome email.
-        contact
+      : // A signed-out joiner has no password yet: theirs is set from the
+        // welcome email's link (`accountPathFor`).
+        contact || isNew || resume
         ? `${opts.baseUrl}/sign-in?joined=emailed`
-        : isNew || resume
-          ? `${opts.baseUrl}/sign-in?joined=1`
-          : renewing
-            ? `${opts.baseUrl}${renewedLandingPath(input.returnTo)}`
-            : `${opts.baseUrl}/account?joined=1`;
+        : renewing
+          ? `${opts.baseUrl}${renewedLandingPath(input.returnTo)}`
+          : `${opts.baseUrl}/account?joined=1`;
 
     // 🛑 ONE STRIPE PAGE OPEN PER PERSON. Two tabs pressed before either is
     // paid would otherwise be two subscriptions, both payable. So a second
@@ -629,7 +619,6 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
       email,
       firstName: createNew.firstName,
       lastName: createNew.lastName,
-      password: createNew.password,
       marketingOptIn: input.marketingOptIn ?? false,
       tierId: tier.id,
       application: freeJoin ? application : null,
@@ -683,8 +672,8 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
       applied: true,
       verifyPath: path,
       // 🛑 NOT A SIGN-IN FORM: what comes next is an email, so the page says so,
-      // and opening the link signs them in (the /welcome precedent: they have
-      // proved they hold the address AND already chosen the password).
+      // and opening the link signs them in (it proves they hold the address).
+      // Their password is set from the welcome email once the office approves.
       landing: "/join/check-your-email",
     };
   }
@@ -885,14 +874,19 @@ async function ensureMembershipRow(args: { memberId: string; tierId: string; app
 }
 
 /**
- * Account + credential + membership as one atomic unit — a failure partway must
- * never leave a passwordless member or a member with no membership row. Returns
+ * Account + membership as one atomic unit — a failure partway must never leave
+ * a member with no membership row. Returns
  * "" when the email unique index fires on a concurrent signup, which the caller
  * reports as taken.
  *
  * `application` set means this is a free-year APPLICATION rather than a join
  * awaiting a Stripe webhook — both are `pending`, and neither is a membership
  * yet. See `ensureMembershipRow`.
+ *
+ * 🛑 NO CREDENTIAL. Nobody at a signed-out join has proved they hold the
+ * address, so the record opens to whoever next proves it: the welcome email's
+ * button sets the password (`accountPathFor`), a free year's confirmation link
+ * signs them in, and "Forgotten your password?" reaches them meanwhile.
  */
 async function createJoiner(args: {
   /** Minted by the caller, because the Stripe Checkout Session that has ALREADY
@@ -903,7 +897,6 @@ async function createJoiner(args: {
   email: string;
   firstName: string;
   lastName: string;
-  password: string;
   marketingOptIn: boolean;
   tierId: string;
   application: FreeYearApplicationInput | null;
@@ -912,7 +905,7 @@ async function createJoiner(args: {
   checkoutSessionId: string | null;
   now: Date;
 }): Promise<string> {
-  const { email, firstName, lastName, password, application, now } = args;
+  const { email, firstName, lastName, application, now } = args;
   // The unique email index turns a concurrent duplicate signup into a clean
   // rollback rather than two half-accounts.
   // A readable directory URL slug from the name, de-duplicated against existing
@@ -930,7 +923,6 @@ async function createJoiner(args: {
         .values({ id: args.id, email, firstName, lastName, slug, marketingOptIn: args.marketingOptIn, membershipCheckoutSessionId: args.checkoutSessionId })
         .returning({ id: members.id });
       const id = created!.id;
-      await tx.insert(authCredentials).values({ memberId: id, type: "password", hashedPassword: hashPassword(password) });
       await tx.insert(memberships).values({
         memberId: id,
         tierId: args.tierId,

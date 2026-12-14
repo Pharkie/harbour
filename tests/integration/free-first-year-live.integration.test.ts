@@ -57,7 +57,6 @@ describe.skipIf(!hasDb)("a free first year, with Stripe live (integration)", () 
   let schema: typeof import("../../src/db/schema/index.js");
   let membership: typeof import("../../src/services/membership.js");
 
-  const PASSWORD = "correct horse battery staple";
   const OPTS = { baseUrl: "https://harbour.test" };
   const COURSE = "MA Existential Psychotherapy, Regent's University London";
   const DAY = 86_400_000;
@@ -147,7 +146,7 @@ describe.skipIf(!hasDb)("a free first year, with Stripe live (integration)", () 
     const address = email();
     const res = await membership.startJoin(
       null,
-      { tierSlug: "student", email: address, firstName: "First", lastName: "Timer", password: PASSWORD, course: COURSE, institution: "NSPC", registryEmail: "registry@nspc.example" },
+      { tierSlug: "student", email: address, firstName: "First", lastName: "Timer", course: COURSE, institution: "NSPC", registryEmail: "registry@nspc.example" },
       OPTS,
     );
     expect(res.ok).toBe(true);
@@ -174,7 +173,7 @@ describe.skipIf(!hasDb)("a free first year, with Stripe live (integration)", () 
 
     const res = await membership.startJoin(
       null,
-      { tierSlug: "student", email: email(), firstName: "First", lastName: "Timer", password: PASSWORD, course: COURSE, institution: "NSPC", registryEmail: "registry@nspc.example" },
+      { tierSlug: "student", email: email(), firstName: "First", lastName: "Timer", course: COURSE, institution: "NSPC", registryEmail: "registry@nspc.example" },
       OPTS,
     );
     expect(res.ok && res.applied).toBe(true);

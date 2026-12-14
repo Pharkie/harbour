@@ -1,0 +1,173 @@
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ORG_SHORT_NAME } from "../../src/lib/org.js";
+import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+
+/**
+ * WHO CAN SIGN IN AFTER A SIGNED-OUT JOIN.
+ *
+ * A signed-out join proves nothing about the address it names, so it leaves
+ * no way in: no password and no session. The account opens to whoever proves
+ * the address, by the welcome email's set-password link after the payment (or
+ * "Forgotten your password?" meanwhile).
+ *
+ * The join form has no password field. A hand-made POST can still carry one,
+ * so each join below sends a password, and the tests check it never works.
+ *
+ * Stripe is faked (the Session's params are recorded) and so is the email
+ * boundary, so `sendSystemEmail` above it runs for real.
+ */
+type SessionParams = { metadata?: Record<string, string>; success_url?: string };
+const created: SessionParams[] = [];
+
+vi.mock("stripe", () => {
+  class FakeStripe {
+    static errors = { StripeError: class extends Error {} };
+    checkout = {
+      sessions: {
+        create: async (params: SessionParams) => {
+          created.push(params);
+          return { id: `cs_fake_${created.length}`, url: "https://checkout.stripe.test/session" };
+        },
+        // A second press closes the page the first opened; nothing was paid.
+        retrieve: async (id: string) => ({ id, status: "open", payment_status: "unpaid" }),
+        expire: async (id: string) => ({ id, status: "expired" }),
+      },
+    };
+    subscriptions = {
+      retrieve: async () => {
+        throw new Error("no subscription");
+      },
+      cancel: async () => ({ id: "sub_fake", status: "canceled" }),
+    };
+  }
+  return { default: FakeStripe };
+});
+
+type Sent = { to: string | string[]; subject: string; text: string };
+const sent: Sent[] = [];
+
+vi.mock("../../src/services/email.js", async (importActual) => {
+  const actual = await importActual<typeof import("../../src/services/email.js")>();
+  return {
+    ...actual,
+    isEmailConfigured: () => true,
+    sendEmail: async (msg: Sent) => {
+      sent.push({ to: msg.to, subject: msg.subject, text: msg.text });
+      return { ok: true, id: `ses_${sent.length}` };
+    },
+  };
+});
+
+const hasDb = await testDbAvailable();
+
+describe.skipIf(!hasDb)("signing in after a signed-out join (integration)", () => {
+  let db: Awaited<ReturnType<typeof getTestDb>>;
+  let schema: typeof import("../../src/db/schema/index.js");
+  let membership: typeof import("../../src/services/membership.js");
+  let stripe: typeof import("../../src/services/stripe.js");
+  let resets: typeof import("../../src/services/password-reset.js");
+  let auth: typeof import("../../src/services/auth.js");
+  let tierId: string;
+
+  const BASE = "https://harbour.test";
+  const ADDRESS = "imogen.ashworth@example.org";
+  const FIRST_PASSWORD = "first presser passphrase";
+  const OWNER_PASSWORD = "the owner's own passphrase";
+
+  beforeAll(async () => {
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_harbour_fake");
+    db = await getTestDb();
+    schema = await import("../../src/db/schema/index.js");
+    membership = await import("../../src/services/membership.js");
+    stripe = await import("../../src/services/stripe.js");
+    resets = await import("../../src/services/password-reset.js");
+    auth = await import("../../src/services/auth.js");
+  });
+
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await resetDb();
+  });
+
+  beforeEach(async () => {
+    await resetDb();
+    created.length = 0;
+    sent.length = 0;
+    const [tier] = await db
+      .insert(schema.membershipTiers)
+      .values({ slug: "uk-member", name: "UK member", pricePennies: 5000, billingInterval: "year", stripePriceId: "price_uk" })
+      .returning();
+    tierId = tier!.id;
+  });
+
+  /** A signed-out join, with a password in the POST as a hand-made one could carry. */
+  const join = (password: string) => {
+    const posted = { tierSlug: "uk-member", firstName: "Imogen", lastName: "Ashworth", email: ADDRESS, password };
+    return membership.startJoin(null, posted, { baseUrl: BASE });
+  };
+
+  const memberOf = async () => (await db.select().from(schema.members).where(eq(schema.members.email, ADDRESS)))[0]!;
+
+  const pay = (memberId: string) =>
+    stripe.applySettlement({ kind: "activate_membership", subscriptionId: "sub_join", customerId: "cus_join", memberId, tierId, rejoinMemberId: null, rejoinMarketingOptIn: false });
+
+  /** The token in the welcome email's button. */
+  const welcomeToken = () => {
+    const welcome = sent.find((s) => s.subject === `Welcome to your ${ORG_SHORT_NAME} membership`);
+    const m = welcome?.text.match(/\/reset-password\/([A-Za-z0-9_-]+)/);
+    return m?.[1] ?? null;
+  };
+
+  it("🛑 a join nobody pays for leaves no way to sign in", async () => {
+    const res = await join(FIRST_PASSWORD);
+    expect(res).toMatchObject({ ok: true, isNew: true });
+    const m = await memberOf();
+
+    expect(await db.select().from(schema.authCredentials).where(eq(schema.authCredentials.memberId, m.id))).toHaveLength(0);
+    expect(await auth.findLoginMember(ADDRESS, FIRST_PASSWORD)).toBeNull();
+    expect(await db.select().from(schema.sessions).where(eq(schema.sessions.memberId, m.id))).toHaveLength(0);
+    // The address's owner can still get in meanwhile, by email.
+    await resets.requestPasswordReset(ADDRESS, { baseUrl: BASE });
+    expect(sent.map((s) => s.to)).toEqual([ADDRESS]);
+  });
+
+  it("🛑 a second join on the same address, paid, opens the account only to the welcome email's link", async () => {
+    await join(FIRST_PASSWORD);
+    const res = await join(OWNER_PASSWORD);
+    expect(res).toMatchObject({ ok: true, resume: true });
+    expect(created.at(-1)!.success_url).toBe(`${BASE}/sign-in?joined=emailed`);
+    const m = await memberOf();
+
+    await pay(m.id);
+
+    // Neither typed password works, and nobody holds a session.
+    expect(await auth.findLoginMember(ADDRESS, FIRST_PASSWORD)).toBeNull();
+    expect(await auth.findLoginMember(ADDRESS, OWNER_PASSWORD)).toBeNull();
+    expect(await db.select().from(schema.sessions).where(eq(schema.sessions.memberId, m.id))).toHaveLength(0);
+
+    // The welcome email sets the password, and only that one works.
+    const token = welcomeToken();
+    expect(token, "the welcome email's button sets a password").toBeTruthy();
+    expect((await resets.resetPassword(token!, OWNER_PASSWORD)).result).toBe("ok");
+    expect(await auth.findLoginMember(ADDRESS, OWNER_PASSWORD)).toMatchObject({ id: m.id });
+    expect(await auth.findLoginMember(ADDRESS, FIRST_PASSWORD)).toBeNull();
+  });
+
+  it("a single join, paid, ends with a member who can sign in", async () => {
+    const res = await join(OWNER_PASSWORD);
+    expect(res).toMatchObject({ ok: true, isNew: true });
+    expect(created[0]!.success_url).toBe(`${BASE}/sign-in?joined=emailed`);
+    const m = await memberOf();
+
+    await pay(m.id);
+
+    const [row] = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, m.id));
+    expect(row).toMatchObject({ status: "active" });
+    const token = welcomeToken();
+    expect(token).toBeTruthy();
+    expect((await resets.resetPassword(token!, OWNER_PASSWORD)).result).toBe("ok");
+    expect(await auth.findLoginMember(ADDRESS, OWNER_PASSWORD)).toMatchObject({ id: m.id });
+  });
+});
