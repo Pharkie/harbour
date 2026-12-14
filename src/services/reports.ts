@@ -32,7 +32,7 @@ import { equalityAggregate, type EqualityFilter } from "./equality-monitoring.js
 import { currentMembershipFirst, liveMembership } from "./membership-check.js";
 import { activeMemberCount } from "./members-list.js";
 import { memberAtInstant, membershipOverTime } from "./membership-history.js";
-import { wpPlaceLines, wpPlacesByEvent } from "./wp-event-places.js";
+import { lineHasSeat, wpPlaceLines, wpPlacesByEvent } from "./wp-event-places.js";
 import { assertCan, ServiceError, type Actor } from "./authz.js";
 import { canSeeUkcpRenewals } from "./settings.js";
 import { moduleOn } from "../lib/modules.js";
@@ -1044,7 +1044,7 @@ export async function eventsReport(period: Period, now: Date): Promise<ReportTab
     })
     .from(contributions)
     .innerJoin(events, sql`${contributions.metadata}->>'eventId' = ${events.id}::text`)
-    .where(and(inRange, eq(contributions.type, "event_ticket"), sql`${contributions.metadata}->>'wpItemId' is not null`))
+    .where(and(inRange, eq(contributions.type, "event_ticket"), sql`${contributions.metadata}->>'wpItemId' is not null`, sql`not ${lineHasSeat}`))
     .groupBy(events.id);
   // A recording bought (services/event-recording-sales.ts) holds no seat either:
   // its money is found through its own table, one row per payment, so the report
