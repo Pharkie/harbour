@@ -129,8 +129,8 @@ export async function hasPassword(memberId: string): Promise<boolean> {
 
 /**
  * Where an email's "Go to your account" takes a member: the account, or, while
- * they have no password, a set-password link (a contact who joined online,
- * whose typed password `startJoin` never writes). `setsPassword` says which,
+ * they have no password, a set-password link (anybody who joined signed out:
+ * `startJoin` takes no password). `setsPassword` says which,
  * so a caller that keeps a copy of the email can leave the link out of it.
  *
  * 🛑 Issuing the link REPLACES their outstanding tokens; the email carrying it

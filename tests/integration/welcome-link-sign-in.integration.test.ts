@@ -35,8 +35,9 @@ describe.skipIf(!hasDb)("a welcome link's sign-in (integration)", () => {
 
   /** POST the set-password form for a fresh welcome link; what comes back is
    *  where it sends them and whether a session cookie was set. */
-  const setPassword = async (memberId: string) => {
-    const token = (await tokens.issueWelcomeToken(memberId)).split("/").pop()!;
+  const setPassword = async (memberId: string, kind: "welcome" | "set-password" = "welcome") => {
+    const path = kind === "welcome" ? await tokens.issueWelcomeToken(memberId) : await tokens.issueSetPasswordToken(memberId);
+    const token = path.split("/").pop()!;
     const body = new FormData();
     body.set("token", token);
     body.set("next", "a long enough passphrase 7");
@@ -52,6 +53,11 @@ describe.skipIf(!hasDb)("a welcome link's sign-in (integration)", () => {
     } as any);
     return { location: res.headers.get("location"), cookies: set.filter((n) => n !== "harbour_device") };
   };
+
+  it("a set-password link (a joiner's first password) says the password is set, not reset", async () => {
+    const id = await person("new-joiner@example.org");
+    expect(await setPassword(id, "set-password")).toEqual({ location: "/sign-in?reset=set", cookies: [] });
+  });
 
   it("signs a plain member straight in, to two-factor set-up", async () => {
     const id = await person("plain-member@example.org");

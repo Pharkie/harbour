@@ -193,7 +193,9 @@ describe.skipIf(!hasDb)("the join form as an oracle (integration)", () => {
 
   it("🛑 never writes a posted password, on the first press or a retry", async () => {
     // The form has no password field; a hand-made POST can still carry one.
-    await post("mine.now@example.org");
+    const first = await post("mine.now@example.org");
+    expect(first.location).toBe("https://checkout.stripe.test/session");
+    expect(first.cookiesSet, "the join signs nobody in").toEqual([]);
     const m = await memberBy("mine.now@example.org");
 
     const again = await post("mine.now@example.org", { password: "a second passphrase" });

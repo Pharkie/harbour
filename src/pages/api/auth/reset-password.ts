@@ -77,7 +77,8 @@ export const POST: APIRoute = async ({ request, redirect, cookies, url }) => {
     });
     return redirect(WELCOME_TWO_FACTOR_PATH, 303);
   }
-  // `reset=set`: a welcome link sets a FIRST password, so the sign-in page must
-  // not tell them it was reset.
-  return redirect(purpose === "welcome" ? `/sign-in?reset=set&next=${encodeURIComponent("/welcome/step/welcome")}` : "/sign-in?reset=1", 303);
+  // `reset=set`: a welcome or set-password link sets a FIRST password, so the
+  // sign-in page must not tell them it was reset.
+  if (purpose === "welcome") return redirect(`/sign-in?reset=set&next=${encodeURIComponent("/welcome/step/welcome")}`, 303);
+  return redirect(purpose === "set-password" ? "/sign-in?reset=set" : "/sign-in?reset=1", 303);
 };

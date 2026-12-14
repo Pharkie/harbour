@@ -38,8 +38,8 @@ const tokenId = (token: string): string => createHash("sha256").update(token).di
  * Same shape as `issueWelcomeToken` (services/password-reset.ts): a random
  * token, only its SHA-256 hash stored, single-use, and `purpose` on the row
  * deciding the lifetime. The one deliberate difference is that this token sets
- * no password — the applicant already chose one at the form — so consuming it
- * neither creates a credential nor revokes sessions.
+ * no password (that comes from the welcome email once the office approves), so
+ * consuming it neither creates a credential nor revokes sessions.
  *
  * 🛑 Issuing REPLACES the member's outstanding tokens, as the welcome link does:
  * the only other token a free-year applicant can hold is a reset link they

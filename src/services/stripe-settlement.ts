@@ -332,6 +332,19 @@ async function applySettleContribution(s: Extract<Settlement, { kind: "settle_co
   return { applied: s.kind, changed: rows.length };
 }
 
+/**
+ * A first membership on a record with no password ends every session on it:
+ * the account opens from here only through the welcome email's set-password
+ * link (`accountPathFor`), which proves the address.
+ */
+async function endSessionsIfPasswordless(memberId: string | null): Promise<void> {
+  if (!memberId) return;
+  const { hasPassword } = await import("./password-reset.js");
+  if (await hasPassword(memberId)) return;
+  const { invalidateOtherSessions } = await import("./auth.js");
+  await invalidateOtherSessions(memberId);
+}
+
 /** `applySettlement` for a `activate_membership` settlement. */
 async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_membership" }>): Promise<Applied> {
   const holder = s.memberId ?? (await subscriptionHolder(s.subscriptionId));
@@ -422,7 +435,10 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
     // and "Welcome to the <short name>" is guarded only by `alreadySent`. Nothing
     // is sent in its place: the renewal receipt is `renew_membership`'s job
     // and fires only on `subscription_cycle`.
-    if (startNow) await sendMembershipWelcome(s.memberId);
+    if (startNow) {
+      await endSessionsIfPasswordless(s.memberId);
+      await sendMembershipWelcome(s.memberId);
+    }
     return { applied: s.kind, changed: 1 };
   }
   if (s.memberId && s.tierId) {
@@ -438,6 +454,7 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
     await recordActivationOn(holder, s);
     if (holder) await cancelMandates(holder, superseded, "activation");
     await completeActivation(s.subscriptionId, holder);
+    await endSessionsIfPasswordless(s.memberId);
     await sendMembershipWelcome(s.memberId);
     return { applied: s.kind, changed: 1 };
   }

@@ -425,7 +425,11 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
         //    `pending` membership. The webhook stamps the tier they actually
         //    bought onto that row (services/stripe.ts, `activate_membership`), so a
         //    different tier on the retry needs no write here.
-        if (await isAbandonedJoin(existing.id)) {
+        //
+        // 🛑 ONLY A RECORD WITH NO PASSWORD RESUMES. Whoever holds a password can
+        // sign in, so "please sign in" is advice they can act on, and a payment
+        // must not land on a record that a password, not the address, opens.
+        if ((await isAbandonedJoin(existing.id)) && !(await holdsPassword(existing.id))) {
           memberId = existing.id;
           existingMemberId = existing.id;
           isNew = false;
@@ -760,12 +764,17 @@ export async function ownMembership(memberId: string, now: Date = new Date()): P
 async function isPasswordlessContact(memberId: string): Promise<boolean> {
   const [held] = await db.select({ id: memberships.id }).from(memberships).where(eq(memberships.memberId, memberId)).limit(1);
   if (held) return false;
+  return !(await holdsPassword(memberId));
+}
+
+/** Can this person sign in with a password? */
+async function holdsPassword(memberId: string): Promise<boolean> {
   const [cred] = await db
     .select({ id: authCredentials.id })
     .from(authCredentials)
     .where(and(eq(authCredentials.memberId, memberId), eq(authCredentials.type, "password")))
     .limit(1);
-  return !cred;
+  return cred != null;
 }
 
 /** The applicant's first name for the confirmation email, when the join did not

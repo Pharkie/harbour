@@ -155,6 +155,30 @@ describe.skipIf(!hasDb)("signing in after a signed-out join (integration)", () =
     expect(await auth.findLoginMember(ADDRESS, FIRST_PASSWORD)).toBeNull();
   });
 
+  it("🛑 an unpaid join that already holds a password is not resumed", async () => {
+    // As a join made when the form still took a password leaves a record.
+    const [m] = await db.insert(schema.members).values({ email: ADDRESS, firstName: "Imogen", lastName: "Ashworth" }).returning();
+    await db.insert(schema.authCredentials).values({ memberId: m!.id, type: "password", hashedPassword: auth.hashPassword(FIRST_PASSWORD) });
+    await db.insert(schema.memberships).values({ memberId: m!.id, tierId, status: "pending", renewalType: "auto" });
+
+    expect(await join(OWNER_PASSWORD)).toEqual({ ok: false, reason: "email_taken" });
+    expect(created).toHaveLength(0);
+  });
+
+  it("🛑 a first membership on a record with no password ends its sessions, and so does the set-password link", async () => {
+    await join(OWNER_PASSWORD);
+    const m = await memberOf();
+    const sessionsOf = () => db.select().from(schema.sessions).where(eq(schema.sessions.memberId, m.id));
+
+    await auth.createSession(m.id);
+    await pay(m.id);
+    expect(await sessionsOf(), "the payment ends it").toHaveLength(0);
+
+    await auth.createSession(m.id);
+    expect((await resets.resetPassword(welcomeToken()!, OWNER_PASSWORD)).result).toBe("ok");
+    expect(await sessionsOf(), "setting the password ends it").toHaveLength(0);
+  });
+
   it("a single join, paid, ends with a member who can sign in", async () => {
     const res = await join(OWNER_PASSWORD);
     expect(res).toMatchObject({ ok: true, isNew: true });
