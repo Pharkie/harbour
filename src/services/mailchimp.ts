@@ -136,6 +136,18 @@ export async function archiveMember(audienceId: string, email: string): Promise<
   return { ok: true };
 }
 
+/**
+ * Permanently delete a contact (Mailchimp's delete-permanent action), for
+ * erasure: archiving keeps name, email and activity for good. Already gone
+ * (404) is success.
+ */
+export async function deleteMemberPermanently(audienceId: string, email: string): Promise<McOk> {
+  if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
+  const res = await api(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}/actions/delete-permanent`, { method: "POST" });
+  if (!res.ok && res.status !== 404) return { ok: false, reason: "error", detail: res.detail };
+  return { ok: true };
+}
+
 // ── Campaigns (read-only) ────────────────────────────────────────────────────
 // Campaigns are authored and sent ENTIRELY in Mailchimp: the Harbour composer
 // is only for Harbour's own sends. So Harbour never creates a campaign here; it
