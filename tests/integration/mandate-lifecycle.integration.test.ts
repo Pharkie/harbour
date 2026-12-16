@@ -39,6 +39,7 @@ vi.mock("stripe", () => {
   class FakeStripe {
     static errors = { StripeError: FakeStripeError };
     checkout = { sessions: { create: async () => ({ id: "cs_fake", url: "https://checkout.stripe.test/s" }) } };
+    customers = { create: async () => ({ id: "cus_new_fake" }) };
     subscriptions = {
       retrieve: async (id: string) => {
         retrieved.push(id);
@@ -519,6 +520,10 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       expect(res.changed).toBe(1);
       const rows = await membershipRows(m!.id);
       expect(rows.find((r) => r.id === active!.id)!.stripeSubscriptionId).toBe("sub_renewal");
+      // The invoice that follows is recorded on the live row: its period end moves on.
+      await stripe.applySettlement({ kind: "renew_membership", subscriptionId: "sub_renewal", customerId: "cus_m", currentPeriodEnd: new Date(now.getTime() + 365 * DAY), invoiceId: "in_renewal", billingReason: "subscription_create", amountPaidPennies: 5000 });
+      const renewed = (await membershipRows(m!.id)).find((r) => r.id === active!.id)!;
+      expect(renewed.currentPeriodEnd!.getTime()).toBe(now.getTime() + 365 * DAY);
       expect(rows.find((r) => r.id === active!.id)!.status).toBe("active");
       expect(rows.find((r) => r.id === lapsed!.id)!.status).toBe("lapsed");
       expect(rows.find((r) => r.id === lapsed!.id)!.stripeSubscriptionId).toBeNull();
@@ -528,8 +533,20 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
   describe("🛑 merging into a record with a current membership ends the merged record's mandates", () => {
     const staff = { id: "00000000-0000-4000-8000-0000000000e1", role: "superadmin" } as unknown as Parameters<typeof import("../../src/services/member-merge.js").mergeMembers>[0];
 
-    it("cancels the merged record's subscription and keeps its customer id on a survivor with none", async () => {
-      const survivor = await aMemberWith("live@example.org", { status: "active", endsAt: new Date(now.getTime() + 100 * DAY) });
+    const lateInvoice = (subscriptionId: string, customerId: string, invoiceId: string) =>
+      stripe.applySettlement({
+        kind: "renew_membership",
+        subscriptionId,
+        customerId,
+        currentPeriodEnd: new Date(now.getTime() + 365 * DAY),
+        invoiceId,
+        billingReason: "subscription_cycle",
+        amountPaidPennies: 5000,
+      });
+    const paymentsFor = async (invoiceId: string) => db.select().from(schema.contributions).where(eq(schema.contributions.stripeInvoiceId, invoiceId));
+
+    it("cancels the merged record's subscription, leaves the survivor with no customer, and notes the ids", async () => {
+      const survivor = await aMemberWith("live@example.org", { status: "active", endsAt: new Date(Date.now() + 100 * DAY) });
       const merged = await aMemberWith("dupe@example.org", { status: "lapsed", subscriptionId: "sub_pastdue", subStatus: "past_due" });
       await db.update(schema.members).set({ stripeCustomerId: "cus_dupe" }).where(eq(schema.members.id, merged));
 
@@ -538,7 +555,70 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
 
       expect(cancelled).toEqual(["sub_pastdue"]);
       expect((await auditFor(survivor)).some((r) => r.action === "membership.old_mandate_cancelled" && (r.detail as { context?: string }).context === "merge")).toBe(true);
-      expect((await memberRow(survivor))!.stripeCustomerId).toBe("cus_dupe");
+      // Not copied: a customer on the survivor would send its card setup to the
+      // Billing Portal, which starts no subscription.
+      expect((await memberRow(survivor))!.stripeCustomerId).toBeNull();
+      expect(await membershipRows(merged)).toHaveLength(0);
+      const notes = await db.select().from(schema.memberNotes).where(eq(schema.memberNotes.memberId, survivor));
+      expect(notes.some((n) => n.body.includes("sub_pastdue"))).toBe(true);
+
+      // Card setup is still setup-mode Checkout, and a late invoice on the
+      // merged record's customer is recorded against the survivor.
+      const { ownCardCaptureUrl } = await import("../../src/services/membership.js");
+      const card = await ownCardCaptureUrl({ id: survivor, role: "member" } as never, { successUrl: "https://x.test/ok", cancelUrl: "https://x.test/no", portalReturnUrl: "https://x.test/back" });
+      expect(card).toMatchObject({ ok: true, url: "https://checkout.stripe.test/s" });
+      await lateInvoice("sub_pastdue", "cus_dupe", "in_late_merged");
+      expect((await paymentsFor("in_late_merged")).map((p) => p.memberId)).toEqual([survivor]);
+    });
+
+    it("both records have a customer: a late invoice on the merged one lands on the survivor, never on nobody", async () => {
+      const survivor = await aMemberWith("live3@example.org", { status: "active", endsAt: new Date(now.getTime() + 100 * DAY) });
+      const merged = await aMemberWith("dupe3@example.org", { status: "lapsed", subscriptionId: "sub_late" });
+      await db.update(schema.members).set({ stripeCustomerId: "cus_x" }).where(eq(schema.members.id, survivor));
+      await db.update(schema.members).set({ stripeCustomerId: "cus_y" }).where(eq(schema.members.id, merged));
+
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      await mergeMembers(staff, survivor, merged);
+      expect((await memberRow(survivor))!.stripeCustomerId).toBe("cus_x");
+
+      await lateInvoice("sub_late", "cus_y", "in_late_both");
+      expect((await paymentsFor("in_late_both")).map((p) => p.memberId)).toEqual([survivor]);
+    });
+
+    it("a failed Stripe cancel leaves the subscription ids on the merge note and an entry naming them", async () => {
+      const survivor = await aMemberWith("live4@example.org", { status: "active", endsAt: new Date(now.getTime() + 100 * DAY) });
+      const merged = await aMemberWith("dupe4@example.org", { status: "lapsed", subscriptionId: "sub_stuck" });
+      cancelRefusedWith.set("sub_stuck", new Error("Stripe is down"));
+
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      await mergeMembers(staff, survivor, merged);
+
+      const notes = await db.select().from(schema.memberNotes).where(eq(schema.memberNotes.memberId, survivor));
+      expect(notes.some((n) => n.body.includes("sub_stuck"))).toBe(true);
+      const entry = (await auditFor(survivor)).find((r) => r.action === "membership.old_mandate_not_cancelled");
+      expect((entry!.detail as { subscriptionId?: string; context?: string }).subscriptionId).toBe("sub_stuck");
+      expect((entry!.detail as { context?: string }).context).toBe("merge");
+    });
+
+    it("the mirror: the merged record holds the current membership, the survivor's spared subscription is ended", async () => {
+      const survivor = await aMemberWith("keep5@example.org", { status: "lapsed", subscriptionId: "sub_spared", subStatus: "past_due" });
+      const merged = await aMemberWith("live5@example.org", { status: "active", subscriptionId: "sub_live", endsAt: new Date(now.getTime() + 100 * DAY) });
+
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      await mergeMembers(staff, survivor, merged);
+
+      expect(cancelled).toEqual(["sub_spared"]);
+    });
+
+    it("a payment landing on a merged-away record is filed for refund, not activated", async () => {
+      const survivor = await aMemberWith("live6@example.org", { status: "active", endsAt: new Date(now.getTime() + 100 * DAY) });
+      const merged = await aMemberWith("dupe6@example.org", { status: "lapsed" });
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      await mergeMembers(staff, survivor, merged);
+
+      const res = await stripe.applySettlement({ kind: "activate_membership", subscriptionId: "sub_ghost", customerId: "cus_g", memberId: merged, tierId, rejoinMemberId: null, rejoinMarketingOptIn: false });
+
+      expect(res.changed).toBe(0);
       expect(await membershipRows(merged)).toHaveLength(0);
     });
 

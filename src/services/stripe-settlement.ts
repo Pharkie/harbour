@@ -1,5 +1,5 @@
 import type Stripe from "stripe";
-import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { baseUrl } from "../lib/env.js";
@@ -68,11 +68,13 @@ async function memberLabel(memberId: string): Promise<string | null> {
 async function refuseIfArchived(memberId: string | null, effect: string): Promise<boolean> {
   if (!memberId) return false;
   const [m] = await db
-    .select({ filingState: members.filingState, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName })
+    .select({ filingState: members.filingState, deletedAt: members.deletedAt, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName })
     .from(members)
     .where(eq(members.id, memberId))
     .limit(1);
-  if (m?.filingState !== "archived") return false;
+  // A merged-away record is no member either: a payment landing on it (a
+  // Checkout it left open) is filed for the office to refund, not recorded.
+  if (m?.filingState !== "archived" && !m?.deletedAt) return false;
   // No actor: a webhook did this, as with `membership.lapsed` from the nightly
   // sweep. `subjectLabel` as well as `subjectId`, because `audit_log.subject_id`
   // is `on delete set null`: without the name, erasing this person later would
@@ -1219,20 +1221,30 @@ async function recordMembershipPayment(s: Extract<Settlement, { kind: "renew_mem
  */
 async function memberForInvoice(memberIdFromMetadata: string | null, customerId: string | null): Promise<string | null> {
   if (memberIdFromMetadata && UUID_RE.test(memberIdFromMetadata)) {
-    const [named] = await db
-      .select({ id: members.id })
-      .from(members)
-      .where(and(eq(members.id, memberIdFromMetadata), isNull(members.deletedAt)))
-      .limit(1);
-    if (named) return named.id;
+    const named = await liveMemberOrMergedInto(eq(members.id, memberIdFromMetadata));
+    if (named) return named;
   }
   if (!customerId) return null;
-  const [row] = await db
-    .select({ id: members.id })
-    .from(members)
-    .where(and(eq(members.stripeCustomerId, customerId), isNull(members.deletedAt)))
-    .limit(1);
-  return row?.id ?? null;
+  return liveMemberOrMergedInto(eq(members.stripeCustomerId, customerId));
+}
+
+/**
+ * The live record a lookup lands on: itself, or, when it was merged away, the
+ * record it was merged into (`merged_into_id`, followed down a chain), so a
+ * Stripe event on a merged record's customer or subscription reaches the person.
+ */
+async function liveMemberOrMergedInto(where: SQL): Promise<string | null> {
+  const rows = await db.select({ id: members.id, deletedAt: members.deletedAt, mergedIntoId: members.mergedIntoId }).from(members).where(where);
+  const live = rows.find((r) => !r.deletedAt);
+  if (live) return live.id;
+  let next = rows.find((r) => r.mergedIntoId)?.mergedIntoId ?? null;
+  for (let hops = 0; next && hops < 10; hops++) {
+    const [m] = await db.select({ id: members.id, deletedAt: members.deletedAt, mergedIntoId: members.mergedIntoId }).from(members).where(eq(members.id, next)).limit(1);
+    if (!m) return null;
+    if (!m.deletedAt) return m.id;
+    next = m.mergedIntoId;
+  }
+  return null;
 }
 
 /**

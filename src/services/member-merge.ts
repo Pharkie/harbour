@@ -203,11 +203,16 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
   // The subscriptions the merged record's rows are about to stop naming: read
   // before the rows go, ended after the merge stands (`cancelMandates`, as
   // archive does). The survivor's own are never touched.
+  // Both directions: when the survivor is the live one, the merged record's
+  // rows are deleted; when the merged one is, the survivor's own (lapsed) rows
+  // may still name a spared subscription and are kept under it, never ended.
   let mergedMandates: string[] = [];
-  if (survivorLive) {
+  {
     const { supersededMandateIds } = await import("./stripe-mandates.js");
     const [theirs, ours] = await Promise.all([supersededMandateIds(mergedId, null), supersededMandateIds(survivorId, null)]);
-    mergedMandates = theirs.filter((id) => !ours.includes(id));
+    mergedMandates = survivorLive ? theirs.filter((id) => !ours.includes(id)) : mergedLive ? ours.filter((id) => !theirs.includes(id)) : [];
+    // A Checkout the merged record left open must not be payable once it is gone.
+    await (await import("./stripe.js")).closeEarlierMembershipCheckout(mergedId);
   }
 
   await db.transaction(async (tx) => {
@@ -292,12 +297,6 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
         ) o on true
         where o.n = 0 or x.started_at < o.first_start`);
       await tx.delete(memberships).where(eq(memberships.memberId, mergedId));
-      // The survivor has no Stripe customer of its own (an imported record):
-      // it takes the merged one, so card and invoice events find it.
-      await tx.execute(sql`
-        update members s set stripe_customer_id = m.stripe_customer_id
-        from members m
-        where s.id = ${survivorId} and m.id = ${mergedId} and m.stripe_customer_id is not null and s.stripe_customer_id is null`);
     } else {
       await tx.execute(sql`
         update members s set stripe_customer_id = m.stripe_customer_id
@@ -372,7 +371,7 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
     //    it too (services/member-erase.ts). Anything already merged into the
     //    merged record keeps pointing at it, so the chain stays whole.
     const name = nameOf(merged) || "(no name)";
-    await tx.execute(sql`insert into member_notes (member_id, body, author) values (${survivorId}, ${`Merged in duplicate record: ${name} <${merged.email}> (was id ${mergedId}).${filled.length ? ` Filled in from it: ${filled.join(", ")}.` : ""}`}, ${"Merge"})`);
+    await tx.execute(sql`insert into member_notes (member_id, body, author) values (${survivorId}, ${`Merged in duplicate record: ${name} <${merged.email}> (was id ${mergedId}).${filled.length ? ` Filled in from it: ${filled.join(", ")}.` : ""}${mergedMandates.length ? ` Stripe subscriptions to end: ${mergedMandates.join(", ")}.` : ""}`}, ${"Merge"})`);
     // `deleted_at is null` because the check above ran outside this transaction:
     // a merge of the same record that committed since then wins, and this one
     // rolls back whole rather than leaving its data on one survivor and its
