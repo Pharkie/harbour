@@ -346,18 +346,22 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
   const holder = s.memberId ?? (await subscriptionHolder(s.subscriptionId));
   await reinstateIfRejoining(s);
   if (await refuseIfArchived(holder, s.kind)) return { applied: s.kind, changed: 0 };
-  // The member's NEWEST row, else the row holding this subscription.
+  // The row being paid for, else the row holding this subscription.
   //
   // 🛑 NOT `currentMembershipFirst`, the order every "their membership"
-  // read uses. This is the one read that wants the row a join WROTE: a
-  // lapsed member renewing has their old lapsed row and the pending row the
-  // join just made, and that order puts the unpaid pending row last, so it
-  // would activate the old row and leave the pending one behind. The join
-  // writes no new row beside an active or pending one
-  // (`ensureMembershipRow`), so the newest row is the one being paid for.
+  // read uses: it puts a lapsed renewer's unpaid pending row (the one the join
+  // just wrote) behind their old lapsed one. This read wants the row a join
+  // WROTE, so: the ACTIVE row first (`memberships_one_active_per_member` lets
+  // no other row become active beside it, and after a merge the newest row is
+  // not always the live one), then a PENDING one, then the newest.
   const cols = { id: memberships.id, status: memberships.status, startedAt: memberships.startedAt, stripeSubscriptionId: memberships.stripeSubscriptionId, pendingTierId: memberships.pendingTierId, currentPeriodEnd: memberships.currentPeriodEnd };
   const existing = s.memberId
-    ? await db.select(cols).from(memberships).where(eq(memberships.memberId, s.memberId)).orderBy(desc(memberships.createdAt)).limit(1)
+    ? await db
+        .select(cols)
+        .from(memberships)
+        .where(eq(memberships.memberId, s.memberId))
+        .orderBy(sql`case ${memberships.status} when 'active' then 0 when 'pending' then 1 else 2 end`, desc(memberships.createdAt))
+        .limit(1)
     : await db.select(cols).from(memberships).where(eq(memberships.stripeSubscriptionId, s.subscriptionId)).limit(1);
   // 🛑 ONE MEMBERSHIP PAID FOR TWICE: two Stripe pages open at once (two
   // tabs, pressed before either was paid), both paid. The one that settled

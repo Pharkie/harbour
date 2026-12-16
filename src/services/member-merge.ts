@@ -200,6 +200,16 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
   const filled: string[] = [];
   let homeCopied = false;
 
+  // The subscriptions the merged record's rows are about to stop naming: read
+  // before the rows go, ended after the merge stands (`cancelMandates`, as
+  // archive does). The survivor's own are never touched.
+  let mergedMandates: string[] = [];
+  if (survivorLive) {
+    const { supersededMandateIds } = await import("./stripe-mandates.js");
+    const [theirs, ours] = await Promise.all([supersededMandateIds(mergedId, null), supersededMandateIds(survivorId, null)]);
+    mergedMandates = theirs.filter((id) => !ours.includes(id));
+  }
+
   await db.transaction(async (tx) => {
     // 1. Copy the chosen profile fields from the merged record onto the survivor.
     for (const c of cols) {
@@ -282,6 +292,12 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
         ) o on true
         where o.n = 0 or x.started_at < o.first_start`);
       await tx.delete(memberships).where(eq(memberships.memberId, mergedId));
+      // The survivor has no Stripe customer of its own (an imported record):
+      // it takes the merged one, so card and invoice events find it.
+      await tx.execute(sql`
+        update members s set stripe_customer_id = m.stripe_customer_id
+        from members m
+        where s.id = ${survivorId} and m.id = ${mergedId} and m.stripe_customer_id is not null and s.stripe_customer_id is null`);
     } else {
       await tx.execute(sql`
         update members s set stripe_customer_id = m.stripe_customer_id
@@ -368,6 +384,12 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
       .returning({ id: members.id });
     if (soft.length === 0) throw new ServiceError("not_found", "One of the records doesn’t exist (or is already merged).");
   });
+
+  // Never throws: a Stripe fault files an entry naming the subscription.
+  if (mergedMandates.length) {
+    const { cancelMandates } = await import("./stripe-mandates.js");
+    await cancelMandates(survivorId, mergedMandates, "merge");
+  }
 
   // The copied home address is placed as any saved one is (never throws).
   if (homeCopied) {
