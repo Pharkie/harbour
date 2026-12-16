@@ -361,10 +361,15 @@ describe.skipIf(!hasDb)("proposing a session (integration)", () => {
   it("taking a vacant address later cannot inherit a guest submission, even through another email change", async () => {
     const a = await arrange();
     const id = await guestProposal(a, "vacant@example.org");
+    const { decidedAt } = await svc.decideProposal(admin, a.eventId, id, { decision: "accepted", note: "For the proposer only" });
     const [next] = await db.insert(schema.members).values({ email: "vacant@example.org", firstName: "Another", lastName: "Person" }).returning();
     expect(await svc.proposalsForExport(next!.id)).toEqual([]);
     expect(await svc.memberProposalHoldings(next!.id)).toMatchObject({ count: 0 });
     expect((await svc.sendProposalReceipt(id))!.key).toBe("proposal-received-guest");
+    expect(await svc.sendProposalDecision(id, decidedAt!)).toBeNull();
+    await expect(svc.decideProposal(admin, a.eventId, id, { decision: "declined" })).rejects.toMatchObject({ code: "invalid" });
+    await expect(svc.addProposalToSpeakers(admin, a.eventId, id)).rejects.toMatchObject({ code: "invalid" });
+    expect(await db.select().from(schema.eventPeople)).toEqual([]);
     await db.update(schema.members).set({ email: "changed@example.org" }).where(drizzle.eq(schema.members.id, next!.id));
     await db.update(schema.members).set({ email: "vacant@example.org" }).where(drizzle.eq(schema.members.id, other.id));
     expect(await svc.proposalsForExport(next!.id)).toEqual([]);

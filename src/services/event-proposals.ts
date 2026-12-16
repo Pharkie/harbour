@@ -686,7 +686,8 @@ function decisionNote(input: { decision?: unknown; note?: unknown }): { decision
 
 /** The original inbox may now belong to somebody else. The guest record
  *  is never authority to send the proposal to the member's new address. */
-export function assertProposalContact(row: { guestRecordId: string | null; guestReviewRequired: boolean }): void {
+export function assertProposalContact(row: { guestRecordId: string | null; guestReviewRequired: boolean; guestManualOnly: boolean }): void {
+  if (row.guestManualOnly && !row.guestReviewRequired) throw new ServiceError("invalid", "Someone registered with this address after the proposal arrived. Check who sent it before linking it to a record.");
   if (row.guestRecordId || row.guestReviewRequired) throw new ServiceError("invalid", "This proposal may use a former address. Check the proposer’s details with the office first.");
 }
 
@@ -697,7 +698,7 @@ async function saveDecisions(actor: Actor, where: SQL, decision: ProposalDecisio
       .update(eventProposals)
       .set({ decision, decisionNote: note || null, decidedAt: now, decidedBy: actor?.id && UUID_RE.test(actor.id) ? actor.id : null, updatedAt: now })
       .where(where)
-      .returning({ id: eventProposals.id, guestRecordId: eventProposals.guestRecordId, guestReviewRequired: eventProposals.guestReviewRequired });
+      .returning({ id: eventProposals.id, guestRecordId: eventProposals.guestRecordId, guestReviewRequired: eventProposals.guestReviewRequired, guestManualOnly: eventProposals.guestManualOnly });
     for (const row of rows) assertProposalContact(row);
     return rows;
   });
@@ -798,7 +799,7 @@ export async function sendProposalDecision(proposalId: string, decidedAt: string
     .innerJoin(events, eq(events.id, eventProposals.eventId))
     .leftJoin(members, eq(members.id, eventProposals.memberId))
     // An old address may now reach somebody else. Never send to it.
-    .where(and(eq(eventProposals.id, proposalId), currentProposalAddress))
+    .where(and(eq(eventProposals.id, proposalId), currentProposalAddress, eq(eventProposals.guestManualOnly, false)))
     .limit(1);
   if (!p?.decision || !p.decidedAt || p.decidedAt.toISOString() !== decidedAt) return null;
 
@@ -860,13 +861,12 @@ export async function addProposalToSpeakers(actor: Actor, eventId: string, propo
   await reviewedEvent(actor, eventId);
   if (!UUID_RE.test(proposalId)) throw new ServiceError("not_found", "No such proposal.");
   const [p] = await db
-    .select({ memberId: eventProposals.memberId, guestName: eventProposals.guestName, guestEmail: eventProposals.guestEmail, guestRecordId: eventProposals.guestRecordId, guestReviewRequired: eventProposals.guestReviewRequired, decision: eventProposals.decision })
+    .select({ memberId: eventProposals.memberId, guestName: eventProposals.guestName, guestEmail: eventProposals.guestEmail, guestRecordId: eventProposals.guestRecordId, guestReviewRequired: eventProposals.guestReviewRequired, guestManualOnly: eventProposals.guestManualOnly, decision: eventProposals.decision })
     .from(eventProposals)
     .where(and(eq(eventProposals.id, proposalId), eq(eventProposals.eventId, eventId)))
     .limit(1);
   if (!p) throw new ServiceError("not_found", "No such proposal.");
   if (p.decision !== "accepted") throw new ServiceError("invalid", "Accept the proposal first.");
-  assertProposalContact(p);
   if (p.memberId) {
     const [m] = await db.select({ email: members.email }).from(members).where(eq(members.id, p.memberId)).limit(1);
     if (!memberSpeaking(await speakersOf(eventId), p.memberId, m?.email ?? null)) {
@@ -876,18 +876,20 @@ export async function addProposalToSpeakers(actor: Actor, eventId: string, propo
   } else {
     const [ev] = await db.select({ speakers: events.speakers }).from(events).where(eq(events.id, eventId)).limit(1);
     const current = await eventGuests(eventId, ev?.speakers ?? []);
-    if (!current.some((sp) => sameName(sp.name) === sameName(p.guestName))) {
-      await assertGuestCanJoin(eventId, { name: p.guestName, email: p.guestEmail });
-      // The editor's own shaping, so a speaker added here is one the editor
-      // would have saved. Loaded late: services/events.ts imports this file.
-      const { cleanSpeakers, saveGuestSpeakers } = await import("./events.js");
-      await db.transaction(async (tx) => {
-        // With the address the guest proposed from, which a guest speaker
-        // needs, and so their person record, as the editor's save makes it.
-        const speakers = await saveGuestSpeakers(tx, actor, eventId, cleanSpeakers([...current, { name: p.guestName ?? "", bio: "", imageId: null, email: p.guestEmail ?? "" }]));
-        await tx.update(events).set({ speakers }).where(eq(events.id, eventId));
-      });
-    }
+    // Adding a guest can itself have created their person record. A repeat
+    // press remains a no-op and must not resend their briefing.
+    if (current.some((sp) => sameName(sp.name) === sameName(p.guestName))) return getProposal(actor, eventId, proposalId);
+    assertProposalContact(p);
+    await assertGuestCanJoin(eventId, { name: p.guestName, email: p.guestEmail });
+    // The editor's own shaping, so a speaker added here is one the editor
+    // would have saved. Loaded late: services/events.ts imports this file.
+    const { cleanSpeakers, saveGuestSpeakers } = await import("./events.js");
+    await db.transaction(async (tx) => {
+      // With the address the guest proposed from, which a guest speaker
+      // needs, and so their person record, as the editor's save makes it.
+      const speakers = await saveGuestSpeakers(tx, actor, eventId, cleanSpeakers([...current, { name: p.guestName ?? "", bio: "", imageId: null, email: p.guestEmail ?? "" }]));
+      await tx.update(events).set({ speakers }).where(eq(events.id, eventId));
+    });
   }
   // Their details, if the event is on the site and still to come. Best-effort.
   try {
