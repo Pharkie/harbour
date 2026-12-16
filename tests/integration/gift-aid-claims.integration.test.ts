@@ -208,7 +208,7 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
 
     await expect(svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(1), scheduleCode: code })).rejects.toMatchObject({
       code: "invalid",
-      message: expect.stringContaining("Download the schedule again"),
+      message: expect.stringContaining("Download it again"),
     });
     expect(await db.select().from(schema.giftAidClaims)).toEqual([]);
     // A part refund changes the amount the schedule carried, and is refused too.
