@@ -295,4 +295,36 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
     expect(d!.claimed).toBeNull();
     await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), scheduleCode: view.schedules[0]!.code });
   });
+
+  it("leaves a schedule out of the waiting list once a gift on it is in a claim, and refuses it in the dry run and the real call alike", async () => {
+    await gift(2500, 10, mary());
+    const early = await svc.giftAidSchedule(treasurer, dayKey(3));
+    await gift(1000, 5, ruth);
+    const later = await svc.giftAidSchedule(treasurer, dayKey(1)); // carries both gifts
+    expect((await svc.giftAidClaimsView(treasurer)).schedules.map((x) => x.code).sort()).toEqual([early.code, later.code].sort());
+
+    await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), scheduleCode: later.code });
+    // `early`'s one gift is now in a claim: it can no longer be recorded, so it is not offered.
+    expect((await svc.giftAidClaimsView(treasurer)).schedules).toEqual([]);
+    await expect(svc.giftAidScheduleToRecord(treasurer, early.code, null, dayKey(1))).rejects.toMatchObject({ message: expect.stringContaining("already") });
+    await expect(svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), scheduleCode: early.code })).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("checks the dry run as the real call does: a future day, and a day before the last one covered", async () => {
+    await gift(2500, 10, mary());
+    const { code } = await svc.giftAidSchedule(treasurer, dayKey(1));
+    await expect(svc.giftAidScheduleToRecord(treasurer, code, null, fmt.shiftDayKey(today(), 1))).rejects.toMatchObject({ code: "invalid" });
+    await expect(svc.giftAidScheduleToRecord(treasurer, code, null, dayKey(2))).rejects.toMatchObject({ code: "invalid" });
+    expect(await svc.giftAidScheduleToRecord(treasurer, code, null, dayKey(1))).toMatchObject({ donationCount: 1, amountPennies: 2500 });
+  });
+
+  it("records what the stored gifts add up to, so a deleted declaration leaves no stale figures", async () => {
+    const id = await gift(2500, 10, mary());
+    await gift(1000, 5, ruth);
+    const sch = await svc.giftAidSchedule(treasurer, dayKey(1));
+    expect(sch).toMatchObject({ count: 2, amountPennies: 3500 });
+    await db.delete(schema.giftAidDeclarations).where(eq(schema.giftAidDeclarations.contributionId, id));
+
+    expect(await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), scheduleCode: sch.code })).toMatchObject({ donationCount: 1, amountPennies: 1000 });
+  });
 });

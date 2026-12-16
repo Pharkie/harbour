@@ -409,7 +409,13 @@ export async function giftAidClaimsView(actor: Actor, upTo?: string | null): Pro
   const schedulesRows = await db
     .select()
     .from(giftAidSchedules)
-    .where(isNull(giftAidSchedules.claimId))
+    .where(
+      and(
+        isNull(giftAidSchedules.claimId),
+        // One with a gift already in a claim can't be recorded: left out.
+        sql`not exists (select 1 from ${giftAidScheduleItems} i join ${giftAidDeclarations} d on d.id = i.declaration_id where i.schedule_id = ${giftAidSchedules.id} and d.claim_id is not null)`,
+      ),
+    )
     .orderBy(desc(giftAidSchedules.createdAt));
   const pennies = Number(next?.pennies ?? 0);
   return {
@@ -489,20 +495,47 @@ export async function giftAidSchedule(actor: Actor, upTo: string): Promise<{ fil
  *  `upTo`, when given, must be the day that schedule covers. */
 export type FileClaimInput = { filedOn?: unknown; upTo?: unknown; hmrcReference?: unknown; scheduleCode?: unknown };
 
-/** The stored schedule a code names, or the plain refusal for why it can't be recorded. */
-async function scheduleToRecord(q: typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0], code: unknown, upTo?: unknown) {
+type Q = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** `filedOn` as a day that can be recorded (the real call and the dry run share this). */
+function filedOnOrRefuse(filedOn: unknown): string {
+  if (!isDayKey(filedOn)) throw new ServiceError("invalid", "Choose the day the claim was filed.");
+  if (filedOn > londonDayKey(new Date())) throw new ServiceError("invalid", "The day it was filed can’t be in the future.");
+  return filedOn;
+}
+
+/**
+ * The stored schedule a code names and what it carried (from its stored gifts,
+ * not the header), or the plain refusal for why it can't be recorded: no code,
+ * unknown, recorded already, another last day, filed before it, or a gift on it
+ * already in another claim.
+ */
+async function scheduleToRecord(q: Q, code: unknown, upTo: unknown, filedOn: unknown) {
+  const filed = filedOnOrRefuse(filedOn);
   if (typeof code !== "string" || !code.trim()) throw new ServiceError("invalid", "Say which schedule was filed: its code is at the end of the file’s name.");
   const [sch] = await q.select().from(giftAidSchedules).where(eq(giftAidSchedules.code, code.trim().toLowerCase())).limit(1);
   if (!sch) throw new ServiceError("invalid", "No downloaded schedule has that code. Download the HMRC schedule in Harbour first.");
   if (sch.claimId) throw new ServiceError("invalid", "That schedule has already been recorded as filed.");
   if (upTo != null && upTo !== "" && upTo !== sch.coversUpTo) throw new ServiceError("invalid", "That schedule covers a different last day.");
-  return sch;
+  if (filed < sch.coversUpTo) throw new ServiceError("invalid", "A claim can’t be filed before the last day it covers.");
+  const items = await q.select().from(giftAidScheduleItems).where(eq(giftAidScheduleItems.scheduleId, sch.id));
+  const taken = items.length
+    ? await q
+        .select({ id: giftAidDeclarations.id })
+        .from(giftAidDeclarations)
+        .where(and(inArray(giftAidDeclarations.id, items.map((i) => i.declarationId)), isNotNull(giftAidDeclarations.claimId)))
+        .limit(1)
+    : [];
+  if (taken.length) throw new ServiceError("invalid", "Some gifts on that schedule are already in another claim. Download the schedule again.");
+  if (items.length === 0) throw new ServiceError("invalid", "Nothing is left on that schedule to record. Download it again.");
+  return { sch, filedOn: filed, items, count: items.length, amountPennies: items.reduce((a, i) => a + i.pennies, 0) };
 }
 
 /** What recording this schedule would carry, or why it can't be (the dry run). */
-export async function giftAidScheduleToRecord(actor: Actor, code: unknown, upTo?: unknown): Promise<GiftAidScheduleDownloaded> {
+export async function giftAidScheduleToRecord(actor: Actor, code: unknown, upTo: unknown, filedOn: unknown): Promise<GiftAidScheduleDownloaded> {
   assertCan(actor, "money", "edit");
-  return toSchedule(await scheduleToRecord(db, code, upTo));
+  const r = await scheduleToRecord(db, code, upTo, filedOn);
+  return { ...toSchedule(r.sch), donationCount: r.count, amountPennies: r.amountPennies, reclaimPennies: giftAidPennies(r.amountPennies) };
 }
 
 /**
@@ -520,15 +553,10 @@ export async function giftAidScheduleToRecord(actor: Actor, code: unknown, upTo?
  */
 export async function fileGiftAidClaim(actor: Actor, input: FileClaimInput): Promise<GiftAidClaim> {
   assertCan(actor, "money", "edit");
-  const filedOn = input.filedOn;
-  if (!isDayKey(filedOn)) throw new ServiceError("invalid", "Choose the day the claim was filed.");
-  if (filedOn > londonDayKey(new Date())) throw new ServiceError("invalid", "The day it was filed can’t be in the future.");
   const reference = typeof input.hmrcReference === "string" ? input.hmrcReference.trim().slice(0, 100) || null : null;
 
   const claim = await db.transaction(async (tx) => {
-    const sch = await scheduleToRecord(tx, input.scheduleCode, input.upTo);
-    if (filedOn < sch.coversUpTo) throw new ServiceError("invalid", "A claim can’t be filed before the last day it covers.");
-    const items = await tx.select().from(giftAidScheduleItems).where(eq(giftAidScheduleItems.scheduleId, sch.id));
+    const { sch, filedOn, items, count, amountPennies } = await scheduleToRecord(tx, input.scheduleCode, input.upTo, input.filedOn);
     const ids = items.map((i) => i.declarationId);
     const locked = await tx
       .select({ id: giftAidDeclarations.id, claimId: giftAidDeclarations.claimId })
@@ -545,8 +573,8 @@ export async function fileGiftAidClaim(actor: Actor, input: FileClaimInput): Pro
         filedOn,
         coversUpTo: sch.coversUpTo,
         hmrcReference: reference,
-        donationCount: sch.donationCount,
-        amountPennies: sch.amountPennies,
+        donationCount: count,
+        amountPennies,
         scheduleCode: sch.code,
       })
       .returning();
@@ -562,7 +590,7 @@ export async function fileGiftAidClaim(actor: Actor, input: FileClaimInput): Pro
     actor,
     action: "gift_aid.claim_filed",
     subjectLabel: `Donations up to ${shortDayKey(claim.coversUpTo)}`,
-    detail: { filedOn, scheduleCode: claim.scheduleCode, hmrcReference: reference, donations: claim.donationCount, value: pounds(claim.amountPennies) },
+    detail: { filedOn: claim.filedOn, scheduleCode: claim.scheduleCode, hmrcReference: reference, donations: claim.donationCount, value: pounds(claim.amountPennies) },
   });
   return toClaim(claim);
 }

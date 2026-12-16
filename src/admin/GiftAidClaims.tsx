@@ -227,12 +227,13 @@ function MarkFiledDialog({
     if (!open) return;
     setFiledOn(todayLondon());
     setReference("");
-    setCode(schedules[0]?.code ?? "");
+    // With several waiting the treasurer chooses: the newest is not necessarily the one filed.
+    setCode(schedules.length === 1 ? schedules[0]!.code : "");
     setError(null);
     setBusy(false);
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const chosen = schedules.find((s) => s.code === code) ?? schedules[0];
+  const chosen = schedules.find((s) => s.code === code);
 
   const submit = async () => {
     if (!chosen) return;
@@ -253,7 +254,7 @@ function MarkFiledDialog({
       onClose={onClose}
       size="confirm"
       title="Mark the claim as filed"
-      consequence={chosen && chosen.donationCount === 1 ? "Its gift leaves Still to claim." : "Its gifts leave Still to claim."}
+      consequence={chosen?.donationCount === 1 ? "Its gift leaves Still to claim." : "Its gifts leave Still to claim."}
       initialFocusRef={firstFieldRef}
       returnFocusRef={returnFocusRef}
       auditLine={actorName ? `Recorded by ${actorName}` : undefined}
@@ -271,10 +272,11 @@ function MarkFiledDialog({
       <div className="flex flex-col gap-4">
         <label className="flex flex-col gap-1.5">
           <span className={lbl}>Schedule filed</span>
-          <select ref={firstFieldRef} className={`${inputCls} max-w-[26rem]`} value={chosen?.code ?? ""} onChange={(e) => setCode(e.target.value)}>
+          <select ref={firstFieldRef} className={`${inputCls} max-w-[34rem]`} value={chosen?.code ?? ""} onChange={(e) => setCode(e.target.value)}>
+            {!chosen && <option value="">Choose the schedule you filed</option>}
             {schedules.map((s) => (
               <option key={s.code} value={s.code}>
-                {`Up to ${shortDayKey(s.coversUpTo)}, ${count(s.donationCount)}, ${pounds(s.amountPennies)}, downloaded ${shortDayKey(londonDayKey(new Date(s.downloadedAt)))}`}
+                {`${s.code}: up to ${shortDayKey(s.coversUpTo)}, ${count(s.donationCount)}, ${pounds(s.amountPennies)}, downloaded ${shortDayKey(londonDayKey(new Date(s.downloadedAt)))}`}
               </option>
             ))}
           </select>

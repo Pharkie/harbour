@@ -254,8 +254,7 @@ export function registerMembershipTools(server: McpServer, caller: McpCaller): v
             return { would_remove: claimOut(claim) };
           }
           const { giftAidScheduleToRecord } = await import("./gift-aid.js");
-          const sch = await giftAidScheduleToRecord(actor, args.schedule_code, args.up_to);
-          if (args.filed_on! < sch.coversUpTo) throw new ServiceError("invalid", "A claim can’t be filed before the last day it covers.");
+          const sch = await giftAidScheduleToRecord(actor, args.schedule_code, args.up_to, args.filed_on);
           return { would_file: { schedule_code: sch.code, covers_up_to: sch.coversUpTo, filed_on: args.filed_on, hmrc_reference: args.hmrc_reference ?? null, donations: sch.donationCount, amount_pennies: sch.amountPennies, reclaim_pennies: sch.reclaimPennies } };
         },
       );
