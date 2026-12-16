@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -255,6 +255,97 @@ describe.skipIf(!hasDb)("proposing a session (integration)", () => {
     expect(await proposalRow(own.proposalId)).toBeUndefined();
     expect(await forms.readSubmission(submissionId)).toEqual([]);
     expect(existsSync(join(STORAGE, file!.key))).toBe(false);
+  });
+
+  const staff = { id: admin.id, role: "superadmin" as const };
+
+  async function guestProposal(a: Arranged, email = " Ruth@Example.org ", title = "Before the change") {
+    const r = await svc.submitProposal({ eventId: a.eventId, actor: null, getAll: post(a, { name: ["Ruth A"], email: [email], title: [title] }) });
+    if (!r.ok) throw new Error("arrange");
+    return r.proposalId;
+  }
+
+  it("keeps unclaimed proposals, answers and files with the survivor through two merges, even before the receipt runs", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a);
+    const { submissionId } = (await proposalRow(id))!;
+    const { mergeMembers } = await import("../../src/services/member-merge.js");
+    const [middle] = await db.insert(schema.members).values({ email: "middle@example.org", firstName: "R", lastName: "A" }).returning();
+    await mergeMembers(staff, middle!.id, member.id);
+    await mergeMembers(staff, other.id, middle!.id);
+    expect(await proposalRow(id)).toMatchObject({ guestRecordId: other.id, memberId: null, guestName: "Ruth A" });
+    expect(await svc.memberProposalHistory(staff, other.id)).toEqual([]);
+    expect(await svc.proposalsForExport(other.id)).toMatchObject([{ title: "Before the change", sentSignedOutAs: "Ruth A" }]);
+    const erase = await import("../../src/services/member-erase.js");
+    const inventory = await erase.eraseInventory(staff, other.id);
+    expect(inventory!.deleted).toContainEqual({ label: 'Sent signed-out under their address: "Before the change" by Ruth A', count: null });
+    const [next] = await db.insert(schema.members).values({ email: "ruth@example.org", firstName: "Someone", lastName: "Else" }).returning();
+    const later = await guestProposal(a, "ruth@example.org", "After the change");
+    expect(await svc.proposalsForExport(next!.id)).toMatchObject([{ title: "After the change" }]);
+    expect(stored(a.formId)).toHaveLength(2);
+    expect(await erase.eraseMember(staff, other.id, "Tom Whitfield")).toEqual({ ok: true });
+    expect(await proposalRow(id)).toBeUndefined();
+    expect(await forms.readSubmission(submissionId)).toEqual([]);
+    expect(stored(a.formId)).toHaveLength(1);
+    expect(await proposalRow(later)).toBeDefined();
+  });
+
+  it("a staff correction cannot give the next holder a proposal, a claim, or its queued emails", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a);
+    const token = (await svc.sendProposalReceipt(id))!.claimUrl!.split("/proposals/claim/")[1]!;
+    const { decidedAt } = await svc.decideProposal(admin, a.eventId, id, { decision: "accepted" });
+    const { updateMember } = await import("../../src/services/members-update.js");
+    await updateMember(staff, member.id, { email: "new@example.org" });
+    await updateMember(staff, other.id, { email: "ruth@example.org" });
+    expect(await svc.proposalsForExport(other.id)).toEqual([]);
+    expect(await svc.memberProposalHoldings(other.id)).toMatchObject({ count: 0 });
+    expect(await svc.claimProposal(other, token)).toEqual({ state: "invalid" });
+    expect(await svc.sendProposalReceipt(id)).toBeNull();
+    expect(await svc.sendProposalDecision(id, decidedAt!)).toBeNull();
+    const fresh = await guestProposal(a, "tom@example.org", "Another proposal");
+    await expect(svc.decideProposal(admin, a.eventId, id, { decision: "declined" })).rejects.toMatchObject({ code: "invalid" });
+    await expect(svc.decideProposals(admin, a.eventId, { ids: [id, fresh], decision: "declined" })).rejects.toMatchObject({ code: "invalid" });
+    expect((await proposalRow(fresh))!.decision).toBeNull();
+    expect((await svc.getProposal(admin, a.eventId, id)).match).toBeNull();
+    await expect(svc.linkProposalToMember(admin, a.eventId, id)).rejects.toMatchObject({ code: "invalid" });
+    await expect(svc.addProposalToSpeakers(admin, a.eventId, id)).rejects.toMatchObject({ code: "invalid" });
+    await updateMember(staff, other.id, { email: "elsewhere@example.org" });
+    expect(await proposalRow(id)).toMatchObject({ memberId: null, guestRecordId: member.id });
+    expect(await svc.claimProposal(member, token)).toMatchObject({ state: "claimed" });
+    expect(await proposalRow(id)).toMatchObject({ memberId: member.id, guestRecordId: null });
+  });
+
+  it("retains a guest match at confirmation, never on an unconfirmed email request", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a);
+    await db.update(schema.members).set({ emailVerifiedAt: new Date() }).where(drizzle.eq(schema.members.id, member.id));
+    const { requestEmailChange, confirmEmailChange } = await import("../../src/services/email-change.js");
+    const request = await requestEmailChange(member.id, "new@example.org");
+    if (!request.ok) throw new Error("arrange");
+    expect((await proposalRow(id))!.guestRecordId).toBeNull();
+    expect(await confirmEmailChange(member, request.path.split("/confirm-email/")[1]!)).toMatchObject({ state: "changed" });
+    expect(await svc.proposalsForExport(member.id)).toMatchObject([{ sentSignedOutAs: "Ruth A" }]);
+    expect(await svc.memberProposalHoldings(member.id)).toMatchObject({ count: 1 });
+  });
+
+  it("recovers a former address from an unambiguous receipt, never a merge note or the next person with that address", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a);
+    await svc.sendProposalReceipt(id);
+    const withoutReceipt = await guestProposal(a, "unknown@example.org");
+    const { mergeMembers } = await import("../../src/services/member-merge.js");
+    await mergeMembers(staff, other.id, member.id);
+    await db.insert(schema.memberNotes).values({ memberId: other.id, author: "Merge", body: `Merged in duplicate record: Ruth A <unknown@example.org> (was id ${member.id}).` });
+    const [next] = await db.insert(schema.members).values({ email: "ruth@example.org", firstName: "Another", lastName: "Person" }).returning();
+    // Replay just the data step against the state before the trigger existed.
+    await db.update(schema.eventProposals).set({ guestRecordId: null });
+    const file = readFileSync(join(import.meta.dirname, "../../src/db/migrations/20261216T223834_proposal_guest_record.sql"), "utf8");
+    await db.execute(drizzle.sql.raw(file.split("--> statement-breakpoint").at(-1)!));
+    expect((await proposalRow(id))!.guestRecordId).toBe(other.id);
+    expect((await proposalRow(withoutReceipt))!.guestRecordId).toBeNull();
+    expect(await svc.proposalsForExport(next!.id)).toEqual([]);
+    expect(await svc.memberProposalHoldings(other.id)).toMatchObject({ count: 1 });
   });
 
   it("a member's export carries each proposal with every answer as it was given", async () => {

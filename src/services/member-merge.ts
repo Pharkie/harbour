@@ -381,6 +381,8 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
     //    merged record keeps pointing at it, so the chain stays whole.
     const name = nameOf(merged) || "(no name)";
     await tx.execute(sql`insert into member_notes (member_id, body, author) values (${survivorId}, ${`Merged in duplicate record: ${name} <${merged.email}> (was id ${mergedId}).${filled.length ? ` Filled in from it: ${filled.join(", ")}.` : ""}${mergedMandates.length ? ` Stripe subscriptions to end: ${mergedMandates.join(", ")}.` : ""}`}, ${"Merge"})`);
+    // Changing the address and setting the pointer together also preserves
+    // unclaimed proposals under the old address (members_preserve_guest_proposals).
     // `deleted_at is null` because the check above ran outside this transaction:
     // a merge of the same record that committed since then wins, and this one
     // rolls back whole rather than leaving its data on one survivor and its

@@ -70,6 +70,7 @@ export const MEMBER_LINKS: Record<string, MemberLink> = {
   "event_organisers.member_id": own("eventsOrganised", ["event_id"]),
   "event_people.member_id": own("eventsSpokenAt", ["event_id"]),
   "event_proposals.member_id": own("proposals", "move"),
+  "event_proposals.guest_record_id": own("proposals", "move"),
   "event_waiting_list.member_id": own("placeEmailRequests", ["event_id"]),
   "cpd_certificate_numbers.member_id": own("cpdCertificates", ["event_id"]),
   "member_notes.member_id": own("officeNotes", "move"),

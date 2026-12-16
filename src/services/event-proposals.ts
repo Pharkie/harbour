@@ -282,6 +282,9 @@ export async function submitProposal(
     }
 
     const proposalId = await db.transaction(async (tx) => {
+      // Serialise a guest insert with retirement of the same address
+      // (members_preserve_guest_proposals), without looking up a member.
+      if (core.value.guest) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('proposal:' || lower(trim(${core.value.guest.email})), 0))`);
       const saved = await saveSubmission(call.formId, raw, { tx });
       // The questions changed between the check and the save. Rare enough that
       // the answer is to ask again rather than to reconcile.
@@ -372,7 +375,8 @@ export async function sendProposalReceipt(proposalId: string, now: Date = new Da
     })
     .from(eventProposals)
     .innerJoin(events, eq(events.id, eventProposals.eventId))
-    .where(eq(eventProposals.id, proposalId))
+    // An old address may now reach somebody else. Never send to it.
+    .where(and(eq(eventProposals.id, proposalId), isNull(eventProposals.guestRecordId)))
     .limit(1);
   if (!p) return null;
 
@@ -451,6 +455,7 @@ export async function claimProposal(actor: Actor, token: string, now: Date = new
   const [c] = await db
     .select({
       claimMemberId: eventProposalClaims.memberId,
+      guestRecordId: eventProposals.guestRecordId,
       expiresAt: eventProposalClaims.expiresAt,
       usedAt: eventProposalClaims.usedAt,
       proposalId: eventProposals.id,
@@ -464,7 +469,7 @@ export async function claimProposal(actor: Actor, token: string, now: Date = new
     .innerJoin(events, eq(events.id, eventProposals.eventId))
     .where(eq(eventProposalClaims.id, tokenId(token)))
     .limit(1);
-  if (!c) return { state: "invalid" };
+  if (!c || (c.guestRecordId && (c.guestRecordId !== c.claimMemberId || actor?.id !== c.claimMemberId))) return { state: "invalid" };
   const view = { title: c.title, eventTitle: c.eventTitle, eventSlug: c.eventSlug };
   if (actor?.id && c.proposalMemberId === actor.id) return { state: "claimed", ...view };
   if (c.usedAt || c.expiresAt.getTime() < now.getTime() || c.proposalMemberId) return { state: "invalid" };
@@ -474,8 +479,8 @@ export async function claimProposal(actor: Actor, token: string, now: Date = new
   const linked = await db.transaction(async (tx) => {
     const [row] = await tx
       .update(eventProposals)
-      .set({ memberId: actor.id!, guestName: null, guestEmail: null, updatedAt: now })
-      .where(and(eq(eventProposals.id, c.proposalId), isNull(eventProposals.memberId)))
+      .set({ memberId: actor.id!, guestName: null, guestEmail: null, guestRecordId: null, updatedAt: now })
+      .where(and(eq(eventProposals.id, c.proposalId), isNull(eventProposals.memberId), or(isNull(eventProposals.guestRecordId), eq(eventProposals.guestRecordId, actor.id!))))
       .returning({ id: eventProposals.id });
     if (!row) return false;
     await tx.update(eventProposalClaims).set({ usedAt: now }).where(eq(eventProposalClaims.id, tokenId(token)));
@@ -538,6 +543,7 @@ const proposalColumns = {
   memberId: eventProposals.memberId,
   guestName: eventProposals.guestName,
   guestEmail: eventProposals.guestEmail,
+  guestRecordId: eventProposals.guestRecordId,
   memberFullName: members.fullName,
   memberFirst: members.firstName,
   memberLast: members.lastName,
@@ -610,7 +616,7 @@ export async function proposerOnProgramme(eventId: string): Promise<(p: { member
  *  names and the address need Name and email (lib/api-key-grants.ts `forKey`). */
 function toRow(actor: Actor, r: Stored, matches: Map<string, { memberId: string; name: string }>, speaking: Speaking): ProposalRow {
   const [proposer] = forKey(actor, [r.memberId ? { name: proposerName(r), email: r.memberEmail ?? "", memberId: r.memberId } : { name: r.guestName ?? "", email: r.guestEmail ?? "", memberId: null }], { basic: ["name", "email"] });
-  const found = r.memberId ? null : (matches.get((r.guestEmail ?? "").trim().toLowerCase()) ?? null);
+  const found = r.memberId || r.guestRecordId ? null : (matches.get((r.guestEmail ?? "").trim().toLowerCase()) ?? null);
   return {
     id: r.id,
     title: r.title,
@@ -669,6 +675,25 @@ function decisionNote(input: { decision?: unknown; note?: unknown }): { decision
   return { decision: input.decision, note };
 }
 
+/** The original inbox may now belong to somebody else. The guest record
+ *  is never authority to send the proposal to the member's new address. */
+export function assertProposalContact(row: { guestRecordId: string | null }): void {
+  if (row.guestRecordId) throw new ServiceError("invalid", "This proposal uses a former address. Check the proposer’s details with the office first.");
+}
+
+async function saveDecisions(actor: Actor, where: SQL, decision: ProposalDecision, note: string, now: Date) {
+  // Roll back the entire selection if one decision cannot be emailed.
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .update(eventProposals)
+      .set({ decision, decisionNote: note || null, decidedAt: now, decidedBy: actor?.id && UUID_RE.test(actor.id) ? actor.id : null, updatedAt: now })
+      .where(where)
+      .returning({ id: eventProposals.id, guestRecordId: eventProposals.guestRecordId });
+    for (const row of rows) assertProposalContact(row);
+    return rows;
+  });
+}
+
 /**
  * Accept or decline, with a note that goes into the proposer's email.
  *
@@ -689,11 +714,7 @@ export async function decideProposal(
   await reviewedEvent(actor, eventId);
   const { decision, note } = decisionNote(input);
   if (!UUID_RE.test(proposalId)) throw new ServiceError("not_found", "No such proposal.");
-  const [row] = await db
-    .update(eventProposals)
-    .set({ decision, decisionNote: note || null, decidedAt: now, decidedBy: actor?.id && UUID_RE.test(actor.id) ? actor.id : null, updatedAt: now })
-    .where(and(eq(eventProposals.id, proposalId), eq(eventProposals.eventId, eventId)))
-    .returning({ id: eventProposals.id });
+  const [row] = await saveDecisions(actor, and(eq(eventProposals.id, proposalId), eq(eventProposals.eventId, eventId))!, decision, note, now);
   if (!row) throw new ServiceError("not_found", "No such proposal.");
   const { enqueueProposalDecision } = await import("./jobs.js");
   await enqueueProposalDecision(proposalId, now);
@@ -725,11 +746,7 @@ export async function decideProposals(
   const ids = Array.isArray(input.ids) ? [...new Set(input.ids.filter((i): i is string => typeof i === "string" && UUID_RE.test(i)))] : [];
   if (ids.length === 0) throw new ServiceError("invalid", "Choose at least one proposal.");
   if (ids.length > MAX_BULK_DECISIONS) throw new ServiceError("invalid", `Choose at most ${MAX_BULK_DECISIONS} proposals.`);
-  const rows = await db
-    .update(eventProposals)
-    .set({ decision, decisionNote: note || null, decidedAt: now, decidedBy: actor?.id && UUID_RE.test(actor.id) ? actor.id : null, updatedAt: now })
-    .where(and(inArray(eventProposals.id, ids), eq(eventProposals.eventId, eventId), or(isNull(eventProposals.decision), ne(eventProposals.decision, decision))))
-    .returning({ id: eventProposals.id });
+  const rows = await saveDecisions(actor, and(inArray(eventProposals.id, ids), eq(eventProposals.eventId, eventId), or(isNull(eventProposals.decision), ne(eventProposals.decision, decision)))!, decision, note, now);
   const { enqueueProposalDecision } = await import("./jobs.js");
   for (const r of rows) await enqueueProposalDecision(r.id, now);
   return { decided: rows.length, list: await listProposals(actor, eventId) };
@@ -771,7 +788,8 @@ export async function sendProposalDecision(proposalId: string, decidedAt: string
     .from(eventProposals)
     .innerJoin(events, eq(events.id, eventProposals.eventId))
     .leftJoin(members, eq(members.id, eventProposals.memberId))
-    .where(eq(eventProposals.id, proposalId))
+    // An old address may now reach somebody else. Never send to it.
+    .where(and(eq(eventProposals.id, proposalId), isNull(eventProposals.guestRecordId)))
     .limit(1);
   if (!p?.decision || !p.decidedAt || p.decidedAt.toISOString() !== decidedAt) return null;
 
@@ -833,12 +851,13 @@ export async function addProposalToSpeakers(actor: Actor, eventId: string, propo
   await reviewedEvent(actor, eventId);
   if (!UUID_RE.test(proposalId)) throw new ServiceError("not_found", "No such proposal.");
   const [p] = await db
-    .select({ memberId: eventProposals.memberId, guestName: eventProposals.guestName, guestEmail: eventProposals.guestEmail, decision: eventProposals.decision })
+    .select({ memberId: eventProposals.memberId, guestName: eventProposals.guestName, guestEmail: eventProposals.guestEmail, guestRecordId: eventProposals.guestRecordId, decision: eventProposals.decision })
     .from(eventProposals)
     .where(and(eq(eventProposals.id, proposalId), eq(eventProposals.eventId, eventId)))
     .limit(1);
   if (!p) throw new ServiceError("not_found", "No such proposal.");
   if (p.decision !== "accepted") throw new ServiceError("invalid", "Accept the proposal first.");
+  assertProposalContact(p);
   if (p.memberId) {
     const [m] = await db.select({ email: members.email }).from(members).where(eq(members.id, p.memberId)).limit(1);
     if (!memberSpeaking(await speakersOf(eventId), p.memberId, m?.email ?? null)) {
@@ -889,10 +908,12 @@ export async function linkProposalToMember(actor: Actor, eventId: string, propos
   if (!p.memberId) {
     const match = (await membersByEmail([p.guestEmail])).get((p.guestEmail ?? "").trim().toLowerCase());
     if (!match) throw new ServiceError("invalid", "No member has this address now.");
-    await db
+    const [linked] = await db
       .update(eventProposals)
       .set({ memberId: match.memberId, guestName: null, guestEmail: null, updatedAt: now })
-      .where(and(eq(eventProposals.id, proposalId), isNull(eventProposals.memberId)));
+      .where(and(eq(eventProposals.id, proposalId), isNull(eventProposals.memberId), isNull(eventProposals.guestRecordId)))
+      .returning({ id: eventProposals.id });
+    if (!linked) throw new ServiceError("invalid", "This proposal or the address on it has changed. Reload the proposal.");
     // 🛑 A KEY'S LINK IS AUDITED WITH WHAT IT CLEARS: there is no unlink, so
     // the guest's name and address live on only here. Signed in, the link
     // stays off the trail, as the screen's triage does.
@@ -1048,14 +1069,19 @@ export async function memberProposalHistory(actor: Actor, memberId: string): Pro
 
 /**
  * A proposal that is this person's: linked to them, or sent signed-out under
- * their own address and never claimed (`guest_email`, stored trimmed and
- * lower-cased, matched to the record's address the way `membersByEmail` does).
- * It is their own words either way, so erasure and the export take both.
+ * their own address and never claimed. The former record takes precedence
+ * over a current address match, exclusively for erasure and export.
  */
 function ownProposal(memberId: string) {
   return or(
     eq(eventProposals.memberId, memberId),
-    and(isNull(eventProposals.memberId), sql`lower(trim(${eventProposals.guestEmail})) = (select lower(trim(${members.email})) from ${members} where ${members.id} = ${memberId})`),
+    and(
+      isNull(eventProposals.memberId),
+      or(
+        eq(eventProposals.guestRecordId, memberId),
+        and(isNull(eventProposals.guestRecordId), sql`lower(trim(${eventProposals.guestEmail})) = (select lower(trim(${members.email})) from ${members} where ${members.id} = ${memberId} and ${members.deletedAt} is null)`),
+      ),
+    ),
   );
 }
 
