@@ -329,6 +329,48 @@ describe.skipIf(!hasDb)("proposing a session (integration)", () => {
     expect(await svc.memberProposalHoldings(member.id)).toMatchObject({ count: 1 });
   });
 
+  async function replayDataStep(migration: string) {
+    const file = readFileSync(join(import.meta.dirname, "../../src/db/migrations", migration), "utf8");
+    await db.execute(drizzle.sql.raw(file.split("--> statement-breakpoint").at(-1)!));
+  }
+
+  it("holds an old guest proposal with only a genuine merge note, even when the next holder changes address", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a);
+    const { mergeMembers } = await import("../../src/services/member-merge.js");
+    await mergeMembers(staff, other.id, member.id);
+    // A legacy merge, before the trigger, with no receipt and no new holder yet.
+    await db.update(schema.eventProposals).set({ guestRecordId: null });
+    const later = await guestProposal(a, "ruth@example.org", "After the merge");
+    await replayDataStep("20261216T231951_proposal_guest_review.sql");
+    expect(await proposalRow(id)).toMatchObject({ guestReviewRequired: true, guestRecordId: null, memberId: null });
+    expect((await proposalRow(later))!.guestReviewRequired).toBe(false);
+    expect(await svc.proposalsForExport(other.id)).toEqual([]);
+    const [next] = await db.insert(schema.members).values({ email: "ruth@example.org", firstName: "Another", lastName: "Person" }).returning();
+    expect(await svc.proposalsForExport(next!.id)).toMatchObject([{ title: "After the merge" }]);
+    expect(await svc.sendProposalReceipt(id)).toBeNull();
+    await expect(svc.linkProposalToMember(admin, a.eventId, id)).rejects.toMatchObject({ code: "invalid" });
+    await db.update(schema.members).set({ email: "another@example.org" }).where(drizzle.eq(schema.members.id, next!.id));
+    expect((await proposalRow(id))!.guestRecordId).toBeNull();
+    const { eraseMember } = await import("../../src/services/member-erase.js");
+    expect(await eraseMember(staff, next!.id, "Another Person")).toEqual({ ok: true });
+    expect(await proposalRow(id)).toBeDefined();
+    expect(await proposalRow(later)).toBeUndefined();
+  });
+
+  it("an older app linking the proposal clears the guest reference before an unrelated cascade", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a);
+    await db.update(schema.members).set({ email: "new@example.org" }).where(drizzle.eq(schema.members.id, member.id));
+    expect((await proposalRow(id))!.guestRecordId).toBe(member.id);
+    // The previous version knows nothing about guest_record_id.
+    await db.update(schema.eventProposals).set({ memberId: other.id, guestName: null, guestEmail: null }).where(drizzle.eq(schema.eventProposals.id, id));
+    expect((await proposalRow(id))!.guestRecordId).toBeNull();
+    await db.delete(schema.members).where(drizzle.eq(schema.members.id, member.id));
+    expect(await proposalRow(id)).toMatchObject({ memberId: other.id });
+    expect(await svc.proposalsForExport(other.id)).toMatchObject([{ title: "Before the change" }]);
+  });
+
   it("recovers a former address from an unambiguous receipt, never a merge note or the next person with that address", async () => {
     const a = await arrange();
     const id = await guestProposal(a);
@@ -340,10 +382,10 @@ describe.skipIf(!hasDb)("proposing a session (integration)", () => {
     const [next] = await db.insert(schema.members).values({ email: "ruth@example.org", firstName: "Another", lastName: "Person" }).returning();
     // Replay just the data step against the state before the trigger existed.
     await db.update(schema.eventProposals).set({ guestRecordId: null });
-    const file = readFileSync(join(import.meta.dirname, "../../src/db/migrations/20261216T223834_proposal_guest_record.sql"), "utf8");
-    await db.execute(drizzle.sql.raw(file.split("--> statement-breakpoint").at(-1)!));
+    await replayDataStep("20261216T223834_proposal_guest_record.sql");
+    await replayDataStep("20261216T231951_proposal_guest_review.sql");
     expect((await proposalRow(id))!.guestRecordId).toBe(other.id);
-    expect((await proposalRow(withoutReceipt))!.guestRecordId).toBeNull();
+    expect(await proposalRow(withoutReceipt)).toMatchObject({ guestRecordId: null, guestReviewRequired: false });
     expect(await svc.proposalsForExport(next!.id)).toEqual([]);
     expect(await svc.memberProposalHoldings(other.id)).toMatchObject({ count: 1 });
   });

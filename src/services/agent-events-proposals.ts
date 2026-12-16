@@ -40,6 +40,7 @@ const proposalCols = {
   guestName: eventProposals.guestName,
   guestEmail: eventProposals.guestEmail,
   guestRecordId: eventProposals.guestRecordId,
+  guestReviewRequired: eventProposals.guestReviewRequired,
   fullName: members.fullName,
   firstName: members.firstName,
   lastName: members.lastName,

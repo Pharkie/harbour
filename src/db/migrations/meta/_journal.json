@@ -43,6 +43,13 @@
       "when": 1797460714301,
       "tag": "20261216T223834_proposal_guest_record",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797463191579,
+      "tag": "20261216T231951_proposal_guest_review",
+      "breakpoints": true
     }
   ]
 }
