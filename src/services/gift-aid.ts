@@ -498,7 +498,7 @@ export async function fileGiftAidClaim(actor: Actor, input: FileClaimInput): Pro
     if (typeof input.scheduleCode !== "string" || coverageOf(covered).code !== input.scheduleCode.trim().toLowerCase()) {
       throw new ServiceError(
         "invalid",
-        "The gifts to claim have changed since that schedule was downloaded (one was refunded, or one has just been paid). Download the schedule again, file that one with HMRC, then record it.",
+        "The gifts to claim have changed since you downloaded that schedule. Download it again, file that one with HMRC, then record it.",
       );
     }
     const [row] = await tx
