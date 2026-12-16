@@ -88,7 +88,10 @@ async function refuseIfArchived(memberId: string | null, effect: string, subscri
   });
   // A payment on a merged-away record bought a subscription no row will ever
   // carry: it is ended here, or it would rebill every year.
-  if (subscriptionId && m.deletedAt) await cancelMandates(memberId, [subscriptionId], "merge");
+  // Unless a row now carries it: a redelivered Session for a record merged
+  // since its payment settled finds the subscription on the survivor's row,
+  // and that one is the member's live mandate.
+  if (subscriptionId && m.deletedAt && !(await subscriptionHolder(subscriptionId))) await cancelMandates(memberId, [subscriptionId], "merge");
   return true;
 }
 
@@ -1227,6 +1230,12 @@ async function recordMembershipPayment(s: Extract<Settlement, { kind: "renew_mem
  */
 async function memberForInvoice(memberIdFromMetadata: string | null, customerId: string | null, followMerge = true): Promise<string | null> {
   if (memberIdFromMetadata && UUID_RE.test(memberIdFromMetadata)) {
+    // Strict: a subscription naming a merged-away record is that record's, even
+    // if the merge moved its customer onto the survivor.
+    if (!followMerge) {
+      const [row] = await db.select({ deletedAt: members.deletedAt }).from(members).where(eq(members.id, memberIdFromMetadata)).limit(1);
+      if (row?.deletedAt) return null;
+    }
     const named = await liveMemberOrMergedInto(eq(members.id, memberIdFromMetadata), followMerge);
     if (named) return named;
   }

@@ -674,6 +674,47 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       expect((await paymentsFor("in_ghost")).map((p) => p.memberId)).toEqual([survivor]);
     });
 
+    it("a replayed Session for a record merged since it paid leaves the survivor's live subscription alone", async () => {
+      // M paid and is active on sub_live; M is then merged into S (the mirror
+      // case), so the row and the subscription move to S.
+      const survivor = await aMemberWith("keep11@example.org", { status: "lapsed" });
+      const merged = await aMemberWith("live11@example.org", { status: "active", subscriptionId: "sub_live", endsAt: new Date(now.getTime() + 100 * DAY) });
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      await mergeMembers(staff, survivor, merged);
+      cancelled.length = 0;
+      const before = (await membershipRows(survivor)).find((r) => r.stripeSubscriptionId === "sub_live")!;
+
+      await stripe.applySettlement({ kind: "activate_membership", subscriptionId: "sub_live", customerId: "cus_l", memberId: merged, tierId, rejoinMemberId: null, rejoinMarketingOptIn: false });
+
+      expect(cancelled).toEqual([]);
+      const after = (await membershipRows(survivor)).find((r) => r.id === before.id)!;
+      expect(after.status).toBe("active");
+      expect(after.stripeSubscriptionId).toBe("sub_live");
+    });
+
+    it("a first invoice naming a merged-away record is not adopted even when the merge put its customer on the survivor", async () => {
+      const survivor = await aMemberWith("live12@example.org", { status: "active", endsAt: new Date(now.getTime() + 100 * DAY) });
+      const merged = await aMemberWith("dupe12@example.org", { status: "lapsed" });
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      await mergeMembers(staff, survivor, merged);
+      await db.update(schema.members).set({ stripeCustomerId: "cus_moved" }).where(eq(schema.members.id, survivor));
+
+      await stripe.applySettlement({
+        kind: "renew_membership",
+        subscriptionId: "sub_nope",
+        customerId: "cus_moved",
+        currentPeriodEnd: new Date(now.getTime() + 365 * DAY),
+        invoiceId: "in_nope",
+        billingReason: "subscription_create",
+        amountPaidPennies: 5000,
+        subscriptionMemberId: merged,
+        subscriptionTierId: tierId,
+      });
+
+      expect((await membershipRows(survivor))[0]!.stripeSubscriptionId).toBeNull();
+      expect((await paymentsFor("in_nope")).map((p) => p.memberId)).toEqual([survivor]);
+    });
+
     describe("open membership Checkouts at merge", () => {
       const openFor = async (memberId: string, sessionId: string, session: Record<string, unknown> = { id: sessionId, status: "open" }) => {
         sessionsHeld.set(sessionId, session);
