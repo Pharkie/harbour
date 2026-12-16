@@ -379,6 +379,17 @@ describe.skipIf(!hasDb)("proposing a session (integration)", () => {
     expect(await svc.memberProposalHoldings(other.id)).toMatchObject({ count: 1 });
   });
 
+  it("creating a speaker contact from the proposal preserves only that guest’s queued decision", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a, "speaker@example.org");
+    const unrelated = await guestProposal(a, "speaker@example.org", "Unrelated submission");
+    const { decidedAt } = await svc.decideProposal(admin, a.eventId, id, { decision: "accepted" });
+    await svc.addProposalToSpeakers(admin, a.eventId, id);
+    expect(await svc.sendProposalDecision(id, decidedAt!)).toMatchObject({ key: "proposal-accepted", to: "speaker@example.org" });
+    expect((await proposalRow(id))!.memberId).toBeNull();
+    expect((await proposalRow(unrelated))!.guestManualOnly).toBe(true);
+  });
+
   it("an older app linking the proposal clears the guest reference before an unrelated cascade", async () => {
     const a = await arrange();
     const id = await guestProposal(a);

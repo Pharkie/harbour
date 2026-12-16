@@ -885,9 +885,19 @@ export async function addProposalToSpeakers(actor: Actor, eventId: string, propo
     // would have saved. Loaded late: services/events.ts imports this file.
     const { cleanSpeakers, saveGuestSpeakers } = await import("./events.js");
     await db.transaction(async (tx) => {
-      // With the address the guest proposed from, which a guest speaker
-      // needs, and so their person record, as the editor's save makes it.
+      // Lock before creating a guest contact. A concurrent registration must
+      // have committed its manual-only flag before this check, or wait.
+      const [guest] = await tx
+        .select({ id: eventProposals.id })
+        .from(eventProposals)
+        .where(and(eq(eventProposals.id, proposalId), isNull(eventProposals.memberId), eq(eventProposals.decision, "accepted"), currentProposalAddress, eq(eventProposals.guestManualOnly, false)))
+        .for("update");
+      if (!guest) throw new ServiceError("invalid", "The proposal or its address has changed. Reload the proposal.");
       const speakers = await saveGuestSpeakers(tx, actor, eventId, cleanSpeakers([...current, { name: p.guestName ?? "", bio: "", imageId: null, email: p.guestEmail ?? "" }]));
+      // Only this transaction can have marked this locked row. A contact
+      // created for this proposal is not a later registration. Preserve its
+      // queued acceptance, leaving any other proposals on that address alone.
+      await tx.update(eventProposals).set({ guestManualOnly: false }).where(and(eq(eventProposals.id, guest.id), eq(eventProposals.guestManualOnly, true)));
       await tx.update(events).set({ speakers }).where(eq(events.id, eventId));
     });
   }
