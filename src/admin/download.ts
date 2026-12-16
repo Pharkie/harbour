@@ -6,7 +6,7 @@
  * anyone wanting to avoid it simply could. Now the bytes and the audit entry are the
  * same server operation, so "who exported the membership" has a firm answer.
  */
-export async function downloadCsv(url: string, body: unknown): Promise<void> {
+export async function downloadCsv(url: string, body: unknown): Promise<string> {
   const r = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -23,9 +23,11 @@ export async function downloadCsv(url: string, body: unknown): Promise<void> {
   const objectUrl = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = objectUrl;
-  a.download = match?.[1] ?? "harbour-export.csv";
+  const filename = match?.[1] ?? "harbour-export.csv";
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
   URL.revokeObjectURL(objectUrl);
+  return filename;
 }

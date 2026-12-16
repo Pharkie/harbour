@@ -36,6 +36,13 @@
       "when": 1797277775654,
       "tag": "20261214T194935_website_bin_versions_and_access",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797418718213,
+      "tag": "20261216T105838_contribution_settled_at",
+      "breakpoints": true
     }
   ]
 }

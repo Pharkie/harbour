@@ -179,6 +179,11 @@ export function registerMembershipTools(server: McpServer, caller: McpCaller): v
             amount_pennies: c.amountPennies,
             reclaim_pennies: c.reclaimPennies,
           })),
+          refunded_after_claiming: {
+            donations: v.refundedAfterClaiming.count,
+            refunded_pennies: v.refundedAfterClaiming.refundedPennies,
+            over_claimed_pennies: v.refundedAfterClaiming.reclaimPennies,
+          },
           harbour_link: `${baseUrl()}/admin/reports/gift-aid`,
         };
       }),
@@ -188,20 +193,21 @@ export function registerMembershipTools(server: McpServer, caller: McpCaller): v
     "file_gift_aid_claim",
     {
       description:
-        "Record a Gift Aid claim as filed with HMRC, as the Gift Aid report's claims panel does: up_to is the last day of donations the schedule carried (yesterday at the latest), filed_on the day it was filed, and hmrc_reference HMRC's reference if there is one. Every unclaimed donation up to that day is marked as covered by it. Or undo: undo_claim_id (an id from gift_aid_claims) removes a claim recorded by mistake, and its donations go back to still to claim. No money moves either way. Money at Edit.",
+        "Record a Gift Aid claim as filed with HMRC, as the Gift Aid report's claims panel does: up_to is the last day of donations the schedule carried (yesterday at the latest), filed_on the day it was filed, schedule_code the 8-character code at the end of the schedule's file name (the schedule is downloaded in Harbour; refused when the gifts to claim have changed since), and hmrc_reference HMRC's reference if there is one. Every unclaimed donation up to that day is marked as covered by it. Or undo: undo_claim_id (an id from gift_aid_claims) removes a claim recorded by mistake, and its donations go back to still to claim. No money moves either way. Money at Edit.",
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       inputSchema: {
         up_to: day.optional(),
         filed_on: day.optional(),
         hmrc_reference: z.string().max(100).optional(),
+        schedule_code: z.string().max(16).optional(),
         undo_claim_id: uuid.optional(),
         ...WRITE_ARGS,
       },
     },
     (args) => {
       const shape = () => {
-        if (args.undo_claim_id && (args.up_to || args.filed_on || args.hmrc_reference)) throw new ServiceError("invalid", "Either record a claim (up_to, filed_on) or undo one (undo_claim_id), not both.");
-        if (!args.undo_claim_id && (!args.up_to || !args.filed_on)) throw new ServiceError("invalid", "Give up_to and filed_on to record a claim, or undo_claim_id to undo one.");
+        if (args.undo_claim_id && (args.up_to || args.filed_on || args.hmrc_reference || args.schedule_code)) throw new ServiceError("invalid", "Either record a claim (up_to, filed_on) or undo one (undo_claim_id), not both.");
+        if (!args.undo_claim_id && (!args.up_to || !args.filed_on || !args.schedule_code)) throw new ServiceError("invalid", "Give up_to, filed_on and schedule_code to record a claim, or undo_claim_id to undo one.");
       };
       const claimOut = (c: { id: string; filedOn: string; coversUpTo: string; hmrcReference: string | null; donationCount: number; amountPennies: number; reclaimPennies: number }) => ({
         id: c.id,
@@ -225,7 +231,7 @@ export function registerMembershipTools(server: McpServer, caller: McpCaller): v
             await removeGiftAidClaim(actor, args.undo_claim_id);
             return { removed: true, ...(gone ? { claim: claimOut(gone) } : {}), harbour_link: link };
           }
-          const claim = await fileGiftAidClaim(actor, { upTo: args.up_to, filedOn: args.filed_on, hmrcReference: args.hmrc_reference });
+          const claim = await fileGiftAidClaim(actor, { upTo: args.up_to, filedOn: args.filed_on, hmrcReference: args.hmrc_reference, scheduleCode: args.schedule_code });
           return { filed: true, claim: claimOut(claim), harbour_link: link };
         },
         // What it would record or remove, read as the panel reads it; the

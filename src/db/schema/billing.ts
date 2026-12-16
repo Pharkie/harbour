@@ -58,6 +58,10 @@ export const contributions = pgTable("contributions", {
   /** Links to what was bought (e.g. { articleId } / { eventId }) until per-type FKs are formalised. */
   metadata: jsonb("metadata").$type<Record<string, unknown>>(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  /** When the payment settled (a trigger stamps it as the status becomes
+   *  `succeeded`); null on rows that settled before it existed, which read as
+   *  `createdAt`. Gift Aid cuts off on it. */
+  settledAt: timestamp("settled_at", { withTimezone: true }),
 }, (t) => [
   index("contributions_member_idx").on(t.memberId),
   // One membership payment per paid Stripe invoice (`recordMembershipPayment`,

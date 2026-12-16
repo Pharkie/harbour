@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
@@ -245,7 +247,7 @@ export type GiftAidTotals = {
 const netPennies = sql<number>`greatest(${contributions.amountPennies} - coalesce(${contributions.refundAmountPennies}, 0), 0)`;
 
 /** The London day a gift was made, "2026-10-07": the schedule's donation date. */
-const donatedOn = sql<string>`to_char(${contributions.createdAt} at time zone 'Europe/London', 'YYYY-MM-DD')`;
+const donatedOn = sql<string>`to_char(coalesce(${contributions.settledAt}, ${contributions.createdAt}) at time zone 'Europe/London', 'YYYY-MM-DD')`;
 
 /**
  * Declared, filed and still to claim, side by side and never added together.
@@ -317,13 +319,17 @@ export function latestClaimableDay(now: Date = new Date()): string {
   return shiftDayKey(londonDayKey(now), -1);
 }
 
-/** Declared, settled, worth something, in no claim, and given on or before `upTo`. */
+/** When the gift settled: `settled_at`, or `created_at` on a row from before it existed.
+ *  A donation Session lives 24 hours, so the two can be a day apart. */
+const settledAt = sql`coalesce(${contributions.settledAt}, ${contributions.createdAt})`;
+
+/** Declared, settled, worth something, in no claim, and settled on or before `upTo`. */
 function claimable(upTo: string) {
   const { endExclusive } = londonDayRange(upTo, upTo);
   return and(
     isNull(giftAidDeclarations.claimId),
     eq(contributions.status, "succeeded"),
-    lt(contributions.createdAt, endExclusive),
+    sql`${settledAt} < ${endExclusive.toISOString()}::timestamptz`,
     sql`${netPennies} > 0`,
   );
 }
@@ -345,6 +351,23 @@ const toClaim = (r: typeof giftAidClaims.$inferSelect): GiftAidClaim => ({
 });
 
 /**
+ * What a schedule covers: how many gifts, their total, and a short code over
+ * each declaration and the amount it carries. Two moments' worth of
+ * `claimable(upTo)` match only when the code does, so a gift refunded (even in
+ * part) or settled between the download and the recording changes it.
+ */
+export type ScheduleCoverage = { count: number; amountPennies: number; code: string };
+
+function coverageOf(rows: { id: string; pennies: number | string }[]): ScheduleCoverage {
+  const lines = rows.map((r) => `${r.id}:${Number(r.pennies)}`).sort();
+  return {
+    count: rows.length,
+    amountPennies: rows.reduce((a, r) => a + Number(r.pennies), 0),
+    code: createHash("sha256").update(lines.join("\n")).digest("hex").slice(0, 8),
+  };
+}
+
+/**
  * The claims panel on the Gift Aid report: what a claim up to `upTo` would
  * carry (yesterday when none is chosen, or one past it is), and every claim
  * filed, newest first.
@@ -357,12 +380,24 @@ export async function giftAidClaimsView(actor: Actor, upTo?: string | null): Pro
     .select({
       count: sql<number>`count(*)::int`,
       pennies: sql<number>`coalesce(sum(${netPennies}), 0)::int`,
-      earliest: sql<string | null>`to_char(min(${contributions.createdAt}) at time zone 'Europe/London', 'YYYY-MM-DD')`,
+      earliest: sql<string | null>`to_char(min(${settledAt}) at time zone 'Europe/London', 'YYYY-MM-DD')`,
     })
     .from(giftAidDeclarations)
     .innerJoin(contributions, eq(contributions.id, giftAidDeclarations.contributionId))
     .where(claimable(day));
   const claims = await db.select().from(giftAidClaims).orderBy(desc(giftAidClaims.filedOn), desc(giftAidClaims.createdAt));
+  // A refund after filing is never written back into the claim (it is what HMRC
+  // was sent); it is listed here so the next claim can be adjusted.
+  const [refunded] = await db
+    .select({
+      count: sql<number>`count(*)::int`,
+      pennies: sql<number>`coalesce(sum(${contributions.refundAmountPennies}), 0)::int`,
+    })
+    .from(giftAidDeclarations)
+    .innerJoin(giftAidClaims, eq(giftAidClaims.id, giftAidDeclarations.claimId))
+    .innerJoin(contributions, eq(contributions.id, giftAidDeclarations.contributionId))
+    .where(and(sql`${contributions.refundAmountPennies} > 0`, sql`${contributions.refundedAt} > ${giftAidClaims.createdAt}`));
+  const refundedPennies = Number(refunded?.pennies ?? 0);
   const pennies = Number(next?.pennies ?? 0);
   return {
     next: {
@@ -374,6 +409,7 @@ export async function giftAidClaimsView(actor: Actor, upTo?: string | null): Pro
       earliestOn: next?.earliest ?? null,
     },
     claims: claims.map(toClaim),
+    refundedAfterClaiming: { count: Number(refunded?.count ?? 0), refundedPennies, reclaimPennies: giftAidPennies(refundedPennies) },
   };
 }
 
@@ -385,11 +421,12 @@ export async function giftAidClaimsView(actor: Actor, upTo?: string | null): Pro
  * Money-read, as the report is. It carries every declarant's name and home
  * address out of Harbour, so the file and its Activity line are one operation.
  */
-export async function giftAidSchedule(actor: Actor, upTo: string): Promise<{ filename: string; csv: string; count: number }> {
+export async function giftAidSchedule(actor: Actor, upTo: string): Promise<{ filename: string; csv: string; count: number; amountPennies: number; code: string }> {
   assertCan(actor, "money", "read");
   const day = upToOrRefuse(upTo);
   const rows = await db
     .select({
+      id: giftAidDeclarations.id,
       declarantName: giftAidDeclarations.declarantName,
       address: giftAidDeclarations.declarantAddress,
       postcode: giftAidDeclarations.declarantPostcode,
@@ -402,8 +439,9 @@ export async function giftAidSchedule(actor: Actor, upTo: string): Promise<{ fil
     .innerJoin(contributions, eq(contributions.id, giftAidDeclarations.contributionId))
     .leftJoin(members, eq(members.id, giftAidDeclarations.memberId))
     .where(claimable(day))
-    .orderBy(asc(contributions.createdAt), asc(giftAidDeclarations.id));
+    .orderBy(asc(settledAt), asc(giftAidDeclarations.id));
   if (rows.length === 0) throw new ServiceError("invalid", "No donations to claim up to that day.");
+  const cover = coverageOf(rows.map((r) => ({ id: r.id, pennies: r.amountPennies })));
 
   const csv = toCsv(
     HMRC_SCHEDULE_COLUMNS,
@@ -418,15 +456,24 @@ export async function giftAidSchedule(actor: Actor, upTo: string): Promise<{ fil
       }),
     ),
   );
-  await recordAudit({ actor, action: "export.gift_aid_schedule", detail: { donationsUpTo: day, rows: rows.length } });
-  return { filename: `gift-aid-schedule-to-${day}.csv`, csv, count: rows.length };
+  await recordAudit({ actor, action: "export.gift_aid_schedule", detail: { donationsUpTo: day, rows: rows.length, scheduleCode: cover.code } });
+  return { filename: `gift-aid-schedule-to-${day}-${cover.code}.csv`, csv, count: cover.count, amountPennies: cover.amountPennies, code: cover.code };
 }
 
-export type FileClaimInput = { filedOn?: unknown; upTo?: unknown; hmrcReference?: unknown };
+/** `scheduleCode`: the code of the schedule that was filed (its file name, and the
+ *  `x-schedule-code` header of its download). */
+export type FileClaimInput = { filedOn?: unknown; upTo?: unknown; hmrcReference?: unknown; scheduleCode?: unknown };
 
 /**
  * Record a claim as filed with HMRC: every declaration a schedule up to `upTo`
  * carries is marked as covered by it, and stops counting as still to claim.
+ *
+ * PINNED TO THE SCHEDULE THAT WENT TO HMRC. The record must equal what HMRC was
+ * sent, so it takes the schedule's code and refuses when the gifts now claimable
+ * are not exactly the ones it carried (a refund, even part of one, or a late
+ * settlement in between). The Treasurer downloads the schedule again; HMRC is
+ * then sent the corrected one. Simpler than keeping the filed schedule's rows
+ * to record against.
  *
  * Money-edit: the Treasurer's. The declarations are locked while they are
  * counted and marked, so two filings cannot both take one gift.
@@ -448,6 +495,12 @@ export async function fileGiftAidClaim(actor: Actor, input: FileClaimInput): Pro
       .where(claimable(upTo))
       .for("update", { of: giftAidDeclarations });
     if (covered.length === 0) throw new ServiceError("invalid", "No donations to claim up to that day.");
+    if (typeof input.scheduleCode !== "string" || coverageOf(covered).code !== input.scheduleCode.trim().toLowerCase()) {
+      throw new ServiceError(
+        "invalid",
+        "The gifts to claim have changed since that schedule was downloaded (one was refunded, or one has just been paid). Download the schedule again, file that one with HMRC, then record it.",
+      );
+    }
     const [row] = await tx
       .insert(giftAidClaims)
       .values({
