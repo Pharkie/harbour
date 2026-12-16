@@ -141,7 +141,7 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
     ),
     // Their conference proposals, answers and all. Deleted, not kept: a
     // proposal is their own words about themselves.
-    Promise.all(ids.map(memberProposalHoldings)).then((h) => h.reduce((sum, x) => sum + x.count, 0)),
+    Promise.all(ids.map(memberProposalHoldings)).then((h) => ({ count: h.reduce((sum, x) => sum + x.count, 0), signedOut: h.flatMap((x) => x.signedOut) })),
     // Their requests to be emailed when a place comes up at an event: ON DELETE
     // CASCADE, so they go with the record, and the dialog says so.
     n(db.select({ n: count() }).from(eventWaitingList).where(inArray(eventWaitingList.memberId, ids))),
@@ -174,15 +174,19 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
       { label: "Sign-in and password", count: null },
       { label: countOf(notes, "office note"), count: notes },
       { label: countOf(comms, "email record"), count: comms },
-      { label: countOf(proposals, "conference proposal"), count: proposals },
+      { label: countOf(proposals.count, "conference proposal"), count: proposals.count },
+      // Found by their address, not by a sign-in: named so staff can see one
+      // that is not theirs before erasing.
+      ...proposals.signedOut.map((p) => ({ label: `Sent signed-out under their address: "${p.title}" by ${p.guestName || "(no name)"}`, count: null })),
       { label: countOf(waiting, "request to be emailed when an event place comes up", "requests to be emailed when an event place comes up"), count: waiting },
       // Named separately from the profile line: these are the uploaded FILES
       // (photograph, insurance certificates, CPD evidence, supervision
       // confirmations), which the erase removes from storage.
       { label: countOf(files, "uploaded file"), count: files },
       ...(mailchimp ? [{ label: "Mailchimp contact, permanently", count: null }] : []),
-      // Their payments stay in Stripe's own records; the customer (name, email,
-      // card, billing address) and any subscription still running do not.
+      // The customer, its saved card and any subscription still running go.
+      // The charges and invoices already made stay in Stripe's records, and
+      // those carry the payer's name, email and billing address.
       ...(stripeCustomers ? [{ label: "Stripe customer and any subscription, permanently", count: null }] : []),
       // The duplicates merged into them go too: the same person, so the same erasure.
       ...(duplicates.length
@@ -247,6 +251,19 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   const duplicates = await mergedInto(memberId);
   const records = [person, ...duplicates];
 
+  // 🛑 AN OPEN MEMBERSHIP CHECKOUT IS CLOSED FIRST. A rejoin by an archived
+  // person, or a paid join by a contact, writes no pending membership row; only
+  // `members.membership_checkout_session_id` records it, so the check below
+  // would pass and the page would stay payable, opening a live subscription
+  // for nobody. A session that was already paid is settled by this call and
+  // counts as a membership; one Stripe cannot answer about stops the erase.
+  const { closeEarlierMembershipCheckout } = await import("./stripe.js");
+  for (const r of records) {
+    const closed = await closeEarlierMembershipCheckout(r.id);
+    if (closed === "paid") return { ok: false, reason: "still_a_member" };
+    if (closed === "unknown") return { ok: false, reason: "stripe" };
+  }
+
   // 🛑 NOT WHILE THE MEMBERSHIP IS LIVE, the rule archiving keeps
   // (member-archive.ts) and the same question: a person erased mid-term has
   // paid for the term. A request logged on a live member is archived once the
@@ -261,19 +278,29 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // 🛑 STRIPE ENDS BEFORE ANYTHING IS DELETED. Lapse spares a subscription
   // Stripe is still retrying (past_due, unpaid), and a lapse-time cancel can
   // fail, so a record that is not live can still carry a subscription that
-  // would renew and bill a card with no member behind it. Every subscription of
-  // every record goes, and the Stripe customer with it (name, email, card,
-  // billing address), while the ids can still be read. A refusal from Stripe
-  // stops the erase with the record whole; trying again is safe.
+  // would renew and bill a card with no member behind it. Every subscription
+  // and Stripe customer of every record goes, found by the ids held here and by
+  // the memberId Stripe's own copies carry, while the ids can still be read. A
+  // refusal from Stripe stops the erase with the record whole; trying again is
+  // safe.
   const recordIds = records.map((r) => r.id);
   const subs = await db.selectDistinct({ id: memberships.stripeSubscriptionId }).from(memberships).where(and(inArray(memberships.memberId, recordIds), isNotNull(memberships.stripeSubscriptionId)));
   const customers = await db.select({ id: members.stripeCustomerId }).from(members).where(and(inArray(members.id, recordIds), isNotNull(members.stripeCustomerId)));
   const { endStripeForErasure } = await import("./stripe-mandates.js");
-  const stripeEnded = await endStripeForErasure(
-    subs.map((s) => s.id).filter((id): id is string => Boolean(id)),
-    customers.map((c) => c.id).filter((id): id is string => Boolean(id)),
-  );
-  if (!stripeEnded) return { ok: false, reason: "stripe" };
+  const stripeEnded = await endStripeForErasure({
+    memberIds: recordIds,
+    subscriptionIds: subs.map((s) => s.id).filter((id): id is string => Boolean(id)),
+    customerIds: customers.map((c) => c.id).filter((id): id is string => Boolean(id)),
+  });
+  // 🛑 WRITTEN NOW, before any later step can refuse: what Stripe ended cannot
+  // be undone, and a storage refusal below leaves the record whole with its
+  // customer gone. The same entry names what Stripe refused, so a permanent
+  // refusal (a restricted key, say) can be told from an outage.
+  if (stripeEnded.subscriptions.length || stripeEnded.customers.length || stripeEnded.failed) {
+    if (stripeEnded.failed) console.error(`[member-erase] Stripe refused ${stripeEnded.failed.what} ${stripeEnded.failed.id} —`, stripeEnded.failed.error);
+    await recordAudit({ actor, action: "membership.erase_stripe", subjectId: memberId, subjectLabel: nameOf(person), detail: { ...stripeEnded } });
+  }
+  if (stripeEnded.failed) return { ok: false, reason: "stripe" };
 
   // Collect the storage keys BEFORE anything is deleted — the cascade takes the
   // rows that name these files with it, and an unnamed file cannot be found
@@ -310,7 +337,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     action: "member.deleted",
     subjectId: memberId,
     subjectLabel: nameOf(person),
-    detail: { erased: true, restorable: false, files: keys.length, ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}) },
+    detail: { erased: true, restorable: false, files: keys.length, ...(stripeEnded.subscriptions.length || stripeEnded.customers.length ? { stripe: { subscriptions: stripeEnded.subscriptions, customers: stripeEnded.customers } } : {}), ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}) },
   });
 
   for (const record of records) await eraseRecord(record, record === person);

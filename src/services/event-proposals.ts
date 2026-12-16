@@ -1064,11 +1064,17 @@ function ownProposal(memberId: string) {
  * cannot reach on its own: `form_answers` holds no member id, so the erase
  * deletes these SUBMISSIONS (and their stored files) before the member row.
  */
-export async function memberProposalHoldings(memberId: string): Promise<{ count: number; submissionIds: string[]; fileKeys: string[] }> {
-  const rows = await db.select({ submissionId: eventProposals.submissionId }).from(eventProposals).where(ownProposal(memberId));
+export async function memberProposalHoldings(memberId: string): Promise<{ count: number; submissionIds: string[]; fileKeys: string[]; signedOut: { guestName: string | null; title: string }[] }> {
+  const rows = await db
+    .select({ submissionId: eventProposals.submissionId, memberId: eventProposals.memberId, guestName: eventProposals.guestName, title: eventProposals.title })
+    .from(eventProposals)
+    .where(ownProposal(memberId));
   const submissionIds = rows.map((r) => r.submissionId);
   const fileKeys = (await Promise.all(submissionIds.map(fileKeysOf))).flat();
-  return { count: rows.length, submissionIds, fileKeys };
+  // Matched by address alone, so the dialog names each: staff can see one that
+  // is not theirs (someone typing another's address) before erasing.
+  const signedOut = rows.filter((r) => !r.memberId).map((r) => ({ guestName: r.guestName, title: r.title }));
+  return { count: rows.length, submissionIds, fileKeys, signedOut };
 }
 
 /** Delete a member's proposal submissions (their proposals go by cascade). */

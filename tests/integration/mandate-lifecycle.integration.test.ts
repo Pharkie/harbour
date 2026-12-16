@@ -1,3 +1,7 @@
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -35,21 +39,47 @@ const cancelled: string[] = [];
 const retrieved: string[] = [];
 const cancelRefusedWith = new Map<string, Error>();
 const customersDeleted: string[] = [];
+/** Subscriptions and customers Stripe holds that name a member in metadata. */
+const subsByMember = new Map<string, { id: string; customer: string }[]>();
+const customersByMember = new Map<string, string[]>();
+const sessions = new Map<string, { status: string; mode: string } | Error>();
+const expired: string[] = [];
 const customerRefusedWith = new Map<string, Error>();
 
 vi.mock("stripe", () => {
   class FakeStripe {
     static errors = { StripeError: FakeStripeError };
-    checkout = { sessions: { create: async () => ({ id: "cs_fake", url: "https://checkout.stripe.test/s" }) } };
+    checkout = {
+      sessions: {
+        create: async () => ({ id: "cs_fake", url: "https://checkout.stripe.test/s" }),
+        retrieve: async (id: string) => {
+          const s = sessions.get(id);
+          if (!s) throw new FakeStripeError("No such session", "resource_missing");
+          if (s instanceof Error) throw s;
+          return { id, ...s };
+        },
+        expire: async (id: string) => {
+          expired.push(id);
+          return {};
+        },
+      },
+    };
     customers = {
+      search: async function* ({ query }: { query: string }) {
+        for (const id of customersByMember.get(query.split("'")[3]!) ?? []) yield { id };
+      },
       del: async (id: string) => {
         const refusal = customerRefusedWith.get(id);
         if (refusal) throw refusal;
+        if (customersDeleted.includes(id)) throw new FakeStripeError("No such customer", "resource_missing");
         customersDeleted.push(id);
         return { id, deleted: true };
       },
     };
     subscriptions = {
+      search: async function* ({ query }: { query: string }) {
+        for (const s of subsByMember.get(query.split("'")[3]!) ?? []) yield s;
+      },
       retrieve: async (id: string) => {
         retrieved.push(id);
         const s = subs.get(id);
@@ -67,6 +97,11 @@ vi.mock("stripe", () => {
   }
   return { default: FakeStripe };
 });
+
+// Storage reads this once, at load: a scratch folder, so a test can make one
+// file impossible to delete (a directory where the file should be).
+const STORAGE = mkdtempSync(join(tmpdir(), "harbour-mandates-"));
+process.env.STORAGE_DIR = STORAGE;
 
 const hasDb = await testDbAvailable();
 
@@ -104,6 +139,10 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
     retrieved.length = 0;
     cancelRefusedWith.clear();
     customersDeleted.length = 0;
+    subsByMember.clear();
+    customersByMember.clear();
+    sessions.clear();
+    expired.length = 0;
     customerRefusedWith.clear();
     const [t] = await db
       .insert(schema.membershipTiers)
@@ -671,7 +710,10 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
 
   describe("erasing a person ends what Stripe holds for them", () => {
     const staff = async () => {
-      const [s] = await db.insert(schema.members).values({ email: "erasing-staff@example.org", firstName: "St", lastName: "Aff" }).returning();
+      const [s] =
+        (await db.select().from(schema.members).where(eq(schema.members.email, "erasing-staff@example.org"))).length > 0
+          ? await db.select().from(schema.members).where(eq(schema.members.email, "erasing-staff@example.org"))
+          : await db.insert(schema.members).values({ email: "erasing-staff@example.org", firstName: "St", lastName: "Aff" }).returning();
       return { id: s!.id, role: "superadmin" as const };
     };
     const lapsedWith = async (email: string, subStatus: string) => {
@@ -708,6 +750,70 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
 
       expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "stripe" });
       expect(await memberRow(id)).toBeDefined();
+    });
+
+    it("🛑 closes an open membership Checkout, which no membership row records", async () => {
+      const id = await aMemberWith("erase-open@example.org", { status: "lapsed" });
+      await db.update(schema.members).set({ membershipCheckoutSessionId: "cs_open" }).where(eq(schema.members.id, id));
+      sessions.set("cs_open", { status: "open", mode: "subscription" });
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      expect(expired).toEqual(["cs_open"]);
+    });
+
+    it("🛑 erases nothing when Stripe cannot say whether the Checkout is open", async () => {
+      const id = await aMemberWith("erase-open2@example.org", { status: "lapsed" });
+      await db.update(schema.members).set({ membershipCheckoutSessionId: "cs_unknown" }).where(eq(schema.members.id, id));
+      sessions.set("cs_unknown", new Error("down"));
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "stripe" });
+      expect(await memberRow(id)).toBeDefined();
+    });
+
+    it("🛑 also ends a subscription and customers Stripe holds under their id that no row names", async () => {
+      const id = await lapsedWith("erase-meta@example.org", "past_due");
+      subs.set("sub_replaced", { status: "past_due" });
+      subsByMember.set(id, [{ id: "sub_replaced", customer: "cus_replaced" }]);
+      customersByMember.set(id, ["cus_card_setup"]);
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      expect([...cancelled].sort()).toEqual(["sub_past_due", "sub_replaced"]);
+      expect([...customersDeleted].sort()).toEqual(["cus_card_setup", "cus_past_due", "cus_replaced"]);
+    });
+
+    it("🛑 logs and audits a refused customer delete, naming it", async () => {
+      const id = await lapsedWith("erase-audit@example.org", "unpaid");
+      customerRefusedWith.set("cus_unpaid", new Error("restricted key: customers write"));
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "stripe" });
+      const entry = (await auditFor(id)).find((r) => r.action === "membership.erase_stripe");
+      expect(entry!.detail).toMatchObject({ subscriptions: [{ id: "sub_unpaid", status: "unpaid" }], failed: { what: "customer", id: "cus_unpaid", error: "restricted key: customers write" } });
+      expect(log).toHaveBeenCalled();
+      log.mockRestore();
+    });
+
+    it("🛑 leaves an audit entry when Stripe ended things and storage then refused, and a second run finishes", async () => {
+      const id = await lapsedWith("erase-storage@example.org", "past_due");
+      mkdirSync(join(STORAGE, "blocked"), { recursive: true });
+      await db.update(schema.members).set({ avatarPath: "blocked" }).where(eq(schema.members.id, id));
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "storage" });
+      expect(await memberRow(id)).toBeDefined();
+      const entry = (await auditFor(id)).find((r) => r.action === "membership.erase_stripe");
+      expect(entry!.detail).toMatchObject({ subscriptions: [{ id: "sub_past_due", status: "past_due" }], customers: ["cus_past_due"] });
+
+      // Second run, the customer already gone: Stripe says so and it counts as done.
+      await db.update(schema.members).set({ avatarPath: null }).where(eq(schema.members.id, id));
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      expect((await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.deleted")))[0]!.detail).toMatchObject({ erased: true });
+      log.mockRestore();
     });
   });
 });

@@ -247,7 +247,9 @@ describe.skipIf(!hasDb)("proposing a session (integration)", () => {
     expect(exported.proposals.map((p) => p.title)).toEqual(["The silence between us"]);
 
     const erase = await import("../../src/services/member-erase.js");
-    expect((await erase.eraseInventory(superadmin, member.id))!.deleted).toContainEqual({ label: "1 conference proposal", count: 1 });
+    const deleted = (await erase.eraseInventory(superadmin, member.id))!.deleted;
+    expect(deleted).toContainEqual({ label: "1 conference proposal", count: 1 });
+    expect(deleted).toContainEqual({ label: 'Sent signed-out under their address: "The silence between us" by Ruth A', count: null });
     expect(await erase.eraseMember(superadmin, member.id, "Ruth Adebayo")).toEqual({ ok: true });
     expect(await proposalRow(own.proposalId)).toBeUndefined();
     expect(await forms.readSubmission(submissionId)).toEqual([]);
