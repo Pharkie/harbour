@@ -184,7 +184,18 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
   if (!survivor || !merged) throw new ServiceError("not_found", "One of the records doesn’t exist (or is already merged).");
   const now = new Date();
   const holdsCurrent = async (id: string) => (await db.select({ id: memberships.id }).from(memberships).where(and(eq(memberships.memberId, id), liveMembership(now))).limit(1)).length > 0;
-  const [survivorLive, mergedLive] = await Promise.all([holdsCurrent(survivorId), holdsCurrent(mergedId)]);
+  // 🛑 OPEN MEMBERSHIP CHECKOUTS ARE CLOSED FIRST. A paid one is settled by
+  // closing it, which can make a record current, so liveness is read after.
+  // The merged record's goes in every merge (it must not be payable once the
+  // record is gone); the survivor's too when the merged record is the current
+  // one (it could not pay again for time already bought). Stripe unreachable
+  // is a refusal: nothing is then known about what a page may still take.
+  const { closeEarlierMembershipCheckout } = await import("./stripe.js");
+  const stripeDown = () => new ServiceError("invalid", "Stripe could not be reached to close an open payment page. Try again shortly.");
+  if ((await closeEarlierMembershipCheckout(mergedId)) === "unknown") throw stripeDown();
+  const mergedLive = await holdsCurrent(mergedId);
+  if (mergedLive && (await closeEarlierMembershipCheckout(survivorId)) === "unknown") throw stripeDown();
+  const survivorLive = await holdsCurrent(survivorId);
   if (survivorLive && mergedLive) throw new ServiceError("invalid", "Both records hold a current membership. Cancel one of them before merging.");
   // An archived record is no member whatever it holds (`hasCurrentMembership`).
   if (mergedLive && survivor.filingState === "archived") {
@@ -211,8 +222,6 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
     const { supersededMandateIds } = await import("./stripe-mandates.js");
     const [theirs, ours] = await Promise.all([supersededMandateIds(mergedId, null), supersededMandateIds(survivorId, null)]);
     mergedMandates = survivorLive ? theirs.filter((id) => !ours.includes(id)) : mergedLive ? ours.filter((id) => !theirs.includes(id)) : [];
-    // A Checkout the merged record left open must not be payable once it is gone.
-    await (await import("./stripe.js")).closeEarlierMembershipCheckout(mergedId);
   }
 
   await db.transaction(async (tx) => {

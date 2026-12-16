@@ -34,11 +34,30 @@ const subs = new Map<string, { status: string }>();
 const cancelled: string[] = [];
 const retrieved: string[] = [];
 const cancelRefusedWith = new Map<string, Error>();
+/** Checkout Sessions Stripe holds, by id; `expired` is what was closed. */
+const sessionsHeld = new Map<string, Record<string, unknown>>();
+const expired: string[] = [];
+const expireRefusedWith = new Map<string, Error>();
 
 vi.mock("stripe", () => {
   class FakeStripe {
     static errors = { StripeError: FakeStripeError };
-    checkout = { sessions: { create: async () => ({ id: "cs_fake", url: "https://checkout.stripe.test/s" }) } };
+    checkout = {
+      sessions: {
+        create: async () => ({ id: "cs_fake", url: "https://checkout.stripe.test/s" }),
+        retrieve: async (id: string) => {
+          const s = sessionsHeld.get(id);
+          if (!s) throw new FakeStripeError(`No such session: ${id}`, "resource_missing");
+          return s;
+        },
+        expire: async (id: string) => {
+          const refusal = expireRefusedWith.get(id);
+          if (refusal) throw refusal;
+          expired.push(id);
+          return { id, status: "expired" };
+        },
+      },
+    };
     customers = { create: async () => ({ id: "cus_new_fake" }) };
     subscriptions = {
       retrieve: async (id: string) => {
@@ -94,6 +113,9 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
     cancelled.length = 0;
     retrieved.length = 0;
     cancelRefusedWith.clear();
+    sessionsHeld.clear();
+    expired.length = 0;
+    expireRefusedWith.clear();
     const [t] = await db
       .insert(schema.membershipTiers)
       .values({ slug: "uk-member", name: "UK member", pricePennies: 5000, billingInterval: "year", stripePriceId: "price_uk" })
@@ -610,16 +632,96 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       expect(cancelled).toEqual(["sub_spared"]);
     });
 
-    it("a payment landing on a merged-away record is filed for refund, not activated", async () => {
+    // The first invoice names the merged record in its subscription metadata and
+    // its Session is refused: whichever arrives first, one entry, no activation,
+    // the subscription ended, the money recorded against the survivor.
+    it.each([["invoice first", true], ["Session first", false]])("a payment on a merged-away record is filed for refund, not activated (%s)", async (_label, invoiceFirst) => {
       const survivor = await aMemberWith("live6@example.org", { status: "active", endsAt: new Date(now.getTime() + 100 * DAY) });
       const merged = await aMemberWith("dupe6@example.org", { status: "lapsed" });
       const { mergeMembers } = await import("../../src/services/member-merge.js");
       await mergeMembers(staff, survivor, merged);
+      const before = (await membershipRows(survivor))[0]!;
+      subs.set("sub_ghost", { status: "active" });
 
-      const res = await stripe.applySettlement({ kind: "activate_membership", subscriptionId: "sub_ghost", customerId: "cus_g", memberId: merged, tierId, rejoinMemberId: null, rejoinMarketingOptIn: false });
+      const invoice = () =>
+        stripe.applySettlement({
+          kind: "renew_membership",
+          subscriptionId: "sub_ghost",
+          customerId: "cus_g",
+          currentPeriodEnd: new Date(now.getTime() + 365 * DAY),
+          invoiceId: "in_ghost",
+          billingReason: "subscription_create",
+          amountPaidPennies: 5000,
+          subscriptionMemberId: merged,
+          subscriptionTierId: tierId,
+        });
+      const session = () => stripe.applySettlement({ kind: "activate_membership", subscriptionId: "sub_ghost", customerId: "cus_g", memberId: merged, tierId, rejoinMemberId: null, rejoinMarketingOptIn: false });
+      if (invoiceFirst) {
+        await invoice();
+        await session();
+      } else {
+        await session();
+        await invoice();
+      }
 
-      expect(res.changed).toBe(0);
+      const [after] = await membershipRows(survivor);
+      expect(after!.stripeSubscriptionId).toBeNull();
+      expect(after!.currentPeriodEnd?.getTime()).toBe(before.currentPeriodEnd?.getTime());
+      expect((await memberRow(survivor))!.stripeCustomerId).toBeNull();
       expect(await membershipRows(merged)).toHaveLength(0);
+      expect((await auditFor(merged)).filter((r) => r.action === "membership.archived_payment")).toHaveLength(1);
+      expect(cancelled).toEqual(["sub_ghost"]);
+      expect((await paymentsFor("in_ghost")).map((p) => p.memberId)).toEqual([survivor]);
+    });
+
+    describe("open membership Checkouts at merge", () => {
+      const openFor = async (memberId: string, sessionId: string, session: Record<string, unknown> = { id: sessionId, status: "open" }) => {
+        sessionsHeld.set(sessionId, session);
+        await db.update(schema.members).set({ membershipCheckoutSessionId: sessionId }).where(eq(schema.members.id, memberId));
+      };
+      const merge = async (survivor: string, merged: string) => (await import("../../src/services/member-merge.js")).mergeMembers(staff, survivor, merged);
+
+      it("closes the merged record's open Checkout", async () => {
+        const survivor = await aMemberWith("live7@example.org", { status: "active", endsAt: new Date(now.getTime() + 100 * DAY) });
+        const merged = await aMemberWith("dupe7@example.org", { status: "lapsed" });
+        await openFor(merged, "cs_merged_open");
+
+        await merge(survivor, merged);
+
+        expect(expired).toEqual(["cs_merged_open"]);
+      });
+
+      it("the mirror: when the merged record is the current one, the survivor's open Checkout is closed too", async () => {
+        const survivor = await aMemberWith("keep8@example.org", { status: "lapsed" });
+        const merged = await aMemberWith("live8@example.org", { status: "active", endsAt: new Date(now.getTime() + 100 * DAY) });
+        await openFor(survivor, "cs_survivor_open");
+
+        await merge(survivor, merged);
+
+        expect(expired).toEqual(["cs_survivor_open"]);
+      });
+
+      it("refuses the merge, changing nothing, when Stripe cannot close the page", async () => {
+        const survivor = await aMemberWith("live9@example.org", { status: "active", endsAt: new Date(now.getTime() + 100 * DAY) });
+        const merged = await aMemberWith("dupe9@example.org", { status: "lapsed" });
+        await openFor(merged, "cs_stuck");
+        expireRefusedWith.set("cs_stuck", new Error("Stripe is down"));
+
+        await expect(merge(survivor, merged)).rejects.toThrow(/could not be reached/);
+
+        expect((await memberRow(merged))!.deletedAt).toBeNull();
+        expect(await membershipRows(merged)).toHaveLength(1);
+      });
+
+      it("a paid Checkout is settled first, so the merge sees two current memberships and refuses", async () => {
+        const survivor = await aMemberWith("live10@example.org", { status: "active", endsAt: new Date(now.getTime() + 100 * DAY) });
+        const merged = await aMemberWith("dupe10@example.org", { status: "lapsed" });
+        await openFor(merged, "cs_paid", { id: "cs_paid", status: "complete", mode: "subscription", payment_status: "paid", subscription: "sub_paid", customer: "cus_p", metadata: { memberId: merged, tierId }, created: Math.floor(Date.now() / 1000) });
+
+        await expect(merge(survivor, merged)).rejects.toThrow(/Both records hold a current membership/);
+
+        expect((await memberRow(merged))!.deletedAt).toBeNull();
+      });
     });
 
     it("never cancels the survivor's own subscription", async () => {
