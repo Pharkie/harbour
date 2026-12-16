@@ -405,7 +405,7 @@ export async function sendProposalReceipt(proposalId: string, now: Date = new Da
       .from(eventProposals)
       // Check the guest address in the same snapshot as its holder. A change
       // since the job read the proposal must not issue a new holder a link.
-      .leftJoin(members, and(eq(members.email, eventProposals.guestEmail), isNull(members.deletedAt), ne(members.filingState, "archived")))
+      .leftJoin(members, and(eq(eventProposals.guestManualOnly, false), eq(members.email, eventProposals.guestEmail), isNull(members.deletedAt), ne(members.filingState, "archived")))
       .where(and(eq(eventProposals.id, p.id), eq(eventProposals.guestEmail, to), currentProposalAddress))
       .limit(1);
     if (!match) return null;
@@ -463,6 +463,7 @@ export async function claimProposal(actor: Actor, token: string, now: Date = new
       claimMemberId: eventProposalClaims.memberId,
       guestRecordId: eventProposals.guestRecordId,
       guestReviewRequired: eventProposals.guestReviewRequired,
+      guestManualOnly: eventProposals.guestManualOnly,
       expiresAt: eventProposalClaims.expiresAt,
       usedAt: eventProposalClaims.usedAt,
       proposalId: eventProposals.id,
@@ -476,7 +477,7 @@ export async function claimProposal(actor: Actor, token: string, now: Date = new
     .innerJoin(events, eq(events.id, eventProposals.eventId))
     .where(eq(eventProposalClaims.id, tokenId(token)))
     .limit(1);
-  if (!c || c.guestReviewRequired || (c.guestRecordId && (c.guestRecordId !== c.claimMemberId || actor?.id !== c.claimMemberId))) return { state: "invalid" };
+  if (!c || c.guestManualOnly || c.guestReviewRequired || (c.guestRecordId && (c.guestRecordId !== c.claimMemberId || actor?.id !== c.claimMemberId))) return { state: "invalid" };
   const view = { title: c.title, eventTitle: c.eventTitle, eventSlug: c.eventSlug };
   if (actor?.id && c.proposalMemberId === actor.id) return { state: "claimed", ...view };
   if (c.usedAt || c.expiresAt.getTime() < now.getTime() || c.proposalMemberId) return { state: "invalid" };
@@ -487,7 +488,7 @@ export async function claimProposal(actor: Actor, token: string, now: Date = new
     const [row] = await tx
       .update(eventProposals)
       .set({ memberId: actor.id!, guestName: null, guestEmail: null, guestRecordId: null, updatedAt: now })
-      .where(and(eq(eventProposals.id, c.proposalId), isNull(eventProposals.memberId), eq(eventProposals.guestReviewRequired, false), or(isNull(eventProposals.guestRecordId), eq(eventProposals.guestRecordId, actor.id!))))
+      .where(and(eq(eventProposals.id, c.proposalId), isNull(eventProposals.memberId), eq(eventProposals.guestReviewRequired, false), eq(eventProposals.guestManualOnly, false), or(isNull(eventProposals.guestRecordId), eq(eventProposals.guestRecordId, actor.id!))))
       .returning({ id: eventProposals.id });
     if (!row) return false;
     await tx.update(eventProposalClaims).set({ usedAt: now }).where(eq(eventProposalClaims.id, tokenId(token)));
@@ -1086,6 +1087,7 @@ function ownProposal(memberId: string) {
     and(
       isNull(eventProposals.memberId),
       eq(eventProposals.guestReviewRequired, false),
+      eq(eventProposals.guestManualOnly, false),
       or(
         eq(eventProposals.guestRecordId, memberId),
         and(isNull(eventProposals.guestRecordId), sql`lower(trim(${eventProposals.guestEmail})) = (select lower(trim(${members.email})) from ${members} where ${members.id} = ${memberId} and ${members.deletedAt} is null)`),

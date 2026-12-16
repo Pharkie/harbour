@@ -347,7 +347,7 @@ describe.skipIf(!hasDb)("proposing a session (integration)", () => {
     expect((await proposalRow(later))!.guestReviewRequired).toBe(false);
     expect(await svc.proposalsForExport(other.id)).toEqual([]);
     const [next] = await db.insert(schema.members).values({ email: "ruth@example.org", firstName: "Another", lastName: "Person" }).returning();
-    expect(await svc.proposalsForExport(next!.id)).toMatchObject([{ title: "After the merge" }]);
+    expect(await svc.proposalsForExport(next!.id)).toEqual([]);
     expect(await svc.sendProposalReceipt(id)).toBeNull();
     await expect(svc.linkProposalToMember(admin, a.eventId, id)).rejects.toMatchObject({ code: "invalid" });
     await db.update(schema.members).set({ email: "another@example.org" }).where(drizzle.eq(schema.members.id, next!.id));
@@ -355,7 +355,23 @@ describe.skipIf(!hasDb)("proposing a session (integration)", () => {
     const { eraseMember } = await import("../../src/services/member-erase.js");
     expect(await eraseMember(staff, next!.id, "Another Person")).toEqual({ ok: true });
     expect(await proposalRow(id)).toBeDefined();
-    expect(await proposalRow(later)).toBeUndefined();
+    expect(await proposalRow(later)).toBeDefined();
+  });
+
+  it("taking a vacant address later cannot inherit a guest submission, even through another email change", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a, "vacant@example.org");
+    const [next] = await db.insert(schema.members).values({ email: "vacant@example.org", firstName: "Another", lastName: "Person" }).returning();
+    expect(await svc.proposalsForExport(next!.id)).toEqual([]);
+    expect(await svc.memberProposalHoldings(next!.id)).toMatchObject({ count: 0 });
+    expect((await svc.sendProposalReceipt(id))!.key).toBe("proposal-received-guest");
+    await db.update(schema.members).set({ email: "changed@example.org" }).where(drizzle.eq(schema.members.id, next!.id));
+    await db.update(schema.members).set({ email: "vacant@example.org" }).where(drizzle.eq(schema.members.id, other.id));
+    expect(await svc.proposalsForExport(next!.id)).toEqual([]);
+    expect(await svc.proposalsForExport(other.id)).toEqual([]);
+    // Existing review policy allows a deliberate link after joining.
+    expect((await svc.linkProposalToMember(admin, a.eventId, id)).proposer.memberId).toBe(other.id);
+    expect(await svc.memberProposalHoldings(other.id)).toMatchObject({ count: 1 });
   });
 
   it("an older app linking the proposal clears the guest reference before an unrelated cascade", async () => {

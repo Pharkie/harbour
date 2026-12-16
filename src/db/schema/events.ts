@@ -229,6 +229,8 @@ export const eventProposals = pgTable(
     guestRecordId: uuid("guest_record_id").references(() => members.id, { onDelete: "cascade" }),
     /** The historical address match is ambiguous. Only staff can resolve it. */
     guestReviewRequired: boolean("guest_review_required").notNull().default(false),
+    /** Someone took the address after submission. Only an explicit reviewer link counts. */
+    guestManualOnly: boolean("guest_manual_only").notNull().default(false),
     title: text("title").notNull(),
     summary: text("summary").notNull(),
     sessionKind: proposalSessionKind("session_kind").notNull(),
