@@ -7,7 +7,7 @@ import {
   type PlacePageDef,
   type PlaceRow,
 } from "../lib/directory-place-pages.js";
-import { facetDirectory, type DirectoryEntry } from "./directory.js";
+import { facetDirectory, loadDirectoryPopulation, type DirectoryEntry } from "./directory.js";
 import { searchWords } from "../lib/directory-search.js";
 import { lookupPlace, storedPlaceKeys } from "./directory-places.js";
 
@@ -66,11 +66,11 @@ async function boundaryOfPage(d: PlacePageDef): Promise<{ centre: { lat: number;
   return { centre: p.centre, shape: p.shape, boundary };
 }
 
-export async function placeCounts(population: readonly DirectoryEntry[]): Promise<PlaceCounts> {
+export async function placeCounts(population: readonly DirectoryEntry[], opts: { recount?: boolean } = {}): Promise<PlaceCounts> {
   // A boundary stored since (a first visit, the one-off) changes the counts too.
   const stored = await storedPlaceKeys(PLACE_PAGE_DEFS.map((d) => searchWords(d.words).join(" ")));
   const key = `${fingerprint(population)}:${stored.size}`;
-  if (cached?.key === key && Date.now() - cached.at < KEEP_MS) return cached.counts;
+  if (!opts.recount && cached?.key === key && Date.now() - cached.at < KEEP_MS) return cached.counts;
   const inside = new Map<string, number>();
   const shapes = new Map<string, PlaceShape>();
   const pop = [...population];
@@ -85,6 +85,30 @@ export async function placeCounts(population: readonly DirectoryEntry[]): Promis
   const counts = { inside, shapes, online: population.filter((m) => m.settings.includes(ONLINE_PAGE.setting)).length };
   cached = { key, at: Date.now(), counts };
   return counts;
+}
+
+let warming = false;
+
+/**
+ * Counting every place is the slow part of the directory page, so no visitor
+ * should be the one to wait for it: count at start, then again a minute before
+ * the kept counts expire, for as long as the process lives. Idempotent; a failed
+ * round is retried in a minute, and a visitor meanwhile counts as before.
+ */
+export function warmPlaceCounts(): void {
+  if (warming) return;
+  warming = true;
+  const round = async () => {
+    let next = KEEP_MS - 60_000;
+    try {
+      await placeCounts(await loadDirectoryPopulation(), { recount: true });
+    } catch (err) {
+      console.warn("[directory] the place counts could not be warmed.", err);
+      next = 60_000;
+    }
+    setTimeout(round, next).unref();
+  };
+  void round();
 }
 
 /** Does the place's page stand: indexed, in Places and in the sitemap? */
