@@ -47,6 +47,9 @@ vi.mock("stripe", async (importActual) => {
         },
       },
     };
+    // Erasure asks Stripe what it holds under a person's id: nothing here.
+    subscriptions = { search: async function* () {} };
+    customers = { search: async function* () {} };
   }
   return { default: FakeStripe };
 });
