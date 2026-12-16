@@ -114,6 +114,42 @@ export async function cancelMandatesForArchivedMember(memberId: string): Promise
 }
 
 /**
+ * Erasure ends Stripe's side of the people it erases: every subscription they
+ * ever held, whatever its status, then the Stripe customer itself.
+ *
+ * 🛑 NO `sparePayingRetries`. Lapse spares a `past_due` or `unpaid`
+ * subscription because the member may still be there when Stripe's retry
+ * succeeds; an erased person has no member to renew, so a retry that succeeded
+ * later would bill them every year with nobody behind the payment.
+ *
+ * The customer is DELETED (name, email, card and billing address are the
+ * person's own data and have no retention duty on our side). Stripe keeps the
+ * charges and invoices already made, which is the payment record the Society's
+ * retention rules want, and the payment rows here keep their Stripe ids.
+ * Deleting it also stops any subscription this list missed.
+ *
+ * Returns false when Stripe refused anything, so the caller stops BEFORE the
+ * record goes: once it is gone nothing in Harbour can find the customer again.
+ * Trying again is safe, a subscription or customer already gone counts as done.
+ */
+export async function endStripeForErasure(subscriptionIds: string[], customerIds: string[]): Promise<boolean> {
+  if (!isStripeConfigured()) return true;
+  for (const id of new Set(subscriptionIds)) {
+    const outcome = await cancelOneMandate(id);
+    if (outcome.kind === "failed") return false;
+  }
+  for (const id of new Set(customerIds)) {
+    try {
+      await getStripe().customers.del(id);
+    } catch (err) {
+      if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") continue;
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * A membership just lapsed: end its mandate, unless Stripe is still trying to
  * collect on it.
  *

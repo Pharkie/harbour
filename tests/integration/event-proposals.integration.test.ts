@@ -231,7 +231,27 @@ describe.skipIf(!hasDb)("proposing a session (integration)", () => {
     expect(await proposalRow(mine.proposalId)).toBeUndefined();
     expect(await forms.readSubmission(submissionId), "the answers went with it").toEqual([]);
     expect(existsSync(join(STORAGE, myFile!.key)), "and the file").toBe(false);
-    expect(await proposalRow(theirs.proposalId), "a guest's proposal is nobody's record to erase").toBeDefined();
+    expect(await proposalRow(theirs.proposalId), "a guest's proposal from another address is nobody's record to erase").toBeDefined();
+  });
+
+  it("🛑 an erasure and an export also take a proposal sent signed-out under the person's own address", async () => {
+    const a = await arrange();
+    const own = await svc.submitProposal({ eventId: a.eventId, actor: null, getAll: post(a, { name: ["Ruth A"], email: [" Ruth@Example.org "] }) });
+    if (!own.ok) throw new Error("arrange");
+    const { submissionId } = (await proposalRow(own.proposalId))!;
+    const [file] = (await forms.readSubmission(submissionId)).flatMap((x) => ("files" in x.value ? x.value.files : []));
+
+    const superadmin = { id: admin.id, role: "superadmin" as const };
+    const { exportMemberRecord } = await import("../../src/services/member-export.js");
+    const exported = JSON.parse((await exportMemberRecord(superadmin, member.id))!.json) as { proposals: { title: string }[] };
+    expect(exported.proposals.map((p) => p.title)).toEqual(["The silence between us"]);
+
+    const erase = await import("../../src/services/member-erase.js");
+    expect((await erase.eraseInventory(superadmin, member.id))!.deleted).toContainEqual({ label: "1 conference proposal", count: 1 });
+    expect(await erase.eraseMember(superadmin, member.id, "Ruth Adebayo")).toEqual({ ok: true });
+    expect(await proposalRow(own.proposalId)).toBeUndefined();
+    expect(await forms.readSubmission(submissionId)).toEqual([]);
+    expect(existsSync(join(STORAGE, file!.key))).toBe(false);
   });
 
   it("a member's export carries each proposal with every answer as it was given", async () => {

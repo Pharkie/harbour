@@ -68,6 +68,9 @@ export const POST: APIRoute = jsonRoute(async ({ params, request, locals }) => {
         if (r.reason === "storage") {
           return Response.json({ error: "Their uploaded files couldn't be deleted, so the record hasn't been erased. Try again." }, { status: 503 });
         }
+        if (r.reason === "stripe") {
+          return Response.json({ error: "Stripe wouldn't end their payments, so the record hasn't been erased. Try again." }, { status: 503 });
+        }
         throw new ServiceError("not_found", "No such person.");
       }
       return Response.json({ ok: true, ...(r.mailchimpByHand ? { mailchimpByHand: r.mailchimpByHand } : {}) });

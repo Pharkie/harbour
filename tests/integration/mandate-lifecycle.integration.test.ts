@@ -34,11 +34,21 @@ const subs = new Map<string, { status: string }>();
 const cancelled: string[] = [];
 const retrieved: string[] = [];
 const cancelRefusedWith = new Map<string, Error>();
+const customersDeleted: string[] = [];
+const customerRefusedWith = new Map<string, Error>();
 
 vi.mock("stripe", () => {
   class FakeStripe {
     static errors = { StripeError: FakeStripeError };
     checkout = { sessions: { create: async () => ({ id: "cs_fake", url: "https://checkout.stripe.test/s" }) } };
+    customers = {
+      del: async (id: string) => {
+        const refusal = customerRefusedWith.get(id);
+        if (refusal) throw refusal;
+        customersDeleted.push(id);
+        return { id, deleted: true };
+      },
+    };
     subscriptions = {
       retrieve: async (id: string) => {
         retrieved.push(id);
@@ -93,6 +103,8 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
     cancelled.length = 0;
     retrieved.length = 0;
     cancelRefusedWith.clear();
+    customersDeleted.length = 0;
+    customerRefusedWith.clear();
     const [t] = await db
       .insert(schema.membershipTiers)
       .values({ slug: "uk-member", name: "UK member", pricePennies: 5000, billingInterval: "year", stripePriceId: "price_uk" })
@@ -653,6 +665,49 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
 
       const [row] = await membershipRows(id);
       expect(row!.cancelAt?.toISOString()).toBe(paidUntil.toISOString());
+    });
+  });
+  // ── 4. Erasure ─────────────────────────────────────────────────────────────
+
+  describe("erasing a person ends what Stripe holds for them", () => {
+    const staff = async () => {
+      const [s] = await db.insert(schema.members).values({ email: "erasing-staff@example.org", firstName: "St", lastName: "Aff" }).returning();
+      return { id: s!.id, role: "superadmin" as const };
+    };
+    const lapsedWith = async (email: string, subStatus: string) => {
+      const id = await aMemberWith(email, { status: "lapsed", subscriptionId: `sub_${subStatus}`, subStatus });
+      await db.update(schema.members).set({ stripeCustomerId: `cus_${subStatus}` }).where(eq(schema.members.id, id));
+      return id;
+    };
+
+    it.each(["past_due", "unpaid", "active"])("🛑 ends a %s subscription lapse spared, and deletes the customer", async (subStatus) => {
+      const id = await lapsedWith(`erase-${subStatus}@example.org`, subStatus);
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+
+      expect(subs.get(`sub_${subStatus}`)!.status).toBe("canceled");
+      expect(customersDeleted).toEqual([`cus_${subStatus}`]);
+      expect(await memberRow(id)).toBeUndefined();
+    });
+
+    it("🛑 erases nothing when Stripe will not end the subscription, and says so", async () => {
+      const id = await lapsedWith("erase-refused@example.org", "past_due");
+      cancelRefusedWith.set("sub_past_due", new Error("Stripe is having a bad night"));
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "stripe" });
+      expect(await memberRow(id)).toBeDefined();
+      expect(customersDeleted).toEqual([]);
+    });
+
+    it("🛑 erases nothing when Stripe will not delete the customer", async () => {
+      const id = await lapsedWith("erase-cust@example.org", "unpaid");
+      customerRefusedWith.set("cus_unpaid", new Error("down"));
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "stripe" });
+      expect(await memberRow(id)).toBeDefined();
     });
   });
 });
