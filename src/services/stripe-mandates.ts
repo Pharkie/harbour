@@ -113,6 +113,93 @@ export async function cancelMandatesForArchivedMember(memberId: string): Promise
   await cancelMandates(memberId, await supersededMandateIds(memberId, null), "archive");
 }
 
+/** What `endStripeForErasure` ended, and what Stripe refused. */
+export type StripeErasure = {
+  subscriptions: { id: string; status: string }[];
+  customers: string[];
+  /** Set when Stripe refused: which call, on what, and its message. */
+  failed?: { what: "subscription" | "customer" | "search"; id: string; error: string };
+};
+
+const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 300);
+
+/**
+ * Erasure ends Stripe's side of the people it erases: every subscription they
+ * ever held, whatever its status, then every Stripe customer of theirs.
+ *
+ * 🛑 NO `sparePayingRetries`. Lapse spares a `past_due` or `unpaid`
+ * subscription because the member may still be there when Stripe's retry
+ * succeeds; an erased person has no member to renew, so a retry that succeeded
+ * later would bill them every year with nobody behind the payment.
+ *
+ * WHAT IS FOUND. The ids held here (`subscriptionIds` from the membership rows,
+ * `customerIds` from the member rows) are only the last of each: a signed-out
+ * or rejoin Checkout makes a new customer and overwrites the stored id, and a
+ * replaced subscription whose cancel failed is named only in the audit log. So
+ * Stripe is also searched by the `memberId` metadata Harbour writes on its
+ * subscriptions and card-setup customers, for each record erased, and what that
+ * finds is ended too.
+ *
+ * THE CUSTOMER is deleted: its name, email, saved card and billing address have
+ * no retention duty on our side. Deleting a customer cancels its subscriptions
+ * as well, but only those, so the list above is still ended one by one. Stripe
+ * keeps the charges and invoices already made, and those carry the payer's name,
+ * email and billing address; that is the payment record the Society's retention
+ * rules want, and the payment rows here keep their Stripe ids.
+ *
+ * Stops at the first refusal and says what it was, so the caller can record it
+ * and stop BEFORE the record goes: once it is gone nothing in Harbour can find
+ * the customer again. Trying again is safe; a subscription or customer already
+ * gone counts as done.
+ */
+export async function endStripeForErasure(args: { memberIds: string[]; subscriptionIds: string[]; customerIds: string[] }): Promise<StripeErasure> {
+  const out: StripeErasure = { subscriptions: [], customers: [] };
+  if (!isStripeConfigured()) {
+    // Ids held with no Stripe to end them: erasing would lose the only way to
+    // find them again, so say so rather than succeed.
+    const held = args.subscriptionIds[0] ?? args.customerIds[0];
+    return held ? { ...out, failed: { what: args.subscriptionIds[0] ? "subscription" : "customer", id: held, error: "Stripe is not configured" } } : out;
+  }
+  const stripe = getStripe();
+  const subs = new Set(args.subscriptionIds);
+  const customers = new Set(args.customerIds);
+  for (const memberId of args.memberIds) {
+    try {
+      const query = `metadata['memberId']:'${memberId}'`;
+      for await (const sub of stripe.subscriptions.search({ query, limit: 100 })) {
+        subs.add(sub.id);
+        const c = typeof sub.customer === "string" ? sub.customer : sub.customer?.id;
+        if (c) customers.add(c);
+      }
+      for await (const c of stripe.customers.search({ query, limit: 100 })) customers.add(c.id);
+    } catch (err) {
+      return { ...out, failed: { what: "search", id: memberId, error: errText(err) } };
+    }
+  }
+  for (const id of subs) {
+    // The status is read first only to record it; cancelOneMandate reads it too.
+    let status = "unknown";
+    try {
+      status = (await stripe.subscriptions.retrieve(id)).status;
+    } catch {
+      /* cancelOneMandate says what is wrong with it */
+    }
+    const outcome = await cancelOneMandate(id);
+    if (outcome.kind === "failed") return { ...out, failed: { what: "subscription", id, error: outcome.detail } };
+    if (outcome.kind === "cancelled") out.subscriptions.push({ id, status });
+  }
+  for (const id of customers) {
+    try {
+      await stripe.customers.del(id);
+      out.customers.push(id);
+    } catch (err) {
+      if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") continue;
+      return { ...out, failed: { what: "customer", id, error: errText(err) } };
+    }
+  }
+  return out;
+}
+
 /**
  * A membership just lapsed: end its mandate, unless Stripe is still trying to
  * collect on it.
@@ -366,7 +453,9 @@ type MandateCancelOutcome =
 async function cancelOneMandate(subscriptionId: string, opts: { sparePayingRetries?: boolean } = {}): Promise<MandateCancelOutcome> {
   try {
     const sub = await getStripe().subscriptions.retrieve(subscriptionId);
-    if (sub.status === "canceled") return { kind: "already_gone" };
+    // `incomplete_expired` is Stripe's own dead end for a first payment that
+    // never succeeded: nothing to cancel, and cancelling it is refused.
+    if (sub.status === "canceled" || sub.status === "incomplete_expired") return { kind: "already_gone" };
     // Anything that is not plainly live is left alone: `past_due` and `unpaid`
     // are mid-recovery, and `incomplete` / `incomplete_expired` / `paused` are
     // not collecting anyway, so ending them buys nothing and can only surprise.

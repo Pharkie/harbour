@@ -1,3 +1,7 @@
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -34,10 +38,19 @@ const subs = new Map<string, { status: string }>();
 const cancelled: string[] = [];
 const retrieved: string[] = [];
 const cancelRefusedWith = new Map<string, Error>();
+const customersDeleted: string[] = [];
+/** Run once, just before a customer is deleted (a payment landing mid-erase). */
+let customerHook: (() => Promise<void>) | null = null;
+/** Subscriptions and customers Stripe holds that name a member in metadata. */
+const subsByMember = new Map<string, { id: string; customer: string }[]>();
+const customersByMember = new Map<string, string[]>();
+const customerRefusedWith = new Map<string, Error>();
 /** Checkout Sessions Stripe holds, by id; `expired` is what was closed. */
 const sessionsHeld = new Map<string, Record<string, unknown>>();
 const expired: string[] = [];
 const expireRefusedWith = new Map<string, Error>();
+/** A Session Stripe will not answer about. */
+const retrieveRefusedWith = new Map<string, Error>();
 
 vi.mock("stripe", () => {
   class FakeStripe {
@@ -46,6 +59,8 @@ vi.mock("stripe", () => {
       sessions: {
         create: async () => ({ id: "cs_fake", url: "https://checkout.stripe.test/s" }),
         retrieve: async (id: string) => {
+          const refusal = retrieveRefusedWith.get(id);
+          if (refusal) throw refusal;
           const s = sessionsHeld.get(id);
           if (!s) throw new FakeStripeError(`No such session: ${id}`, "resource_missing");
           return s;
@@ -58,8 +73,26 @@ vi.mock("stripe", () => {
         },
       },
     };
-    customers = { create: async () => ({ id: "cus_new_fake" }) };
+    customers = {
+      create: async () => ({ id: "cus_new_fake" }),
+      search: async function* ({ query }: { query: string }) {
+        for (const id of customersByMember.get(query.split("'")[3]!) ?? []) yield { id };
+      },
+      del: async (id: string) => {
+        const hook = customerHook;
+        customerHook = null;
+        await hook?.();
+        const refusal = customerRefusedWith.get(id);
+        if (refusal) throw refusal;
+        if (customersDeleted.includes(id)) throw new FakeStripeError("No such customer", "resource_missing");
+        customersDeleted.push(id);
+        return { id, deleted: true };
+      },
+    };
     subscriptions = {
+      search: async function* ({ query }: { query: string }) {
+        for (const s of subsByMember.get(query.split("'")[3]!) ?? []) yield s;
+      },
       retrieve: async (id: string) => {
         retrieved.push(id);
         const s = subs.get(id);
@@ -77,6 +110,11 @@ vi.mock("stripe", () => {
   }
   return { default: FakeStripe };
 });
+
+// Storage reads this once, at load: a scratch folder, so a test can make one
+// file impossible to delete (a directory where the file should be).
+const STORAGE = mkdtempSync(join(tmpdir(), "harbour-mandates-"));
+process.env.STORAGE_DIR = STORAGE;
 
 const hasDb = await testDbAvailable();
 
@@ -113,9 +151,15 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
     cancelled.length = 0;
     retrieved.length = 0;
     cancelRefusedWith.clear();
+    customersDeleted.length = 0;
+    customerHook = null;
+    subsByMember.clear();
+    customersByMember.clear();
+    customerRefusedWith.clear();
     sessionsHeld.clear();
     expired.length = 0;
     expireRefusedWith.clear();
+    retrieveRefusedWith.clear();
     const [t] = await db
       .insert(schema.membershipTiers)
       .values({ slug: "uk-member", name: "UK member", pricePennies: 5000, billingInterval: "year", stripePriceId: "price_uk" })
@@ -938,6 +982,160 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
 
       const [row] = await membershipRows(id);
       expect(row!.cancelAt?.toISOString()).toBe(paidUntil.toISOString());
+    });
+  });
+  // ── 4. Erasure ─────────────────────────────────────────────────────────────
+
+  describe("erasing a person ends what Stripe holds for them", () => {
+    const staff = async () => {
+      const [s] =
+        (await db.select().from(schema.members).where(eq(schema.members.email, "erasing-staff@example.org"))).length > 0
+          ? await db.select().from(schema.members).where(eq(schema.members.email, "erasing-staff@example.org"))
+          : await db.insert(schema.members).values({ email: "erasing-staff@example.org", firstName: "St", lastName: "Aff" }).returning();
+      return { id: s!.id, role: "superadmin" as const };
+    };
+    const lapsedWith = async (email: string, subStatus: string) => {
+      const id = await aMemberWith(email, { status: "lapsed", subscriptionId: `sub_${subStatus}`, subStatus });
+      await db.update(schema.members).set({ stripeCustomerId: `cus_${subStatus}` }).where(eq(schema.members.id, id));
+      return id;
+    };
+
+    it.each(["past_due", "unpaid", "active"])("🛑 ends a %s subscription lapse spared, and deletes the customer", async (subStatus) => {
+      const id = await lapsedWith(`erase-${subStatus}@example.org`, subStatus);
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+
+      expect(subs.get(`sub_${subStatus}`)!.status).toBe("canceled");
+      expect(customersDeleted).toEqual([`cus_${subStatus}`]);
+      expect(await memberRow(id)).toBeUndefined();
+    });
+
+    it("🛑 erases nothing when Stripe will not end the subscription, and says so", async () => {
+      const id = await lapsedWith("erase-refused@example.org", "past_due");
+      cancelRefusedWith.set("sub_past_due", new Error("Stripe is having a bad night"));
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "stripe" });
+      expect(await memberRow(id)).toBeDefined();
+      expect(customersDeleted).toEqual([]);
+    });
+
+    it("🛑 erases nothing when Stripe will not delete the customer", async () => {
+      const id = await lapsedWith("erase-cust@example.org", "unpaid");
+      customerRefusedWith.set("cus_unpaid", new Error("down"));
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "stripe" });
+      expect(await memberRow(id)).toBeDefined();
+    });
+
+    it("🛑 closes an open membership Checkout, which no membership row records", async () => {
+      const id = await aMemberWith("erase-open@example.org", { status: "lapsed" });
+      await db.update(schema.members).set({ membershipCheckoutSessionId: "cs_open" }).where(eq(schema.members.id, id));
+      sessionsHeld.set("cs_open", { id: "cs_open", status: "open", mode: "subscription" });
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      expect(expired).toEqual(["cs_open"]);
+    });
+
+    it("🛑 erases nothing when Stripe cannot say whether the Checkout is open", async () => {
+      const id = await aMemberWith("erase-open2@example.org", { status: "lapsed" });
+      await db.update(schema.members).set({ membershipCheckoutSessionId: "cs_unknown" }).where(eq(schema.members.id, id));
+      retrieveRefusedWith.set("cs_unknown", new Error("down"));
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "stripe" });
+      expect(await memberRow(id)).toBeDefined();
+    });
+
+    it("🛑 also ends a subscription and customers Stripe holds under their id that no row names", async () => {
+      const id = await lapsedWith("erase-meta@example.org", "past_due");
+      subs.set("sub_replaced", { status: "past_due" });
+      subsByMember.set(id, [{ id: "sub_replaced", customer: "cus_replaced" }]);
+      customersByMember.set(id, ["cus_card_setup"]);
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      expect([...cancelled].sort()).toEqual(["sub_past_due", "sub_replaced"]);
+      expect([...customersDeleted].sort()).toEqual(["cus_card_setup", "cus_past_due", "cus_replaced"]);
+    });
+
+    it("🛑 logs and audits a refused customer delete, naming it", async () => {
+      const id = await lapsedWith("erase-audit@example.org", "unpaid");
+      customerRefusedWith.set("cus_unpaid", new Error("restricted key: customers write"));
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "stripe" });
+      const entry = (await auditFor(id)).find((r) => r.action === "membership.erase_stripe");
+      expect(entry!.detail).toMatchObject({ subscriptions: [{ id: "sub_unpaid", status: "unpaid" }], failed: { what: "customer", id: "cus_unpaid", error: "restricted key: customers write" } });
+      expect(log).toHaveBeenCalled();
+      log.mockRestore();
+    });
+
+    it("🛑 leaves an audit entry when Stripe ended things and storage then refused, and a second run finishes", async () => {
+      const id = await lapsedWith("erase-storage@example.org", "past_due");
+      mkdirSync(join(STORAGE, "blocked"), { recursive: true });
+      await db.update(schema.members).set({ avatarPath: "blocked" }).where(eq(schema.members.id, id));
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "storage" });
+      expect(await memberRow(id)).toBeDefined();
+      const entry = (await auditFor(id)).find((r) => r.action === "membership.erase_stripe");
+      expect(entry!.detail).toMatchObject({ subscriptions: [{ id: "sub_past_due", status: "past_due" }], customers: ["cus_past_due"] });
+
+      // Second run, the customer already gone: Stripe says so and it counts as done.
+      await db.update(schema.members).set({ avatarPath: null }).where(eq(schema.members.id, id));
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      expect((await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.deleted")))[0]!.detail).toMatchObject({ erased: true });
+      log.mockRestore();
+    });
+
+    it("🛑 ends a merged duplicate's subscription and customer too", async () => {
+      const id = await aMemberWith("erase-keep@example.org", { status: "lapsed" });
+      const [dup] = await db
+        .insert(schema.members)
+        .values({ email: "merged+x@deleted.invalid", firstName: "Mem", lastName: "Ber", deletedAt: new Date(), mergedIntoId: id, stripeCustomerId: "cus_dup" })
+        .returning();
+      await db.insert(schema.memberships).values({ memberId: dup!.id, tierId, status: "lapsed", renewalType: "auto", stripeSubscriptionId: "sub_dup" });
+      subs.set("sub_dup", { status: "past_due" });
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      expect(cancelled).toEqual(["sub_dup"]);
+      expect(customersDeleted).toEqual(["cus_dup"]);
+    });
+
+    it("🛑 a paid membership Checkout counts as still a member", async () => {
+      const id = await aMemberWith("erase-paid@example.org", { status: "lapsed" });
+      await db.update(schema.members).set({ membershipCheckoutSessionId: "cs_paid" }).where(eq(schema.members.id, id));
+      sessionsHeld.set("cs_paid", { id: "cs_paid", status: "complete", mode: "payment" });
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "still_a_member" });
+      expect(await memberRow(id)).toBeDefined();
+    });
+
+    it("🛑 a retry that succeeds while Stripe is being ended makes them a member, and nothing is erased", async () => {
+      const id = await lapsedWith("erase-race@example.org", "past_due");
+      // The renewal lands as soon as Stripe is asked about the subscription.
+      const row = db.update(schema.memberships).set({ status: "active", currentPeriodEnd: new Date(Date.now() + 300 * DAY) }).where(eq(schema.memberships.memberId, id));
+      customerHook = () => row.then(() => undefined);
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "still_a_member" });
+      expect(await memberRow(id)).toBeDefined();
+    });
+
+    it("treats an expired incomplete subscription as already gone", async () => {
+      const id = await lapsedWith("erase-expired@example.org", "incomplete_expired");
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      expect(cancelled).toEqual([]);
     });
   });
 });

@@ -62,8 +62,7 @@ describe.skipIf(!hasDb)("erasing a member (integration)", () => {
   });
 
   it("🛑 refuses while the membership is live, as archiving does, and erases once it has ended", async () => {
-    // Erasure leaves Stripe alone, so a member erased mid-term would leave the
-    // subscription charging a card with nobody behind it.
+    // A member erased mid-term has paid for the term.
     const [tier] = await db.insert(schema.membershipTiers).values({ slug: "uk-erase", name: "UK member", pricePennies: 9000 }).returning({ id: schema.membershipTiers.id });
     const nextYear = new Date(Date.now() + 200 * 86_400_000);
     const [ms] = await db
@@ -77,6 +76,11 @@ describe.skipIf(!hasDb)("erasing a member (integration)", () => {
     expect(await exists()).toBe(true);
 
     await db.update(schema.memberships).set({ status: "lapsed" }).where(eq(schema.memberships.id, ms!.id));
+    // A subscription id is held and there is no Stripe to end it: erasing would
+    // lose the only way to find it again, so nothing is erased.
+    expect(await svc.eraseMember(actor, memberId, "Maya Kosch")).toEqual({ ok: false, reason: "stripe" });
+    expect(await exists()).toBe(true);
+    await db.update(schema.memberships).set({ stripeSubscriptionId: null }).where(eq(schema.memberships.id, ms!.id));
     expect(await svc.eraseMember(actor, memberId, "Maya Kosch")).toEqual({ ok: true });
     expect(await exists()).toBe(false);
   });
