@@ -38,6 +38,8 @@ export function GiftAidClaims({ onChange }: { onChange: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"download" | "remove" | null>(null);
   const [filing, setFiling] = useState(false);
+  // The code of the schedule last downloaded for `upTo`: what is recorded as filed.
+  const [scheduleCode, setScheduleCode] = useState<{ upTo: string; code: string } | null>(null);
   const fileButtonRef = useRef<HTMLButtonElement>(null);
   const { confirm, confirmDialog } = useConfirm();
 
@@ -52,7 +54,7 @@ export function GiftAidClaims({ onChange }: { onChange: () => void }) {
   }, [upTo, version]);
 
   if (!view) return error ? <p className="text-ui-sm text-danger">{error}</p> : null;
-  const { next, claims } = view;
+  const { next, claims, refundedAfterClaiming: refunded } = view;
   // Nothing declared and nothing filed: no claim to make, and none to list.
   if (next.donationCount === 0 && claims.length === 0 && upTo === null) return null;
 
@@ -65,7 +67,9 @@ export function GiftAidClaims({ onChange }: { onChange: () => void }) {
     setBusy("download");
     setError(null);
     try {
-      await downloadCsv("/api/gift-aid/schedule", { upTo: next.upTo });
+      const name = await downloadCsv("/api/gift-aid/schedule", { upTo: next.upTo });
+      const code = /-([0-9a-f]{8})\.csv$/.exec(name)?.[1];
+      setScheduleCode(code ? { upTo: next.upTo, code } : null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn’t download the schedule");
     } finally {
@@ -131,6 +135,13 @@ export function GiftAidClaims({ onChange }: { onChange: () => void }) {
         {error && <p className="m-0 text-ui-sm text-danger">{error}</p>}
       </section>
 
+      {refunded.count > 0 && (
+        <p className="m-0 text-ui-sm print:hidden" data-testid="refunded-after-claiming">
+          <span className="kicker">Refunded after claiming</span>{" "}
+          {count(refunded.count)}, {pounds(refunded.refundedPennies)} refunded, {pounds(refunded.reclaimPennies)} over-claimed from HMRC
+        </p>
+      )}
+
       {claims.length > 0 && (
         <section className="flex flex-col gap-3" aria-labelledby="claims-filed">
           <h2 id="claims-filed" className="kicker">
@@ -180,6 +191,7 @@ export function GiftAidClaims({ onChange }: { onChange: () => void }) {
       <MarkFiledDialog
         open={filing}
         upTo={next.upTo}
+        scheduleCode={scheduleCode?.upTo === next.upTo ? scheduleCode.code : null}
         donationCount={next.donationCount}
         amountPennies={next.amountPennies}
         reclaimPennies={next.reclaimPennies}
@@ -199,6 +211,7 @@ export function GiftAidClaims({ onChange }: { onChange: () => void }) {
 function MarkFiledDialog({
   open,
   upTo,
+  scheduleCode,
   donationCount,
   amountPennies,
   reclaimPennies,
@@ -209,6 +222,7 @@ function MarkFiledDialog({
 }: {
   open: boolean;
   upTo: string;
+  scheduleCode: string | null;
   donationCount: number;
   amountPennies: number;
   reclaimPennies: number;
@@ -232,10 +246,14 @@ function MarkFiledDialog({
   }, [open]);
 
   const submit = async () => {
+    if (!scheduleCode) {
+      setError("Download the HMRC schedule first, then record it.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await api("POST", "/api/gift-aid/claims", { filedOn, upTo, hmrcReference: reference });
+      await api("POST", "/api/gift-aid/claims", { filedOn, upTo, hmrcReference: reference, scheduleCode });
       onFiled();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn’t record the claim");

@@ -169,4 +169,8 @@ export type GiftAidNextClaim = {
   earliestOn: string | null;
 };
 
-export type GiftAidClaimsView = { next: GiftAidNextClaim; claims: GiftAidClaim[] };
+/** Gifts refunded after a claim carrying them was recorded: HMRC was claimed
+ *  on them at their full value, so the next claim can be adjusted. */
+export type GiftAidRefundedAfterClaiming = { count: number; refundedPennies: number; reclaimPennies: number };
+
+export type GiftAidClaimsView = { next: GiftAidNextClaim; claims: GiftAidClaim[]; refundedAfterClaiming: GiftAidRefundedAfterClaiming };

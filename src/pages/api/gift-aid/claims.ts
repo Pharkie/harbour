@@ -12,12 +12,12 @@ export const GET: APIRoute = jsonRoute(async ({ url, locals }) => {
 });
 
 export const POST: APIRoute = jsonRoute(async ({ request, locals }) => {
-  let body: { filedOn?: unknown; upTo?: unknown; hmrcReference?: unknown } = {};
+  let body: { filedOn?: unknown; upTo?: unknown; hmrcReference?: unknown; scheduleCode?: unknown } = {};
   try {
     body = await request.json();
   } catch {
     throw new ServiceError("invalid", "Expected a JSON body.");
   }
-  const claim = await fileGiftAidClaim(locals.actor, { filedOn: body.filedOn, upTo: body.upTo, hmrcReference: body.hmrcReference });
+  const claim = await fileGiftAidClaim(locals.actor, { filedOn: body.filedOn, upTo: body.upTo, hmrcReference: body.hmrcReference, scheduleCode: body.scheduleCode });
   return Response.json({ claim });
 });

@@ -75,6 +75,9 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
     if (!r.ok) throw new Error(r.reason);
     return c!.id;
   }
+  /** The claim as the Treasurer records it: against the schedule just downloaded. */
+  const file = async (input: { filedOn: string; upTo: string; hmrcReference?: string }) =>
+    svc.fileGiftAidClaim(treasurer, { ...input, scheduleCode: (await svc.giftAidSchedule(treasurer, input.upTo)).code });
   const mary = () => ({ name: "Mary Ann Hart", address: "14 Wrenfold Lane, Ashby Cleeve", postcode: "kx72pl", memberId: maryId });
   const ruth = { name: "Ruth Adebayo", address: "100 Champs Elysees, Paris, France" };
 
@@ -87,7 +90,7 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
 
     const { csv, count, filename } = await svc.giftAidSchedule(treasurer, svc.latestClaimableDay());
     expect(count).toBe(2);
-    expect(filename).toBe(`gift-aid-schedule-to-${svc.latestClaimableDay()}.csv`);
+    expect(filename).toMatch(new RegExp(`^gift-aid-schedule-to-${svc.latestClaimableDay()}-[0-9a-f]{8}\\.csv$`));
     expect(csv.split("\n")).toEqual([
       "Item,Title,First name,Last name,House name or number,Postcode,Aggregated donations,Sponsored event,Donation date,Amount",
       `1,,Mary,Hart,14,KX7 2PL,,,${ddmmyy(10)},25.00`,
@@ -116,7 +119,7 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
     const older = await gift(2500, 10, mary());
     await gift(1000, 5, ruth);
 
-    const claim = await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(7), hmrcReference: "  " });
+    const claim = await file({ filedOn: dayKey(1), upTo: dayKey(7), hmrcReference: "  " });
     expect(claim).toMatchObject({ filedOn: dayKey(1), coversUpTo: dayKey(7), hmrcReference: null, donationCount: 1, amountPennies: 2500, reclaimPennies: 625 });
 
     expect(await svc.giftAidTotals(treasurer)).toMatchObject({
@@ -154,7 +157,7 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
 
   it("won't let two claims take one gift", async () => {
     await gift(2500, 10, mary());
-    const input = { filedOn: dayKey(1), upTo: dayKey(1), hmrcReference: "X1234" };
+    const input = { filedOn: dayKey(1), upTo: dayKey(1), hmrcReference: "X1234", scheduleCode: (await svc.giftAidSchedule(treasurer, dayKey(1))).code };
     const [a, b] = await Promise.allSettled([svc.fileGiftAidClaim(treasurer, input), svc.fileGiftAidClaim(treasurer, input)]);
     expect([a.status, b.status].sort()).toEqual(["fulfilled", "rejected"]);
     expect(await db.select().from(schema.giftAidClaims)).toHaveLength(1);
@@ -162,7 +165,7 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
 
   it("puts a removed claim's gifts back to claim, and keeps a line saying what it was", async () => {
     await gift(2500, 10, mary());
-    const claim = await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(1), hmrcReference: "X1234" });
+    const claim = await file({ filedOn: dayKey(1), upTo: dayKey(1), hmrcReference: "X1234" });
 
     await svc.removeGiftAidClaim(treasurer, claim.id);
     const view = await svc.giftAidClaimsView(treasurer);
@@ -177,7 +180,7 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
 
   it("keeps what a claim filed when a gift is refunded afterwards", async () => {
     const id = await gift(2000, 10, mary());
-    await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(1) });
+    await file({ filedOn: dayKey(1), upTo: dayKey(1) });
     await db.update(schema.contributions).set({ refundAmountPennies: 500 }).where(eq(schema.contributions.id, id));
 
     expect(await svc.giftAidTotals(treasurer)).toMatchObject({ declaredPennies: 1500, claimedPennies: 2000, unclaimedCount: 0, unclaimedPennies: 0 });
@@ -194,6 +197,62 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
     await db.update(schema.contributions).set({ status: "refunded" }).where(eq(schema.contributions.id, refunded));
 
     expect((await svc.giftAidSchedule(treasurer, svc.latestClaimableDay())).count).toBe(1);
+  });
+
+  // PINNED TO THE SCHEDULE THAT WENT TO HMRC (hbr-35w0).
+  it("refuses to record a claim when a gift on the downloaded schedule was refunded meanwhile", async () => {
+    const id = await gift(2500, 10, mary());
+    await gift(1000, 5, ruth);
+    const { code } = await svc.giftAidSchedule(treasurer, dayKey(1)); // filed with HMRC
+    await db.update(schema.contributions).set({ refundAmountPennies: 2500 }).where(eq(schema.contributions.id, id));
+
+    await expect(svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(1), scheduleCode: code })).rejects.toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("Download the schedule again"),
+    });
+    expect(await db.select().from(schema.giftAidClaims)).toEqual([]);
+    // A part refund changes the amount the schedule carried, and is refused too.
+    await db.update(schema.contributions).set({ refundAmountPennies: null }).where(eq(schema.contributions.id, id));
+    const second = await svc.giftAidSchedule(treasurer, dayKey(1));
+    await db.update(schema.contributions).set({ refundAmountPennies: 500 }).where(eq(schema.contributions.id, id));
+    await expect(svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(1), scheduleCode: second.code })).rejects.toMatchObject({ code: "invalid" });
+    // Downloaded again, it records.
+    const again = await svc.giftAidSchedule(treasurer, dayKey(1));
+    expect(await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(1), scheduleCode: again.code })).toMatchObject({ donationCount: 2, amountPennies: 2000 + 1000 });
+  });
+
+  it("refuses a claim recorded with no schedule code, or someone else's", async () => {
+    await gift(2500, 10, mary());
+    for (const scheduleCode of [undefined, "", "deadbeef"]) {
+      await expect(svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(1), scheduleCode })).rejects.toMatchObject({ code: "invalid" });
+    }
+  });
+
+  it("cuts off on when a gift settled: one paid after the schedule was downloaded is not marked filed", async () => {
+    // Checkout opened yesterday at noon, paid just now (after the schedule).
+    const [c] = await db
+      .insert(schema.contributions)
+      .values({ memberId: maryId, type: "donation", amountPennies: 3000, status: "pending", createdAt: daysAgo(1) })
+      .returning({ id: schema.contributions.id });
+    await svc.recordDeclaration({ contributionId: c!.id, memberId: maryId, name: "Mary Ann Hart", address: "14 Wrenfold Lane", postcode: "KX7 2PL" });
+    await gift(2500, 10, ruth);
+    const schedule = await svc.giftAidSchedule(treasurer, dayKey(1));
+    expect(schedule.count).toBe(1);
+    await db.update(schema.contributions).set({ status: "succeeded" }).where(eq(schema.contributions.id, c!.id));
+
+    const claim = await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(1), scheduleCode: schedule.code });
+    expect(claim).toMatchObject({ donationCount: 1, amountPennies: 2500 });
+    // The late gift is still to claim, in the next schedule once today is over.
+    expect((await svc.giftAidTotals(treasurer)).unclaimedCount).toBe(1);
+  });
+
+  it("lists gifts refunded after their claim was recorded, so the next claim can be adjusted", async () => {
+    const id = await gift(2000, 10, mary());
+    await gift(1000, 5, ruth);
+    expect((await svc.giftAidClaimsView(treasurer)).refundedAfterClaiming).toEqual({ count: 0, refundedPennies: 0, reclaimPennies: 0 });
+    await file({ filedOn: dayKey(1), upTo: dayKey(1) });
+    await db.update(schema.contributions).set({ refundAmountPennies: 800, refundedAt: new Date() }).where(eq(schema.contributions.id, id));
+    expect((await svc.giftAidClaimsView(treasurer)).refundedAfterClaiming).toEqual({ count: 1, refundedPennies: 800, reclaimPennies: 200 });
   });
 
 });
