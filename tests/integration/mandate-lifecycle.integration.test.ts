@@ -39,6 +39,8 @@ const cancelled: string[] = [];
 const retrieved: string[] = [];
 const cancelRefusedWith = new Map<string, Error>();
 const customersDeleted: string[] = [];
+/** Run once, just before a customer is deleted (a payment landing mid-erase). */
+let customerHook: (() => Promise<void>) | null = null;
 /** Subscriptions and customers Stripe holds that name a member in metadata. */
 const subsByMember = new Map<string, { id: string; customer: string }[]>();
 const customersByMember = new Map<string, string[]>();
@@ -69,6 +71,9 @@ vi.mock("stripe", () => {
         for (const id of customersByMember.get(query.split("'")[3]!) ?? []) yield { id };
       },
       del: async (id: string) => {
+        const hook = customerHook;
+        customerHook = null;
+        await hook?.();
         const refusal = customerRefusedWith.get(id);
         if (refusal) throw refusal;
         if (customersDeleted.includes(id)) throw new FakeStripeError("No such customer", "resource_missing");
@@ -139,6 +144,7 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
     retrieved.length = 0;
     cancelRefusedWith.clear();
     customersDeleted.length = 0;
+    customerHook = null;
     subsByMember.clear();
     customersByMember.clear();
     sessions.clear();
@@ -814,6 +820,50 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
       expect((await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.deleted")))[0]!.detail).toMatchObject({ erased: true });
       log.mockRestore();
+    });
+
+    it("🛑 ends a merged duplicate's subscription and customer too", async () => {
+      const id = await aMemberWith("erase-keep@example.org", { status: "lapsed" });
+      const [dup] = await db
+        .insert(schema.members)
+        .values({ email: "merged+x@deleted.invalid", firstName: "Mem", lastName: "Ber", deletedAt: new Date(), mergedIntoId: id, stripeCustomerId: "cus_dup" })
+        .returning();
+      await db.insert(schema.memberships).values({ memberId: dup!.id, tierId, status: "lapsed", renewalType: "auto", stripeSubscriptionId: "sub_dup" });
+      subs.set("sub_dup", { status: "past_due" });
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      expect(cancelled).toEqual(["sub_dup"]);
+      expect(customersDeleted).toEqual(["cus_dup"]);
+    });
+
+    it("🛑 a paid membership Checkout counts as still a member", async () => {
+      const id = await aMemberWith("erase-paid@example.org", { status: "lapsed" });
+      await db.update(schema.members).set({ membershipCheckoutSessionId: "cs_paid" }).where(eq(schema.members.id, id));
+      sessions.set("cs_paid", { status: "complete", mode: "payment" });
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "still_a_member" });
+      expect(await memberRow(id)).toBeDefined();
+    });
+
+    it("🛑 a retry that succeeds while Stripe is being ended makes them a member, and nothing is erased", async () => {
+      const id = await lapsedWith("erase-race@example.org", "past_due");
+      // The renewal lands as soon as Stripe is asked about the subscription.
+      const row = db.update(schema.memberships).set({ status: "active", currentPeriodEnd: new Date(Date.now() + 300 * DAY) }).where(eq(schema.memberships.memberId, id));
+      customerHook = () => row.then(() => undefined);
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "still_a_member" });
+      expect(await memberRow(id)).toBeDefined();
+    });
+
+    it("treats an expired incomplete subscription as already gone", async () => {
+      const id = await lapsedWith("erase-expired@example.org", "incomplete_expired");
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      expect(cancelled).toEqual([]);
     });
   });
 });

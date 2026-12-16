@@ -268,12 +268,17 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // (member-archive.ts) and the same question: a person erased mid-term has
   // paid for the term. A request logged on a live member is archived once the
   // membership ends (erasure-requests.ts), ready to erase then.
-  const live = await db
-    .select({ id: memberships.id })
-    .from(memberships)
-    .where(and(inArray(memberships.memberId, records.map((r) => r.id)), or(eq(memberships.status, "pending"), liveMembership(new Date()))))
-    .limit(1);
-  if (live[0]) return { ok: false, reason: "still_a_member" };
+  const stillAMember = async () =>
+    Boolean(
+      (
+        await db
+          .select({ id: memberships.id })
+          .from(memberships)
+          .where(and(inArray(memberships.memberId, records.map((r) => r.id)), or(eq(memberships.status, "pending"), liveMembership(new Date()))))
+          .limit(1)
+      )[0],
+    );
+  if (await stillAMember()) return { ok: false, reason: "still_a_member" };
 
   // 🛑 STRIPE ENDS BEFORE ANYTHING IS DELETED. Lapse spares a subscription
   // Stripe is still retrying (past_due, unpaid), and a lapse-time cancel can
@@ -301,6 +306,11 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     await recordAudit({ actor, action: "membership.erase_stripe", subjectId: memberId, subjectLabel: nameOf(person), detail: { ...stripeEnded } });
   }
   if (stripeEnded.failed) return { ok: false, reason: "stripe" };
+  // 🛑 ASKED AGAIN: a retry Stripe had in hand can succeed while its
+  // subscription is being ended, which makes the membership live and the person
+  // someone who has just paid. Refused here; the subscription is already ended,
+  // so it runs to the end of what they paid for and does not renew.
+  if (await stillAMember()) return { ok: false, reason: "still_a_member" };
 
   // Collect the storage keys BEFORE anything is deleted — the cascade takes the
   // rows that name these files with it, and an unnamed file cannot be found

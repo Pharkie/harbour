@@ -1098,6 +1098,8 @@ export async function proposalsForExport(memberId: string) {
       summary: eventProposals.summary,
       sessionKind: eventProposals.sessionKind,
       createdAt: eventProposals.createdAt,
+      linkedTo: eventProposals.memberId,
+      guestName: eventProposals.guestName,
     })
     .from(eventProposals)
     .innerJoin(events, eq(events.id, eventProposals.eventId))
@@ -1111,6 +1113,9 @@ export async function proposalsForExport(memberId: string) {
       summary: r.summary,
       sessionKind: r.sessionKind,
       sentAt: r.createdAt.toISOString(),
+      // Found by the typed address alone, which nobody verified: the name it was
+      // sent under, so staff can see one that is not theirs.
+      ...(r.linkedTo ? {} : { sentSignedOutAs: r.guestName }),
       answers: (await readSubmission(r.submissionId)).map((a) => ({ question: a.label, kind: a.kind, answer: answerText(a.value) })),
     })),
   );

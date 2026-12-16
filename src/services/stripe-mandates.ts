@@ -154,7 +154,12 @@ const errText = (err: unknown): string => (err instanceof Error ? err.message : 
  */
 export async function endStripeForErasure(args: { memberIds: string[]; subscriptionIds: string[]; customerIds: string[] }): Promise<StripeErasure> {
   const out: StripeErasure = { subscriptions: [], customers: [] };
-  if (!isStripeConfigured()) return out;
+  if (!isStripeConfigured()) {
+    // Ids held with no Stripe to end them: erasing would lose the only way to
+    // find them again, so say so rather than succeed.
+    const held = args.subscriptionIds[0] ?? args.customerIds[0];
+    return held ? { ...out, failed: { what: args.subscriptionIds[0] ? "subscription" : "customer", id: held, error: "Stripe is not configured" } } : out;
+  }
   const stripe = getStripe();
   const subs = new Set(args.subscriptionIds);
   const customers = new Set(args.customerIds);
@@ -448,7 +453,9 @@ type MandateCancelOutcome =
 async function cancelOneMandate(subscriptionId: string, opts: { sparePayingRetries?: boolean } = {}): Promise<MandateCancelOutcome> {
   try {
     const sub = await getStripe().subscriptions.retrieve(subscriptionId);
-    if (sub.status === "canceled") return { kind: "already_gone" };
+    // `incomplete_expired` is Stripe's own dead end for a first payment that
+    // never succeeded: nothing to cancel, and cancelling it is refused.
+    if (sub.status === "canceled" || sub.status === "incomplete_expired") return { kind: "already_gone" };
     // Anything that is not plainly live is left alone: `past_due` and `unpaid`
     // are mid-recovery, and `incomplete` / `incomplete_expired` / `paused` are
     // not collecting anyway, so ending them buys nothing and can only surprise.

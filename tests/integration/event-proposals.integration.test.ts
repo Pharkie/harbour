@@ -243,8 +243,9 @@ describe.skipIf(!hasDb)("proposing a session (integration)", () => {
 
     const superadmin = { id: admin.id, role: "superadmin" as const };
     const { exportMemberRecord } = await import("../../src/services/member-export.js");
-    const exported = JSON.parse((await exportMemberRecord(superadmin, member.id))!.json) as { proposals: { title: string }[] };
+    const exported = JSON.parse((await exportMemberRecord(superadmin, member.id))!.json) as { proposals: { title: string; sentSignedOutAs?: string }[] };
     expect(exported.proposals.map((p) => p.title)).toEqual(["The silence between us"]);
+    expect(exported.proposals[0]).toMatchObject({ sentSignedOutAs: "Ruth A" });
 
     const erase = await import("../../src/services/member-erase.js");
     const deleted = (await erase.eraseInventory(superadmin, member.id))!.deleted;
