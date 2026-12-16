@@ -43,6 +43,13 @@
       "when": 1797418718213,
       "tag": "20261216T105838_contribution_settled_at",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797451163022,
+      "tag": "20261216T195923_gift_aid_schedules",
+      "breakpoints": true
     }
   ]
 }

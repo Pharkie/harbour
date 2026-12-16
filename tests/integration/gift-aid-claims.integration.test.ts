@@ -1,9 +1,17 @@
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getTestDb, grantRoles, resetDb, testDbAvailable } from "./helpers.js";
 
 const hasDb = await testDbAvailable();
+
+// Refunds go through the real `refundContribution`; only Stripe itself is faked.
+vi.mock("stripe", () => {
+  class FakeStripe {
+    refunds = { create: async () => ({ id: "re_fake" }) };
+  }
+  return { default: FakeStripe };
+});
 
 /**
  * CLAIMING GIFT AID: the Treasurer downloads HMRC's donations schedule for the
@@ -17,16 +25,22 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
   let schema: typeof import("../../src/db/schema/index.js");
   let svc: typeof import("../../src/services/gift-aid.js");
   let fmt: typeof import("../../src/lib/format.js");
+  let refunds: typeof import("../../src/services/stripe-refunds.js");
   let treasurer: { id: string; role: "treasurer"; roles: ["treasurer"] };
   let maryId: string;
 
   beforeAll(async () => {
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_harbour_fake");
     db = await getTestDb();
     schema = await import("../../src/db/schema/index.js");
     svc = await import("../../src/services/gift-aid.js");
     fmt = await import("../../src/lib/format.js");
+    refunds = await import("../../src/services/stripe-refunds.js");
   });
-  afterAll(async () => resetDb());
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await resetDb();
+  });
   beforeEach(async () => {
     await resetDb();
     // The settings row may survive the reset; Gift Aid on either way.
@@ -77,7 +91,7 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
   }
   /** The claim as the Treasurer records it: against the schedule just downloaded. */
   const file = async (input: { filedOn: string; upTo: string; hmrcReference?: string }) =>
-    svc.fileGiftAidClaim(treasurer, { ...input, scheduleCode: (await svc.giftAidSchedule(treasurer, input.upTo)).code });
+    svc.fileGiftAidClaim(treasurer, { filedOn: input.filedOn, hmrcReference: input.hmrcReference, scheduleCode: (await svc.giftAidSchedule(treasurer, input.upTo)).code });
   const mary = () => ({ name: "Mary Ann Hart", address: "14 Wrenfold Lane, Ashby Cleeve", postcode: "kx72pl", memberId: maryId });
   const ruth = { name: "Ruth Adebayo", address: "100 Champs Elysees, Paris, France" };
 
@@ -140,24 +154,26 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
     expect(line).toMatchObject({ actorId: treasurer.id, detail: { filedOn: dayKey(1), donations: 1, value: "£25" } });
   });
 
-  it("refuses a claim reaching today, filed before the last day it covers, or filed in the future", async () => {
+  it("refuses a schedule reaching today, a claim filed before the last day it covers, or filed in the future", async () => {
     await gift(2500, 10, mary());
+    const { code } = await svc.giftAidSchedule(treasurer, dayKey(1));
     const t = today();
     for (const input of [
-      { filedOn: t, upTo: t },
-      { filedOn: dayKey(9), upTo: dayKey(8) },
-      { filedOn: fmt.shiftDayKey(t, 1), upTo: dayKey(1) },
-      { filedOn: "2026-02-30", upTo: dayKey(1) },
-      { filedOn: dayKey(1) },
+      { filedOn: dayKey(2) },
+      { filedOn: fmt.shiftDayKey(t, 1) },
+      { filedOn: "2026-02-30" },
+      {},
+      { filedOn: dayKey(1), upTo: dayKey(3) },
     ]) {
-      await expect(svc.fileGiftAidClaim(treasurer, input), JSON.stringify(input)).rejects.toMatchObject({ code: "invalid" });
+      await expect(svc.fileGiftAidClaim(treasurer, { ...input, scheduleCode: code }), JSON.stringify(input)).rejects.toMatchObject({ code: "invalid" });
     }
+    await expect(svc.giftAidSchedule(treasurer, t)).rejects.toMatchObject({ code: "invalid" });
     expect(await db.select().from(schema.giftAidClaims)).toEqual([]);
   });
 
   it("won't let two claims take one gift", async () => {
     await gift(2500, 10, mary());
-    const input = { filedOn: dayKey(1), upTo: dayKey(1), hmrcReference: "X1234", scheduleCode: (await svc.giftAidSchedule(treasurer, dayKey(1))).code };
+    const input = { filedOn: dayKey(1), hmrcReference: "X1234", scheduleCode: (await svc.giftAidSchedule(treasurer, dayKey(1))).code };
     const [a, b] = await Promise.allSettled([svc.fileGiftAidClaim(treasurer, input), svc.fileGiftAidClaim(treasurer, input)]);
     expect([a.status, b.status].sort()).toEqual(["fulfilled", "rejected"]);
     expect(await db.select().from(schema.giftAidClaims)).toHaveLength(1);
@@ -199,36 +215,46 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
     expect((await svc.giftAidSchedule(treasurer, svc.latestClaimableDay())).count).toBe(1);
   });
 
-  // PINNED TO THE SCHEDULE THAT WENT TO HMRC (hbr-35w0).
-  it("refuses to record a claim when a gift on the downloaded schedule was refunded meanwhile", async () => {
+  // RECORDED AS THE SCHEDULE WAS FILED.
+  it("records the schedule as it was downloaded, even if a gift on it was refunded before it was recorded", async () => {
     const id = await gift(2500, 10, mary());
     await gift(1000, 5, ruth);
-    const { code } = await svc.giftAidSchedule(treasurer, dayKey(1)); // filed with HMRC
+    const filed = await svc.giftAidSchedule(treasurer, dayKey(1)); // what HMRC was sent
+    expect(filed).toMatchObject({ count: 2, amountPennies: 3500 });
     await db.update(schema.contributions).set({ refundAmountPennies: 2500 }).where(eq(schema.contributions.id, id));
 
-    await expect(svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(1), scheduleCode: code })).rejects.toMatchObject({
-      code: "invalid",
-      message: expect.stringContaining("Download it again"),
-    });
-    expect(await db.select().from(schema.giftAidClaims)).toEqual([]);
-    // A part refund changes the amount the schedule carried, and is refused too.
-    await db.update(schema.contributions).set({ refundAmountPennies: null }).where(eq(schema.contributions.id, id));
-    const second = await svc.giftAidSchedule(treasurer, dayKey(1));
-    await db.update(schema.contributions).set({ refundAmountPennies: 500 }).where(eq(schema.contributions.id, id));
-    await expect(svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(1), scheduleCode: second.code })).rejects.toMatchObject({ code: "invalid" });
-    // Downloaded again, it records.
-    const again = await svc.giftAidSchedule(treasurer, dayKey(1));
-    expect(await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(1), scheduleCode: again.code })).toMatchObject({ donationCount: 2, amountPennies: 2000 + 1000 });
+    // The record is what HMRC holds: two gifts, £35.
+    const claim = await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), scheduleCode: filed.code });
+    expect(claim).toMatchObject({ donationCount: 2, amountPennies: 3500, coversUpTo: dayKey(1) });
+    expect((await svc.giftAidTotals(treasurer)).unclaimedCount).toBe(0);
+    expect((await svc.giftAidClaimsView(treasurer)).refundedAfterClaiming).toEqual({ count: 1, refundedPennies: 2500, reclaimPennies: 625 });
   });
 
-  it("refuses a claim recorded with no schedule code, or someone else's", async () => {
+  it("records the schedule that was named, not the latest download", async () => {
+    const id = await gift(2500, 10, mary());
+    await gift(1000, 5, ruth);
+    const monday = await svc.giftAidSchedule(treasurer, dayKey(1)); // filed with HMRC
+    await db.update(schema.contributions).set({ refundAmountPennies: 2500 }).where(eq(schema.contributions.id, id));
+    const wednesday = await svc.giftAidSchedule(treasurer, dayKey(1)); // downloaded again, not filed
+    expect(wednesday).toMatchObject({ count: 1, amountPennies: 1000 });
+    expect(wednesday.code).not.toBe(monday.code);
+
+    expect(await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), scheduleCode: monday.code })).toMatchObject({ donationCount: 2, amountPennies: 3500 });
+  });
+
+  it("records a schedule once, and gives a missing or unknown code its own refusal", async () => {
     await gift(2500, 10, mary());
-    for (const scheduleCode of [undefined, "", "deadbeef"]) {
-      await expect(svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(1), scheduleCode })).rejects.toMatchObject({ code: "invalid" });
+    const sch = await svc.giftAidSchedule(treasurer, dayKey(1));
+    await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), scheduleCode: sch.code });
+    await expect(svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), scheduleCode: sch.code })).rejects.toMatchObject({ message: expect.stringContaining("already been recorded") });
+    for (const scheduleCode of [undefined, ""]) {
+      await expect(svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), scheduleCode })).rejects.toMatchObject({ message: expect.stringContaining("Say which schedule") });
     }
+    await expect(svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), scheduleCode: "deadbeef" })).rejects.toMatchObject({ message: expect.stringContaining("No downloaded schedule") });
+    expect(await db.select().from(schema.giftAidClaims)).toHaveLength(1);
   });
 
-  it("cuts off on when a gift settled: one paid after the schedule was downloaded is not marked filed", async () => {
+  it("cuts off on when a gift settled: one paid after the schedule was downloaded is not on it, nor marked filed", async () => {
     // Checkout opened yesterday at noon, paid just now (after the schedule).
     const [c] = await db
       .insert(schema.contributions)
@@ -240,19 +266,33 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
     expect(schedule.count).toBe(1);
     await db.update(schema.contributions).set({ status: "succeeded" }).where(eq(schema.contributions.id, c!.id));
 
-    const claim = await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), upTo: dayKey(1), scheduleCode: schedule.code });
+    const claim = await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), scheduleCode: schedule.code });
     expect(claim).toMatchObject({ donationCount: 1, amountPennies: 2500 });
-    // The late gift is still to claim, in the next schedule once today is over.
     expect((await svc.giftAidTotals(treasurer)).unclaimedCount).toBe(1);
   });
 
-  it("lists gifts refunded after their claim was recorded, so the next claim can be adjusted", async () => {
-    const id = await gift(2000, 10, mary());
-    await gift(1000, 5, ruth);
+  it("lists what a claim over-claimed after a real part refund and a real full refund", async () => {
+    const part = await gift(2000, 10, mary());
+    const whole = await gift(1000, 5, ruth);
+    for (const id of [part, whole]) await db.update(schema.contributions).set({ stripePaymentIntentId: `pi_${id}` }).where(eq(schema.contributions.id, id));
     expect((await svc.giftAidClaimsView(treasurer)).refundedAfterClaiming).toEqual({ count: 0, refundedPennies: 0, reclaimPennies: 0 });
     await file({ filedOn: dayKey(1), upTo: dayKey(1) });
-    await db.update(schema.contributions).set({ refundAmountPennies: 800, refundedAt: new Date() }).where(eq(schema.contributions.id, id));
+
+    expect(await refunds.refundContribution(part, { amountPennies: 800 })).toMatchObject({ refunded: true });
     expect((await svc.giftAidClaimsView(treasurer)).refundedAfterClaiming).toEqual({ count: 1, refundedPennies: 800, reclaimPennies: 200 });
+    expect(await refunds.refundContribution(whole)).toMatchObject({ refunded: true });
+    expect((await svc.giftAidClaimsView(treasurer)).refundedAfterClaiming).toEqual({ count: 2, refundedPennies: 1800, reclaimPennies: 450 });
   });
 
+  it("removing a claim frees its schedule to be recorded again and clears what it carried", async () => {
+    await gift(2500, 10, mary());
+    const claim = await file({ filedOn: dayKey(1), upTo: dayKey(1) });
+    expect(claim.id).toBeTruthy();
+    await svc.removeGiftAidClaim(treasurer, claim.id);
+    const view = await svc.giftAidClaimsView(treasurer);
+    expect(view.schedules).toHaveLength(1);
+    const [d] = await db.select({ claimed: schema.giftAidDeclarations.claimedPennies }).from(schema.giftAidDeclarations);
+    expect(d!.claimed).toBeNull();
+    await svc.fileGiftAidClaim(treasurer, { filedOn: dayKey(1), scheduleCode: view.schedules[0]!.code });
+  });
 });
