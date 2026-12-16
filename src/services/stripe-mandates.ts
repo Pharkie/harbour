@@ -76,7 +76,7 @@ export async function supersededMandateIds(memberId: string | null, keepSubscrip
  * back (`refundSecondSubscription`). `cancel` itself takes no money and
  * refunds none.
  */
-export async function cancelMandates(memberId: string, subscriptionIds: string[], context: "archive" | "activation" | "lapse" | "second_payment"): Promise<void> {
+export async function cancelMandates(memberId: string, subscriptionIds: string[], context: "archive" | "activation" | "lapse" | "second_payment" | "merge"): Promise<void> {
   if (!subscriptionIds.length || !isStripeConfigured()) return;
 
   // The name on the entry, because `audit_log.subject_id` is `on delete set

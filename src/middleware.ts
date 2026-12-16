@@ -167,6 +167,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // Dev/test/e2e start it on demand instead (scheduleCampaign calls ensureJobs).
   if (import.meta.env.PROD) {
     void import("./services/jobs.js").then((m) => m.ensureJobs()).catch((err) => console.error("[pg-boss] start failed", err));
+    void import("./services/directory-place-pages.js").then((m) => m.warmPlaceCounts()).catch(() => undefined);
   }
   if (blocksOnOrigin(context.request, context.url)) {
     return withSecurityHeaders(new Response("Cross-site form submission forbidden", { status: 403 }));

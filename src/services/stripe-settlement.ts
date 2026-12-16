@@ -1,5 +1,5 @@
 import type Stripe from "stripe";
-import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { baseUrl } from "../lib/env.js";
@@ -65,14 +65,16 @@ async function memberLabel(memberId: string): Promise<string | null> {
  * because reinstating carries a consent rule (member-archive.ts), and an
  * archived person cannot sign in, so this is a stale mandate, not a rejoin.
  */
-async function refuseIfArchived(memberId: string | null, effect: string): Promise<boolean> {
+async function refuseIfArchived(memberId: string | null, effect: string, subscriptionId?: string): Promise<boolean> {
   if (!memberId) return false;
   const [m] = await db
-    .select({ filingState: members.filingState, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName })
+    .select({ filingState: members.filingState, deletedAt: members.deletedAt, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName })
     .from(members)
     .where(eq(members.id, memberId))
     .limit(1);
-  if (m?.filingState !== "archived") return false;
+  // A merged-away record is no member either: a payment landing on it (a
+  // Checkout it left open) is filed for the office to refund, not recorded.
+  if (m?.filingState !== "archived" && !m?.deletedAt) return false;
   // No actor: a webhook did this, as with `membership.lapsed` from the nightly
   // sweep. `subjectLabel` as well as `subjectId`, because `audit_log.subject_id`
   // is `on delete set null`: without the name, erasing this person later would
@@ -82,8 +84,14 @@ async function refuseIfArchived(memberId: string | null, effect: string): Promis
     action: "membership.archived_payment",
     subjectId: memberId,
     subjectLabel: nameOf(m),
-    detail: { effect },
+    detail: subscriptionId && m.deletedAt ? { effect, subscriptionId } : { effect },
   });
+  // A payment on a merged-away record bought a subscription no row will ever
+  // carry: it is ended here, or it would rebill every year.
+  // Unless a row now carries it: a redelivered Session for a record merged
+  // since its payment settled finds the subscription on the survivor's row,
+  // and that one is the member's live mandate.
+  if (subscriptionId && m.deletedAt && !(await subscriptionHolder(subscriptionId))) await cancelMandates(memberId, [subscriptionId], "merge");
   return true;
 }
 
@@ -345,19 +353,23 @@ async function endSessionsIfPasswordless(memberId: string | null): Promise<void>
 async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_membership" }>): Promise<Applied> {
   const holder = s.memberId ?? (await subscriptionHolder(s.subscriptionId));
   await reinstateIfRejoining(s);
-  if (await refuseIfArchived(holder, s.kind)) return { applied: s.kind, changed: 0 };
-  // The member's NEWEST row, else the row holding this subscription.
+  if (await refuseIfArchived(holder, s.kind, s.subscriptionId)) return { applied: s.kind, changed: 0 };
+  // The row being paid for, else the row holding this subscription.
   //
   // 🛑 NOT `currentMembershipFirst`, the order every "their membership"
-  // read uses. This is the one read that wants the row a join WROTE: a
-  // lapsed member renewing has their old lapsed row and the pending row the
-  // join just made, and that order puts the unpaid pending row last, so it
-  // would activate the old row and leave the pending one behind. The join
-  // writes no new row beside an active or pending one
-  // (`ensureMembershipRow`), so the newest row is the one being paid for.
+  // read uses: it puts a lapsed renewer's unpaid pending row (the one the join
+  // just wrote) behind their old lapsed one. This read wants the row a join
+  // WROTE, so: the ACTIVE row first (`memberships_one_active_per_member` lets
+  // no other row become active beside it, and after a merge the newest row is
+  // not always the live one), then a PENDING one, then the newest.
   const cols = { id: memberships.id, status: memberships.status, startedAt: memberships.startedAt, stripeSubscriptionId: memberships.stripeSubscriptionId, pendingTierId: memberships.pendingTierId, currentPeriodEnd: memberships.currentPeriodEnd };
   const existing = s.memberId
-    ? await db.select(cols).from(memberships).where(eq(memberships.memberId, s.memberId)).orderBy(desc(memberships.createdAt)).limit(1)
+    ? await db
+        .select(cols)
+        .from(memberships)
+        .where(eq(memberships.memberId, s.memberId))
+        .orderBy(sql`case ${memberships.status} when 'active' then 0 when 'pending' then 1 else 2 end`, desc(memberships.createdAt))
+        .limit(1)
     : await db.select(cols).from(memberships).where(eq(memberships.stripeSubscriptionId, s.subscriptionId)).limit(1);
   // 🛑 ONE MEMBERSHIP PAID FOR TWICE: two Stripe pages open at once (two
   // tabs, pressed before either was paid), both paid. The one that settled
@@ -659,7 +671,10 @@ async function applyRenewMembership(s: Extract<Settlement, { kind: "renew_member
   // job when it lands (renewal date and receipt via `completeActivation`).
   let renewHolder = await subscriptionHolder(s.subscriptionId);
   if (!renewHolder && s.billingReason === "subscription_create") {
-    const adoptee = await memberForInvoice(s.subscriptionMemberId ?? null, s.customerId ?? null);
+    // Strict: a first invoice naming a merged-away record is NOT adopted
+    // (its Session is refused and ends the subscription); only the payment
+    // is recorded, against the survivor.
+    const adoptee = await memberForInvoice(s.subscriptionMemberId ?? null, s.customerId ?? null, false);
     if (adoptee) {
       await applySettlement({
         kind: "activate_membership",
@@ -1213,22 +1228,39 @@ async function recordMembershipPayment(s: Extract<Settlement, { kind: "renew_mem
  * INSERT; either 500s the webhook, and Stripe retries for three days an event
  * that can never settle.
  */
-async function memberForInvoice(memberIdFromMetadata: string | null, customerId: string | null): Promise<string | null> {
+async function memberForInvoice(memberIdFromMetadata: string | null, customerId: string | null, followMerge = true): Promise<string | null> {
   if (memberIdFromMetadata && UUID_RE.test(memberIdFromMetadata)) {
-    const [named] = await db
-      .select({ id: members.id })
-      .from(members)
-      .where(and(eq(members.id, memberIdFromMetadata), isNull(members.deletedAt)))
-      .limit(1);
-    if (named) return named.id;
+    // Strict: a subscription naming a merged-away record is that record's, even
+    // if the merge moved its customer onto the survivor.
+    if (!followMerge) {
+      const [row] = await db.select({ deletedAt: members.deletedAt }).from(members).where(eq(members.id, memberIdFromMetadata)).limit(1);
+      if (row?.deletedAt) return null;
+    }
+    const named = await liveMemberOrMergedInto(eq(members.id, memberIdFromMetadata), followMerge);
+    if (named) return named;
   }
   if (!customerId) return null;
-  const [row] = await db
-    .select({ id: members.id })
-    .from(members)
-    .where(and(eq(members.stripeCustomerId, customerId), isNull(members.deletedAt)))
-    .limit(1);
-  return row?.id ?? null;
+  return liveMemberOrMergedInto(eq(members.stripeCustomerId, customerId), followMerge);
+}
+
+/**
+ * The live record a lookup lands on: itself, or, when it was merged away, the
+ * record it was merged into (`merged_into_id`, followed down a chain), so a
+ * Stripe event on a merged record's customer or subscription reaches the person.
+ */
+async function liveMemberOrMergedInto(where: SQL, followMerge: boolean): Promise<string | null> {
+  const rows = await db.select({ id: members.id, deletedAt: members.deletedAt, mergedIntoId: members.mergedIntoId }).from(members).where(where);
+  const live = rows.find((r) => !r.deletedAt);
+  if (live) return live.id;
+  if (!followMerge) return null;
+  let next = rows.find((r) => r.mergedIntoId)?.mergedIntoId ?? null;
+  for (let hops = 0; next && hops < 10; hops++) {
+    const [m] = await db.select({ id: members.id, deletedAt: members.deletedAt, mergedIntoId: members.mergedIntoId }).from(members).where(eq(members.id, next)).limit(1);
+    if (!m) return null;
+    if (!m.deletedAt) return m.id;
+    next = m.mergedIntoId;
+  }
+  return null;
 }
 
 /**

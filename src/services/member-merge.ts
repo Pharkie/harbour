@@ -184,7 +184,18 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
   if (!survivor || !merged) throw new ServiceError("not_found", "One of the records doesn’t exist (or is already merged).");
   const now = new Date();
   const holdsCurrent = async (id: string) => (await db.select({ id: memberships.id }).from(memberships).where(and(eq(memberships.memberId, id), liveMembership(now))).limit(1)).length > 0;
-  const [survivorLive, mergedLive] = await Promise.all([holdsCurrent(survivorId), holdsCurrent(mergedId)]);
+  // 🛑 OPEN MEMBERSHIP CHECKOUTS ARE CLOSED FIRST. A paid one is settled by
+  // closing it, which can make a record current, so liveness is read after.
+  // The merged record's goes in every merge (it must not be payable once the
+  // record is gone); the survivor's too when the merged record is the current
+  // one (it could not pay again for time already bought). Stripe unreachable
+  // is a refusal: nothing is then known about what a page may still take.
+  const { closeEarlierMembershipCheckout } = await import("./stripe.js");
+  const stripeDown = () => new ServiceError("invalid", "Stripe could not be reached to close an open payment page. Try again shortly.");
+  if ((await closeEarlierMembershipCheckout(mergedId)) === "unknown") throw stripeDown();
+  const mergedLive = await holdsCurrent(mergedId);
+  if (mergedLive && (await closeEarlierMembershipCheckout(survivorId)) === "unknown") throw stripeDown();
+  const survivorLive = await holdsCurrent(survivorId);
   if (survivorLive && mergedLive) throw new ServiceError("invalid", "Both records hold a current membership. Cancel one of them before merging.");
   // An archived record is no member whatever it holds (`hasCurrentMembership`).
   if (mergedLive && survivor.filingState === "archived") {
@@ -199,6 +210,19 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
   // What the merge filled in from the other record, for the note and the audit.
   const filled: string[] = [];
   let homeCopied = false;
+
+  // The subscriptions the merged record's rows are about to stop naming: read
+  // before the rows go, ended after the merge stands (`cancelMandates`, as
+  // archive does). The survivor's own are never touched.
+  // Both directions: when the survivor is the live one, the merged record's
+  // rows are deleted; when the merged one is, the survivor's own (lapsed) rows
+  // may still name a spared subscription and are kept under it, never ended.
+  let mergedMandates: string[] = [];
+  {
+    const { supersededMandateIds } = await import("./stripe-mandates.js");
+    const [theirs, ours] = await Promise.all([supersededMandateIds(mergedId, null), supersededMandateIds(survivorId, null)]);
+    mergedMandates = survivorLive ? theirs.filter((id) => !ours.includes(id)) : mergedLive ? ours.filter((id) => !theirs.includes(id)) : [];
+  }
 
   await db.transaction(async (tx) => {
     // 1. Copy the chosen profile fields from the merged record onto the survivor.
@@ -356,7 +380,7 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
     //    it too (services/member-erase.ts). Anything already merged into the
     //    merged record keeps pointing at it, so the chain stays whole.
     const name = nameOf(merged) || "(no name)";
-    await tx.execute(sql`insert into member_notes (member_id, body, author) values (${survivorId}, ${`Merged in duplicate record: ${name} <${merged.email}> (was id ${mergedId}).${filled.length ? ` Filled in from it: ${filled.join(", ")}.` : ""}`}, ${"Merge"})`);
+    await tx.execute(sql`insert into member_notes (member_id, body, author) values (${survivorId}, ${`Merged in duplicate record: ${name} <${merged.email}> (was id ${mergedId}).${filled.length ? ` Filled in from it: ${filled.join(", ")}.` : ""}${mergedMandates.length ? ` Stripe subscriptions to end: ${mergedMandates.join(", ")}.` : ""}`}, ${"Merge"})`);
     // `deleted_at is null` because the check above ran outside this transaction:
     // a merge of the same record that committed since then wins, and this one
     // rolls back whole rather than leaving its data on one survivor and its
@@ -368,6 +392,12 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
       .returning({ id: members.id });
     if (soft.length === 0) throw new ServiceError("not_found", "One of the records doesn’t exist (or is already merged).");
   });
+
+  // Never throws: a Stripe fault files an entry naming the subscription.
+  if (mergedMandates.length) {
+    const { cancelMandates } = await import("./stripe-mandates.js");
+    await cancelMandates(survivorId, mergedMandates, "merge");
+  }
 
   // The copied home address is placed as any saved one is (never throws).
   if (homeCopied) {
