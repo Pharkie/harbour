@@ -67,14 +67,18 @@ async function memberLabel(memberId: string): Promise<string | null> {
  */
 async function refuseIfArchived(memberId: string | null, effect: string, subscriptionId?: string): Promise<boolean> {
   if (!memberId) return false;
+  if (!UUID_RE.test(memberId)) return true;
   const [m] = await db
     .select({ filingState: members.filingState, deletedAt: members.deletedAt, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName })
     .from(members)
     .where(eq(members.id, memberId))
     .limit(1);
+  // Late deliveries can still name an erased record. There is no subject to
+  // audit or membership to write, and a retry cannot bring the record back.
+  if (!m) return true;
   // A merged-away record is no member either: a payment landing on it (a
   // Checkout it left open) is filed for the office to refund, not recorded.
-  if (m?.filingState !== "archived" && !m?.deletedAt) return false;
+  if (m.filingState !== "archived" && !m.deletedAt) return false;
   // No actor: a webhook did this, as with `membership.lapsed` from the nightly
   // sweep. `subjectLabel` as well as `subjectId`, because `audit_log.subject_id`
   // is `on delete set null`: without the name, erasing this person later would
@@ -125,8 +129,10 @@ async function refuseIfArchived(memberId: string | null, effect: string, subscri
  * non-rejoin, or a mismatched marker, reaches the guard unchanged.
  */
 async function reinstateIfRejoining(s: Extract<Settlement, { kind: "activate_membership" }>): Promise<void> {
-  if (!s.rejoinMemberId) return;
+  if (!s.rejoinMemberId || !UUID_RE.test(s.rejoinMemberId)) return;
   if (s.memberId && s.memberId !== s.rejoinMemberId) return;
+  const [rejoining] = await db.select({ id: members.id }).from(members).where(and(eq(members.id, s.rejoinMemberId), isNull(members.deletedAt))).limit(1);
+  if (!rejoining) return;
   const alreadyHeld = await subscriptionHolder(s.subscriptionId);
   if (alreadyHeld && alreadyHeld !== s.rejoinMemberId) return;
 
@@ -407,10 +413,9 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
     // read "Joined today". It is also `isStaleActivation`'s floor, so a
     // redelivery must not move it.
     //
-    // 🛑 ONLY IF THE ROW STILL HOLDS WHAT WAS READ. Two activations at once
-    // (both pages of a double payment, say) would otherwise both write, and
-    // the loser's subscription would go on billing with no row naming it.
-    // The loser decides again on what the row holds now.
+    // The row must still belong to the same person and hold the same
+    // subscription. If a merge moved it or another activation got there
+    // first, decide again on the committed state.
     const startNow = !existing[0].startedAt;
     const held = existing[0].stripeSubscriptionId;
     // 🛑 A STAFF MOVE THAT WAS WAITING FOR THIS RENEWAL: "Renew now" bought the
@@ -428,7 +433,7 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
     const written = await db
       .update(memberships)
       .set({ status: "active", stripeSubscriptionId: s.subscriptionId, renewalType: "auto", updatedAt: new Date(), ...(startNow ? { startedAt: new Date() } : {}), ...tierCols })
-      .where(and(eq(memberships.id, existing[0].id), held ? eq(memberships.stripeSubscriptionId, held) : isNull(memberships.stripeSubscriptionId)))
+      .where(and(eq(memberships.id, existing[0].id), holder ? eq(memberships.memberId, holder) : undefined, held ? eq(memberships.stripeSubscriptionId, held) : isNull(memberships.stripeSubscriptionId)))
       .returning({ id: memberships.id });
     if (!written.length) return applySettlement(s);
     if (pendingPaid) {
@@ -455,10 +460,23 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
     const memberId = s.memberId;
     const row = { memberId, tierId: s.tierId, status: "active" as const, renewalType: "auto" as const, stripeSubscriptionId: s.subscriptionId, startedAt: new Date() };
     const { fileAsMember } = await import("./member-archive.js");
-    await db.transaction(async (tx) => {
+    const inserted = await db.transaction(async (tx) => {
+      // Hold the member through the first insert so an erasure that won since
+      // the earlier read becomes a refusal instead of a foreign key error.
+      const [eligible] = await tx
+        .select({ id: members.id })
+        .from(members)
+        .where(and(eq(members.id, memberId), isNull(members.deletedAt), ne(members.filingState, "archived")))
+        .for("no key update");
+      if (!eligible) return false;
       await tx.insert(memberships).values(row);
       await fileAsMember(tx, memberId);
+      return true;
     });
+    if (!inserted) {
+      await refuseIfArchived(memberId, s.kind, s.subscriptionId);
+      return { applied: s.kind, changed: 0 };
+    }
     await recordActivationOn(holder, s);
     if (holder) await cancelMandates(holder, superseded, "activation");
     await completeActivation(s.subscriptionId, holder);
@@ -1229,15 +1247,13 @@ async function recordMembershipPayment(s: Extract<Settlement, { kind: "renew_mem
  * that can never settle.
  */
 async function memberForInvoice(memberIdFromMetadata: string | null, customerId: string | null, followMerge = true): Promise<string | null> {
-  if (memberIdFromMetadata && UUID_RE.test(memberIdFromMetadata)) {
-    // Strict: a subscription naming a merged-away record is that record's, even
-    // if the merge moved its customer onto the survivor.
-    if (!followMerge) {
-      const [row] = await db.select({ deletedAt: members.deletedAt }).from(members).where(eq(members.id, memberIdFromMetadata)).limit(1);
-      if (row?.deletedAt) return null;
-    }
-    const named = await liveMemberOrMergedInto(eq(members.id, memberIdFromMetadata), followMerge);
-    if (named) return named;
+  // An invoice cannot grant a membership through its customer when it names
+  // an erased or merged-away member. Customer fallback is for absent metadata.
+  if (memberIdFromMetadata) {
+    const named = UUID_RE.test(memberIdFromMetadata)
+      ? await liveMemberOrMergedInto(eq(members.id, memberIdFromMetadata), followMerge)
+      : null;
+    if (named || !followMerge) return named;
   }
   if (!customerId) return null;
   return liveMemberOrMergedInto(eq(members.stripeCustomerId, customerId), followMerge);
