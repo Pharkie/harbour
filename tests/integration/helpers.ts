@@ -312,8 +312,8 @@ export async function grantRoles(memberId: string, roles: readonly string[]): Pr
  *   - the schema has NO sequences and no identity/serial columns, so there is
  *     no counter a delete leaves advanced where `restart identity` would have
  *     reset it;
- *   - there are NO delete or truncate triggers, so emptying a table fires
- *     nothing a test would see.
+ *   - the only delete trigger updates guest proposals, already empty when
+ *     members are deleted. No truncate trigger is skipped.
  * Every table holding rows is emptied, children first, so no foreign key's
  * delete rule (cascade, set null or restrict) ever meets a row it would act on.
  */

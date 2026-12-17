@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { sql } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -71,18 +72,26 @@ describe.skipIf(!hasDb)("resetDb's equivalence preconditions (integration)", () 
     ).toEqual([]);
   });
 
-  it("the schema has no ON DELETE or ON TRUNCATE triggers, so a reset fires nothing", async () => {
+  it("no delete or truncate trigger can leave state behind after a reset", async () => {
     const db = await getTestDb();
     // tgtype bit 3 (8) is DELETE and bit 5 (32) is TRUNCATE. A delete trigger
     // would fire on every reset, between tests, writing or refusing whatever it
     // does; a truncate trigger would stop firing, silently changing what the
     // suite covers.
+    // The member erasure trigger only updates event_proposals, a child
+    // already emptied before members. Its transaction lock ends with reset.
+    // Check the exact reviewed body too, so a later replacement is caught.
+    const migration = readFileSync(new URL("../../src/db/migrations/20261217T112448_proposal_reassigned_address.sql", import.meta.url), "utf8");
+    const body = migration.split("create function hold_guest_proposals_on_erasure()")[1]!.split("$$")[1]!;
     const rows = await db.execute<{ tgname: string }>(
       sql`select t.tgname
           from pg_trigger t
           join pg_class c on c.oid = t.tgrelid
           join pg_namespace n on n.oid = c.relnamespace
-          where n.nspname = 'public' and not t.tgisinternal and (t.tgtype & 40) > 0`,
+          where n.nspname = 'public' and not t.tgisinternal and (t.tgtype & 40) > 0
+            and not (c.relname = 'members' and t.tgname = 'members_hold_guest_proposals'
+              and t.tgtype = 11 and t.tgfoid = 'public.hold_guest_proposals_on_erasure()'::regprocedure
+              and (select prosrc from pg_proc where oid = t.tgfoid) = ${body})`,
     );
     expect(
       rows.map((r) => r.tgname),
