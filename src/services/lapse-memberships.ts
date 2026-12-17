@@ -1,11 +1,13 @@
-import { and, eq, gte, isNotNull, lt, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, lt, notExists, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { db } from "../db/client.js";
 import { auditLog, members, membershipTiers, memberships } from "../db/schema/index.js";
-import { recordAudit } from "./audit.js";
+import { recordAuditIn } from "./audit.js";
 import { isEmailConfigured } from "./email.js";
 import { deliverReminder, unsent } from "./renewal-reminders.js";
-import { cancelMandateForLapsedMembership, isStripeConfigured } from "./stripe.js";
+import { cancelMandateForLapsedMembership, hasStripePaymentAhead } from "./stripe-mandates.js";
+import { isStripeConfigured } from "./stripe.js";
 import { baseUrl } from "../lib/env.js";
 import { longDayKey } from "../lib/format.js";
 import { lastDayPaidKey } from "../lib/member-admin.js";
@@ -46,6 +48,10 @@ export type LapseReport = {
     /** Came across from WordPress and not yet sent the cut-over welcome, so
      *  they cannot sign in to renew (services/welcome-gate.ts). */
     awaitingWelcome: number;
+    /** Renewed or otherwise changed after the job read the row. */
+    changedSinceRead: number;
+    /** Stripe has a payment covering a period still inside its grace window. */
+    paidAhead: number;
   };
   /** The grace period this run used, in days. */
   graceDays: number;
@@ -234,7 +240,7 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
   const now = opts.now ?? new Date();
   const graceDays = opts.graceDaysOverride ?? MEMBERSHIP_GRACE_DAYS;
 
-  const empty: LapseReport = { lapsed: 0, skipped: { noEndDate: 0, withinGrace: 0, exempt: 0, awaitingWelcome: 0 }, graceDays, ranWhileDormant: false, sample: [], notice: NO_NOTICES };
+  const empty: LapseReport = { lapsed: 0, skipped: { noEndDate: 0, withinGrace: 0, exempt: 0, awaitingWelcome: 0, changedSinceRead: 0, paidAhead: 0 }, graceDays, ranWhileDormant: false, sample: [], notice: NO_NOTICES };
 
   // See the header: with billing dormant nothing renews, so every membership
   // would eventually be marked lapsed for want of a payment route rather than
@@ -245,7 +251,7 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
     return { ...empty, ranWhileDormant: true };
   }
 
-  const rows: Candidate[] = await db
+  const rows = await db
     .select({
       id: memberships.id,
       memberId: members.id,
@@ -255,6 +261,7 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
       email: members.email,
       tier: membershipTiers.name,
       endsAt: memberships.currentPeriodEnd,
+      endsAtSnapshot: sql<string | null>`${memberships.currentPeriodEnd}::text`,
       pricePennies: membershipTiers.pricePennies,
       subscriptionId: memberships.stripeSubscriptionId,
     })
@@ -264,7 +271,7 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
     .where(and(eq(memberships.status, "active"), sql`${members.deletedAt} is null`));
 
   const report: LapseReport = { ...empty };
-  const toLapse: Candidate[] = [];
+  const toLapse: typeof rows = [];
   const gate = await welcomeGate(rows.map((c) => c.memberId));
   for (const c of rows) {
     const v = verdictAfterWelcome(c, gate, now, graceDays);
@@ -272,31 +279,74 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
     else report.skipped[v] += 1;
   }
 
+  const graceCutoff = new Date(now.getTime() - graceDays * 24 * 3600 * 1000);
+  const lapsedIds: string[] = [];
   for (const c of toLapse) {
-    await db.update(memberships).set({ status: "lapsed" }).where(eq(memberships.id, c.id));
-    await recordAudit({
-      actor: null,
-      action: "membership.lapsed",
-      subjectId: c.memberId,
-      subjectLabel: nameOf({ fullName: c.fullName, firstName: c.first, lastName: c.last }),
-      detail: { endedAt: c.endsAt?.toISOString() ?? null, graceDays },
+    if (await hasStripePaymentAhead(c.subscriptionId, graceCutoff)) {
+      report.skipped.paidAhead += 1;
+      continue;
+    }
+    const subjectLabel = nameOf({ fullName: c.fullName, firstName: c.first, lastName: c.last });
+    // Use PostgreSQL's full timestamp precision for the compare-and-set.
+    const snapshot = and(
+      eq(memberships.id, c.id),
+      eq(memberships.memberId, c.memberId),
+      sql`${memberships.currentPeriodEnd} is not distinct from ${c.endsAtSnapshot}::timestamptz`,
+      sql`${memberships.stripeSubscriptionId} is not distinct from ${c.subscriptionId}::text`,
+    );
+    const lapsed = await db.transaction(async (tx) => {
+      // Settlement can extend the date or adopt a subscription after the scan.
+      const [changed] = await tx
+        .update(memberships)
+        .set({ status: "lapsed", updatedAt: sql`clock_timestamp()` })
+        .where(and(snapshot, eq(memberships.status, "active")))
+        .returning({ writtenAt: sql<string>`${memberships.updatedAt}::text` });
+      if (!changed) return null;
+      const auditId = await recordAuditIn(tx, {
+        actor: null,
+        action: "membership.lapsed",
+        subjectId: c.memberId,
+        subjectLabel,
+        detail: { membershipId: c.id, endedAt: c.endsAtSnapshot, graceDays },
+      });
+      return { ...changed, auditId };
     });
-    // 🛑 The mandate ends with the membership (services/stripe.ts,
-    // `supersededMandateIds`): a subscription left live on a lapsed membership
-    // exists only to fail, or to bill a non-member.
-    //
-    // 🛑 Except while Stripe is still collecting, hence a lapse-specific entry
-    // point. A failed payment does not move `current_period_end`, so grace can run
-    // out mid-dunning, and a retry that succeeds re-activates the member through
-    // `renew_membership`. `cancelMandateForLapsedMembership` ends only what is
-    // plainly live and leaves `past_due` to Stripe's retry schedule.
-    //
-    // After the lapse write and its audit line, never before: a record must not
-    // stay active because Stripe had a bad night. It never throws, and files its
-    // own audit entry with no actor.
-    await cancelMandateForLapsedMembership(c.memberId, c.subscriptionId);
+    if (!lapsed) {
+      report.skipped.changedSinceRead += 1;
+      continue;
+    }
+    // End only this row's old mandate after recording the lapse. Recheck Stripe
+    // for a payment that arrived during the write, and let retries finish.
+    const outcome = await cancelMandateForLapsedMembership(c.memberId, c.subscriptionId, graceCutoff);
+    if (outcome === "paid_ahead") {
+      // Undo this run's write if settlement has yet to handle the payment. The
+      // timestamp limits the undo to this lapse even if the row changed twice.
+      const replacement = alias(memberships, "replacement");
+      await db.transaction(async (tx) => {
+        const [restored] = await tx
+          .update(memberships)
+          .set({ status: "active", updatedAt: sql`clock_timestamp()` })
+          .where(and(
+            snapshot,
+            eq(memberships.status, "lapsed"),
+            sql`${memberships.updatedAt} = ${lapsed.writtenAt}::timestamptz`,
+            notExists(tx.select({ id: replacement.id }).from(replacement).where(and(eq(replacement.memberId, c.memberId), eq(replacement.status, "active")))),
+          ))
+          .returning({ id: memberships.id });
+        await recordAuditIn(tx, {
+          actor: null,
+          action: "membership.lapse_payment_confirmed",
+          subjectId: c.memberId,
+          subjectLabel,
+          detail: { lapseAuditId: lapsed.auditId, subscriptionId: c.subscriptionId, restoredActive: Boolean(restored) },
+        });
+      });
+      report.skipped.paidAhead += 1;
+      continue;
+    }
+    lapsedIds.push(c.id);
     report.lapsed += 1;
-    if (report.sample.length < SAMPLE_CAP) report.sample.push(nameOf({ fullName: c.fullName, firstName: c.first, lastName: c.last }));
+    if (report.sample.length < SAMPLE_CAP) report.sample.push(subjectLabel);
   }
 
   // 🛑 After the status writes, never before: a membership must not stay active
@@ -307,13 +357,11 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
   // the sender refused, or one a crashed run never reached, is owed until it is
   // logged, and those memberships are no longer active, so the select above
   // never sees them again. `unsent` drops everyone already told.
-  const owed = new Map(toLapse.map((c) => [c.id, c]));
-  for (const c of await recentlyLapsed(now)) if (!owed.has(c.id)) owed.set(c.id, c);
-  report.notice = await notifyLapsed([...owed.values()]);
+  report.notice = await notifyLapsed(await recentlyLapsed(now, lapsedIds));
 
   console.log(
     `[lapse] ${report.lapsed} marked lapsed after ${graceDays} days' grace · skipped ${report.skipped.withinGrace} within grace, ${report.skipped.noEndDate} with no end date, ${report.skipped.exempt} exempt, ${report.skipped.awaitingWelcome} awaiting the welcome` +
-      ` · ${describeLapseNotices(report.notice)}`,
+      `, ${report.skipped.changedSinceRead} changed during the sweep, ${report.skipped.paidAhead} paid ahead in Stripe · ${describeLapseNotices(report.notice)}`,
   );
   return report;
 }
@@ -323,11 +371,12 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
  *  "your membership has ended" is late enough to be news nobody needs. */
 export const LAPSE_NOTICE_RETRY_DAYS = 7;
 
-/** Memberships the JOB lapsed in the last LAPSE_NOTICE_RETRY_DAYS and still
+/** Memberships the JOB lapsed this run or within the retry window and still
  *  lapsed, read from its own `membership.lapsed` audit lines, so a membership
  *  staff or an import marked lapsed is never sent the job's notice. */
-async function recentlyLapsed(now: Date): Promise<Candidate[]> {
+async function recentlyLapsed(now: Date, lapsedIds: string[]): Promise<Candidate[]> {
   const since = new Date(now.getTime() - LAPSE_NOTICE_RETRY_DAYS * 24 * 3600 * 1000);
+  const correction = alias(auditLog, "lapse_correction");
   return db
     .selectDistinct({
       id: memberships.id,
@@ -348,9 +397,15 @@ async function recentlyLapsed(now: Date): Promise<Candidate[]> {
     .where(
       and(
         eq(auditLog.action, "membership.lapsed"),
-        gte(auditLog.createdAt, since),
+        or(gte(auditLog.createdAt, since), inArray(memberships.id, lapsedIds)),
         eq(memberships.status, "lapsed"),
         sql`(${auditLog.detail}->>'endedAt')::timestamptz = ${memberships.currentPeriodEnd}`,
+        sql`coalesce(${auditLog.detail}->>'membershipId', ${memberships.id}::text) = ${memberships.id}::text`,
+        notExists(db.select({ id: correction.id }).from(correction).where(and(
+          eq(correction.subjectId, auditLog.subjectId),
+          eq(correction.action, "membership.lapse_payment_confirmed"),
+          sql`${correction.detail}->>'lapseAuditId' = ${auditLog.id}::text`,
+        ))),
         sql`${members.deletedAt} is null`,
       ),
     );

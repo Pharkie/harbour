@@ -8,6 +8,8 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
    *  with no actor, so a status change never appears without a record of what
    *  changed it. */
   "membership.lapsed",
+  /** Stripe confirmed a paid renewal while the lapse sweep was ending the membership. */
+  "membership.lapse_payment_confirmed",
   /** A Stripe payment tried to make a membership active on an ARCHIVED record
    *  and was refused. Written by the webhook with no actor, like
    *  `membership.lapsed`. It needs a human: reinstating is a filing decision no
@@ -139,6 +141,7 @@ type MembershipAuditAction = (typeof MEMBERSHIP_AUDIT_ACTIONS)[number];
 
 export const MEMBERSHIP_AUDIT_LABELS: Record<MembershipAuditAction, string> = {
   "membership.lapsed": "Membership lapsed",
+  "membership.lapse_payment_confirmed": "Stripe confirmed payment after the lapse check",
   // Says what happened and what it needs, because it is the rare entry somebody
   // has to ACT on: the payment is real and the record is filed away.
   "membership.archived_payment": "Payment on an archived record — needs review",
@@ -194,6 +197,7 @@ export const MEMBERSHIP_AUDIT_LABELS: Record<MembershipAuditAction, string> = {
 
 export const MEMBERSHIP_AUDIT_KIND: Record<MembershipAuditAction, AuditKind> = {
   "membership.lapsed": "filing",
+  "membership.lapse_payment_confirmed": "filing",
   "membership.archived_payment": "filing",
   // Beside it for the same reason: not the fundraiser's doing, nothing about
   // the fund to review, and the reader who wants it is already filtering for
