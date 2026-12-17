@@ -66,6 +66,20 @@ describe.skipIf(!hasDb)("dashboard refunds reach the ledger (integration)", () =
     return { intent, ticket: await mk("event_ticket", ticketPennies), donation: await mk("donation", donationPennies) };
   };
 
+  it("allocates a loss delivered before a booking and gift settle, once across both lines", async () => {
+    const { ticket, donation, intent } = await aCombinedPayment(4000, 1000);
+    await db.update(schema.contributions).set({ status: "pending", stripePaymentIntentId: null }).where(eq(schema.contributions.stripePaymentIntentId, intent));
+    const loss = { kind: "record_dispute", disputeId: "du_early", paymentIntentId: intent, outcome: "lost", amountPennies: 1000 } as const;
+    await stripe.applySettlement(loss);
+    await stripe.applySettlement({
+      kind: "settle_contribution", contributionId: ticket.id, alsoContributionIds: [donation.id],
+      paymentIntentId: intent, invoiceId: null, customerEmail: null, customerName: null,
+    });
+    expect((await stripe.applySettlement(loss)).changed).toBe(0);
+    expect((await row(ticket.id)).refundAmountPennies).toBe(800);
+    expect((await row(donation.id)).refundAmountPennies).toBe(200);
+  });
+
   const sales = () => reports.runReport(admin, "sales", { period, now: NOW });
   const row = async (id: string) => (await db.select().from(schema.contributions).where(eq(schema.contributions.id, id)))[0]!;
 

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { appSettings, contributions, giftAidClaims, giftAidDeclarations, giftAidScheduleItems, giftAidSchedules, members } from "../db/schema/index.js";
+import { appSettings, contributions, paymentDisputes, giftAidClaims, giftAidDeclarations, giftAidScheduleItems, giftAidSchedules, members } from "../db/schema/index.js";
 import { UK_CANONICAL } from "../lib/countries.js";
 import { toCsv } from "../lib/csv.js";
 import { londonDayKey, londonDayRange, pounds, shiftDayKey, shortDayKey } from "../lib/format.js";
@@ -328,6 +328,7 @@ function claimable(upTo: string) {
   const { endExclusive } = londonDayRange(upTo, upTo);
   return and(
     isNull(giftAidDeclarations.claimId),
+    sql`not exists (select 1 from ${paymentDisputes} where ${paymentDisputes.paymentIntentId} = ${contributions.stripePaymentIntentId} and ${paymentDisputes.outcome} in ('open', 'awaiting_payment'))`,
     eq(contributions.status, "succeeded"),
     sql`${settledAt} < ${endExclusive.toISOString()}::timestamptz`,
     sql`${netPennies} > 0`,
