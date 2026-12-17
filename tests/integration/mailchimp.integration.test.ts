@@ -225,6 +225,96 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     vi.resetModules();
   });
 
+  describe("archiving the outbound audience", () => {
+    const AUDIENCE = "offline-archive";
+    const addressUrl = (email: string) => `https://us17.api.mailchimp.com/3.0/lists/${AUDIENCE}/members/${subscriberHash(email)}`;
+    let subscriberHash: typeof import("../../src/services/mailchimp.js").subscriberHash;
+    const provider = vi.fn(async (_url: string, _init: RequestInit) => new Response(null, { status: 204 }));
+    const requests = (method: string) => provider.mock.calls.filter(([, init]) => init.method === method).map(([url]) => url);
+
+    beforeEach(async () => {
+      ({ subscriberHash } = await import("../../src/services/mailchimp.js"));
+      vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
+      vi.stubGlobal("fetch", provider);
+      await db.insert(schema.extensionSettings).values({ key: "mailchimp", enabled: true, settings: { audienceId: AUDIENCE }, updatedBy: admin.id });
+    });
+
+    afterEach(() => {
+      provider.mockReset();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    it("spares an address that changes hands while the first candidate is being archived", async () => {
+      const one = await aMember("opt-out-one@example.com", false);
+      const two = await aMember("opt-out-two@example.com", false);
+      const firstArchive = Promise.withResolvers<string>();
+      const resume = Promise.withResolvers<void>();
+      provider.mockImplementation(async (url, init) => {
+        if (init.method === "DELETE") {
+          firstArchive.resolve(url);
+          await resume.promise;
+        }
+        return new Response(null, { status: 204 });
+      });
+
+      const syncing = sync.syncMailchimpAudience();
+      let firstUrl: string;
+      try {
+        firstUrl = await Promise.race([
+          firstArchive.promise,
+          syncing.then(() => { throw new Error("The sync finished before archiving its first candidate."); }),
+        ]);
+        expect([addressUrl(one.email), addressUrl(two.email)]).toContain(firstUrl);
+        const other = firstUrl === addressUrl(one.email) ? two : one;
+        await db.transaction(async (tx) => {
+          await tx.update(schema.members).set({ email: "former-holder@example.com" }).where(eq(schema.members.id, other.id));
+          await tx.insert(schema.members).values({ email: other.email, firstName: "New", lastName: "Holder", marketingOptIn: true });
+        });
+      } finally {
+        resume.resolve();
+        await syncing;
+      }
+      expect((await syncing).archived).toBe(1);
+      expect(requests("DELETE")).toEqual([firstUrl]);
+    });
+
+    it("archives a suppressed address even when its holder opted in", async () => {
+      const suppressed = await aMember("suppressed@example.com");
+      await db.insert(schema.emailSuppressions).values({ email: suppressed.email, reason: "bounce" });
+
+      const result = await sync.syncMailchimpAudience();
+      expect(result).toMatchObject({ archived: 1, failed: 0, skipped: false });
+      expect(requests("DELETE")).toEqual([addressUrl(suppressed.email)]);
+      expect(requests("PUT")).not.toContain(addressUrl(suppressed.email));
+    });
+
+    it("spares a consenting holder across legacy casing and archives each subscriber hash at most once", async () => {
+      await aMember("Shared@example.com", false);
+      await aMember("shared@example.com");
+      await aMember("Duplicate@example.com", false);
+      await aMember("duplicate@example.com", false);
+
+      const result = await sync.syncMailchimpAudience();
+      expect(result).toMatchObject({ archived: 1, failed: 0, skipped: false });
+      expect(requests("DELETE")).toEqual([addressUrl("duplicate@example.com")]);
+    });
+
+    it.each([
+      { onlyEmails: ["selected@example.com"] },
+      { limit: 1 },
+      { limit: 0 },
+    ])("keeps archives out of a bounded sync (%j)", async (selection) => {
+      await aMember("selected@example.com");
+      await aMember("opted-out@example.com", false);
+      await db.insert(schema.emailSuppressions).values({ email: "bounce@example.com", reason: "bounce" });
+
+      const result = await sync.syncMailchimpAudience(selection);
+      expect(result).toEqual({ synced: selection.limit === 0 ? 0 : 1, archived: 0, failed: 0, skipped: false });
+      expect(requests("DELETE")).toEqual([]);
+    });
+  });
+
   // A hard rule: only production writes to the office's working list. Enforced in
   // code, not just documented, because a doc line is too easy to miss mid-task.
   //
