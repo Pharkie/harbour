@@ -403,7 +403,14 @@ describe.skipIf(!hasDb)("membership: one membership, one payment (integration)",
     await press(null, fields);
     await press(null, { ...fields, firstName: "Actual", lastName: "Joiner" });
     const record = async () => (await db.select().from(schema.members).where(eq(schema.members.email, fields.email)))[0]!;
-    expect((await record()).firstName).toBe("Earlier");
+    const original = await record();
+    expect(original.firstName).toBe("Earlier");
+    // The original cart ages out between retry and payment.
+    await db.update(schema.memberships).set({ createdAt: new Date(Date.now() - 8 * 86400000) })
+      .where(eq(schema.memberships.memberId, original.id));
+    const { expireStalePendingJoins } = await import("../../src/services/membership.js");
+    await expireStalePendingJoins();
+    expect(await rowsOf(original.id)).toHaveLength(1);
     expect(JSON.stringify(created[1]!.metadata)).not.toContain("Actual");
     payOnStripe("cs_fake_2");
     await deliver(first === "invoice" ? invoicePaid("cs_fake_2") : completed("cs_fake_2"));

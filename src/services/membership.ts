@@ -1487,6 +1487,9 @@ export async function expireStalePendingJoins(graceDays: number = PENDING_GRACE_
           isNull(memberships.stripeSubscriptionId),
           isNull(memberships.startedAt),
           lt(memberships.createdAt, cutoff),
+          // A retry has its own checkout lifetime, even on the last day of the original cart.
+          notExists(tx.select({ id: pendingJoinNames.attemptId }).from(pendingJoinNames)
+            .where(eq(pendingJoinNames.membershipId, memberships.id))),
           notInArray(memberships.memberId, activeMembers),
         ),
       )
