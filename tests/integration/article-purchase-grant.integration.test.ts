@@ -14,8 +14,8 @@ import { getTestDb, grantRoles, resetDb, testDbAvailable } from "./helpers.js";
 //
 // The rule: the success page signs nobody in, ever. The browser that paid gets
 // a grant to read the article or issue it bought, and nothing else
-// (services/purchase-grant.ts). The purchase email's link sets the account's
-// password, which is the only way into the account.
+// (services/purchase-grant.ts). The account requires a password, which a
+// first-time reader can set from the link in the purchase email.
 //
 // These drive the real route handlers against a real database. Nothing reaches
 // Stripe (`checkout.sessions.retrieve` answers from the map below) or SES
@@ -228,6 +228,18 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
     expect(await reads(browser, null, issueId)).toBe(true);
     expect(await journal.hasReadAccess({ id: owner, role: "member" }, null, issueId)).toBe(true);
     expect(await db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, owner))).toHaveLength(0);
+  });
+
+  it("a buyer already on file can set a first password when they have no working link", async () => {
+    const email = "first-purchase@example.org";
+    const owner = await existing(email);
+    const { sessionId } = await paidGuest(email);
+
+    await openSuccessPage(sessionId);
+
+    const links = await db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, owner));
+    expect(links.map((l) => l.purpose)).toEqual(["set-password"]);
+    expect(sent.filter((m) => [m.to].flat().includes(email) && /\/reset-password\//.test(`${m.text ?? ""}${m.html ?? ""}`))).toHaveLength(1);
   });
 
   it("a staff member's email: no session, whatever the role", async () => {
