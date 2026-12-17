@@ -5,9 +5,10 @@ import { ORG_SHORT_NAME } from "../../src/lib/org.js";
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
 // No live subscription lookup, including the sweep's paid-invoice check.
-vi.mock("../../src/services/stripe-client.js", () => ({
-  isStripeConfigured: () => false,
-  getStripe: () => { throw new Error("Unexpected Stripe request"); },
+vi.mock("../../src/services/stripe-client.js", async (importActual) => ({
+  ...await importActual<typeof import("../../src/services/stripe-client.js")>(),
+  isStripeConfigured: () => true,
+  getStripe: () => ({ subscriptions: { retrieve: async (id: string) => ({ id, status: "canceled", latest_invoice: null }) } }),
 }));
 
 const hasDb = await testDbAvailable();
