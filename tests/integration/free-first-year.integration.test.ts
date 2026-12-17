@@ -1,6 +1,7 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { DbOrTx } from "../../src/db/client.js";
 import { getTestDb, grantRoles, resetDb, testDbAvailable } from "./helpers.js";
 
 /**
@@ -423,8 +424,8 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
      *  row — the applicant paid instead of waiting, from a stale /join tab or a
      *  hand-made POST. `introductory_applied_at` is left exactly where it was,
      *  which is how the queue went on showing them. */
-    const paidFor = async (memberId: string) =>
-      db
+    const paidFor = async (memberId: string, writer: DbOrTx = db) =>
+      writer
         .update(schema.memberships)
         .set({
           status: "active",
@@ -452,6 +453,46 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
       expect(row.currentPeriodEnd?.toISOString()).toBe("2027-10-05T10:00:00.000Z");
       expect(row.introductoryUntil).toBeNull();
       expect(row.introductoryApprovedAt).toBeNull();
+    });
+
+    it("leaves the paid membership intact when payment commits during approval", async () => {
+      const res = await apply("paid-during-approval@example.org");
+      await freeYear.verifyEmailToken(tokenOf(res.verifyPath!), new Date("2026-10-04T08:00:00Z"));
+
+      let approval: ReturnType<typeof freeYear.approveFreeYear> | undefined;
+      await db.transaction(async (tx) => {
+        await paidFor(res.memberId, tx);
+        approval = freeYear.approveFreeYear(OFFICE, res.memberId, new Date("2026-10-17T11:00:00Z"));
+        void approval.catch(() => {});
+        // The approval sees the pending snapshot. Commit the payment only once
+        // its UPDATE is blocked on the payment transaction's row lock.
+        await expect.poll(async () => {
+          const [row] = await tx.execute<{ blocked: boolean }>(sql`
+            select exists (
+              select 1 from pg_locks
+              where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+            ) as blocked
+          `);
+          return row?.blocked;
+        }).toBe(true);
+      });
+
+      await expect(approval).rejects.toMatchObject({ name: "ServiceError", code: "invalid" });
+      expect(await membershipRowFor(res.memberId)).toMatchObject({
+        status: "active",
+        renewalType: "auto",
+        stripeSubscriptionId: "sub_paid_instead",
+        startedAt: new Date("2026-10-05T10:00:00Z"),
+        currentPeriodEnd: new Date("2027-10-05T10:00:00Z"),
+        introductoryUntil: null,
+        introductoryApprovedAt: null,
+      });
+      const approvals = await db.select().from(schema.auditLog).where(and(
+        eq(schema.auditLog.action, "membership.free_year_approved"),
+        eq(schema.auditLog.subjectId, res.memberId),
+      ));
+      expect(approvals).toEqual([]);
+      expect(sent.map((email) => email.key)).not.toContain("membership-welcome");
     });
 
     it("takes a paid row out of the office's queue, so nobody is invited to press it", async () => {
