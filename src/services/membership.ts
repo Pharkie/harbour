@@ -13,7 +13,7 @@ import { AUTO_RENEWAL_OFF_REFUSED, autoRenewalOffEmailDefault, autoRenewalOffRea
 import { baseUrl } from "../lib/env.js";
 import { cardLabel, fullDate, longDayKey, tierPrice, londonDayKey } from "../lib/format.js";
 import { lastDayPaidKey } from "../lib/member-admin.js";
-import { authCredentials, memberCommunications, members, membershipPeriods, membershipTierChanges, membershipTiers, memberships } from "../db/schema/index.js";
+import { authCredentials, pendingJoinNames, memberCommunications, members, membershipPeriods, membershipTierChanges, membershipTiers, memberships } from "../db/schema/index.js";
 import { memberSlugBase, memberSlugTaken, uniqueMemberSlug } from "./directory.js";
 import { fileAsMember, fileBackAsContact } from "./member-archive.js";
 import { currentMembershipFirst, currentMembershipId, isAbandonedJoin, liveMembership } from "./membership-check.js";
@@ -348,6 +348,7 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
   let email: string;
   let rejoin = false;
   let resume = false;
+  let retryName: { firstName: string; lastName: string } | undefined;
   /** Somebody already on file who has never been a member and has no password
    *  (`isPasswordlessContact`): the join continues on their record. */
   let contact = false;
@@ -418,7 +419,8 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
         // everybody it is TRUE of (a current member, a lapsed one, anybody with a
         // password), whose "please sign in" is advice they can act on.
         //
-        // 🛑 THIS BRANCH WRITES NOTHING EITHER:
+        // The person stays unchanged. A paid retry stores its proposed name
+        // separately until a payment confirms which attempt succeeded.
         //  - no credential: no signed-out join writes one (`createJoiner`), and
         //    the route signs nobody in, on any branch;
         //  - no row is added, so a hundred presses leave one member and one
@@ -434,6 +436,7 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
           existingMemberId = existing.id;
           isNew = false;
           resume = true;
+          retryName = { firstName, lastName };
         } else if (await isPasswordlessContact(existing.id)) {
           // 🛑 A CONTACT JOINS ON THEIR OWN RECORD, never a second person: a
           // guest booker, a mailing-list sign-up, an office-made record. They
@@ -583,7 +586,9 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
       if (earlier === "paid") return { ok: true, memberId, isNew, rejoin, resume, checkoutUrl: null, freeUntil: null, applied: false, verifyPath: null, landing: successUrl };
     }
 
+    const joinAttemptId = resume ? randomUUID() : undefined;
     const checkout = await createMembershipCheckout({
+      joinAttemptId,
       memberId: createNew ? createNew.id : memberId,
       tierId: tier.id,
       stripePriceId: tier.stripePriceId,
@@ -613,6 +618,24 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
         detail: { tier: tier.slug, reason: checkout.reason },
       });
       return { ok: false, reason: "payment_unavailable" };
+    }
+    if (joinAttemptId && retryName) {
+      const name = retryName;
+      // Record only a proposal, on the still-unpaid row. The checkout link
+      // is not returned until its name can be matched at settlement.
+      const remembered = await db.transaction(async (tx) => {
+        const [pending] = await tx.select({ id: memberships.id }).from(memberships).where(and(
+          eq(memberships.memberId, memberId), eq(memberships.status, "pending"),
+          eq(memberships.renewalType, "auto"), isNull(memberships.startedAt), isNull(memberships.stripeSubscriptionId),
+        )).for("update");
+        if (!pending) return false;
+        await tx.insert(pendingJoinNames).values({
+          attemptId: joinAttemptId, membershipId: pending.id,
+          ...name,
+        });
+        return true;
+      });
+      if (!remembered) return { ok: false, reason: "payment_unavailable" };
     }
     checkoutUrl = checkout.url;
   }
@@ -1451,6 +1474,8 @@ const PENDING_GRACE_DAYS = 7;
  *  many rows were removed. */
 export async function expireStalePendingJoins(graceDays: number = PENDING_GRACE_DAYS): Promise<number> {
   const cutoff = new Date(Date.now() - graceDays * 24 * 60 * 60 * 1000);
+  // An intervening staff update can keep the membership beyond the cart's lifetime.
+  await db.delete(pendingJoinNames).where(lt(pendingJoinNames.createdAt, cutoff));
   const activeMembers = db.select({ id: memberships.memberId }).from(memberships).where(eq(memberships.status, "active"));
   return db.transaction(async (tx) => {
     const removed = await tx

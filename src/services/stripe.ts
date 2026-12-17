@@ -401,6 +401,7 @@ export async function createCombinedCheckout(
  * never stops a member paying; the payment's own customer replaces it.
  */
 export async function createMembershipCheckout(args: {
+  joinAttemptId?: string;
   memberId: string;
   tierId: string;
   stripePriceId: string;
@@ -438,6 +439,7 @@ export async function createMembershipCheckout(args: {
   const metadata = {
     memberId: args.memberId,
     tierId: args.tierId,
+    ...(args.joinAttemptId ? { joinAttemptId: args.joinAttemptId } : {}),
     ...(args.rejoin ? { rejoinMemberId: args.memberId, rejoinMarketingOptIn: args.rejoin.marketingOptIn ? "1" : "0" } : {}),
   };
   const open = (customer: string | null) =>

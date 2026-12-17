@@ -398,13 +398,29 @@ describe.skipIf(!hasDb)("membership: one membership, one payment (integration)",
     expect(person!.stripeCustomerId, "billed through the kept subscription's customer").toBe("cus_cs_fake_1");
   });
 
+  it.each(["invoice", "session"])("uses the paid retry name only after payment (%s first)", async (first) => {
+    const fields = { firstName: "Earlier", lastName: "Applicant", email: "retry@example.org" };
+    await press(null, fields);
+    await press(null, { ...fields, firstName: "Actual", lastName: "Joiner" });
+    const record = async () => (await db.select().from(schema.members).where(eq(schema.members.email, fields.email)))[0]!;
+    expect((await record()).firstName).toBe("Earlier");
+    expect(JSON.stringify(created[1]!.metadata)).not.toContain("Actual");
+    payOnStripe("cs_fake_2");
+    await deliver(first === "invoice" ? invoicePaid("cs_fake_2") : completed("cs_fake_2"));
+    expect(await record()).toMatchObject({ firstName: "Actual", lastName: "Joiner", fullName: "Actual Joiner" });
+    expect(await db.select().from(schema.pendingJoinNames)).toEqual([]);
+    await db.update(schema.members).set({ fullName: "Updated independently" }).where(eq(schema.members.email, fields.email));
+    await deliver(first === "invoice" ? completed("cs_fake_2") : invoicePaid("cs_fake_2"));
+    expect((await record()).fullName).toBe("Updated independently");
+  });
+
   it("a new joiner's second page settling late, its invoice first, is still the one given back", async () => {
     // Signed out, two tabs. The first press makes the account; the second
     // resumes the unfinished join.
     const fields = { firstName: "Irvin", lastName: "Yalom", email: "irvin.yalom@example.org" };
     await press(null, fields);
     const [joiner] = await db.select({ id: schema.members.id }).from(schema.members).where(eq(schema.members.email, fields.email));
-    await twoOpenPagesAfterFirst(joiner!.id, fields);
+    await twoOpenPagesAfterFirst(joiner!.id, { ...fields, firstName: "Losing" });
 
     payOnStripe("cs_fake_1");
     payOnStripe("cs_fake_2");
@@ -415,6 +431,7 @@ describe.skipIf(!hasDb)("membership: one membership, one payment (integration)",
     await deliver(invoicePaid("cs_fake_1"));
     await deliver(completed("cs_fake_2"));
 
+    expect((await db.select().from(schema.members).where(eq(schema.members.id, joiner!.id)))[0]!.firstName).toBe(fields.firstName);
     const rows = await rowsOf(joiner!.id);
     expect(rows.map((r) => [r.status, r.stripeSubscriptionId])).toEqual([["active", subOf("cs_fake_1")]]);
     expect(cancelled).toEqual([subOf("cs_fake_2")]);

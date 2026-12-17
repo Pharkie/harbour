@@ -1,10 +1,10 @@
 import type Stripe from "stripe";
-import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { baseUrl } from "../lib/env.js";
 import { UUID_RE } from "../lib/ids.js";
-import { accreditationSubmissions, auditLog, contributions, giftAidDeclarations, members, membershipPeriods, memberships, membershipTiers } from "../db/schema/index.js";
+import { accreditationSubmissions, authCredentials, pendingJoinNames, auditLog, contributions, giftAidDeclarations, members, membershipPeriods, memberships, membershipTiers } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
 
 import { recordAudit } from "./audit.js";
@@ -430,11 +430,30 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
     const tierCols = forPending
       ? {}
       : { ...(s.tierId ? { tierId: s.tierId } : {}), ...(existing[0].pendingTierId && s.tierId ? NO_PENDING_MOVE : {}) };
-    const written = await db
-      .update(memberships)
-      .set({ status: "active", stripeSubscriptionId: s.subscriptionId, renewalType: "auto", updatedAt: new Date(), ...(startNow ? { startedAt: new Date() } : {}), ...tierCols })
-      .where(and(eq(memberships.id, existing[0].id), holder ? eq(memberships.memberId, holder) : undefined, held ? eq(memberships.stripeSubscriptionId, held) : isNull(memberships.stripeSubscriptionId)))
-      .returning({ id: memberships.id });
+    const row = existing[0];
+    const written = await db.transaction(async (tx) => {
+      const activated = await tx
+        .update(memberships)
+        .set({ status: "active", stripeSubscriptionId: s.subscriptionId, renewalType: "auto", updatedAt: new Date(), ...(startNow ? { startedAt: new Date() } : {}), ...tierCols })
+        .where(and(eq(memberships.id, row.id), holder ? eq(memberships.memberId, holder) : undefined, held ? eq(memberships.stripeSubscriptionId, held) : isNull(memberships.stripeSubscriptionId)))
+        .returning({ id: memberships.id });
+      if (!activated.length || !startNow || row.status !== "pending") return activated;
+
+      // Only the first successful activation can consume the proposed names.
+      // A duplicate delivery, a losing payment or a different membership cannot.
+      const attempts = await tx.delete(pendingJoinNames).where(eq(pendingJoinNames.membershipId, row.id)).returning();
+      const paid = attempts.find((attempt) => attempt.attemptId === s.joinAttemptId);
+      if (paid && holder && holder === s.memberId) {
+        const { firstName, lastName } = paid;
+        await tx.update(members).set({ firstName, lastName, fullName: `${firstName} ${lastName}`, updatedAt: new Date() }).where(and(
+          eq(members.id, holder), eq(members.filingState, "member"), isNull(members.deletedAt),
+          notExists(tx.select({ id: authCredentials.id }).from(authCredentials).where(and(
+            eq(authCredentials.memberId, holder), eq(authCredentials.type, "password"),
+          ))),
+        ));
+      }
+      return activated;
+    });
     if (!written.length) return applySettlement(s);
     if (pendingPaid) {
       const { applyPendingTierMove } = await import("./pending-tier-move.js");
@@ -699,6 +718,7 @@ async function applyRenewMembership(s: Extract<Settlement, { kind: "renew_member
         subscriptionId: s.subscriptionId,
         customerId: s.customerId ?? null,
         memberId: adoptee,
+        ...(s.joinAttemptId ? { joinAttemptId: s.joinAttemptId } : {}),
         tierId: s.subscriptionTierId ?? null,
         rejoinMemberId: null,
         rejoinMarketingOptIn: false,

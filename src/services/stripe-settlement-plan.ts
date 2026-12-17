@@ -25,6 +25,7 @@ export type Settlement =
     }
   | {
       kind: "activate_membership";
+      joinAttemptId?: string;
       subscriptionId: string;
       customerId: string | null;
       memberId: string | null;
@@ -85,6 +86,7 @@ export type Settlement =
        */
       subscriptionMemberId?: string | null;
       subscriptionTierId?: string | null;
+      joinAttemptId?: string;
       /** The invoice's `created` — the staleness floor the adoption path hands to
        *  `activate_membership`, the same guard a Checkout Session gets. */
       occurredAt?: Date | null;
@@ -307,8 +309,12 @@ export function planSettlement(event: Stripe.Event): Settlement {
       if (s.mode === "subscription") {
         const subscriptionId = idOf(s.subscription);
         if (!subscriptionId) return { kind: "ignore", reason: "subscription session without subscription id" };
+        const joinAttemptId = asString(s.metadata?.joinAttemptId);
+        // With delayed payment the paid invoice will settle this attempt.
+        if (joinAttemptId && s.payment_status === "unpaid") return { kind: "ignore", reason: "join attempt awaits payment" };
         return {
           kind: "activate_membership",
+          ...(joinAttemptId ? { joinAttemptId } : {}),
           subscriptionId,
           customerId: idOf(s.customer),
           memberId: asString(s.metadata?.memberId) ?? asString(s.client_reference_id),
@@ -379,6 +385,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
       const ends = (inv.lines?.data ?? []).map((l) => secondsToDate(l?.period?.end)).filter((d): d is Date => d != null);
       const periodEnd = ends.length ? new Date(Math.max(...ends.map((d) => d.getTime()))) : null;
       const meta = invoiceSubscriptionMetadata(inv);
+      const joinAttemptId = asString(meta.joinAttemptId);
       // billing_reason distinguishes the first invoice ("subscription_create",
       // which the activate_membership welcome covers) from a true renewal
       // ("subscription_cycle") — only the latter gets a renewal receipt.
@@ -390,6 +397,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
         billingReason: asString((inv as unknown as { billing_reason?: unknown }).billing_reason),
         amountPaidPennies: typeof inv.amount_paid === "number" ? inv.amount_paid : null,
         customerId: idOf(inv.customer),
+        ...(joinAttemptId ? { joinAttemptId } : {}),
         subscriptionMemberId: asString(meta.memberId),
         subscriptionTierId: asString(meta.tierId),
         occurredAt: secondsToDate((inv as unknown as { created?: unknown }).created),
