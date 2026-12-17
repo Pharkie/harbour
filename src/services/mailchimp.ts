@@ -128,9 +128,11 @@ export async function setMemberTags(audienceId: string, email: string, tags: { n
  * subscriber — losing the very record we're trying to honour. Archiving stops the
  * mail and keeps the history.
  */
-export async function archiveMember(audienceId: string, email: string): Promise<McOk> {
+export async function archiveMember(audienceId: string, email: string, opts: { reportMissing?: boolean } = {}): Promise<McOk> {
   if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
   const res = await api(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}`, { method: "DELETE" });
+  // A retired address may have been edited independently in the audience.
+  if (!res.ok && res.status === 404 && opts.reportMissing) return { ok: false, reason: "not_found" };
   // Already gone / never there is success — archiving is meant to be idempotent.
   if (!res.ok && res.status !== 404) return { ok: false, reason: "error", detail: res.detail };
   return { ok: true };

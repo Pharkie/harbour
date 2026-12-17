@@ -253,6 +253,12 @@ office.
 - Someone who loses consent in Harbour is **archived** in Mailchimp (not deleted —
   deletion is permanent and loses their unsubscribe history).
 
+A confirmed change of sign-in email or an edit by staff also archives the
+former address. If the audience is configured and Harbour cannot confirm the
+archive, check the Mailchimp note on the person's record before sending a
+newsletter or erasing the record. Look for changes made inside Mailchimp
+and verify ownership before acting. Another person may now use the address.
+
 ## 🛑 The webhook NEVER changes a sign-in email
 
 `upemail` (a member changing their address inside Mailchimp) is **recorded as a note
