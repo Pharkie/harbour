@@ -10,7 +10,7 @@ export const prerender = false;
 export const GET: APIRoute = async () => {
   const dbOk = await pingDb();
   return Response.json(
-    { status: dbOk ? "ok" : "degraded", db: dbOk ? "up" : "down", time: new Date().toISOString() },
-    { status: dbOk ? 200 : 503 },
+    { status: dbOk ? "ok" : "degraded" },
+    { status: dbOk ? 200 : 503, headers: { "Cache-Control": "no-store" } },
   );
 };
