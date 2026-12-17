@@ -374,7 +374,28 @@ describe.skipIf(!hasDb)("proposing a session (integration)", () => {
     await db.update(schema.members).set({ email: "vacant@example.org" }).where(drizzle.eq(schema.members.id, other.id));
     expect(await svc.proposalsForExport(next!.id)).toEqual([]);
     expect(await svc.proposalsForExport(other.id)).toEqual([]);
-    // Existing review policy allows a deliberate link after joining.
+    // A reviewer who saw the first match cannot link its replacement.
+    expect(await proposalRow(id)).toMatchObject({ guestReviewRequired: true, guestRecordId: null, memberId: null });
+    await expect(svc.linkProposalToMember(admin, a.eventId, id)).rejects.toMatchObject({ code: "invalid" });
+    expect(await svc.memberProposalHoldings(other.id)).toMatchObject({ count: 0 });
+  });
+
+  it("erasing the first later account prevents a stale review linking its replacement", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a, "vacant@example.org");
+    const [next] = await db.insert(schema.members).values({ email: "vacant@example.org", firstName: "Another", lastName: "Person" }).returning();
+    const { eraseMember } = await import("../../src/services/member-erase.js");
+    expect(await eraseMember(staff, next!.id, "Another Person")).toEqual({ ok: true });
+    await db.update(schema.members).set({ email: "vacant@example.org" }).where(drizzle.eq(schema.members.id, other.id));
+    expect(await proposalRow(id)).toMatchObject({ guestReviewRequired: true, guestRecordId: null, memberId: null });
+    await expect(svc.linkProposalToMember(admin, a.eventId, id)).rejects.toMatchObject({ code: "invalid" });
+    expect(await svc.proposalsForExport(other.id)).toEqual([]);
+  });
+
+  it("a reviewer can still link a guest who joins and keeps the address", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a, "joining@example.org");
+    await db.update(schema.members).set({ email: "joining@example.org" }).where(drizzle.eq(schema.members.id, other.id));
     expect((await svc.linkProposalToMember(admin, a.eventId, id)).proposer.memberId).toBe(other.id);
     expect(await svc.memberProposalHoldings(other.id)).toMatchObject({ count: 1 });
   });

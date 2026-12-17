@@ -57,6 +57,13 @@
       "when": 1797463639113,
       "tag": "20261216T232719_proposal_later_registration",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797506688441,
+      "tag": "20261217T112448_proposal_reassigned_address",
+      "breakpoints": true
     }
   ]
 }
