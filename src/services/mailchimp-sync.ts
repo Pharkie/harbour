@@ -1,7 +1,7 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { emailSuppressions, mailchimpCampaigns, memberCommunications, memberNotes, members } from "../db/schema/index.js";
+import { emailSuppressions, extensionSettings, mailchimpCampaigns, memberCommunications, memberNotes, members } from "../db/schema/index.js";
 import { consentingPeople, mailableSharedViews } from "./campaigns.js";
 import { extensionConfig, extensionLive, recordExtensionSync } from "./extensions.js";
 import { accountBillableContacts, archiveMember, audienceStats, campaignRecipients, deleteMemberPermanently, isMailchimpConfigured, listAudienceEmails, listSentCampaigns, planHeadroom, setMemberTags, upsertMember, verifyAudience } from "./mailchimp.js";
@@ -160,16 +160,21 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
     let synced = 0;
     let failed = 0;
     for (const p of people) {
-      const res = await upsertMember(audienceId, { email: p.email, firstName: p.first, lastName: p.last });
-      if (!res.ok) {
+      const written = await withCurrentAddress(p.id, p.email, async () => {
+        const res = await upsertMember(audienceId, { email: p.email, firstName: p.first, lastName: p.last });
+        if (!res.ok) return false;
+        // Send every managed tag with an explicit active/inactive, so LOSING a
+        // view removes the tag rather than leaving it stuck on for ever. Tags the
+        // office created by hand in Mailchimp aren't in this list and are untouched.
+        const mine = tagsByPerson.get(p.id) ?? new Set<string>();
+        if (allTags.length) await setMemberTags(audienceId, p.email, allTags.map((t) => ({ name: t, active: mine.has(t) })));
+        return true;
+      });
+      if (written === null) continue;
+      if (!written) {
         failed += 1;
         continue;
       }
-      // Send every managed tag with an explicit active/inactive, so LOSING a
-      // view removes the tag rather than leaving it stuck on for ever. Tags the
-      // office created by hand in Mailchimp aren't in this list and are untouched.
-      const mine = tagsByPerson.get(p.id) ?? new Set<string>();
-      if (allTags.length) await setMemberTags(audienceId, p.email, allTags.map((t) => ({ name: t, active: mine.has(t) })));
       synced += 1;
     }
 
@@ -222,6 +227,50 @@ async function archiveNoLongerConsenting(audienceId: string, reachable: Set<stri
   return archived;
 }
 
+/** Save the office follow-up with the change. Only a confirmed archive
+ * clears it. Crashes, a disabled extension and an address edited independently
+ * in the audience all leave a visible task that goes with the person's record. */
+export async function prepareAddressRetirement(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  memberId: string,
+  previous: string,
+  next: string,
+): Promise<(() => Promise<void>) | undefined> {
+  const email = previous.trim().toLowerCase();
+  if (!email || email === next.trim().toLowerCase()) return;
+  const [config] = await tx.select({ settings: extensionSettings.settings }).from(extensionSettings).where(eq(extensionSettings.key, KEY));
+  const audience = config?.settings?.audienceId;
+  if (!audience) return;
+  const body = `Check Mailchimp for the former address ${email} before the next newsletter. Confirm it still belongs to this person before archiving it. Check for changes made in Mailchimp too.`;
+  const [note] = await tx.insert(memberNotes).values({ memberId, author: "Mailchimp", body }).returning({ id: memberNotes.id });
+  return async () => {
+    try {
+      const state = await ready();
+      if (!state.ok || state.audienceId !== audience || refusesLiveWrite(audience, undefined)) return;
+      await db.transaction(async (guard) => {
+        // Same address lock as members_earlier_guest_proposals. A new holder
+        // cannot take the address between this check and Mailchimp's reply.
+        await guard.execute(sql`select pg_advisory_xact_lock(hashtextextended('proposal:' || lower(trim(${email})), 0))`);
+        const [holder] = await guard.select({ id: members.id }).from(members).where(sql`lower(trim(${members.email})) = ${email}`).limit(1);
+        if (holder) return;
+        const archived = await archiveMember(audience, email, { reportMissing: true });
+        if (archived.ok) await guard.delete(memberNotes).where(and(eq(memberNotes.id, note!.id), eq(memberNotes.body, body)));
+      });
+    } catch {
+      // The sign-in email is already changed. Leave the office note in place.
+    }
+  };
+}
+
+/** A nightly audience can be minutes old. Serialise a write with changes
+ * to this person's address so a stale upsert cannot undo an archive. */
+async function withCurrentAddress(id: string, email: string, write: () => Promise<boolean>): Promise<boolean | null> {
+  return db.transaction(async (tx) => {
+    const [person] = await tx.select({ id: members.id }).from(members).where(and(eq(members.id, id), eq(members.email, email))).for("share");
+    return person ? write() : null;
+  });
+}
+
 /** Whether erasing a person reaches Mailchimp (live extension, key, audience, and
  *  a write the audience rules allow). Unconfigured, as on dev, is quietly no. */
 export async function mailchimpErasureApplies(): Promise<boolean> {
@@ -271,8 +320,12 @@ export async function syncMailchimpMember(memberId: string, opts: { confirmedLiv
     if (!m) return;
     const [suppressed] = await db.select({ email: emailSuppressions.email }).from(emailSuppressions).where(eq(emailSuppressions.email, m.email)).limit(1);
     const reachable = m.optIn && !m.deletedAt && !suppressed;
-    if (reachable) await upsertMember(state.audienceId, { email: m.email, firstName: m.first, lastName: m.last });
-    else await archiveMember(state.audienceId, m.email);
+    await withCurrentAddress(m.id, m.email, async () => {
+      const result = reachable
+        ? await upsertMember(state.audienceId, { email: m.email, firstName: m.first, lastName: m.last })
+        : await archiveMember(state.audienceId, m.email);
+      return result.ok;
+    });
   } catch {
     // Best-effort: a Mailchimp problem must never break the Harbour action that
     // triggered it (saving a profile, clicking unsubscribe).
