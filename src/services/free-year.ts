@@ -506,7 +506,7 @@ export async function approveFreeYear(actor: Actor, memberId: string, now: Date 
 
   const freeUntil = introductoryEnd(now, row.freeMonths!);
 
-  await db
+  const [approved] = await db
     .update(memberships)
     .set({
       status: "active",
@@ -524,7 +524,15 @@ export async function approveFreeYear(actor: Actor, memberId: string, now: Date 
       introductoryDeclinedReason: null,
       updatedAt: now,
     })
-    .where(eq(memberships.id, row.membershipId));
+    .where(and(
+      eq(memberships.id, row.membershipId),
+      eq(memberships.memberId, memberId),
+      eq(memberships.tierId, row.tierId),
+      eq(memberships.status, "pending"),
+      isNull(memberships.stripeSubscriptionId),
+    ))
+    .returning({ id: memberships.id });
+  if (!approved) throw new ServiceError("invalid", "This membership has changed. Reload it before approving a free year.");
 
   await recordAudit({
     actor,
