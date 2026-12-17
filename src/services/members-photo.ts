@@ -11,8 +11,8 @@ import { deleteObject, putObject } from "./storage.js";
 
 // ── Member photos (headshots for the public directory + admin) ───────────
 //
-// Bytes live in object storage at members/<id>/avatar.<ext>; the storage key
-// is members.avatarPath. Upload/remove are staff actions (the admin record);
+// Staff uploads use members/<id>/avatar.<ext> in object storage. The active
+// storage key is members.avatarPath. Upload/remove are staff actions (the admin record);
 // serving is gated like the rest of the profile: public only when the member
 // has opted into the directory, else staff or the member themself.
 
@@ -68,12 +68,9 @@ export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: U
   if (!PHOTO_EXT[mime]) return { ok: false, reason: "bad_type" };
   if (bytes.length === 0 || bytes.length > MAX_PHOTO_BYTES) return { ok: false, reason: "too_big" };
   if (!UUID_RE.test(memberId)) return { ok: false, reason: "not_found" };
-  const [m] = await db
-    .select({ id: members.id, avatarPath: members.avatarPath })
-    .from(members)
-    .where(and(eq(members.id, memberId), isNull(members.deletedAt)))
-    .limit(1);
-  if (!m) return { ok: false, reason: "not_found" };
+  const person = and(eq(members.id, memberId), isNull(members.deletedAt));
+  const [existing] = await db.select({ id: members.id }).from(members).where(person).limit(1);
+  if (!existing) return { ok: false, reason: "not_found" };
 
   let down: Downscaled;
   try {
@@ -82,16 +79,20 @@ export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: U
     return { ok: false, reason: "bad_type" }; // unreadable / not a real image
   }
   const key = `members/${memberId}/avatar.${down.ext}`;
-  if (!(await putObject(key, down.bytes, down.contentType))) return { ok: false, reason: "storage" };
-  // 🛑 Extension changed: the old object must go. One that will not delete is one
-  // no row names any more, which an erasure cannot find: the column stays on it,
-  // the new object goes, and the request fails.
-  if (m.avatarPath && m.avatarPath !== key && !(await deleteObject(m.avatarPath, { everywhere: true }))) {
-    await deleteObject(key, { everywhere: true });
-    return { ok: false, reason: "storage" };
-  }
-  await db.update(members).set({ avatarPath: key }).where(eq(members.id, memberId));
-  return { ok: true };
+  return db.transaction<PhotoUploadResult>(async (tx) => {
+    // The import can attach a portrait during decoding. Hold the row from the
+    // current pointer read through replacement so the import cannot attach in between.
+    const [current] = await tx.select({ avatarPath: members.avatarPath }).from(members).where(person).for("update");
+    if (!current) return { ok: false, reason: "not_found" };
+    if (!(await putObject(key, down.bytes, down.contentType))) return { ok: false, reason: "storage" };
+    // If the superseded object cannot be deleted, keep its pointer so erasure can find it.
+    if (current.avatarPath && current.avatarPath !== key && !(await deleteObject(current.avatarPath, { everywhere: true }))) {
+      await deleteObject(key, { everywhere: true });
+      return { ok: false, reason: "storage" };
+    }
+    await tx.update(members).set({ avatarPath: key }).where(eq(members.id, memberId));
+    return { ok: true };
+  });
 }
 
 /** Remove a member's headshot (storage object + pointer). Staff, or the member themself. */
