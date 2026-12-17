@@ -677,7 +677,6 @@ export async function resolveProposalPrivacy(actor: Actor, eventId: string, prop
   if (!UUID_RE.test(proposalId) || typeof memberId !== "string" || !UUID_RE.test(memberId)) {
     throw new ServiceError("invalid", "Choose a person for this proposal.");
   }
-  const action = "event.proposal_privacy_resolved";
   const auditId = await withProposalPrivacyLock(memberId, async (tx) => {
     // Match the person the reviewer saw, never a lookup by guest email.
     // Lock the person first, as address changes and merges do.
@@ -693,9 +692,9 @@ export async function resolveProposalPrivacy(actor: Actor, eventId: string, prop
       .returning({ id: eventProposals.id });
     if (!changed) throw new ServiceError("invalid", "This proposal is no longer awaiting review. Reload the proposal.");
     await tx.delete(eventProposalClaims).where(eq(eventProposalClaims.proposalId, proposalId));
-    return recordAuditIn(tx, { actor, action, subjectId: memberId, detail: { eventId, proposalId, memberId, reference } });
+    return recordAuditIn(tx, { actor, action: "event.proposal_privacy_resolved", subjectId: memberId, detail: { eventId, proposalId, memberId, reference } });
   });
-  await announceAudit(auditId, action);
+  await announceAudit(auditId, "event.proposal_privacy_resolved");
   return getProposal(actor, eventId, proposalId);
 }
 
