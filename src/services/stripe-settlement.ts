@@ -4,7 +4,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } 
 import { db } from "../db/client.js";
 import { baseUrl } from "../lib/env.js";
 import { UUID_RE } from "../lib/ids.js";
-import { accreditationSubmissions, auditLog, contributions, giftAidDeclarations, members, membershipPeriods, memberships, membershipTiers } from "../db/schema/index.js";
+import { accreditationSubmissions, auditLog, contributions, paymentDisputes, giftAidDeclarations, members, membershipPeriods, memberships, membershipTiers } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
 
 import { recordAudit } from "./audit.js";
@@ -190,8 +190,9 @@ export async function applySettlement(s: Settlement): Promise<Applied> {
       return applyPaymentFailed(s);
     case "payment_action_required":
       return applyPaymentActionRequired(s);
+    case "record_dispute":
     case "record_refund":
-      return applyRecordRefund(s);
+      return applyMoneyReturned(s);
     case "record_card":
       return applyRecordCard(s);
     case "release_expired_booking":
@@ -1030,8 +1031,35 @@ async function applyPaymentActionRequired(s: Extract<Settlement, { kind: "paymen
   return { applied: s.kind, changed: rows.length };
 }
 
-/** `applySettlement` for a `record_refund` settlement. */
-async function applyRecordRefund(s: Extract<Settlement, { kind: "record_refund" }>): Promise<Applied> {
+type ReturnedMoney = Extract<Settlement, { kind: "record_refund" | "record_dispute" }>;
+
+async function applyMoneyReturned(s: ReturnedMoney): Promise<Applied> {
+  const result = await db.transaction((tx) => allocateReturn(tx, s));
+  const { changed, refundedNow, refundedRows, harbourOwn } = result;
+  // A chargeback is not a refund issued by staff. No refund email or second payment.
+  if (s.kind === "record_dispute") return { applied: s.kind, changed };
+  // 🛑 THE PAYER HEARS ABOUT A DASHBOARD REFUND, AND ONLY A DASHBOARD ONE.
+  // Stripe's own refund email is off, so without this a refund the office
+  // issued for anything but a cancellation reaches nobody. Harbour's own
+  // refunds arrive already carried (above) and stop there, as does a row
+  // with `refunded_at` and no amount (an older Harbour claim); the
+  // cancellation email has already said what happened to the money. Read off
+  // `sharing`, before this settlement's writes. Keyed on the refund id, else
+  // the running total, which a replay repeats and a second partial changes.
+  if (changed > 0 && refundedNow > 0 && !harbourOwn) {
+    try {
+      const { payerOf, sendRefundNotice } = await import("./payment-emails.js");
+      const payer = await payerOf(refundedRows);
+      if (payer) await sendRefundNotice({ memberId: payer, refundedPennies: refundedNow, contributionIds: refundedRows, ref: s.refundId ?? `${s.paymentIntentId}:${s.refundedPennies}` });
+    } catch {
+      // The ledger is right; the notice is best-effort, like every send here.
+    }
+  }
+  return { applied: s.kind, changed };
+}
+
+async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], s: ReturnedMoney) {
+  const empty = { changed: 0, refundedNow: 0, refundedRows: [] as string[], harbourOwn: false };
   // Refunds issued outside Harbour (the Stripe dashboard). Stripe sends the
   // running TOTAL refunded on the charge.
   //
@@ -1043,11 +1071,26 @@ async function applyRecordRefund(s: Extract<Settlement, { kind: "record_refund" 
   // refund of the gift would stamp `refunded_at` on the booking, the claim
   // `refundContribution` reads, so the attendee's later refund would never be
   // paid.
-  const sharing = await db
+  const sharing = await tx
     .select({ id: contributions.id, amountPennies: contributions.amountPennies, refundAmountPennies: contributions.refundAmountPennies, refundedAt: contributions.refundedAt })
     .from(contributions)
-    .where(eq(contributions.stripePaymentIntentId, s.paymentIntentId));
-  if (!sharing.length) return { applied: s.kind, changed: 0 };
+    .where(eq(contributions.stripePaymentIntentId, s.paymentIntentId))
+    .orderBy(contributions.id)
+    .for("update");
+  if (!sharing.length) return empty;
+  if (s.kind === "record_dispute") {
+    // The dispute and any resulting ledger changes commit together. A late
+    // created event cannot reopen a closed dispute, even on a duplicate delivery.
+    const saved = await tx.insert(paymentDisputes).values({
+      disputeId: s.disputeId, paymentIntentId: s.paymentIntentId, amountPennies: s.amountPennies, outcome: s.outcome,
+    }).onConflictDoUpdate({
+      target: paymentDisputes.disputeId,
+      set: { outcome: s.outcome, amountPennies: s.amountPennies },
+      setWhere: and(eq(paymentDisputes.outcome, "open"), eq(paymentDisputes.paymentIntentId, s.paymentIntentId), ne(paymentDisputes.outcome, s.outcome)),
+    }).returning({ id: paymentDisputes.disputeId });
+    if (!saved.length) return empty;
+    if (s.outcome !== "lost") return { ...empty, changed: 1 };
+  }
 
   // 🛑 WHAT A ROW ALREADY CARRIES IS ALREADY ACCOUNTED FOR; only the part of
   // the charge's running total that no row carries yet is new. That makes
@@ -1058,10 +1101,19 @@ async function applyRecordRefund(s: Extract<Settlement, { kind: "record_refund" 
   // second dashboard partial still lands: its increase is new.
   const carried = (r: (typeof sharing)[number]) => r.refundAmountPennies ?? 0;
   const room = (r: (typeof sharing)[number]) => r.amountPennies - carried(r);
-  const unattributed = s.refundedPennies - sharing.reduce((a, r) => a + carried(r), 0);
+  // A lost dispute is an incremental debit. Stripe's dashboard refund
+  // total excludes chargebacks, whereas our ledger already includes them.
+  let unattributed: number;
+  if (s.kind === "record_dispute") {
+    unattributed = s.amountPennies;
+  } else {
+    const lost = await tx.select({ amount: paymentDisputes.amountPennies }).from(paymentDisputes)
+      .where(and(eq(paymentDisputes.paymentIntentId, s.paymentIntentId), eq(paymentDisputes.outcome, "lost")));
+    unattributed = s.refundedPennies + lost.reduce((sum, r) => sum + r.amount, 0) - sharing.reduce((a, r) => a + carried(r), 0);
+  }
   const pool = sharing.filter((r) => room(r) > 0);
   const poolRoom = pool.reduce((a, r) => a + room(r), 0);
-  if (!pool.length || poolRoom <= 0 || unattributed <= 0) return { applied: s.kind, changed: 0 };
+  if (!pool.length || poolRoom <= 0 || unattributed <= 0) return empty;
   const spread = Math.min(unattributed, poolRoom);
 
   // PRO-RATA: a charge-level refund says how much went back, never which of
@@ -1084,7 +1136,7 @@ async function applyRecordRefund(s: Extract<Settlement, { kind: "record_refund" 
     if (add <= 0) continue;
     const total = carried(r) + add;
     const full = total >= r.amountPennies;
-    await db
+    await tx
       .update(contributions)
       .set({
         // Only a row covered IN FULL is a refunded row. A partial keeps
@@ -1093,11 +1145,7 @@ async function applyRecordRefund(s: Extract<Settlement, { kind: "record_refund" 
         // `refund_amount_pennies` either way.
         ...(full ? { status: "refunded" as const, refundedAt: sql`coalesce(${contributions.refundedAt}, now())` } : {}),
         refundAmountPennies: total,
-        stripeRefundId: s.refundId,
-        // Clearing the note is the point: a row flagged "refund owed — needs
-        // attention in Stripe" has now HAD that attention, so it must drop off
-        // the Sales report's owed list instead of sitting there for ever.
-        refundNote: null,
+        ...(s.kind === "record_refund" ? { stripeRefundId: s.refundId, refundNote: null } : {}),
       })
       .where(eq(contributions.id, r.id));
     changed += 1;
@@ -1105,25 +1153,7 @@ async function applyRecordRefund(s: Extract<Settlement, { kind: "record_refund" 
     refundedRows.push(r.id);
   }
 
-  // 🛑 THE PAYER HEARS ABOUT A DASHBOARD REFUND, AND ONLY A DASHBOARD ONE.
-  // Stripe's own refund email is off, so without this a refund the office
-  // issued for anything but a cancellation reaches nobody. Harbour's own
-  // refunds arrive already carried (above) and stop there, as does a row
-  // with `refunded_at` and no amount (an older Harbour claim); the
-  // cancellation email has already said what happened to the money. Read off
-  // `sharing`, before this settlement's writes. Keyed on the refund id, else
-  // the running total, which a replay repeats and a second partial changes.
-  const harbourOwn = pool.some((r) => r.refundedAt != null);
-  if (changed > 0 && refundedNow > 0 && !harbourOwn) {
-    try {
-      const { payerOf, sendRefundNotice } = await import("./payment-emails.js");
-      const payer = await payerOf(refundedRows);
-      if (payer) await sendRefundNotice({ memberId: payer, refundedPennies: refundedNow, contributionIds: refundedRows, ref: s.refundId ?? `${s.paymentIntentId}:${s.refundedPennies}` });
-    } catch {
-      // The ledger is right; the notice is best-effort, like every send here.
-    }
-  }
-  return { applied: s.kind, changed };
+  return { changed, refundedNow, refundedRows, harbourOwn: pool.some((r) => r.refundedAt != null) };
 }
 
 /** `applySettlement` for a `record_card` settlement. */

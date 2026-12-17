@@ -153,3 +153,15 @@ export const giftAidScheduleItems = pgTable("gift_aid_schedule_items", {
   declarationId: uuid("declaration_id").notNull().references(() => giftAidDeclarations.id, { onDelete: "cascade" }),
   pennies: integer("pennies").notNull(),
 }, (t) => [primaryKey({ columns: [t.scheduleId, t.declarationId] })]);
+
+/** A dispute covers a Stripe payment, including any companion gift. */
+export const paymentDisputes = pgTable(
+  "payment_disputes",
+  {
+    disputeId: text("dispute_id").primaryKey(),
+    paymentIntentId: text("payment_intent_id").notNull(),
+    amountPennies: integer("amount_pennies").notNull(),
+    outcome: text("outcome").$type<"open" | "won" | "lost">().notNull(),
+  },
+  (t) => [index("payment_disputes_intent_idx").on(t.paymentIntentId)],
+);

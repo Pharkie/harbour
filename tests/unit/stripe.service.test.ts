@@ -261,6 +261,20 @@ describe("planSettlement — a renewal waiting on the member's bank (3D Secure)"
   });
 });
 
+describe("payment disputes", () => {
+  const fields = { id: "du_1", payment_intent: "pi_1", amount: 5000, currency: "gbp" };
+  it("distinguishes an opening, a win and a loss", () => {
+    expect(planSettlement(event("charge.dispute.created", fields))).toEqual({
+      kind: "record_dispute", disputeId: "du_1", paymentIntentId: "pi_1", amountPennies: 5000, outcome: "open",
+    });
+    for (const status of ["won", "lost"]) {
+      expect(planSettlement(event("charge.dispute.closed", { ...fields, status }))).toMatchObject({ kind: "record_dispute", outcome: status });
+    }
+    expect(planSettlement(event("charge.dispute.closed", { ...fields, status: "unknown" })).kind).toBe("ignore");
+    expect(planSettlement(event("charge.dispute.created", { ...fields, payment_intent: null })).kind).toBe("ignore");
+  });
+});
+
 describe("planSettlement — refunds issued in the Stripe dashboard", () => {
   // The Sales report's own note tells staff a flagged payment "needs attention
   // in Stripe". A refund made there has to reach the contribution, or it looks

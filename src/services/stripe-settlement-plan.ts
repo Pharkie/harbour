@@ -154,6 +154,7 @@ export type Settlement =
    * the Sales report's "needs attention in Stripe" note sends staff). Without it
    * the contribution stays `succeeded` with no refund amount, overstating Net.
    */
+  | { kind: "record_dispute"; disputeId: string; paymentIntentId: string; amountPennies: number; outcome: "open" | "won" | "lost" }
   | { kind: "record_refund"; paymentIntentId: string; refundedPennies: number; refundId: string | null }
   /**
    * The card on file changed: the member replaced it in the Billing Portal, or
@@ -472,6 +473,19 @@ export function planSettlement(event: Stripe.Event): Settlement {
         latestInvoiceId: idOf((sub as unknown as { latest_invoice?: unknown }).latest_invoice),
         occurredAt: secondsToDate(event.created),
       };
+    }
+    case "charge.dispute.created":
+    case "charge.dispute.closed": {
+      const dispute = event.data.object as Stripe.Dispute;
+      const paymentIntentId = idOf(dispute.payment_intent);
+      if (!paymentIntentId || !dispute.id || !Number.isSafeInteger(dispute.amount) || dispute.amount <= 0 || dispute.currency !== "gbp") {
+        return { kind: "ignore", reason: "dispute without a GBP payment and amount" };
+      }
+      const outcome = event.type === "charge.dispute.created" ? "open"
+        : dispute.status === "lost" ? "lost"
+        : dispute.status === "won" || dispute.status === "warning_closed" ? "won" : null;
+      if (!outcome) return { kind: "ignore", reason: "unrecognised dispute outcome" };
+      return { kind: "record_dispute", disputeId: dispute.id, paymentIntentId, amountPennies: dispute.amount, outcome };
     }
     // `charge.refunded` fires for full AND partial refunds, and carries the running
     // TOTAL refunded on the charge — which is what we want to store, since a second

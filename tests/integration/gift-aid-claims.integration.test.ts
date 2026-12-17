@@ -95,6 +95,36 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
   const mary = () => ({ name: "Mary Ann Hart", address: "14 Wrenfold Lane, Ashby Cleeve", postcode: "kx72pl", memberId: maryId });
   const ruth = { name: "Ruth Adebayo", address: "100 Champs Elysees, Paris, France" };
 
+  it("excludes an open dispute from the next claim and restores a win without replaying a stale opening", async () => {
+    const { applySettlement } = await import("../../src/services/stripe-settlement.js");
+    const id = await gift(2500, 5, mary());
+    await db.update(schema.contributions).set({ stripePaymentIntentId: "pi_win" }).where(eq(schema.contributions.id, id));
+    const opening = { kind: "record_dispute", disputeId: "du_win", paymentIntentId: "pi_win", amountPennies: 2500, outcome: "open" } as const;
+    await applySettlement(opening);
+    expect((await svc.giftAidClaimsView(treasurer)).next.donationCount).toBe(0);
+    await expect(svc.giftAidSchedule(treasurer, svc.latestClaimableDay())).rejects.toMatchObject({ code: "invalid" });
+    await applySettlement({ ...opening, outcome: "won" });
+    expect((await applySettlement(opening)).changed).toBe(0);
+    expect((await svc.giftAidSchedule(treasurer, svc.latestClaimableDay())).amountPennies).toBe(2500);
+  });
+
+  it("accounts for a chargeback once, including a partial loss beside a dashboard refund", async () => {
+    const { applySettlement } = await import("../../src/services/stripe-settlement.js");
+    const id = await gift(2500, 5, mary());
+    await db.update(schema.contributions).set({ stripePaymentIntentId: "pi_lost" }).where(eq(schema.contributions.id, id));
+    const loss = { kind: "record_dispute", disputeId: "du_partial", paymentIntentId: "pi_lost", amountPennies: 400, outcome: "lost" } as const;
+    // The close may arrive before the open. A replay cannot deduct it twice.
+    await applySettlement(loss);
+    expect((await applySettlement(loss)).changed).toBe(0);
+    expect((await applySettlement({ ...loss, outcome: "open" })).changed).toBe(0);
+    await applySettlement({ kind: "record_refund", paymentIntentId: "pi_lost", refundedPennies: 100, refundId: "re_one" });
+    expect((await svc.giftAidSchedule(treasurer, svc.latestClaimableDay())).amountPennies).toBe(2000);
+    await applySettlement({ ...loss, disputeId: "du_rest", amountPennies: 2000 });
+    const [row] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, id));
+    expect(row).toMatchObject({ status: "refunded", refundAmountPennies: 2500, stripeRefundId: "re_one" });
+    expect((await svc.giftAidClaimsView(treasurer)).next.donationCount).toBe(0);
+  });
+
   const auditOf = (action: string) => db.select().from(schema.auditLog).where(eq(schema.auditLog.action, action));
 
   it("exports HMRC's schedule for the gifts up to a day, oldest first, in the spreadsheet's columns", async () => {
