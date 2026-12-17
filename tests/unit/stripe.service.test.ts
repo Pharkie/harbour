@@ -194,7 +194,7 @@ describe("planSettlement — subscriptions", () => {
   it("flags a failed renewal payment", () => {
     const s = planSettlement(event("invoice.payment_failed", { id: "in_3", subscription: "sub_1" }));
     expect(s.kind).toBe("payment_failed");
-    if (s.kind === "payment_failed") expect(s.subscriptionId).toBe("sub_1");
+    expect(s).toMatchObject({ subscriptionId: "sub_1", invoiceId: "in_3" });
   });
 
   it("ignores a failed invoice with no subscription", () => {
