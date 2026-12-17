@@ -105,7 +105,7 @@ export type Settlement =
    * subscription events (`staleSubscriptionEvent`). Absent on a hand-built
    * settlement, which is applied as it comes.
    */
-  | { kind: "cancel_membership"; subscriptionId: string; cancelAt: Date | null; unpaid?: boolean; ended?: boolean; occurredAt?: Date | null }
+  | { kind: "cancel_membership"; subscriptionId: string; cancelAt: Date | null; unpaid?: boolean; ended?: boolean; retriesExhausted?: boolean; occurredAt?: Date | null }
   /**
    * Auto-renewal turned back on before the period ends: clear the pending cancel.
    *
@@ -440,6 +440,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
         subscriptionId: sub.id,
         cancelAt: secondsToDate((sub as unknown as { canceled_at?: unknown }).canceled_at) ?? subscriptionPeriodEnd(sub),
         ended: true,
+        ...(sub.cancellation_details?.reason === "payment_failed" ? { retriesExhausted: true } : {}),
         occurredAt: secondsToDate(event.created),
       };
     }

@@ -264,6 +264,7 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
       endsAtSnapshot: sql<string | null>`${memberships.currentPeriodEnd}::text`,
       pricePennies: membershipTiers.pricePennies,
       subscriptionId: memberships.stripeSubscriptionId,
+      failedSubscriptionId: memberships.failedRenewalSubscriptionId,
     })
     .from(memberships)
     .innerJoin(members, eq(members.id, memberships.memberId))
@@ -282,7 +283,10 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
   const graceCutoff = new Date(now.getTime() - graceDays * 24 * 3600 * 1000);
   const lapsedIds: string[] = [];
   for (const c of toLapse) {
-    if (await hasStripePaymentAhead(c.subscriptionId, graceCutoff)) {
+    // A cancelled mandate may still have a paid invoice in flight. Check
+    // its payment, but only ever cancel a current mandate.
+    const invoiceSubscriptionId = c.subscriptionId ?? c.failedSubscriptionId;
+    if (await hasStripePaymentAhead(invoiceSubscriptionId, graceCutoff)) {
       report.skipped.paidAhead += 1;
       continue;
     }
@@ -317,8 +321,10 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
     }
     // End only this row's old mandate after recording the lapse. Recheck Stripe
     // for a payment that arrived during the write, and let retries finish.
-    const outcome = await cancelMandateForLapsedMembership(c.memberId, c.subscriptionId, graceCutoff);
-    if (outcome === "paid_ahead") {
+    const paidAhead = c.subscriptionId
+      ? (await cancelMandateForLapsedMembership(c.memberId, c.subscriptionId, graceCutoff)) === "paid_ahead"
+      : await hasStripePaymentAhead(c.failedSubscriptionId, graceCutoff);
+    if (paidAhead) {
       // Undo this run's write if settlement has yet to handle the payment. The
       // timestamp limits the undo to this lapse even if the row changed twice.
       const replacement = alias(memberships, "replacement");
@@ -338,7 +344,7 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
           action: "membership.lapse_payment_confirmed",
           subjectId: c.memberId,
           subjectLabel,
-          detail: { lapseAuditId: lapsed.auditId, subscriptionId: c.subscriptionId, restoredActive: Boolean(restored) },
+          detail: { lapseAuditId: lapsed.auditId, subscriptionId: invoiceSubscriptionId, restoredActive: Boolean(restored) },
         });
       });
       report.skipped.paidAhead += 1;

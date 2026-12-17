@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { baseUrl } from "../lib/env.js";
@@ -54,7 +54,7 @@ export async function sendMembershipRenewalReceipt(subscriptionId: string, invoi
       .from(memberships)
       .innerJoin(members, eq(members.id, memberships.memberId))
       .leftJoin(membershipTiers, eq(membershipTiers.id, memberships.tierId))
-      .where(eq(memberships.stripeSubscriptionId, subscriptionId))
+      .where(or(eq(memberships.stripeSubscriptionId, subscriptionId), and(isNull(memberships.stripeSubscriptionId), eq(memberships.failedRenewalSubscriptionId, subscriptionId))))
       .limit(1);
     if (!row?.memberId || !row.email) return;
     const kind = invoiceId ? `membership-renewed:${invoiceId}` : "membership-renewed";

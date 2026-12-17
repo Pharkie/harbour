@@ -266,7 +266,7 @@ async function isSupersededMandate(memberId: string, subscriptionId: string): Pr
   const [live] = await db
     .select({ id: memberships.id })
     .from(memberships)
-    .where(and(eq(memberships.memberId, memberId), eq(memberships.status, "active"), sql`${memberships.stripeSubscriptionId} is distinct from ${subscriptionId}`))
+    .where(and(eq(memberships.memberId, memberId), eq(memberships.status, "active"), sql`coalesce(${memberships.stripeSubscriptionId}, ${memberships.failedRenewalSubscriptionId}) is distinct from ${subscriptionId}`))
     .limit(1);
   return Boolean(live);
 }
