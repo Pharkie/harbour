@@ -14,6 +14,7 @@
 //   staff       who did an act of administration, or a staff member's own
 //               workspace; the artefact is the Society's, not the person's
 //   evidence    the Society's proof of its own conduct; it outlives the person
+//   unverified  a signed-out proposal, possibly submitted by someone else
 //   derived     Harbour's own working state, re-created on its next run
 //
 // `merge` is what happens to the merged record's rows (services/member-merge.ts),
@@ -31,7 +32,7 @@
 // `on delete set null`. The erase counts them from this map.
 
 export type Merge = "move" | "drop" | "stay" | "parent" | readonly string[];
-export type NotRecord = "credential" | "staff" | "evidence" | "derived";
+export type NotRecord = "credential" | "staff" | "evidence" | "derived" | "unverified";
 export type Kept = { label: readonly [one: string, many: string]; reason: (retentionYears: number) => string };
 export type MemberLink = { section: string; merge: Merge; kept?: Kept } | { not: NotRecord; merge: Merge };
 
@@ -65,6 +66,9 @@ export const MEMBER_LINKS: Record<string, MemberLink> = {
   "memberships.member_id": own("memberships", "move"),
   "membership_periods.member_id": own("membershipHistory", "move"),
   "membership_tier_changes.member_id": own("tierChanges", "move"),
+  // A proposed name is not the member's name until that checkout pays.
+  // It expires with its cart or is consumed at first activation.
+  "pending_join_names.membership_id": not("unverified", "parent"),
   "membership_tier_changes.membership_id": own("tierChanges", "parent"),
   "member_renewal_checks.member_id": own("renewalChecks", "stay"),
   "event_organisers.member_id": own("eventsOrganised", ["event_id"]),
