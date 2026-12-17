@@ -28,6 +28,11 @@ vi.mock("stripe", () => {
   return { default: FakeStripe };
 });
 
+vi.mock("../../src/services/stripe-settlement-emails.js", () => ({
+  sendMembershipRenewalReceipt: vi.fn(),
+  sendCardUpdateReminder: vi.fn(),
+}));
+
 const hasDb = await testDbAvailable();
 
 describe.skipIf(!hasDb)("membership state against Stripe's subscription events (integration)", () => {
@@ -77,6 +82,64 @@ describe.skipIf(!hasDb)("membership state against Stripe's subscription events (
       status: over.status,
       items: { data: [{ current_period_end: seconds(STRIPE_PERIOD_END) }] },
     });
+
+  describe("when Stripe stops retrying", () => {
+    const deleted = (reason = "payment_failed") => subscriptionEvent("customer.subscription.deleted", new Date(), {
+      id: "sub_ended", status: "canceled", canceled_at: seconds(new Date()), cancellation_details: { reason },
+    });
+    const invoice = (end: Date, billingReason = "subscription_cycle") => stripe.planSettlement({
+      type: "invoice.payment_succeeded",
+      data: { object: {
+        id: "in_" + seconds(end), billing_reason: billingReason, amount_paid: 5000,
+        parent: { subscription_details: { subscription: "sub_ended" } },
+        lines: { data: [{ period: { end: seconds(end) } }] },
+      } },
+    } as unknown as Stripe.Event);
+
+    it.each(["pending", "active"] as const)("keeps ordinary cancellation for a %s membership", async (status) => {
+      await anAutoRenewer("sub_ended", PAID_TO, { status });
+      await stripe.applySettlement(deleted(status === "pending" ? "payment_failed" : "cancellation_requested"));
+      expect((await row("sub_ended")).status).toBe("cancelled");
+    });
+
+    it("does not revive an explicit cancellation when the retries later run out", async () => {
+      await anAutoRenewer("sub_ended", PAID_TO, { status: "cancelled", cancelAt: PAID_TO });
+      await stripe.applySettlement(deleted());
+      expect(await row("sub_ended")).toMatchObject({ status: "cancelled", cancelAt: PAID_TO });
+    });
+
+    it("clears confirmation prompts and ignores delayed failures on an ended mandate", async () => {
+      const id = await anAutoRenewer("sub_ended", PAID_TO, { paymentActionRequiredAt: PAID_TO, paymentActionInvoiceId: "in_stalled", paymentActionUrl: "https://example.org/confirm" });
+      await stripe.applySettlement(deleted());
+      expect((await stripe.applySettlement({ kind: "payment_failed", subscriptionId: "sub_ended" })).changed).toBe(0);
+      const [ms] = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, id));
+      expect(ms).toMatchObject({ paymentFailedAt: null, paymentActionRequiredAt: null, paymentActionInvoiceId: null, paymentActionUrl: null });
+    });
+
+    it.each([true, false])("credits a renewal once without reviving collection (invoice first: %s)", async (invoiceFirst) => {
+      const id = await anAutoRenewer("sub_ended", PAID_TO);
+      const read = async () => (await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, id)))[0]!;
+      const paid = invoice(STRIPE_PERIOD_END);
+      if (invoiceFirst) await stripe.applySettlement(paid);
+      await stripe.applySettlement(deleted());
+      if (!invoiceFirst) await stripe.applySettlement(paid);
+      expect((await stripe.applySettlement(paid)).changed).toBe(0);
+      expect(await read()).toMatchObject({
+        status: "active", currentPeriodEnd: STRIPE_PERIOD_END, renewalType: "manual", stripeSubscriptionId: null,
+      });
+      expect(await db.select().from(schema.contributions).where(eq(schema.contributions.memberId, id))).toHaveLength(1);
+    });
+
+    it("leaves a lapsed member lapsed on old invoices but credits a genuinely later renewal", async () => {
+      const id = await anAutoRenewer("sub_ended", PAID_TO, { status: "lapsed" });
+      await stripe.applySettlement(deleted());
+      expect((await stripe.applySettlement(invoice(PAID_TO))).changed).toBe(0);
+      expect((await stripe.applySettlement(invoice(PAID_TO, "subscription_create"))).changed).toBe(0);
+      expect((await stripe.applySettlement(invoice(STRIPE_PERIOD_END))).changed).toBe(1);
+      const [ms] = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, id));
+      expect(ms).toMatchObject({ status: "active", stripeSubscriptionId: null, currentPeriodEnd: STRIPE_PERIOD_END });
+    });
+  });
 
   describe("auto-renewal turned off while the renewal is failing", () => {
     it("🛑 ends the membership at the date paid to, not at the end of Stripe's unpaid year", async () => {

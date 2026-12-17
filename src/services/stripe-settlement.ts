@@ -355,8 +355,16 @@ async function endSessionsIfPasswordless(memberId: string | null): Promise<void>
   await invalidateOtherSessions(memberId);
 }
 
+/** A deleted mandate can still have an invoice or its original Checkout
+ * session in flight. Neither can give it permission to collect again. */
+async function failedRenewalHolder(subscriptionId: string) {
+  const [row] = await db.select({ memberId: memberships.memberId }).from(memberships).where(eq(memberships.failedRenewalSubscriptionId, subscriptionId)).limit(1);
+  return row?.memberId ?? null;
+}
+
 /** `applySettlement` for a `activate_membership` settlement. */
 async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_membership" }>): Promise<Applied> {
+  if (await failedRenewalHolder(s.subscriptionId)) return { applied: s.kind, changed: 0 };
   const holder = s.memberId ?? (await subscriptionHolder(s.subscriptionId));
   await reinstateIfRejoining(s);
   if (await refuseIfArchived(holder, s.kind, s.subscriptionId)) return { applied: s.kind, changed: 0 };
@@ -433,7 +441,12 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
     const written = await db
       .update(memberships)
       .set({ status: "active", stripeSubscriptionId: s.subscriptionId, renewalType: "auto", updatedAt: new Date(), ...(startNow ? { startedAt: new Date() } : {}), ...tierCols })
-      .where(and(eq(memberships.id, existing[0].id), holder ? eq(memberships.memberId, holder) : undefined, held ? eq(memberships.stripeSubscriptionId, held) : isNull(memberships.stripeSubscriptionId)))
+      .where(and(
+        eq(memberships.id, existing[0].id),
+        holder ? eq(memberships.memberId, holder) : undefined,
+        held ? eq(memberships.stripeSubscriptionId, held) : isNull(memberships.stripeSubscriptionId),
+        sql`${memberships.failedRenewalSubscriptionId} is distinct from ${s.subscriptionId}`,
+      ))
       .returning({ id: memberships.id });
     if (!written.length) return applySettlement(s);
     if (pendingPaid) {
@@ -687,7 +700,7 @@ async function applyRenewMembership(s: Extract<Settlement, { kind: "renew_member
   // `rejoinMemberId`, so an archived member's adoption is refused by
   // `refuseIfArchived`, this settles nothing, and the session does the whole
   // job when it lands (renewal date and receipt via `completeActivation`).
-  let renewHolder = await subscriptionHolder(s.subscriptionId);
+  let renewHolder = (await subscriptionHolder(s.subscriptionId)) ?? (await failedRenewalHolder(s.subscriptionId));
   if (!renewHolder && s.billingReason === "subscription_create") {
     // Strict: a first invoice naming a merged-away record is NOT adopted
     // (its Session is refused and ends the subscription); only the payment
@@ -731,6 +744,17 @@ async function applyRenewMembership(s: Extract<Settlement, { kind: "renew_member
   // read live, and the `deleted` event at the period end would overwrite
   // the end date with the day they asked. Only a payment for a period past
   // that end (the cancel cleared below) brings it back.
+  // A delayed renewal can buy a later period even after retries stopped.
+  // Match in the UPDATE too, in case deletion raced the holder lookup.
+  // Old invoices cannot reopen a lapse or touch a replacement subscription.
+  const lateRenewal = s.billingReason === "subscription_cycle" && s.currentPeriodEnd && (s.amountPaidPennies ?? 0) > 0
+    ? and(
+        eq(memberships.failedRenewalSubscriptionId, s.subscriptionId),
+        isNull(memberships.stripeSubscriptionId),
+        inArray(memberships.status, ["active", "lapsed"]),
+        lt(memberships.currentPeriodEnd, s.currentPeriodEnd),
+      )
+    : undefined;
   const ending = s.currentPeriodEnd
     ? sql`${memberships.status} = 'cancelled' and ${memberships.cancelAt} >= ${s.currentPeriodEnd.toISOString()}::timestamptz`
     : sql`${memberships.status} = 'cancelled' and ${memberships.cancelAt} is not null`;
@@ -745,7 +769,7 @@ async function applyRenewMembership(s: Extract<Settlement, { kind: "renew_member
       ...CLEAR_PAYMENT_ACTION,
       updatedAt: new Date(),
     })
-    .where(eq(memberships.stripeSubscriptionId, s.subscriptionId))
+    .where(or(eq(memberships.stripeSubscriptionId, s.subscriptionId), lateRenewal))
     .returning({ id: memberships.id, memberId: memberships.memberId });
   // 🛑 AN END DATE BEFORE THE PERIOD JUST PAID FOR IS NOT STRIPE'S. Stripe
   // cancels at a period end, so a cancel it still holds is never earlier
@@ -821,6 +845,34 @@ async function staleSubscriptionEvent(subscriptionId: string, occurredAt: Date |
 /** `applySettlement` for a `cancel_membership` settlement. */
 async function applyCancelMembership(s: Extract<Settlement, { kind: "cancel_membership" }>): Promise<Applied> {
   if (await staleSubscriptionEvent(s.subscriptionId, s.occurredAt)) return { applied: s.kind, changed: 0 };
+  // Exhausted retries end collection. The usual lapse sweep owns the end
+  // of grace and its notice, measured from the last successful payment.
+  // A never-paid join or a member's own cancellation follows the normal
+  // cancellation path below.
+  if (s.ended && s.retriesExhausted) {
+    const detached = await db
+      .update(memberships)
+      .set({
+        failedRenewalSubscriptionId: s.subscriptionId,
+        stripeSubscriptionId: null,
+        renewalType: "manual",
+        cardBrand: null,
+        cardLast4: null,
+        cardExpMonth: null,
+        cardExpYear: null,
+        paymentFailedAt: null,
+        ...CLEAR_PAYMENT_ACTION,
+        updatedAt: new Date(),
+      })
+      .where(and(
+        eq(memberships.stripeSubscriptionId, s.subscriptionId),
+        inArray(memberships.status, ["active", "lapsed"]),
+        isNull(memberships.cancelAt),
+        isNotNull(memberships.currentPeriodEnd),
+      ))
+      .returning({ id: memberships.id });
+    if (detached.length) return { applied: s.kind, changed: detached.length };
+  }
   // 🛑 NEVER AN END DATE PAST WHAT WAS PAID FOR. On a failing renewal Stripe
   // has already moved its period on a year (`unpaid`), while
   // `current_period_end` moves only when a payment lands. Taken as Stripe

@@ -459,6 +459,8 @@ export const memberships = pgTable(
     renewalType: renewalType("renewal_type").notNull().default("auto"),
     /** null for manual/honorary memberships (no Stripe subscription). */
     stripeSubscriptionId: text("stripe_subscription_id"),
+    /** Invoice matching only. An exhausted mandate can no longer collect. */
+    failedRenewalSubscriptionId: text("failed_renewal_subscription_id"),
     startedAt: timestamp("started_at", { withTimezone: true }),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
     cancelAt: timestamp("cancel_at", { withTimezone: true }),
