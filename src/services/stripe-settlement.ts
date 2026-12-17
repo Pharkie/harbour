@@ -218,15 +218,6 @@ async function applySettleContribution(s: Extract<Settlement, { kind: "settle_co
   const rows = settled.filter((row) => row.id === s.contributionId);
   if (s.paymentIntentId) await reconcileLosses(s.paymentIntentId);
 
-  // The follow-on effects below belong to the PRIMARY contribution only — a
-  // donation doesn't need its own guest-account linkage or fee marking.
-  for (const extra of s.alsoContributionIds ?? []) {
-    await db
-      .update(contributions)
-      .set({ status: "succeeded", stripePaymentIntentId: s.paymentIntentId, stripeInvoiceId: s.invoiceId })
-      .where(and(eq(contributions.id, extra), unsettled));
-  }
-
   // The follow-on effects (guest-account linkage, fee marking) are driven by
   // the contribution's CURRENT state, not by whether *this* delivery flipped
   // it: the flip commits on its own, so a retry after a partial failure must
