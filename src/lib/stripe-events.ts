@@ -47,6 +47,8 @@ export const HANDLED_WEBHOOK_EVENTS = [
    *  the payer (`payment-refunded`), since Stripe's own refund email is off;
    *  Harbour's own refunds are recognised and not told twice. */
   "charge.refunded",
+  "charge.dispute.created",
+  "charge.dispute.closed",
   /** 🛑 THE ONLY EVENT THAT REPORTS A CARD CHANGED IN THE PORTAL (*"Occurs when
    *  a customer adds a payment method"*,
    *  https://docs.stripe.com/customer-management/integrate-customer-portal);

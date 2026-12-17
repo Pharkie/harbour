@@ -161,7 +161,7 @@ export const paymentDisputes = pgTable(
     disputeId: text("dispute_id").primaryKey(),
     paymentIntentId: text("payment_intent_id").notNull(),
     amountPennies: integer("amount_pennies").notNull(),
-    outcome: text("outcome").$type<"open" | "won" | "lost">().notNull(),
+    outcome: text("outcome").$type<"open" | "won" | "lost" | "awaiting_payment">().notNull(),
   },
   (t) => [index("payment_disputes_intent_idx").on(t.paymentIntentId)],
 );

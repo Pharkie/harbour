@@ -208,14 +208,16 @@ async function applySettleContribution(s: Extract<Settlement, { kind: "settle_co
   // 🛑 NOR ONE REFUNDED SINCE: the success page opened again, or Stripe
   // redelivering, would otherwise mark money already given back as taken.
   const unsettled = inArray(contributions.status, ["pending", "failed"]);
-  const rows = await db
+  // Link the whole checkout at once. A dispute can arrive between webhooks
+  // and must see either every companion or none of them.
+  const settled = await db
     .update(contributions)
     .set({ status: "succeeded", stripePaymentIntentId: s.paymentIntentId, stripeInvoiceId: s.invoiceId })
-    .where(and(eq(contributions.id, s.contributionId), unsettled))
+    .where(and(inArray(contributions.id, [s.contributionId, ...(s.alsoContributionIds ?? [])]), unsettled))
     .returning({ id: contributions.id });
+  const rows = settled.filter((row) => row.id === s.contributionId);
+  if (s.paymentIntentId) await reconcileLosses(s.paymentIntentId);
 
-  // Companions ride the same payment (a donation added to a booking). Flipped
-  // by the same conditional update, so a redelivery is a no-op for them too.
   // The follow-on effects below belong to the PRIMARY contribution only — a
   // donation doesn't need its own guest-account linkage or fee marking.
   for (const extra of s.alsoContributionIds ?? []) {
@@ -1034,6 +1036,19 @@ async function applyPaymentActionRequired(s: Extract<Settlement, { kind: "paymen
 type ReturnedMoney = Extract<Settlement, { kind: "record_refund" | "record_dispute" }>;
 
 async function applyMoneyReturned(s: ReturnedMoney): Promise<Applied> {
+  if (s.kind === "record_dispute") {
+    // Persist first, even if the Checkout or invoice delivery has not yet
+    // linked this payment. The second arrival can then reconcile the pair.
+    const outcome = s.outcome === "lost" ? "awaiting_payment" : s.outcome;
+    const saved = await db.insert(paymentDisputes).values({
+      disputeId: s.disputeId, paymentIntentId: s.paymentIntentId, amountPennies: s.amountPennies, outcome,
+    }).onConflictDoUpdate({
+      target: paymentDisputes.disputeId,
+      set: { outcome, amountPennies: s.amountPennies },
+      setWhere: and(eq(paymentDisputes.outcome, "open"), eq(paymentDisputes.paymentIntentId, s.paymentIntentId), ne(paymentDisputes.outcome, outcome)),
+    }).returning({ id: paymentDisputes.disputeId });
+    if (s.outcome !== "lost") return { applied: s.kind, changed: saved.length };
+  }
   const result = await db.transaction((tx) => allocateReturn(tx, s));
   const { changed, refundedNow, refundedRows, harbourOwn } = result;
   // A chargeback is not a refund issued by staff. No refund email or second payment.
@@ -1058,6 +1073,15 @@ async function applyMoneyReturned(s: ReturnedMoney): Promise<Applied> {
   return { applied: s.kind, changed };
 }
 
+async function reconcileLosses(paymentIntentId: string) {
+  const pending = await db.select().from(paymentDisputes).where(and(
+    eq(paymentDisputes.paymentIntentId, paymentIntentId), eq(paymentDisputes.outcome, "awaiting_payment"),
+  ));
+  for (const loss of pending) {
+    await db.transaction((tx) => allocateReturn(tx, { ...loss, kind: "record_dispute", outcome: "lost" }));
+  }
+}
+
 async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], s: ReturnedMoney) {
   const empty = { changed: 0, refundedNow: 0, refundedRows: [] as string[], harbourOwn: false };
   // Refunds issued outside Harbour (the Stripe dashboard). Stripe sends the
@@ -1079,17 +1103,14 @@ async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0
     .for("update");
   if (!sharing.length) return empty;
   if (s.kind === "record_dispute") {
-    // The dispute and any resulting ledger changes commit together. A late
-    // created event cannot reopen a closed dispute, even on a duplicate delivery.
-    const saved = await tx.insert(paymentDisputes).values({
-      disputeId: s.disputeId, paymentIntentId: s.paymentIntentId, amountPennies: s.amountPennies, outcome: s.outcome,
-    }).onConflictDoUpdate({
-      target: paymentDisputes.disputeId,
-      set: { outcome: s.outcome, amountPennies: s.amountPennies },
-      setWhere: and(eq(paymentDisputes.outcome, "open"), eq(paymentDisputes.paymentIntentId, s.paymentIntentId), ne(paymentDisputes.outcome, s.outcome)),
-    }).returning({ id: paymentDisputes.disputeId });
-    if (!saved.length) return empty;
-    if (s.outcome !== "lost") return { ...empty, changed: 1 };
+    // Claim the loss and allocate it atomically. Two deliveries cannot
+    // deduct it twice, even if they came from different event types.
+    const [claimed] = await tx.update(paymentDisputes).set({ outcome: "lost" }).where(and(
+      eq(paymentDisputes.disputeId, s.disputeId), eq(paymentDisputes.paymentIntentId, s.paymentIntentId),
+      eq(paymentDisputes.outcome, "awaiting_payment"),
+    )).returning({ amount: paymentDisputes.amountPennies });
+    if (!claimed) return empty;
+    s = { ...s, amountPennies: claimed.amount };
   }
 
   // 🛑 WHAT A ROW ALREADY CARRIES IS ALREADY ACCOUNTED FOR; only the part of
@@ -1244,11 +1265,15 @@ async function applyReleaseExpiredBooking(s: Extract<Settlement, { kind: "releas
 async function recordMembershipPayment(s: Extract<Settlement, { kind: "renew_membership" }>, holder: string | null): Promise<void> {
   if (!s.invoiceId || !s.amountPaidPennies || s.amountPaidPennies <= 0) return;
   const [recorded] = await db
-    .select({ id: contributions.id })
+    .select({ intent: contributions.stripePaymentIntentId })
     .from(contributions)
     .where(and(eq(contributions.type, "subscription"), eq(contributions.stripeInvoiceId, s.invoiceId)))
     .limit(1);
-  if (recorded) return;
+  if (recorded) {
+    if (recorded.intent) await reconcileLosses(recorded.intent);
+    return;
+  }
+  const intent = await invoicePaymentIntent(s.invoiceId);
   const memberId = holder ?? (await memberForInvoice(s.subscriptionMemberId ?? null, s.customerId ?? null));
   await db
     .insert(contributions)
@@ -1259,11 +1284,12 @@ async function recordMembershipPayment(s: Extract<Settlement, { kind: "renew_mem
       status: "succeeded",
       source: "stripe",
       stripeInvoiceId: s.invoiceId,
-      stripePaymentIntentId: await invoicePaymentIntent(s.invoiceId),
+      stripePaymentIntentId: intent,
       metadata: { subscriptionId: s.subscriptionId },
       createdAt: s.paidAt ?? s.occurredAt ?? new Date(),
     })
     .onConflictDoNothing({ target: contributions.stripeInvoiceId, where: sql`type = 'subscription' and stripe_invoice_id is not null` });
+  if (intent) await reconcileLosses(intent);
 }
 
 /**

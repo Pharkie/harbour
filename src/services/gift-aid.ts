@@ -328,7 +328,7 @@ function claimable(upTo: string) {
   const { endExclusive } = londonDayRange(upTo, upTo);
   return and(
     isNull(giftAidDeclarations.claimId),
-    sql`not exists (select 1 from ${paymentDisputes} where ${paymentDisputes.paymentIntentId} = ${contributions.stripePaymentIntentId} and ${paymentDisputes.outcome} = 'open')`,
+    sql`not exists (select 1 from ${paymentDisputes} where ${paymentDisputes.paymentIntentId} = ${contributions.stripePaymentIntentId} and ${paymentDisputes.outcome} in ('open', 'awaiting_payment'))`,
     eq(contributions.status, "succeeded"),
     sql`${settledAt} < ${endExclusive.toISOString()}::timestamptz`,
     sql`${netPennies} > 0`,
