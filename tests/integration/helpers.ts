@@ -27,12 +27,13 @@ import { auditLedger, type JournalEntry } from "../../src/db/migration-ledger.js
 // So the default database name is derived from the checkout path: every
 // worktree gets its own, created on first use, and concurrent sessions cannot
 // collide. Set TEST_DATABASE_URL to override — CI does, pinning the plain
-// `harbour_test` name it creates itself.
+// `harbour_test` name it creates itself. HARBOUR_PG_SERVER (`postgres://user@host:port`,
+// the password in PGPASSWORD) moves the server without naming the database.
 
 const workspaceId = createHash("sha1").update(process.cwd()).digest("hex").slice(0, 8);
 
 export const TEST_DATABASE_URL =
-  process.env.TEST_DATABASE_URL ?? `postgres://harbour:harbour@localhost:5432/harbour_test_${workspaceId}`;
+  process.env.TEST_DATABASE_URL ?? `${process.env.HARBOUR_PG_SERVER ?? "postgres://harbour:harbour@localhost:5432"}/harbour_test_${workspaceId}`;
 
 let dbPromise: Promise<typeof import("../../src/db/client.js")["db"]> | null = null;
 let available: boolean | null = null;
