@@ -342,6 +342,20 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       expect(cancelled).toEqual([]);
     });
 
+    it("checks for a late payment even after Stripe ended the mandate", async () => {
+      const id = await aMemberWith("ended-retry@example.org", { status: "active", subscriptionId: "sub_ended", endsAt: overdue });
+      await stripe.applySettlement({ kind: "cancel_membership", subscriptionId: "sub_ended", ended: true, retriesExhausted: true, cancelAt: now });
+      const periodEnd = renewedThrough.getTime() / 1000;
+      subs.set("sub_ended", {
+        status: "canceled",
+        items: { data: [{ current_period_end: periodEnd }] },
+        latest_invoice: { status: "paid", lines: { data: [{ period: { end: periodEnd } }] } },
+      });
+      expect(await runLapse()).toMatchObject({ lapsed: 0, skipped: { paidAhead: 1 }, notice: { due: 0 } });
+      expect((await membershipRows(id))[0]).toMatchObject({ status: "active", stripeSubscriptionId: null });
+      expect(cancelled).toEqual([]);
+    });
+
     it.each([
       { invoiceStatus: "paid", lapsed: 0, status: "active", paidAhead: 1, cancelled: [] },
       { invoiceStatus: "open", lapsed: 1, status: "lapsed", paidAhead: 0, cancelled: ["sub_advanced"] },
