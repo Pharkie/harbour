@@ -24,7 +24,7 @@ export const EVENTS_ACTIONS: Record<string, Record<string, Entry>> = {
     exportFeedbackCsv: "event read", findFeedbackWriter: "superadmin", setFeedbackSessions: "event edit" },
   "event-proposals": { getEventProposalForm: "event read", ensureEventProposalForm: "event edit", copyEventProposalForm: "none", setProposalsCloseOn: "event edit", submitProposal: "none",
     claimProposal: "self", canReviewProposals: "none", listProposals: "event edit", getProposal: "event edit", decideProposal: "event edit", decideProposals: "event edit",
-    addProposalToSpeakers: "event edit", linkProposalToMember: "event edit", proposalFile: "event edit", exportProposalsCsv: "event edit", deleteProposal: "event edit",
+    addProposalToSpeakers: "event edit", linkProposalToMember: "event edit", resolveProposalPrivacy: "event edit + People write", proposalFile: "event edit", exportProposalsCsv: "event edit", deleteProposal: "event edit",
     deleteSpamProposal: "event edit", memberProposalHistory: "none" },
   "event-recording-sales": { recordingSaleState: "event read", sellRecording: "event edit", setRecordingPrices: "event edit", stopSellingRecording: "event edit",
     recordingOfferFor: "self", bookRecording: "self", ownRecordingTickets: "self" },

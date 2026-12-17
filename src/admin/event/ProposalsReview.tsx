@@ -12,6 +12,7 @@ import { inputCls } from "../field-styles";
 import { usePersonHref } from "../me-context";
 import { RecRegion } from "../record/parts";
 import { useConfirm } from "../useConfirm";
+import { ProposalPrivacyReview } from "./ProposalPrivacyReview";
 
 /**
  * REVIEWING A CALL FOR PROPOSALS (docs/conference-proposals.md, "How reviewing
@@ -31,11 +32,17 @@ import { useConfirm } from "../useConfirm";
 
 const proposalHref = (id: string) => `?tab=proposals&proposal=${id}`;
 
-type Filter = "all" | "undecided" | ProposalDecision;
+type Filter = "all" | "undecided" | "privacy-hold" | ProposalDecision;
 
 function DecisionTag({ decision }: { decision: ProposalDecision | null }) {
   if (!decision) return null;
   return <span className={decision === "accepted" ? "tag tag-good" : "tag"}>{DECISION_LABEL[decision]}</span>;
+}
+
+function PrivacyTag({ status }: { status: ProposalRow["privacyReview"] }) {
+  if (status === "held") return <span className="tag tag-warn">Privacy hold</span>;
+  if (status === "resolved") return <span className="tag">Privacy record linked</span>;
+  return null;
 }
 
 // ── The decision dialog, for one proposal or several ─────────────────────────
@@ -124,7 +131,11 @@ function DecisionDialog({
 
 // ── The list ────────────────────────────────────────────────────────────────
 
-const inFilter = (p: ProposalRow, f: Filter): boolean => (f === "all" ? true : f === "undecided" ? p.decision === null : p.decision === f);
+function inFilter(p: ProposalRow, f: Filter): boolean {
+  if (f === "all") return true;
+  if (f === "privacy-hold") return p.privacyReview === "held";
+  return f === "undecided" ? p.decision === null : p.decision === f;
+}
 
 /** How many of the ticked rows a bulk dialog names before "and N more". */
 const NAMED_IN_DIALOG = 8;
@@ -194,6 +205,7 @@ export function ProposalsListRegion({ eventId }: { eventId: string }) {
         { key: "undecided", label: "Not decided" },
         { key: "accepted", label: "Accepted" },
         { key: "declined", label: "Declined" },
+        { key: "privacy-hold", label: "Privacy hold" },
       ] as const
     ).map((c) => ({ ...c, count: all.filter((p) => inFilter(p, c.key)).length }));
   }, [data]);
@@ -202,10 +214,11 @@ export function ProposalsListRegion({ eventId }: { eventId: string }) {
   if (!data) return null;
 
   const rows = data.proposals.filter((p) => inFilter(p, filter));
-  const ticked = data.proposals.filter((p) => sel.has(p.id));
+  const selectable = rows.filter((p) => !p.privacyReview);
+  const ticked = selectable.filter((p) => sel.has(p.id));
   const targets = (d: ProposalDecision) => ticked.filter((p) => p.decision !== d);
   const bulkTargets = bulk?.targets ?? [];
-  const allTicked = rows.length > 0 && rows.every((p) => sel.has(p.id));
+  const allTicked = selectable.length > 0 && ticked.length === selectable.length;
 
   const toggle = (id: string) =>
     setSel((prev) => {
@@ -214,7 +227,7 @@ export function ProposalsListRegion({ eventId }: { eventId: string }) {
       else next.add(id);
       return next;
     });
-  const toggleAll = () => setSel(allTicked ? new Set() : new Set(rows.map((p) => p.id)));
+  const toggleAll = () => setSel(allTicked ? new Set() : new Set(selectable.map((p) => p.id)));
   // A tick the reader can no longer see is not one they meant to act on.
   const chooseFilter = (f: Filter) => {
     setFilter(f);
@@ -298,7 +311,7 @@ export function ProposalsListRegion({ eventId }: { eventId: string }) {
           </div>
 
           <div className="-mx-7">
-            <BulkBar count={sel.size} onClear={() => setSel(new Set())}>
+            <BulkBar count={ticked.length} onClear={() => setSel(new Set())}>
               <BulkBtn onClick={() => openBulk("accepted")} disabled={busy || targets("accepted").length === 0}>
                 Accept {targets("accepted").length}
               </BulkBtn>
@@ -314,14 +327,15 @@ export function ProposalsListRegion({ eventId }: { eventId: string }) {
           )}
 
           <div className="border-t border-border">
-            {rows.length > 0 && (
+            {selectable.length > 0 && (
               <label className="flex items-center gap-3 border-b border-border px-1 py-2 text-ui-xs text-foreground-muted">
                 <input ref={selectAllRef} type="checkbox" checked={allTicked} onChange={toggleAll} data-proposals-select-all />
                 Select all
               </label>
             )}
+            {rows.length === 0 && <p className="py-3 text-ui-sm text-foreground-muted">No proposals match this filter.</p>}
             {rows.map((p) => (
-              <ProposalListRow key={p.id} p={p} ticked={sel.has(p.id)} onTick={() => toggle(p.id)} />
+              <ProposalListRow key={p.id} p={p} ticked={!p.privacyReview && sel.has(p.id)} onTick={() => toggle(p.id)} />
             ))}
           </div>
         </>
@@ -352,14 +366,16 @@ export function ProposalsListRegion({ eventId }: { eventId: string }) {
 
 function ProposalListRow({ p, ticked, onTick }: { p: ProposalRow; ticked: boolean; onTick: () => void }) {
   return (
-    <div data-row className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 border-b border-border px-1 ${ticked ? "bg-accent" : "hover:bg-hover"}`}>
+    <div data-row className={`grid grid-cols-[1rem_minmax(0,1fr)] items-center gap-x-3 border-b border-border px-1 ${ticked ? "bg-accent" : "hover:bg-hover"}`}>
       {/* The tick is its own control, beside the link rather than inside it:
           ticking never opens the proposal (docs/keyboard.md, List rows). */}
-      <input type="checkbox" aria-label={`Select ${p.title}`} checked={ticked} onChange={onTick} data-proposal-select={p.id} />
+      {!p.privacyReview && (
+        <input type="checkbox" aria-label={`Select ${p.title}`} checked={ticked} onChange={onTick} data-proposal-select={p.id} />
+      )}
       <Link
         to={{ search: proposalHref(p.id) }}
         data-proposal-row={p.id}
-        className="group grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-1 py-3 pr-1 text-ui-sm text-foreground no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary lg:grid-cols-[minmax(0,1fr)_6.5rem_7.5rem_6rem]"
+        className="group col-start-2 grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-1 py-3 pr-1 text-ui-sm text-foreground no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary lg:grid-cols-[minmax(0,1fr)_6.5rem_7.5rem_6rem]"
       >
         <span className="min-w-0">
           <span className="block truncate font-medium group-hover:text-primary">{p.title}</span>
@@ -368,6 +384,7 @@ function ProposalListRow({ p, ticked, onTick }: { p: ProposalRow; ticked: boolea
             {!p.proposer.memberId && <span className="tag ml-2 align-middle">Guest</span>}
             {p.inSpeakers && <span className="tag tag-good ml-2 align-middle">Speaker</span>}
           </span>
+          {p.privacyReview && <span className="mt-1 block"><PrivacyTag status={p.privacyReview} /></span>}
         </span>
         <span className="justify-self-end lg:order-last">
           <DecisionTag decision={p.decision} />
@@ -394,6 +411,7 @@ export function ProposalView({ eventId, proposalId }: { eventId: string; proposa
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [deciding, setDeciding] = useState<ProposalDecision | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const acceptRef = useRef<HTMLButtonElement>(null);
   const declineRef = useRef<HTMLButtonElement>(null);
   /** The decision just made, until focus has moved off the button it removed. */
@@ -471,17 +489,19 @@ export function ProposalView({ eventId, proposalId }: { eventId: string; proposa
   if (!p) return <div>{back}{error && <p role="alert" className="text-ui-sm text-danger">{error}</p>}</div>;
 
   const other: ProposalDecision | null = p.decision === "accepted" ? "declined" : p.decision === "declined" ? "accepted" : null;
+  const canActOnProposal = !p.privacyReview;
 
   return (
     <div data-proposal-view>
       {back}
-      <h2 className="font-serif text-[22px] font-semibold leading-tight tracking-[-0.01em] text-foreground">{p.title}</h2>
+      <h2 ref={headingRef} tabIndex={-1} className="font-serif text-[22px] font-semibold leading-tight tracking-[-0.01em] text-foreground">{p.title}</h2>
       <p className="mt-1 flex flex-wrap items-center gap-2 text-ui-sm text-foreground-muted">
         <span>
           {SESSION_KIND_LABEL[p.sessionKind]} · {shortDate(new Date(p.sentAt))}
         </span>
         <DecisionTag decision={p.decision} />
         {p.inSpeakers && <span className="tag tag-good">Speaker</span>}
+        <PrivacyTag status={p.privacyReview} />
       </p>
 
       <dl className="mt-5 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-4 gap-y-2 border-y border-border py-3 text-ui-sm max-sm:grid-cols-1 max-sm:gap-y-0.5">
@@ -503,7 +523,7 @@ export function ProposalView({ eventId, proposalId }: { eventId: string; proposa
               guest called Dana Whitfield reads as linking her to herself: the
               line names the MEMBER the address belongs to, and the button what
               becomes of the proposal. */}
-          {p.match && (
+          {canActOnProposal && p.match && (
             <span className="mt-3 block rounded border border-border bg-recessed px-3 py-2.5" data-member-match>
               <span className="block text-foreground">
                 {personHref(p.match.memberId) ? (
@@ -533,37 +553,52 @@ export function ProposalView({ eventId, proposalId }: { eventId: string; proposa
         )}
       </dl>
 
-      <div className="mt-4 flex flex-wrap items-center gap-2 max-sm:flex-col max-sm:items-stretch">
-        {p.decision === null && (
-          <>
-            <button ref={acceptRef} type="button" className="btn btn-primary" disabled={busy} onClick={() => setDeciding("accepted")}>
-              Accept
-            </button>
-            <button ref={declineRef} type="button" className="btn btn-secondary" disabled={busy} onClick={() => setDeciding("declined")}>
-              Decline
-            </button>
-          </>
+      {p.privacyReview === "held" && p.canResolvePrivacy && (
+        <ProposalPrivacyReview
+          busy={busy}
+          onResolve={async (body) => {
+            if (await act("privacy", body)) headingRef.current?.focus();
+          }}
+        />
+      )}
+      <div role="status">
+        {p.privacyReview === "resolved" && (
+          <p className="mt-4 text-ui-sm text-foreground-muted">Linked to a record for personal data export and erasure only.</p>
         )}
-        {p.decision === "accepted" && !p.inSpeakers && (
-          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void act("speakers")}>
-            Add to speakers
-          </button>
-        )}
-        {other && (
-          <button
-            ref={other === "accepted" ? acceptRef : declineRef}
-            type="button"
-            className="btn btn-secondary"
-            disabled={busy}
-            onClick={() => setDeciding(other)}
-          >
-            {other === "accepted" ? "Accept" : "Decline"}
-          </button>
-        )}
-        <button type="button" className="btn btn-destructive btn-sm sm:ml-auto" disabled={busy} onClick={() => void markSpam()}>
-          Mark as spam and delete
-        </button>
       </div>
+      {canActOnProposal && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 max-sm:flex-col max-sm:items-stretch">
+          {p.decision === null && (
+            <>
+              <button ref={acceptRef} type="button" className="btn btn-primary" disabled={busy} onClick={() => setDeciding("accepted")}>
+                Accept
+              </button>
+              <button ref={declineRef} type="button" className="btn btn-secondary" disabled={busy} onClick={() => setDeciding("declined")}>
+                Decline
+              </button>
+            </>
+          )}
+          {p.decision === "accepted" && !p.inSpeakers && (
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void act("speakers")}>
+              Add to speakers
+            </button>
+          )}
+          {other && (
+            <button
+              ref={other === "accepted" ? acceptRef : declineRef}
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy}
+              onClick={() => setDeciding(other)}
+            >
+              {other === "accepted" ? "Accept" : "Decline"}
+            </button>
+          )}
+          <button type="button" className="btn btn-destructive btn-sm sm:ml-auto" disabled={busy} onClick={() => void markSpam()}>
+            Mark as spam and delete
+          </button>
+        </div>
+      )}
       {error && (
         <p role="alert" className="mt-3 text-ui-sm text-danger">
           {error}

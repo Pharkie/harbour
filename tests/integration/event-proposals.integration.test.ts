@@ -316,6 +316,163 @@ describe.skipIf(!hasDb)("proposing a session (integration)", () => {
     expect(await proposalRow(id)).toMatchObject({ memberId: member.id, guestRecordId: null });
   });
 
+  async function privacySelection(memberId: string, reference = "1234") {
+    const { peopleByIds } = await import("../../src/services/people-lookup.js");
+    const [person] = await peopleByIds(staff, [memberId]);
+    if (!person) throw new Error("arrange");
+    return { memberId: person.id, name: person.name, email: person.email, verified: true, reference };
+  }
+
+  const putOnPrivacyHold = (id: string) =>
+    db.update(schema.eventProposals).set({ guestReviewRequired: true, guestManualOnly: true }).where(drizzle.eq(schema.eventProposals.id, id));
+
+  const privacyAudits = () =>
+    db.select().from(schema.auditLog).where(drizzle.eq(schema.auditLog.action, "event.proposal_privacy_resolved"));
+
+  it("resolves a held proposal for the verified person's export and erasure without giving them authorship or contact", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a);
+    const fresh = await guestProposal(a, "guest@example.org", "Another proposal");
+    const token = (await svc.sendProposalReceipt(id))!.claimUrl!.split("/proposals/claim/")[1]!;
+    const { decidedAt } = await svc.decideProposal(admin, a.eventId, id, { decision: "accepted" });
+    await putOnPrivacyHold(id);
+    const { submissionId } = (await proposalRow(id))!;
+    const [file] = (await forms.readSubmission(submissionId)).flatMap((x) => ("files" in x.value ? x.value.files : []));
+    const selection = await privacySelection(other.id);
+    const bulkDecline = { ids: [fresh, id], decision: "declined" };
+
+    expect(await svc.getProposal(staff, a.eventId, id)).toMatchObject({ privacyReview: "held", canResolvePrivacy: true, match: null });
+    expect(await svc.getProposal(admin, a.eventId, id)).toMatchObject({ privacyReview: "held", canResolvePrivacy: false, match: null });
+    expect((await svc.listProposals(admin, a.eventId)).proposals).toContainEqual(expect.objectContaining({ id, privacyReview: "held" }));
+    expect(await svc.proposalsForExport(member.id)).toEqual([]);
+    expect(await svc.proposalsForExport(other.id)).toEqual([]);
+    expect(await svc.memberProposalHoldings(other.id)).toMatchObject({ count: 0 });
+    await expect(svc.deleteSpamProposal(admin, a.eventId, id)).rejects.toMatchObject({ code: "invalid" });
+    await expect(svc.deleteProposal(admin, a.eventId, id)).rejects.toMatchObject({ code: "invalid" });
+    await expect(svc.decideProposals(admin, a.eventId, bulkDecline)).rejects.toMatchObject({ code: "invalid" });
+    expect(await proposalRow(fresh)).toMatchObject({ decision: null });
+
+    expect(await svc.resolveProposalPrivacy(staff, a.eventId, id, selection)).toMatchObject({
+      privacyReview: "resolved",
+      canResolvePrivacy: false,
+      match: null,
+      proposer: { memberId: null, name: "Ruth A", email: "ruth@example.org" },
+    });
+    expect((await svc.listProposals(admin, a.eventId)).proposals).toContainEqual(expect.objectContaining({ id, privacyReview: "resolved" }));
+    expect(await proposalRow(id)).toMatchObject({ memberId: null, guestRecordId: other.id, guestReviewRequired: false, guestManualOnly: false });
+    expect(await svc.memberProposalHistory(staff, other.id)).toEqual([]);
+    expect(await svc.proposalsForExport(member.id)).toEqual([]);
+    expect(await svc.proposalsForExport(other.id)).toMatchObject([{ title: "Before the change", sentSignedOutAs: "Ruth A" }]);
+    expect(await svc.memberProposalHoldings(other.id)).toMatchObject({ count: 1, submissionIds: [submissionId], fileKeys: [file!.key] });
+
+    expect(await svc.claimProposal(member, token)).toEqual({ state: "invalid" });
+    expect(await svc.sendProposalReceipt(id)).toBeNull();
+    expect(await svc.sendProposalDecision(id, decidedAt!)).toBeNull();
+    await expect(svc.linkProposalToMember(admin, a.eventId, id)).rejects.toMatchObject({ code: "invalid" });
+    await expect(svc.addProposalToSpeakers(admin, a.eventId, id)).rejects.toMatchObject({ code: "invalid" });
+    await expect(svc.decideProposal(admin, a.eventId, id, { decision: "declined" })).rejects.toMatchObject({ code: "invalid" });
+    await expect(svc.deleteSpamProposal(admin, a.eventId, id)).rejects.toMatchObject({ code: "invalid" });
+    await expect(svc.deleteProposal(admin, a.eventId, id)).rejects.toMatchObject({ code: "invalid" });
+    await expect(svc.decideProposals(admin, a.eventId, bulkDecline)).rejects.toMatchObject({ code: "invalid" });
+    expect(await proposalRow(fresh)).toMatchObject({ decision: null });
+    expect(await proposalRow(id)).toMatchObject({ decision: "accepted" });
+    expect(await db.select().from(schema.eventPeople)).toEqual([]);
+
+    const audits = await privacyAudits();
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ actorId: staff.id });
+    expect(audits[0]!.detail).toEqual({ eventId: a.eventId, proposalId: id, memberId: other.id, reference: selection.reference });
+    expect(audits[0]!.subjectLabel ?? "").not.toMatch(/Ruth A|Tom Whitfield|@|Before the change/);
+
+    const { eraseMember } = await import("../../src/services/member-erase.js");
+    expect(await eraseMember(staff, other.id, selection.name)).toEqual({ ok: true });
+    expect(await proposalRow(id)).toBeUndefined();
+    expect(await forms.readSubmission(submissionId)).toEqual([]);
+    expect(existsSync(join(STORAGE, file!.key))).toBe(false);
+    expect(await proposalRow(fresh)).toBeDefined();
+  });
+
+  it("excludes competing reviews and erasure while the same inventory is in use", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a);
+    await putOnPrivacyHold(id);
+    const selection = await privacySelection(other.id);
+    const { eraseMember } = await import("../../src/services/member-erase.js");
+    await svc.withProposalPrivacyLock(other.id.toUpperCase(), async () => {
+      await expect(svc.resolveProposalPrivacy(staff, a.eventId, id, selection)).rejects.toMatchObject({ code: "invalid" });
+      await expect(eraseMember(staff, other.id, selection.name)).rejects.toMatchObject({ code: "invalid" });
+      expect(await proposalRow(id)).toMatchObject({ guestReviewRequired: true, guestRecordId: null });
+      expect(await privacyAudits()).toEqual([]);
+    });
+    await svc.resolveProposalPrivacy(staff, a.eventId, id, selection);
+    expect(await eraseMember(staff, other.id, selection.name)).toEqual({ ok: true });
+    expect(await proposalRow(id)).toBeUndefined();
+  });
+
+  it("requires a signed-in reviewer with People write and the current verified details of a live target", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a);
+    const selection = await privacySelection(other.id);
+    const { SECTION_COVERS } = await import("../../src/lib/capabilities.js");
+    const key = { ...staff, viaKey: { id: staff.id, name: "Office integration", grants: { ...SECTION_COVERS.people.write, events: "edit" as const } } };
+    const secretary = { id: staff.id, role: "registration_admin" as const };
+    await expect(svc.resolveProposalPrivacy(staff, a.eventId, id, selection)).rejects.toMatchObject({ code: "invalid" });
+    await putOnPrivacyHold(id);
+
+    expect(await svc.getProposal(key, a.eventId, id)).toMatchObject({ privacyReview: "held", canResolvePrivacy: false });
+    for (const actor of [null, admin, secretary, other, key, { role: staff.role }]) {
+      await expect(svc.resolveProposalPrivacy(actor, a.eventId, id, selection)).rejects.toMatchObject({ code: "forbidden" });
+    }
+    for (const incorrect of [
+      { verified: false },
+      { reference: "" },
+      { reference: "0" },
+      { reference: "1234567890123" },
+      { name: "Another person" },
+      { email: "another@example.org" },
+      { memberId: member.id },
+    ]) {
+      await expect(svc.resolveProposalPrivacy(staff, a.eventId, id, { ...selection, ...incorrect })).rejects.toMatchObject({ code: "invalid" });
+    }
+
+    const target = drizzle.eq(schema.members.id, other.id);
+    await db.update(schema.members).set({ email: "changed@example.org" }).where(target);
+    await expect(svc.resolveProposalPrivacy(staff, a.eventId, id, selection)).rejects.toMatchObject({ code: "invalid" });
+    await db.update(schema.members).set({ filingState: "archived" }).where(target);
+    await expect(svc.resolveProposalPrivacy(staff, a.eventId, id, await privacySelection(other.id))).rejects.toMatchObject({ code: "invalid" });
+
+    expect(await proposalRow(id)).toMatchObject({ guestReviewRequired: true, guestRecordId: null, memberId: null });
+    expect(await privacyAudits()).toEqual([]);
+  });
+
+  it("accepts only one competing resolution and revokes an old receipt even for the selected person", async () => {
+    const a = await arrange();
+    const id = await guestProposal(a);
+    const token = (await svc.sendProposalReceipt(id))!.claimUrl!.split("/proposals/claim/")[1]!;
+    await putOnPrivacyHold(id);
+
+    const [selection, competing] = await Promise.all([privacySelection(member.id), privacySelection(other.id, "5678")]);
+    const results = await Promise.allSettled([
+      svc.resolveProposalPrivacy(staff, a.eventId, id, selection),
+      svc.resolveProposalPrivacy(staff, a.eventId, id, competing),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((r) => r.status === "rejected")).toEqual([expect.objectContaining({ reason: expect.objectContaining({ code: "invalid" }) })]);
+    const chosen = results[0]?.status === "fulfilled" ? selection : competing;
+    expect(await proposalRow(id)).toMatchObject({ guestRecordId: chosen.memberId, memberId: null });
+    await expect(svc.resolveProposalPrivacy(staff, a.eventId, id, chosen)).rejects.toMatchObject({ code: "invalid" });
+
+    // Force a second scenario to choose the very person named by the old token.
+    const sameTargetId = await guestProposal(a);
+    const sameTargetToken = (await svc.sendProposalReceipt(sameTargetId))!.claimUrl!.split("/proposals/claim/")[1]!;
+    await putOnPrivacyHold(sameTargetId);
+    await svc.resolveProposalPrivacy(staff, a.eventId, sameTargetId, selection);
+    expect(await svc.claimProposal(member, token)).toEqual({ state: "invalid" });
+    expect(await svc.claimProposal(member, sameTargetToken)).toEqual({ state: "invalid" });
+    expect(await db.select().from(schema.eventProposalClaims)).toEqual([]);
+    expect(await privacyAudits()).toHaveLength(2);
+  });
+
   it("retains a guest match at confirmation, never on an unconfirmed email request", async () => {
     const a = await arrange();
     const id = await guestProposal(a);
