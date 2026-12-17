@@ -241,17 +241,9 @@ async function applySettleContribution(s: Extract<Settlement, { kind: "settle_co
 
   if (c?.status === "succeeded") {
     // Guest payment: materialise the account from the payment email and
-    // attach it. A journal purchase then invites them to set a password
-    // ("access anytime"). find-or-create is idempotent; the link only fires
-    // while still unlinked (the returning row is the gate), so the invite
-    // email goes out exactly once even under concurrent deliveries or a retry.
-    //
-    // 🛑 THE INVITE IS FOR A PURCHASE TO READ, NOT FOR A GIFT. A signed-out
-    // donation is linked to its person like any guest payment, but there is
-    // nothing to come back and read, and issuing the token deletes the
-    // person's outstanding links (`issueSetPasswordToken`): a member who
-    // gives signed out would lose an unused welcome or reset link. Nor for
-    // a purchase given back as a repeat (below).
+    // attach it. Only a journal purchase offers account access. The returning
+    // row gates the invite to one attempt even under concurrent deliveries or
+    // a retry. A purchase given back as a repeat never sends an invite.
     const journalPurchase = c.type === "article_purchase" || c.type === "issue_purchase";
     const recordingPurchase = c.type === "event_ticket" && c.metadata?.recording === true;
     let invite: { memberId: string; email: string } | null = null;
@@ -259,8 +251,7 @@ async function applySettleContribution(s: Extract<Settlement, { kind: "settle_co
       const { findOrCreateMemberByEmail } = await import("./members.js");
       const buyer = await findOrCreateMemberByEmail(s.customerEmail, s.customerName);
       // Linking signs nobody in: the address is only what the payer typed
-      // (`claimCheckoutSession`). The account is reached through the
-      // set-password link below, which proves it.
+      // (`claimCheckoutSession`). Any new access link goes to their inbox.
       const linked = await db
         .update(contributions)
         .set({ memberId: buyer.id })
@@ -280,10 +271,12 @@ async function applySettleContribution(s: Extract<Settlement, { kind: "settle_co
     }
 
     if (invite) {
-      const { issueSetPasswordToken } = await import("./password-reset.js");
-      const { sendSystemEmail } = await import("./system-emails.js");
-      const path = await issueSetPasswordToken(invite.memberId);
-      await sendSystemEmail("purchase-access", invite.email, { ctaUrl: `${baseUrl()}${path}` });
+      const { purchaseAccessPath } = await import("./password-reset.js");
+      const path = await purchaseAccessPath(invite.memberId);
+      if (path) {
+        const { sendSystemEmail } = await import("./system-emails.js");
+        await sendSystemEmail("purchase-access", invite.email, { ctaUrl: `${baseUrl()}${path}` });
+      }
     }
 
     // A signed-out donor's Gift Aid declaration names the same person the
