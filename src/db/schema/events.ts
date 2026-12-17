@@ -224,6 +224,13 @@ export const eventProposals = pgTable(
     memberId: uuid("member_id").references(() => members.id, { onDelete: "cascade" }),
     guestName: text("guest_name"),
     guestEmail: text("guest_email"),
+    /** The member who gave up this address. Set by members_preserve_guest_proposals
+     *  for erasure and export only. Never evidence of authorship. */
+    guestRecordId: uuid("guest_record_id").references(() => members.id, { onDelete: "cascade" }),
+    /** The historical address match is ambiguous. Only staff can resolve it. */
+    guestReviewRequired: boolean("guest_review_required").notNull().default(false),
+    /** Someone took the address after submission. Only an explicit reviewer link counts. */
+    guestManualOnly: boolean("guest_manual_only").notNull().default(false),
     title: text("title").notNull(),
     summary: text("summary").notNull(),
     sessionKind: proposalSessionKind("session_kind").notNull(),
@@ -241,6 +248,7 @@ export const eventProposals = pgTable(
     unique("event_proposals_submission_unique").on(t.submissionId),
     index("event_proposals_event_idx").on(t.eventId, t.createdAt),
     index("event_proposals_member_idx").on(t.memberId),
+    index("event_proposals_guest_record_idx").on(t.guestRecordId),
     check(
       "event_proposals_who",
       sql`(${t.memberId} is not null and ${t.guestName} is null and ${t.guestEmail} is null) or (${t.memberId} is null and ${t.guestName} is not null and ${t.guestEmail} is not null)`,

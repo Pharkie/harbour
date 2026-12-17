@@ -282,6 +282,9 @@ export async function submitProposal(
     }
 
     const proposalId = await db.transaction(async (tx) => {
+      // Serialise a guest insert with retirement of the same address
+      // (members_preserve_guest_proposals), without looking up a member.
+      if (core.value.guest) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('proposal:' || lower(trim(${core.value.guest.email})), 0))`);
       const saved = await saveSubmission(call.formId, raw, { tx });
       // The questions changed between the check and the save. Rare enough that
       // the answer is to ask again rather than to reconcile.
@@ -324,6 +327,8 @@ class StaleForm extends Error {
  *  outlast a call and its reviewing; after that the Proposals tab can link a
  *  guest proposal whose address matches a member (docs/conference-proposals.md). */
 export const CLAIM_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+const currentProposalAddress = and(isNull(eventProposals.guestRecordId), eq(eventProposals.guestReviewRequired, false));
 
 const tokenId = (token: string): string => createHash("sha256").update(token).digest("hex");
 
@@ -372,7 +377,8 @@ export async function sendProposalReceipt(proposalId: string, now: Date = new Da
     })
     .from(eventProposals)
     .innerJoin(events, eq(events.id, eventProposals.eventId))
-    .where(eq(eventProposals.id, proposalId))
+    // An old address may now reach somebody else. Never send to it.
+    .where(and(eq(eventProposals.id, proposalId), currentProposalAddress))
     .limit(1);
   if (!p) return null;
 
@@ -396,10 +402,14 @@ export async function sendProposalReceipt(proposalId: string, now: Date = new Da
     // record and can Link it (`membersByEmail`).
     const [match] = await db
       .select({ id: members.id })
-      .from(members)
-      .where(and(eq(members.email, to), isNull(members.deletedAt), ne(members.filingState, "archived")))
+      .from(eventProposals)
+      // Check the guest address in the same snapshot as its holder. A change
+      // since the job read the proposal must not issue a new holder a link.
+      .leftJoin(members, and(eq(eventProposals.guestManualOnly, false), eq(members.email, eventProposals.guestEmail), isNull(members.deletedAt), ne(members.filingState, "archived")))
+      .where(and(eq(eventProposals.id, p.id), eq(eventProposals.guestEmail, to), currentProposalAddress))
       .limit(1);
-    if (match) {
+    if (!match) return null;
+    if (match.id) {
       recipientMemberId = match.id;
       // One live link per proposal: a retried send replaces the last one.
       await db.delete(eventProposalClaims).where(eq(eventProposalClaims.proposalId, p.id));
@@ -451,6 +461,9 @@ export async function claimProposal(actor: Actor, token: string, now: Date = new
   const [c] = await db
     .select({
       claimMemberId: eventProposalClaims.memberId,
+      guestRecordId: eventProposals.guestRecordId,
+      guestReviewRequired: eventProposals.guestReviewRequired,
+      guestManualOnly: eventProposals.guestManualOnly,
       expiresAt: eventProposalClaims.expiresAt,
       usedAt: eventProposalClaims.usedAt,
       proposalId: eventProposals.id,
@@ -464,7 +477,7 @@ export async function claimProposal(actor: Actor, token: string, now: Date = new
     .innerJoin(events, eq(events.id, eventProposals.eventId))
     .where(eq(eventProposalClaims.id, tokenId(token)))
     .limit(1);
-  if (!c) return { state: "invalid" };
+  if (!c || c.guestManualOnly || c.guestReviewRequired || (c.guestRecordId && (c.guestRecordId !== c.claimMemberId || actor?.id !== c.claimMemberId))) return { state: "invalid" };
   const view = { title: c.title, eventTitle: c.eventTitle, eventSlug: c.eventSlug };
   if (actor?.id && c.proposalMemberId === actor.id) return { state: "claimed", ...view };
   if (c.usedAt || c.expiresAt.getTime() < now.getTime() || c.proposalMemberId) return { state: "invalid" };
@@ -474,8 +487,8 @@ export async function claimProposal(actor: Actor, token: string, now: Date = new
   const linked = await db.transaction(async (tx) => {
     const [row] = await tx
       .update(eventProposals)
-      .set({ memberId: actor.id!, guestName: null, guestEmail: null, updatedAt: now })
-      .where(and(eq(eventProposals.id, c.proposalId), isNull(eventProposals.memberId)))
+      .set({ memberId: actor.id!, guestName: null, guestEmail: null, guestRecordId: null, updatedAt: now })
+      .where(and(eq(eventProposals.id, c.proposalId), isNull(eventProposals.memberId), eq(eventProposals.guestReviewRequired, false), eq(eventProposals.guestManualOnly, false), or(isNull(eventProposals.guestRecordId), eq(eventProposals.guestRecordId, actor.id!))))
       .returning({ id: eventProposals.id });
     if (!row) return false;
     await tx.update(eventProposalClaims).set({ usedAt: now }).where(eq(eventProposalClaims.id, tokenId(token)));
@@ -538,6 +551,8 @@ const proposalColumns = {
   memberId: eventProposals.memberId,
   guestName: eventProposals.guestName,
   guestEmail: eventProposals.guestEmail,
+  guestRecordId: eventProposals.guestRecordId,
+  guestReviewRequired: eventProposals.guestReviewRequired,
   memberFullName: members.fullName,
   memberFirst: members.firstName,
   memberLast: members.lastName,
@@ -610,7 +625,7 @@ export async function proposerOnProgramme(eventId: string): Promise<(p: { member
  *  names and the address need Name and email (lib/api-key-grants.ts `forKey`). */
 function toRow(actor: Actor, r: Stored, matches: Map<string, { memberId: string; name: string }>, speaking: Speaking): ProposalRow {
   const [proposer] = forKey(actor, [r.memberId ? { name: proposerName(r), email: r.memberEmail ?? "", memberId: r.memberId } : { name: r.guestName ?? "", email: r.guestEmail ?? "", memberId: null }], { basic: ["name", "email"] });
-  const found = r.memberId ? null : (matches.get((r.guestEmail ?? "").trim().toLowerCase()) ?? null);
+  const found = r.memberId || r.guestRecordId || r.guestReviewRequired ? null : (matches.get((r.guestEmail ?? "").trim().toLowerCase()) ?? null);
   return {
     id: r.id,
     title: r.title,
@@ -669,6 +684,26 @@ function decisionNote(input: { decision?: unknown; note?: unknown }): { decision
   return { decision: input.decision, note };
 }
 
+/** The original inbox may now belong to somebody else. The guest record
+ *  is never authority to send the proposal to the member's new address. */
+export function assertProposalContact(row: { guestRecordId: string | null; guestReviewRequired: boolean; guestManualOnly: boolean }): void {
+  if (row.guestManualOnly && !row.guestReviewRequired) throw new ServiceError("invalid", "Someone registered with this address after the proposal arrived. Check who sent it before linking it to a record.");
+  if (row.guestRecordId || row.guestReviewRequired) throw new ServiceError("invalid", "This proposal may use a former address. Check the proposer’s details with the office first.");
+}
+
+async function saveDecisions(actor: Actor, where: SQL, decision: ProposalDecision, note: string, now: Date) {
+  // Roll back the entire selection if one decision cannot be emailed.
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .update(eventProposals)
+      .set({ decision, decisionNote: note || null, decidedAt: now, decidedBy: actor?.id && UUID_RE.test(actor.id) ? actor.id : null, updatedAt: now })
+      .where(where)
+      .returning({ id: eventProposals.id, guestRecordId: eventProposals.guestRecordId, guestReviewRequired: eventProposals.guestReviewRequired, guestManualOnly: eventProposals.guestManualOnly });
+    for (const row of rows) assertProposalContact(row);
+    return rows;
+  });
+}
+
 /**
  * Accept or decline, with a note that goes into the proposer's email.
  *
@@ -689,11 +724,7 @@ export async function decideProposal(
   await reviewedEvent(actor, eventId);
   const { decision, note } = decisionNote(input);
   if (!UUID_RE.test(proposalId)) throw new ServiceError("not_found", "No such proposal.");
-  const [row] = await db
-    .update(eventProposals)
-    .set({ decision, decisionNote: note || null, decidedAt: now, decidedBy: actor?.id && UUID_RE.test(actor.id) ? actor.id : null, updatedAt: now })
-    .where(and(eq(eventProposals.id, proposalId), eq(eventProposals.eventId, eventId)))
-    .returning({ id: eventProposals.id });
+  const [row] = await saveDecisions(actor, and(eq(eventProposals.id, proposalId), eq(eventProposals.eventId, eventId))!, decision, note, now);
   if (!row) throw new ServiceError("not_found", "No such proposal.");
   const { enqueueProposalDecision } = await import("./jobs.js");
   await enqueueProposalDecision(proposalId, now);
@@ -725,11 +756,7 @@ export async function decideProposals(
   const ids = Array.isArray(input.ids) ? [...new Set(input.ids.filter((i): i is string => typeof i === "string" && UUID_RE.test(i)))] : [];
   if (ids.length === 0) throw new ServiceError("invalid", "Choose at least one proposal.");
   if (ids.length > MAX_BULK_DECISIONS) throw new ServiceError("invalid", `Choose at most ${MAX_BULK_DECISIONS} proposals.`);
-  const rows = await db
-    .update(eventProposals)
-    .set({ decision, decisionNote: note || null, decidedAt: now, decidedBy: actor?.id && UUID_RE.test(actor.id) ? actor.id : null, updatedAt: now })
-    .where(and(inArray(eventProposals.id, ids), eq(eventProposals.eventId, eventId), or(isNull(eventProposals.decision), ne(eventProposals.decision, decision))))
-    .returning({ id: eventProposals.id });
+  const rows = await saveDecisions(actor, and(inArray(eventProposals.id, ids), eq(eventProposals.eventId, eventId), or(isNull(eventProposals.decision), ne(eventProposals.decision, decision)))!, decision, note, now);
   const { enqueueProposalDecision } = await import("./jobs.js");
   for (const r of rows) await enqueueProposalDecision(r.id, now);
   return { decided: rows.length, list: await listProposals(actor, eventId) };
@@ -771,7 +798,8 @@ export async function sendProposalDecision(proposalId: string, decidedAt: string
     .from(eventProposals)
     .innerJoin(events, eq(events.id, eventProposals.eventId))
     .leftJoin(members, eq(members.id, eventProposals.memberId))
-    .where(eq(eventProposals.id, proposalId))
+    // An old address may now reach somebody else. Never send to it.
+    .where(and(eq(eventProposals.id, proposalId), currentProposalAddress, eq(eventProposals.guestManualOnly, false)))
     .limit(1);
   if (!p?.decision || !p.decidedAt || p.decidedAt.toISOString() !== decidedAt) return null;
 
@@ -833,7 +861,7 @@ export async function addProposalToSpeakers(actor: Actor, eventId: string, propo
   await reviewedEvent(actor, eventId);
   if (!UUID_RE.test(proposalId)) throw new ServiceError("not_found", "No such proposal.");
   const [p] = await db
-    .select({ memberId: eventProposals.memberId, guestName: eventProposals.guestName, guestEmail: eventProposals.guestEmail, decision: eventProposals.decision })
+    .select({ memberId: eventProposals.memberId, guestName: eventProposals.guestName, guestEmail: eventProposals.guestEmail, guestRecordId: eventProposals.guestRecordId, guestReviewRequired: eventProposals.guestReviewRequired, guestManualOnly: eventProposals.guestManualOnly, decision: eventProposals.decision })
     .from(eventProposals)
     .where(and(eq(eventProposals.id, proposalId), eq(eventProposals.eventId, eventId)))
     .limit(1);
@@ -848,18 +876,30 @@ export async function addProposalToSpeakers(actor: Actor, eventId: string, propo
   } else {
     const [ev] = await db.select({ speakers: events.speakers }).from(events).where(eq(events.id, eventId)).limit(1);
     const current = await eventGuests(eventId, ev?.speakers ?? []);
-    if (!current.some((sp) => sameName(sp.name) === sameName(p.guestName))) {
-      await assertGuestCanJoin(eventId, { name: p.guestName, email: p.guestEmail });
-      // The editor's own shaping, so a speaker added here is one the editor
-      // would have saved. Loaded late: services/events.ts imports this file.
-      const { cleanSpeakers, saveGuestSpeakers } = await import("./events.js");
-      await db.transaction(async (tx) => {
-        // With the address the guest proposed from, which a guest speaker
-        // needs, and so their person record, as the editor's save makes it.
-        const speakers = await saveGuestSpeakers(tx, actor, eventId, cleanSpeakers([...current, { name: p.guestName ?? "", bio: "", imageId: null, email: p.guestEmail ?? "" }]));
-        await tx.update(events).set({ speakers }).where(eq(events.id, eventId));
-      });
-    }
+    // Adding a guest can itself have created their person record. A repeat
+    // press remains a no-op and must not resend their briefing.
+    if (current.some((sp) => sameName(sp.name) === sameName(p.guestName))) return getProposal(actor, eventId, proposalId);
+    assertProposalContact(p);
+    await assertGuestCanJoin(eventId, { name: p.guestName, email: p.guestEmail });
+    // The editor's own shaping, so a speaker added here is one the editor
+    // would have saved. Loaded late: services/events.ts imports this file.
+    const { cleanSpeakers, saveGuestSpeakers } = await import("./events.js");
+    await db.transaction(async (tx) => {
+      // Lock before creating a guest contact. A concurrent registration must
+      // have committed its manual-only flag before this check, or wait.
+      const [guest] = await tx
+        .select({ id: eventProposals.id })
+        .from(eventProposals)
+        .where(and(eq(eventProposals.id, proposalId), isNull(eventProposals.memberId), eq(eventProposals.decision, "accepted"), currentProposalAddress, eq(eventProposals.guestManualOnly, false)))
+        .for("update");
+      if (!guest) throw new ServiceError("invalid", "The proposal or its address has changed. Reload the proposal.");
+      const speakers = await saveGuestSpeakers(tx, actor, eventId, cleanSpeakers([...current, { name: p.guestName ?? "", bio: "", imageId: null, email: p.guestEmail ?? "" }]));
+      // Only this transaction can have marked this locked row. A contact
+      // created for this proposal is not a later registration. Preserve its
+      // queued acceptance, leaving any other proposals on that address alone.
+      await tx.update(eventProposals).set({ guestManualOnly: false }).where(and(eq(eventProposals.id, guest.id), eq(eventProposals.guestManualOnly, true)));
+      await tx.update(events).set({ speakers }).where(eq(events.id, eventId));
+    });
   }
   // Their details, if the event is on the site and still to come. Best-effort.
   try {
@@ -889,10 +929,12 @@ export async function linkProposalToMember(actor: Actor, eventId: string, propos
   if (!p.memberId) {
     const match = (await membersByEmail([p.guestEmail])).get((p.guestEmail ?? "").trim().toLowerCase());
     if (!match) throw new ServiceError("invalid", "No member has this address now.");
-    await db
+    const [linked] = await db
       .update(eventProposals)
       .set({ memberId: match.memberId, guestName: null, guestEmail: null, updatedAt: now })
-      .where(and(eq(eventProposals.id, proposalId), isNull(eventProposals.memberId)));
+      .where(and(eq(eventProposals.id, proposalId), isNull(eventProposals.memberId), currentProposalAddress))
+      .returning({ id: eventProposals.id });
+    if (!linked) throw new ServiceError("invalid", "This proposal or the address on it has changed. Reload the proposal.");
     // 🛑 A KEY'S LINK IS AUDITED WITH WHAT IT CLEARS: there is no unlink, so
     // the guest's name and address live on only here. Signed in, the link
     // stays off the trail, as the screen's triage does.
@@ -1048,14 +1090,21 @@ export async function memberProposalHistory(actor: Actor, memberId: string): Pro
 
 /**
  * A proposal that is this person's: linked to them, or sent signed-out under
- * their own address and never claimed (`guest_email`, stored trimmed and
- * lower-cased, matched to the record's address the way `membersByEmail` does).
- * It is their own words either way, so erasure and the export take both.
+ * their own address and never claimed. The former record takes precedence
+ * over a current address match, exclusively for erasure and export.
  */
 function ownProposal(memberId: string) {
   return or(
     eq(eventProposals.memberId, memberId),
-    and(isNull(eventProposals.memberId), sql`lower(trim(${eventProposals.guestEmail})) = (select lower(trim(${members.email})) from ${members} where ${members.id} = ${memberId})`),
+    and(
+      isNull(eventProposals.memberId),
+      eq(eventProposals.guestReviewRequired, false),
+      eq(eventProposals.guestManualOnly, false),
+      or(
+        eq(eventProposals.guestRecordId, memberId),
+        and(isNull(eventProposals.guestRecordId), sql`lower(trim(${eventProposals.guestEmail})) = (select lower(trim(${members.email})) from ${members} where ${members.id} = ${memberId} and ${members.deletedAt} is null)`),
+      ),
+    ),
   );
 }
 

@@ -115,6 +115,7 @@ export const MERGE_AWAY: Record<string, AwayRule> = {
   "event_organisers.member_id": { label: "organises an event" },
   "event_people.member_id": { label: "is named on an event" },
   "event_proposals.member_id": { label: "made an event proposal" },
+  "event_proposals.guest_record_id": { label: "has a proposal under a former address" },
   "event_waiting_list.member_id": { label: "is waiting for an event place" },
   "cpd_certificate_numbers.member_id": { label: "holds a CPD certificate" },
   "member_notes.member_id": { label: "has staff notes" },

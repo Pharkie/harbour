@@ -39,6 +39,9 @@ const proposalCols = {
   memberId: eventProposals.memberId,
   guestName: eventProposals.guestName,
   guestEmail: eventProposals.guestEmail,
+  guestRecordId: eventProposals.guestRecordId,
+  guestReviewRequired: eventProposals.guestReviewRequired,
+  guestManualOnly: eventProposals.guestManualOnly,
   fullName: members.fullName,
   firstName: members.firstName,
   lastName: members.lastName,
@@ -82,7 +85,7 @@ export type DecisionPlan = { decision: ProposalDecision; note: string; ids: stri
  * owner can read as it will be emailed. Each proposer is counted as read.
  */
 export async function assertProposalDecision(actor: Actor, eventId: string, body: Record<string, unknown>): Promise<DecisionPlan> {
-  const { listProposals } = await import("./event-proposals.js");
+  const { assertProposalContact, listProposals } = await import("./event-proposals.js");
   await listProposals(actor, eventId);
   const decision = body.decision;
   if (!isProposalDecision(decision)) throw new ServiceError("invalid", 'Say the decision: "accepted" or "declined".');
@@ -92,6 +95,7 @@ export async function assertProposalDecision(actor: Actor, eventId: string, body
   const rows = await proposalsOf(eventId, ids);
   if (rows.length !== ids.length) throw new ServiceError("not_found", "One of those is not a proposal on this event: event_proposals gives their ids.");
   if (rows.some((r) => r.decision === decision)) throw new ServiceError("invalid", `One of those is ${decision} already, and would be sent nothing: leave it out.`);
+  for (const row of rows) assertProposalContact(row);
   const note = noteOf(body);
   if (note) {
     const where = `decide it on the event's Proposals tab in Harbour: ${eventInHarbour(eventId)}?tab=proposals`;
@@ -137,7 +141,8 @@ export async function assertProposalSpeaker(actor: Actor, eventId: string, body:
   const [row] = await proposalsOf(eventId, [proposalId]);
   if (!row) throw new ServiceError("not_found", "No such proposal.");
   if (!row.memberId) {
-    const { assertGuestCanJoin } = await import("./event-proposals.js");
+    const { assertGuestCanJoin, assertProposalContact } = await import("./event-proposals.js");
+    assertProposalContact(row);
     await assertGuestCanJoin(eventId, { name: row.guestName, email: row.guestEmail });
   }
   // 🛑 THEIR BRIEFING GOES AT ONCE when the event is on the site and to come:
