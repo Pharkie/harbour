@@ -76,16 +76,23 @@ export async function supersededMandateIds(memberId: string | null, keepSubscrip
  * back (`refundSecondSubscription`). `cancel` itself takes no money and
  * refunds none.
  */
-export async function cancelMandates(memberId: string, subscriptionIds: string[], context: "archive" | "activation" | "lapse" | "second_payment" | "merge"): Promise<void> {
-  if (!subscriptionIds.length || !isStripeConfigured()) return;
+export async function cancelMandates(
+  memberId: string,
+  subscriptionIds: string[],
+  context: "archive" | "activation" | "second_payment" | "merge" | { lapseGraceCutoff: Date },
+): Promise<"done" | "paid_ahead"> {
+  if (!subscriptionIds.length || !isStripeConfigured()) return "done";
 
   // The name on the entry, because `audit_log.subject_id` is `on delete set
   // null` (as in `refuseIfArchived`).
   const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, memberId)).limit(1);
   const subjectLabel = m ? nameOf(m) : null;
+  const reason = typeof context === "string" ? context : "lapse";
+  const graceCutoff = typeof context === "object" ? context.lapseGraceCutoff : undefined;
 
   for (const subscriptionId of subscriptionIds) {
-    const outcome = await cancelOneMandate(subscriptionId, { sparePayingRetries: context === "lapse" });
+    const outcome = await cancelOneMandate(subscriptionId, graceCutoff);
+    if (outcome.kind === "paid_ahead") return "paid_ahead";
     // Already gone is the common case and not news: a mandate usually dies of
     // failed payments first, and a re-delivered webhook re-runs this function.
     // `still_recovering` is silent too: Stripe is mid-dunning and may yet succeed.
@@ -97,9 +104,10 @@ export async function cancelMandates(memberId: string, subscriptionIds: string[]
       action: outcome.kind === "cancelled" ? "membership.old_mandate_cancelled" : "membership.old_mandate_not_cancelled",
       subjectId: memberId,
       subjectLabel,
-      detail: outcome.kind === "cancelled" ? { subscriptionId, context } : { subscriptionId, context, error: outcome.detail },
+      detail: outcome.kind === "cancelled" ? { subscriptionId, context: reason } : { subscriptionId, context: reason, error: outcome.detail },
     });
   }
+  return "done";
 }
 
 /**
@@ -207,12 +215,33 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
  * Takes the subscription id the lapsed ROW carried rather than sweeping the
  * member's rows, because only that row's membership has ended — the same person
  * may hold another that has not. Called by the unattended lapse job, so it never
- * throws and needs no actor; see `sparePayingRetries` for why this one path
- * checks the subscription's status before ending it.
+ * throws and needs no actor; this path checks for retries and new payments
+ * immediately before ending the subscription.
  */
-export async function cancelMandateForLapsedMembership(memberId: string, subscriptionId: string | null): Promise<void> {
-  if (!subscriptionId) return;
-  await cancelMandates(memberId, [subscriptionId], "lapse");
+export async function cancelMandateForLapsedMembership(memberId: string, subscriptionId: string | null, graceCutoff: Date): Promise<"done" | "paid_ahead"> {
+  return subscriptionId ? cancelMandates(memberId, [subscriptionId], { lapseGraceCutoff: graceCutoff }) : "done";
+}
+
+function paymentCoversGraceCutoff(sub: Stripe.Subscription, graceCutoff: Date): boolean {
+  // Stripe can advance a billing period before collecting its invoice, even on
+  // an active subscription. The paid invoice's lines show the period bought.
+  const periodEnd = subscriptionPeriodEnd(sub);
+  const invoice = sub.latest_invoice;
+  return periodEnd != null && periodEnd > graceCutoff && typeof invoice === "object" && invoice?.status === "paid" &&
+    invoice.lines?.data.some((line) => line.period.end * 1000 > graceCutoff.getTime()) === true;
+}
+
+/** A paid renewal may be visible in Stripe before Harbour receives its webhook. */
+export async function hasStripePaymentAhead(subscriptionId: string | null, graceCutoff: Date): Promise<boolean> {
+  if (!subscriptionId || !isStripeConfigured()) return false;
+  try {
+    const sub = await subscriptionOrNull(subscriptionId, ["latest_invoice"]);
+    return sub != null && paymentCoversGraceCutoff(sub, graceCutoff);
+  } catch {
+    // The lapse still follows Harbour's dates if Stripe is unreachable. Any
+    // failed cancellation lookup is reported through the mandate audit.
+    return false;
+  }
 }
 
 /**
@@ -430,6 +459,7 @@ type MandateCancelOutcome =
   | { kind: "already_gone" }
   /** Stripe is still retrying it and may yet succeed. Left alone on purpose. */
   | { kind: "still_recovering" }
+  | { kind: "paid_ahead" }
   | { kind: "failed"; detail: string };
 
 /**
@@ -441,7 +471,7 @@ type MandateCancelOutcome =
  * live" about one that is not. An alert that is sometimes wrong stops being
  * read.
  *
- * 🛑 `sparePayingRetries` IS THE LAPSE PATH. A membership can lapse while
+ * 🛑 A GRACE CUTOFF IDENTIFIES THE LAPSE PATH. A membership can lapse while
  * Stripe is still retrying its renewal (a failed payment does not move
  * `current_period_end`), and a retry that succeeds (Smart Retries, the card
  * Account Updater) re-activates it through `renew_membership`. Cancelling
@@ -450,16 +480,17 @@ type MandateCancelOutcome =
  * Stripe finishes its own retries; when they are exhausted Stripe itself
  * cancels (docs/stripe-go-live.md §4).
  */
-async function cancelOneMandate(subscriptionId: string, opts: { sparePayingRetries?: boolean } = {}): Promise<MandateCancelOutcome> {
+async function cancelOneMandate(subscriptionId: string, lapseGraceCutoff?: Date): Promise<MandateCancelOutcome> {
   try {
-    const sub = await getStripe().subscriptions.retrieve(subscriptionId);
+    const sub = await getStripe().subscriptions.retrieve(subscriptionId, lapseGraceCutoff ? { expand: ["latest_invoice"] } : undefined);
+    if (lapseGraceCutoff && paymentCoversGraceCutoff(sub, lapseGraceCutoff)) return { kind: "paid_ahead" };
     // `incomplete_expired` is Stripe's own dead end for a first payment that
     // never succeeded: nothing to cancel, and cancelling it is refused.
     if (sub.status === "canceled" || sub.status === "incomplete_expired") return { kind: "already_gone" };
     // Anything that is not plainly live is left alone: `past_due` and `unpaid`
     // are mid-recovery, and `incomplete` / `incomplete_expired` / `paused` are
     // not collecting anyway, so ending them buys nothing and can only surprise.
-    if (opts.sparePayingRetries && sub.status !== "active" && sub.status !== "trialing") return { kind: "still_recovering" };
+    if (lapseGraceCutoff && sub.status !== "active" && sub.status !== "trialing") return { kind: "still_recovering" };
     await getStripe().subscriptions.cancel(subscriptionId);
     return { kind: "cancelled" };
   } catch (err) {

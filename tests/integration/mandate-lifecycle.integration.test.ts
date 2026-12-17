@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
@@ -34,9 +34,15 @@ class FakeStripeError extends Error {
   }
 }
 /** What Stripe is holding. Anything absent does not exist (`resource_missing`). */
-const subs = new Map<string, { status: string }>();
+const subs = new Map<string, {
+  status: string;
+  items?: { data: { current_period_end: number }[] };
+  latest_invoice?: { status: string; lines: { data: { period: { end: number } }[] } };
+}>();
 const cancelled: string[] = [];
 const retrieved: string[] = [];
+let afterLapseScan: (() => Promise<void>) | null = null;
+let beforeSubscriptionRead: ((id: string) => Promise<void>) | null = null;
 const cancelRefusedWith = new Map<string, Error>();
 const customersDeleted: string[] = [];
 /** Run once, just before a customer is deleted (a payment landing mid-erase). */
@@ -95,9 +101,10 @@ vi.mock("stripe", () => {
       },
       retrieve: async (id: string) => {
         retrieved.push(id);
+        await beforeSubscriptionRead?.(id);
         const s = subs.get(id);
         if (!s) throw new FakeStripeError(`No such subscription: ${id}`, "resource_missing");
-        return { id, status: s.status };
+        return { id, ...s };
       },
       cancel: async (id: string) => {
         const refusal = cancelRefusedWith.get(id);
@@ -109,6 +116,20 @@ vi.mock("stripe", () => {
     };
   }
   return { default: FakeStripe };
+});
+
+vi.mock("../../src/services/welcome-gate.js", async (importActual) => {
+  const actual = await importActual<typeof import("../../src/services/welcome-gate.js")>();
+  return {
+    ...actual,
+    welcomeGate: async (ids: readonly string[]) => {
+      const gate = await actual.welcomeGate(ids);
+      const hook = afterLapseScan;
+      afterLapseScan = null;
+      await hook?.();
+      return gate;
+    },
+  };
 });
 
 // Storage reads this once, at load: a scratch folder, so a test can make one
@@ -150,6 +171,8 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
     subs.clear();
     cancelled.length = 0;
     retrieved.length = 0;
+    afterLapseScan = null;
+    beforeSubscriptionRead = null;
     cancelRefusedWith.clear();
     customersDeleted.length = 0;
     customerHook = null;
@@ -273,6 +296,99 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
 
   describe("lapsing a membership ends its mandate — unless Stripe is still collecting", () => {
     const runLapse = () => lapse.runLapseMemberships({ now, graceDaysOverride: 30, force: true });
+    const overdue = new Date(now.getTime() - 45 * DAY);
+    const renewedThrough = new Date(now.getTime() + 320 * DAY);
+
+    it("keeps a renewal settled after the scan and skips all lapse side effects", async () => {
+      const id = await aMemberWith("paid-during-sweep@example.org", { status: "active", subscriptionId: "sub_during_sweep", endsAt: overdue });
+      afterLapseScan = async () => {
+        await stripe.applySettlement({
+          kind: "renew_membership",
+          subscriptionId: "sub_during_sweep",
+          currentPeriodEnd: renewedThrough,
+          invoiceId: "in_during_sweep",
+          billingReason: "subscription_cycle",
+          amountPaidPennies: 5000,
+        });
+      };
+
+      const report = await runLapse();
+
+      expect(report).toMatchObject({ lapsed: 0, skipped: { changedSinceRead: 1 }, notice: { due: 0 } });
+      expect((await membershipRows(id))[0]).toMatchObject({ status: "active", currentPeriodEnd: renewedThrough });
+      expect(cancelled).toEqual([]);
+      expect((await auditFor(id)).some((row) => row.action === "membership.lapsed")).toBe(false);
+    });
+
+    it("keeps a checkout that adopts a subscription after the scan, before its period end is recorded", async () => {
+      const id = await aMemberWith("adopted-during-sweep@example.org", { status: "active", endsAt: overdue });
+      subs.set("sub_adopted", { status: "active" });
+      afterLapseScan = async () => {
+        await stripe.applySettlement({
+          kind: "activate_membership",
+          subscriptionId: "sub_adopted",
+          customerId: "cus_adopted",
+          memberId: id,
+          tierId,
+          rejoinMemberId: null,
+          rejoinMarketingOptIn: false,
+        });
+      };
+
+      const report = await runLapse();
+
+      expect(report).toMatchObject({ lapsed: 0, skipped: { changedSinceRead: 1 }, notice: { due: 0 } });
+      expect((await membershipRows(id))[0]).toMatchObject({ status: "active", currentPeriodEnd: overdue, stripeSubscriptionId: "sub_adopted" });
+      expect(cancelled).toEqual([]);
+    });
+
+    it.each([
+      { invoiceStatus: "paid", lapsed: 0, status: "active", paidAhead: 1, cancelled: [] },
+      { invoiceStatus: "open", lapsed: 1, status: "lapsed", paidAhead: 0, cancelled: ["sub_advanced"] },
+    ])("requires payment before treating an advanced period as renewed ($invoiceStatus invoice)", async (expected) => {
+      const id = await aMemberWith("stripe-ahead@example.org", { status: "active", subscriptionId: "sub_advanced", endsAt: overdue });
+      const periodEnd = renewedThrough.getTime() / 1000;
+      subs.set("sub_advanced", {
+        status: "active",
+        items: { data: [{ current_period_end: periodEnd }] },
+        latest_invoice: { status: expected.invoiceStatus, lines: { data: [{ period: { end: periodEnd } }] } },
+      });
+
+      const report = await runLapse();
+
+      expect(report).toMatchObject({ lapsed: expected.lapsed, skipped: { paidAhead: expected.paidAhead }, notice: { due: expected.lapsed } });
+      expect((await membershipRows(id))[0]!.status).toBe(expected.status);
+      expect(cancelled).toEqual(expected.cancelled);
+    });
+
+    it("undoes a lapse if Stripe collects just before cancellation and the webhook has yet to arrive", async () => {
+      const id = await aMemberWith("late-stripe-payment@example.org", { status: "active", subscriptionId: "sub_paid_late", endsAt: overdue });
+      beforeSubscriptionRead = async (subscriptionId) => {
+        if (subscriptionId !== "sub_paid_late" || (await membershipRows(id))[0]?.status !== "lapsed") return;
+        const periodEnd = renewedThrough.getTime() / 1000;
+        subs.set(subscriptionId, {
+          status: "active",
+          items: { data: [{ current_period_end: periodEnd }] },
+          latest_invoice: { status: "paid", lines: { data: [{ period: { end: periodEnd } }] } },
+        });
+      };
+
+      const report = await runLapse();
+
+      expect(report).toMatchObject({ lapsed: 0, skipped: { paidAhead: 1 }, notice: { due: 0 } });
+      expect((await membershipRows(id))[0]).toMatchObject({ status: "active", currentPeriodEnd: overdue });
+      expect(cancelled).toEqual([]);
+      const audit = await auditFor(id);
+      expect(audit.find((row) => row.action === "membership.lapse_payment_confirmed")?.detail).toMatchObject({
+        lapseAuditId: audit.find((row) => row.action === "membership.lapsed")?.id,
+        restoredActive: true,
+      });
+
+      // A later manual lapse for this same membership and date does not turn
+      // the corrected audit entry back into a notice owed by the sweep.
+      await db.update(schema.memberships).set({ status: "lapsed" }).where(eq(schema.memberships.memberId, id));
+      expect((await runLapse()).notice.due).toBe(0);
+    });
 
     it("cancels a subscription that is plainly live on a lapsed membership", async () => {
       const id = await aMemberWith("gone@example.org", {
@@ -280,10 +396,15 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
         subscriptionId: "sub_live",
         endsAt: new Date(now.getTime() - 45 * DAY),
       });
+      // The sweep compares the exact timestamp, including precision beyond a JS Date.
+      await db.update(schema.memberships)
+        .set({ currentPeriodEnd: sql`${schema.memberships.currentPeriodEnd} + interval '1 microsecond'` })
+        .where(eq(schema.memberships.memberId, id));
 
       const report = await runLapse();
 
       expect(report.lapsed).toBe(1);
+      expect(report.notice.due).toBe(1);
       expect(cancelled).toEqual(["sub_live"]);
       expect((await auditFor(id)).some((r) => r.action === "membership.old_mandate_cancelled")).toBe(true);
     });
