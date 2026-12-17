@@ -289,6 +289,17 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       expect(requests("PUT")).not.toContain(addressUrl(suppressed.email));
     });
 
+    it("spares a consenting holder across legacy casing and archives each subscriber hash at most once", async () => {
+      await aMember("Shared@example.com", false);
+      await aMember("shared@example.com");
+      await aMember("Duplicate@example.com", false);
+      await aMember("duplicate@example.com", false);
+
+      const result = await sync.syncMailchimpAudience();
+      expect(result).toMatchObject({ archived: 1, failed: 0, skipped: false });
+      expect(requests("DELETE")).toEqual([addressUrl("duplicate@example.com")]);
+    });
+
     it.each([
       { onlyEmails: ["selected@example.com"] },
       { limit: 1 },

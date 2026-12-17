@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { emailSuppressions, mailchimpCampaigns, memberCommunications, memberNotes, members } from "../db/schema/index.js";
@@ -197,29 +197,39 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
 }
 
 /** An opt-out belongs to the current member. A suppression belongs to the address. */
-function archiveCandidates(email?: string) {
+async function archiveNoLongerConsenting(audienceId: string): Promise<number> {
   const optedOut = db
     .select({ email: members.email })
     .from(members)
-    .where(and(eq(members.marketingOptIn, false), isNull(members.deletedAt), email === undefined ? undefined : eq(members.email, email)));
-  const suppressed = db
-    .select({ email: emailSuppressions.email })
-    .from(emailSuppressions)
-    .where(email === undefined ? undefined : eq(emailSuppressions.email, email));
-  return optedOut.union(suppressed);
-}
+    .where(and(eq(members.marketingOptIn, false), isNull(members.deletedAt)));
+  const suppressed = db.select({ email: emailSuppressions.email }).from(emailSuppressions);
+  const candidates = await optedOut.unionAll(suppressed);
+  const addresses = new Set(candidates.map(({ email }) => email.trim().toLowerCase()));
 
-async function archiveNoLongerConsenting(audienceId: string): Promise<number> {
   let archived = 0;
-  for (const { email } of await archiveCandidates()) {
+  for (const email of addresses) {
     // Earlier requests may have taken long enough for this address to change
     // hands or for its consent or suppression to change. Check at each write.
-    const [current] = await archiveCandidates(email);
-    if (!current) continue;
+    if (!(await shouldArchiveAddress(email))) continue;
     const res = await archiveMember(audienceId, email);
     if (res.ok) archived += 1;
   }
   return archived;
+}
+
+async function shouldArchiveAddress(email: string): Promise<boolean> {
+  // The member email key is case-sensitive. Consider any historical spelling
+  // that Mailchimp maps to this same subscriber, in a single database snapshot.
+  const holders = db
+    .select({ optedIn: members.marketingOptIn, suppressed: sql<boolean>`false` })
+    .from(members)
+    .where(and(isNull(members.deletedAt), sql`lower(trim(${members.email})) = ${email}`));
+  const suppression = db
+    .select({ optedIn: sql<boolean>`false`, suppressed: sql<boolean>`true` })
+    .from(emailSuppressions)
+    .where(sql`lower(trim(${emailSuppressions.email})) = ${email}`);
+  const states = await holders.unionAll(suppression);
+  return states.some((state) => state.suppressed) || (states.length > 0 && states.every((state) => !state.optedIn));
 }
 
 /** Whether erasing a person reaches Mailchimp (live extension, key, audience, and
