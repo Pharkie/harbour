@@ -169,4 +169,26 @@ export type GiftAidNextClaim = {
   earliestOn: string | null;
 };
 
-export type GiftAidClaimsView = { next: GiftAidNextClaim; claims: GiftAidClaim[] };
+/** Gifts worth less now than the claim that carried them said (a refund, whole
+ *  or part, after filing): HMRC was claimed on the difference, so the next
+ *  claim can be adjusted. `refundedPennies` is that difference. */
+export type GiftAidRefundedAfterClaiming = { count: number; refundedPennies: number; reclaimPennies: number };
+
+/** A schedule downloaded and not yet recorded as filed. */
+export type GiftAidScheduleDownloaded = {
+  /** The 8 characters at the end of its file name. */
+  code: string;
+  coversUpTo: string;
+  donationCount: number;
+  amountPennies: number;
+  reclaimPennies: number;
+  downloadedAt: string;
+};
+
+export type GiftAidClaimsView = {
+  next: GiftAidNextClaim;
+  claims: GiftAidClaim[];
+  /** Downloaded, not yet recorded, newest first: what "Mark as filed" picks from. */
+  schedules: GiftAidScheduleDownloaded[];
+  refundedAfterClaiming: GiftAidRefundedAfterClaiming;
+};

@@ -25,7 +25,7 @@ export const MEMBERSHIP_ACTIONS: Record<string, Record<string, Entry>> = {
     getContribution: "person.payments read + person.donations read", exportPayments: "money read" },
   "free-year": { declineFreeYear: "person.membership edit", reviewApplication: "person.membership read", approveFreeYear: "person.membership edit" },
   "gift-aid": { giftAidAskFor: "self", declarantDetailsReady: "self", declareGiftAid: "self", giftAidTotals: "money read", giftAidClaimsView: "money read",
-    giftAidSchedule: "money read", fileGiftAidClaim: "money edit", removeGiftAidClaim: "money edit", declarationOn: "money read" },
+    giftAidSchedule: "money read", giftAidScheduleToRecord: "money edit", fileGiftAidClaim: "money edit", removeGiftAidClaim: "money edit", declarationOn: "money read" },
   "member-wizard": { wizardShapeFor: "self", nextWizardHref: "self", resolveWizardStep: "self", applyPendingListingOptIn: "self", wizardCompleteness: "self", renewEntry: "self" },
   "membership-check": { isCurrentMember: "none", isCurrentStudentMember: "none" },
   "membership-tier-history": { recordTierChange: "none" },

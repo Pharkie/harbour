@@ -102,7 +102,7 @@ describe.skipIf(!hasDb)("Gift Aid (integration)", () => {
   it("separates claimed from declared once a claim is filed", async () => {
     await configure("AB12345");
     await declare(await contribution("donation", 2000));
-    await svc.fileGiftAidClaim(staff, { filedOn: svc.latestClaimableDay(), upTo: svc.latestClaimableDay(), hmrcReference: "CLAIM-1" });
+    await svc.fileGiftAidClaim(staff, { filedOn: svc.latestClaimableDay(), upTo: svc.latestClaimableDay(), hmrcReference: "CLAIM-1", scheduleCode: (await svc.giftAidSchedule(staff, svc.latestClaimableDay())).code });
 
     const t = await svc.giftAidTotals(staff);
     expect(t).toMatchObject({ declaredCount: 1, claimedCount: 1, claimedPennies: 2000, claimedReclaimPennies: 500, unclaimedCount: 0, unclaimedPennies: 0 });

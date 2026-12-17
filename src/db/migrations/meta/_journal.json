@@ -64,6 +64,20 @@
       "when": 1797506688441,
       "tag": "20261217T112448_proposal_reassigned_address",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797514806363,
+      "tag": "20261217T134006_contribution_settled_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797514806364,
+      "tag": "20261217T134006_gift_aid_schedules",
+      "breakpoints": true
     }
   ]
 }

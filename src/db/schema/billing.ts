@@ -1,4 +1,4 @@
-import { check, date, index, integer, jsonb, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { check, date, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
 import { members } from "./members.js";
@@ -58,6 +58,10 @@ export const contributions = pgTable("contributions", {
   /** Links to what was bought (e.g. { articleId } / { eventId }) until per-type FKs are formalised. */
   metadata: jsonb("metadata").$type<Record<string, unknown>>(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  /** When the payment settled (a trigger stamps it as the status becomes
+   *  `succeeded`); null on rows that settled before it existed, which read as
+   *  `createdAt`. Gift Aid cuts off on it. */
+  settledAt: timestamp("settled_at", { withTimezone: true }),
 }, (t) => [
   index("contributions_member_idx").on(t.memberId),
   // One membership payment per paid Stripe invoice (`recordMembershipPayment`,
@@ -101,6 +105,10 @@ export const giftAidDeclarations = pgTable("gift_aid_declarations", {
   /** The claim filed with HMRC that covered this declaration. Null until the
    *  claim is filed, and again if that claim is removed. */
   claimId: uuid("claim_id").references((): AnyPgColumn => giftAidClaims.id, { onDelete: "set null" }),
+  /** What the claim carried for this gift, as filed (the schedule's amount).
+   *  Set with `claimId` and cleared with it; a refund after filing leaves it,
+   *  so what was over-claimed is this less what the gift is now worth. */
+  claimedPennies: integer("claimed_pennies"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [uniqueIndex("gift_aid_declarations_contribution_idx").on(t.contributionId), index("gift_aid_declarations_claim_idx").on(t.claimId)]);
 
@@ -119,5 +127,29 @@ export const giftAidClaims = pgTable("gift_aid_claims", {
   hmrcReference: text("hmrc_reference"),
   donationCount: integer("donation_count").notNull(),
   amountPennies: integer("amount_pennies").notNull(),
+  /** The downloaded schedule it was recorded against (`giftAidSchedules.code`). */
+  scheduleCode: text("schedule_code"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [check("gift_aid_claims_covers_filed", sql`${t.coversUpTo} <= ${t.filedOn}`)]);
+
+/**
+ * A donations schedule as it was downloaded for HMRC: the gifts it carried and
+ * what each carried, kept so the claim is recorded as the schedule was filed
+ * even if a gift is refunded in between. `code` names it (it is in the file's
+ * name); a schedule is recorded once, by the claim `claimId` names.
+ */
+export const giftAidSchedules = pgTable("gift_aid_schedules", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  code: text("code").notNull().unique(),
+  coversUpTo: date("covers_up_to").notNull(),
+  donationCount: integer("donation_count").notNull(),
+  amountPennies: integer("amount_pennies").notNull(),
+  claimId: uuid("claim_id").references((): AnyPgColumn => giftAidClaims.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const giftAidScheduleItems = pgTable("gift_aid_schedule_items", {
+  scheduleId: uuid("schedule_id").notNull().references(() => giftAidSchedules.id, { onDelete: "cascade" }),
+  declarationId: uuid("declaration_id").notNull().references(() => giftAidDeclarations.id, { onDelete: "cascade" }),
+  pennies: integer("pennies").notNull(),
+}, (t) => [primaryKey({ columns: [t.scheduleId, t.declarationId] })]);

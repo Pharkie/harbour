@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 
 import { can } from "../lib/capabilities";
 import { fullDayKey, londonDayKey, pounds, shortDayKey } from "../lib/format";
-import type { GiftAidClaim, GiftAidClaimsView } from "../lib/gift-aid-claims";
+import type { GiftAidClaim, GiftAidClaimsView, GiftAidScheduleDownloaded } from "../lib/gift-aid-claims";
 import { api } from "./apiFetch";
 import { Dialog, Facts } from "./Dialog";
 import { downloadCsv } from "./download";
@@ -52,7 +52,7 @@ export function GiftAidClaims({ onChange }: { onChange: () => void }) {
   }, [upTo, version]);
 
   if (!view) return error ? <p className="text-ui-sm text-danger">{error}</p> : null;
-  const { next, claims } = view;
+  const { next, claims, schedules, refundedAfterClaiming: refunded } = view;
   // Nothing declared and nothing filed: no claim to make, and none to list.
   if (next.donationCount === 0 && claims.length === 0 && upTo === null) return null;
 
@@ -66,6 +66,7 @@ export function GiftAidClaims({ onChange }: { onChange: () => void }) {
     setError(null);
     try {
       await downloadCsv("/api/gift-aid/schedule", { upTo: next.upTo });
+      setVersion((v) => v + 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn’t download the schedule");
     } finally {
@@ -122,7 +123,7 @@ export function GiftAidClaims({ onChange }: { onChange: () => void }) {
               {busy === "download" ? "Downloading…" : "Download HMRC schedule"}
             </button>
             {mayFile && (
-              <button ref={fileButtonRef} type="button" className="btn btn-primary px-3 py-1.5 text-ui-xs" disabled={nothing || busy !== null} onClick={() => setFiling(true)}>
+              <button ref={fileButtonRef} type="button" className="btn btn-primary px-3 py-1.5 text-ui-xs" disabled={schedules.length === 0 || busy !== null} onClick={() => setFiling(true)}>
                 Mark as filed
               </button>
             )}
@@ -130,6 +131,13 @@ export function GiftAidClaims({ onChange }: { onChange: () => void }) {
         </div>
         {error && <p className="m-0 text-ui-sm text-danger">{error}</p>}
       </section>
+
+      {refunded.count > 0 && (
+        <p className="m-0 text-ui-sm print:hidden" data-testid="refunded-after-claiming">
+          <span className="kicker">Refunded after claiming</span>{" "}
+          {count(refunded.count)}, {pounds(refunded.refundedPennies)} refunded, {pounds(refunded.reclaimPennies)} over-claimed from HMRC
+        </p>
+      )}
 
       {claims.length > 0 && (
         <section className="flex flex-col gap-3" aria-labelledby="claims-filed">
@@ -179,10 +187,7 @@ export function GiftAidClaims({ onChange }: { onChange: () => void }) {
 
       <MarkFiledDialog
         open={filing}
-        upTo={next.upTo}
-        donationCount={next.donationCount}
-        amountPennies={next.amountPennies}
-        reclaimPennies={next.reclaimPennies}
+        schedules={schedules}
         actorName={me?.name}
         returnFocusRef={fileButtonRef}
         onClose={() => setFiling(false)}
@@ -198,20 +203,14 @@ export function GiftAidClaims({ onChange }: { onChange: () => void }) {
 
 function MarkFiledDialog({
   open,
-  upTo,
-  donationCount,
-  amountPennies,
-  reclaimPennies,
+  schedules,
   actorName,
   returnFocusRef,
   onClose,
   onFiled,
 }: {
   open: boolean;
-  upTo: string;
-  donationCount: number;
-  amountPennies: number;
-  reclaimPennies: number;
+  schedules: GiftAidScheduleDownloaded[];
   actorName?: string;
   returnFocusRef: React.RefObject<HTMLElement | null>;
   onClose: () => void;
@@ -219,23 +218,29 @@ function MarkFiledDialog({
 }) {
   const [filedOn, setFiledOn] = useState(todayLondon());
   const [reference, setReference] = useState("");
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const firstFieldRef = useRef<HTMLInputElement>(null);
+  const firstFieldRef = useRef<HTMLSelectElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setFiledOn(todayLondon());
     setReference("");
+    // With several waiting the treasurer chooses: the newest is not necessarily the one filed.
+    setCode(schedules.length === 1 ? schedules[0]!.code : "");
     setError(null);
     setBusy(false);
-  }, [open]);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const chosen = schedules.find((s) => s.code === code);
 
   const submit = async () => {
+    if (!chosen) return;
     setBusy(true);
     setError(null);
     try {
-      await api("POST", "/api/gift-aid/claims", { filedOn, upTo, hmrcReference: reference });
+      await api("POST", "/api/gift-aid/claims", { filedOn, hmrcReference: reference, scheduleCode: chosen.code });
       onFiled();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn’t record the claim");
@@ -249,13 +254,13 @@ function MarkFiledDialog({
       onClose={onClose}
       size="confirm"
       title="Mark the claim as filed"
-      consequence={donationCount === 1 ? "Its gift leaves Still to claim." : "Its gifts leave Still to claim."}
+      consequence={chosen?.donationCount === 1 ? "Its gift leaves Still to claim." : "Its gifts leave Still to claim."}
       initialFocusRef={firstFieldRef}
       returnFocusRef={returnFocusRef}
       auditLine={actorName ? `Recorded by ${actorName}` : undefined}
       actions={
         <>
-          <button type="button" className="btn btn-primary" disabled={busy || !filedOn} onClick={() => void submit()}>
+          <button type="button" className="btn btn-primary" disabled={busy || !filedOn || !chosen} onClick={() => void submit()}>
             {busy ? "Recording…" : "Mark as filed"}
           </button>
           <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
@@ -265,15 +270,25 @@ function MarkFiledDialog({
       }
     >
       <div className="flex flex-col gap-4">
-        <Facts lines={[`Donations up to ${fullDayKey(upTo)}`, `${count(donationCount)}, ${pounds(amountPennies)}`, `${pounds(reclaimPennies)} to reclaim`]} />
+        <label className="flex flex-col gap-1.5">
+          <span className={lbl}>Schedule filed</span>
+          <select ref={firstFieldRef} className={`${inputCls} max-w-[34rem]`} value={chosen?.code ?? ""} onChange={(e) => setCode(e.target.value)}>
+            {!chosen && <option value="">Choose the schedule you filed</option>}
+            {schedules.map((s) => (
+              <option key={s.code} value={s.code}>
+                {`${s.code}: up to ${shortDayKey(s.coversUpTo)}, ${count(s.donationCount)}, ${pounds(s.amountPennies)}, downloaded ${shortDayKey(londonDayKey(new Date(s.downloadedAt)))}`}
+              </option>
+            ))}
+          </select>
+        </label>
+        {chosen && <Facts lines={[`Donations up to ${fullDayKey(chosen.coversUpTo)}`, `${count(chosen.donationCount)}, ${pounds(chosen.amountPennies)}`, `${pounds(chosen.reclaimPennies)} to reclaim`]} />}
         <label className="flex flex-col gap-1.5">
           <span className={lbl}>Filed with HMRC on</span>
           <input
-            ref={firstFieldRef}
             type="date"
             className={`${inputCls} max-w-[12rem]`}
             value={filedOn}
-            min={upTo}
+            min={chosen?.coversUpTo}
             max={todayLondon()}
             onChange={(e) => setFiledOn(e.target.value)}
           />
