@@ -1019,24 +1019,33 @@ async function applyInvoiceNoLongerOpen(s: Extract<Settlement, { kind: "invoice_
 
 /** `applySettlement` for a `payment_failed` settlement. */
 async function applyPaymentFailed(s: Extract<Settlement, { kind: "payment_failed" }>): Promise<Applied> {
+  // A failed attempt can arrive after the same invoice has been paid. Guard
+  // both writes so a replay cannot clear a later invoice's confirmation ask
+  // or send a card reminder. A subsequent refund does not undo the payment.
+  const unpaid = s.invoiceId
+    ? notExists(
+        db.select({ id: contributions.id }).from(contributions)
+          .where(and(eq(contributions.type, "subscription"), eq(contributions.stripeInvoiceId, s.invoiceId))),
+      )
+    : undefined;
   // 🛑 A FAILURE SUPERSEDES A CONFIRM-YOUR-RENEWAL ASK, in its own UPDATE
-  // because the one below is guarded. Stripe has said the payment FAILED,
-  // not that it is waiting, so the link would lead nowhere. Unguarded, so a
-  // member already flagged failing does not keep the stale link.
+  // because the one below only flags the first failure. Stripe has said the payment FAILED,
+  // not that it is waiting, so the link would lead nowhere. Also clear it when a
+  // member already flagged failing has a stale link.
   //
   // 🛑 THE TWO EVENTS CAN BOTH FIRE FOR ONE INVOICE, and the last one wins:
   // the member is left either "update your card" or the link that works.
   await db
     .update(memberships)
     .set({ ...CLEAR_PAYMENT_ACTION, updatedAt: new Date() })
-    .where(and(eq(memberships.stripeSubscriptionId, s.subscriptionId), isNotNull(memberships.paymentActionRequiredAt)));
+    .where(and(eq(memberships.stripeSubscriptionId, s.subscriptionId), unpaid, isNotNull(memberships.paymentActionRequiredAt)));
   // Flag the first failure (Stripe keeps retrying; access continues during the
   // grace window) and email the member to update their card — once per failure
   // run, so re-tried invoices don't re-spam.
   const rows = await db
     .update(memberships)
     .set({ paymentFailedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(memberships.stripeSubscriptionId, s.subscriptionId), isNull(memberships.paymentFailedAt)))
+    .where(and(eq(memberships.stripeSubscriptionId, s.subscriptionId), unpaid, isNull(memberships.paymentFailedAt)))
     .returning({ memberId: memberships.memberId });
   const hit = rows[0];
   if (hit) await sendCardUpdateReminder(hit.memberId);

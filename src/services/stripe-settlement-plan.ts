@@ -131,7 +131,7 @@ export type Settlement =
    */
   | { kind: "invoice_no_longer_open"; subscriptionId: string; invoiceId: string | null; reason: "voided" | "uncollectible" }
   /** A renewal charge failed (Stripe is retrying) — flag it + remind the member. */
-  | { kind: "payment_failed"; subscriptionId: string }
+  | { kind: "payment_failed"; subscriptionId: string; invoiceId?: string | null }
   /**
    * A renewal Stripe could not take on its own because the card's ISSUER wants
    * the member to authenticate it — 3D Secure, off-session.
@@ -409,7 +409,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
       const inv = event.data.object as Stripe.Invoice;
       const subscriptionId = invoiceSubscriptionId(inv);
       if (!subscriptionId) return { kind: "ignore", reason: "failed invoice without subscription" };
-      return { kind: "payment_failed", subscriptionId };
+      return { kind: "payment_failed", subscriptionId, invoiceId: asString(inv.id) };
     }
     // 🛑 THE TWO WAYS A STALLED INVOICE ENDS WITHOUT BEING PAID; neither is a
     // subscription event (see `invoice_no_longer_open`). Both exist to clear the
