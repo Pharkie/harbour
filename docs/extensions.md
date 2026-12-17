@@ -268,6 +268,12 @@ office.
   Opt-outs the nightly import brings in are archived by that same run, so they
   count; somebody's own opt-out goes through at once and does not.
 
+A confirmed change of sign-in email, or an edit by staff, also archives the
+former address: at once, then every night until Mailchimp confirms. A note goes
+on the person's record only if it is still failing after a week, and is removed
+when a later try works. Nothing is recorded while the add-on is off or not set
+up. An address somebody else holds by then is left alone.
+
 ## 🛑 The webhook NEVER changes a sign-in email
 
 `upemail` (a member changing their address inside Mailchimp) is **recorded as a note

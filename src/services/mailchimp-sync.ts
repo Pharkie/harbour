@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { db, withDatabaseSessionLock } from "../db/client.js";
-import { emailSuppressions, mailchimpCampaigns, memberCommunications, memberNotes, members } from "../db/schema/index.js";
+import { emailSuppressions, mailchimpCampaigns, mailchimpFormerAddresses, memberCommunications, memberNotes, members } from "../db/schema/index.js";
 import { consentingPeople, mailableSharedViews } from "./campaigns.js";
 import { audienceForMembers } from "./campaigns-audience.js";
 import { newsletterSql } from "./people-facets.js";
@@ -386,6 +386,80 @@ async function archiveRefusals(audienceId: string, confirmed: boolean | undefine
     else failed += 1;
   }
   return { archived, failed };
+}
+
+// ── Former addresses ─────────────────────────────────────────────────────────
+// A changed sign-in email leaves the old contact subscribed, so it is archived:
+// at the change, then every night until Mailchimp confirms. The office is told
+// only when that has failed for a week. Nothing is recorded while the add-on is
+// off or not set up, and nothing is tried or said while it is.
+
+const NOTE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+const formerAddressNote = (email: string): string =>
+  `Mailchimp has not archived the former address ${email} after a week of tries. Harbour is still trying each night. Check the audience in Mailchimp.`;
+
+/** The audience a change of address must be taken out of, or null when the
+ *  mailing list is not being written to. Asked before the change's transaction. */
+export async function formerAddressAudience(previous: string, next: string): Promise<string | null> {
+  if (normalEmail(previous) === normalEmail(next)) return null;
+  const state = await ready();
+  return state.ok && !refusesLiveWrite(state.audienceId, undefined) ? state.audienceId : null;
+}
+
+/** Record the old address in the change's own transaction. */
+export async function rememberFormerAddress(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], audienceId: string, memberId: string, previous: string): Promise<void> {
+  await tx
+    .insert(mailchimpFormerAddresses)
+    .values({ memberId, audienceId, email: normalEmail(previous) })
+    .onConflictDoUpdate({ target: [mailchimpFormerAddresses.audienceId, mailchimpFormerAddresses.email], set: { memberId } });
+}
+
+/** The former addresses of these people, for erasure. One somebody else now
+ *  holds is theirs, and is left out. */
+export async function formerAddressesOf(memberIds: string[]): Promise<string[]> {
+  const rows = await db
+    .select({ email: mailchimpFormerAddresses.email })
+    .from(mailchimpFormerAddresses)
+    .where(
+      and(
+        inArray(mailchimpFormerAddresses.memberId, memberIds),
+        sql`not exists (select 1 from members h where lower(trim(h.email)) = ${mailchimpFormerAddresses.email} and h.deleted_at is null and h.id not in ${memberIds})`,
+      ),
+    );
+  return rows.map((r) => r.email);
+}
+
+/** Try to archive the recorded former addresses: all of them at night, one
+ *  person's at their change. Never throws. */
+export async function archiveFormerAddresses(memberId?: string, now: Date = new Date()): Promise<void> {
+  try {
+    const state = await ready();
+    if (!state.ok || refusesLiveWrite(state.audienceId, undefined)) return;
+    const rows = await db
+      .select()
+      .from(mailchimpFormerAddresses)
+      .where(and(eq(mailchimpFormerAddresses.audienceId, state.audienceId), memberId ? eq(mailchimpFormerAddresses.memberId, memberId) : undefined));
+    for (const row of rows) {
+      // Somebody may hold it again, this person included: the nightly rules for
+      // a current address apply, and this one is finished with.
+      const [holder] = await db
+        .select({ id: members.id })
+        .from(members)
+        .where(and(isNull(members.deletedAt), sql`lower(trim(${members.email})) = ${row.email}`))
+        .limit(1);
+      const done = holder ? true : (await archiveMember(state.audienceId, row.email).catch(() => ({ ok: false }))).ok;
+      if (done) {
+        if (row.noteId) await db.delete(memberNotes).where(eq(memberNotes.id, row.noteId));
+        await db.delete(mailchimpFormerAddresses).where(eq(mailchimpFormerAddresses.id, row.id));
+      } else if (!row.noteId && now.getTime() - row.createdAt.getTime() >= NOTE_AFTER_MS) {
+        const [note] = await db.insert(memberNotes).values({ memberId: row.memberId, author: "Mailchimp", body: formerAddressNote(row.email) }).returning({ id: memberNotes.id });
+        await db.update(mailchimpFormerAddresses).set({ noteId: note!.id }).where(eq(mailchimpFormerAddresses.id, row.id));
+      }
+    }
+  } catch (e) {
+    // The change is saved and the row is kept: the next night tries again.
+    console.error("[mailchimp] could not archive former addresses", e);
+  }
 }
 
 /** Whether erasing a person reaches Mailchimp (live extension, key, audience, and

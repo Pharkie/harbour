@@ -1,4 +1,4 @@
-import { boolean, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { boolean, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 
 import { apiKeys } from "./api-keys.js";
 import { events } from "./events.js";
@@ -126,6 +126,27 @@ export const emailSuppressions = pgTable("email_suppressions", {
   detail: text("detail"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * A sign-in email somebody no longer uses that Mailchimp has not yet confirmed
+ * as archived (services/mailchimp-sync.ts). Tried at the change and every night;
+ * the row goes once it is archived, or someone else holds the address. `noteId`
+ * is the office note written when it has failed for a week.
+ */
+export const mailchimpFormerAddresses = pgTable(
+  "mailchimp_former_addresses",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    memberId: uuid("member_id")
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    audienceId: text("audience_id").notNull(),
+    email: text("email").notNull(),
+    noteId: uuid("note_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("mailchimp_former_addresses_audience_email").on(t.audienceId, t.email)],
+);
 
 // Per-member, per-category marketing opt-OUT. Absence of a row = subscribed
 // (default true, like a fresh member's marketing_opt_in), so we only store the

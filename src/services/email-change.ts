@@ -136,6 +136,8 @@ export async function confirmEmailChange(actor: Actor, token: string, now: Date 
   const [clash] = await db.select({ id: members.id }).from(members).where(and(eq(members.email, r.newEmail), ne(members.id, r.memberId))).limit(1);
   if (clash) return { state: "invalid" };
 
+  const { formerAddressAudience, rememberFormerAddress, archiveFormerAddresses } = await import("./mailchimp-sync.js");
+  const audience = await formerAddressAudience(r.oldEmail, r.newEmail);
   const changed = await db
     .transaction(async (tx) => {
       const [spent] = await tx
@@ -144,13 +146,18 @@ export async function confirmEmailChange(actor: Actor, token: string, now: Date 
         .where(and(eq(emailChangeRequests.id, tokenId(token)), isNull(emailChangeRequests.usedAt)))
         .returning({ id: emailChangeRequests.id });
       if (!spent) return false;
-      await tx.update(members).set({ email: r.newEmail, updatedAt: now }).where(eq(members.id, r.memberId));
+      const [updated] = await tx.update(members).set({ email: r.newEmail, updatedAt: now })
+        .where(and(eq(members.id, r.memberId), eq(members.email, r.oldEmail), isNull(members.deletedAt))).returning({ id: members.id });
+      if (!updated) throw new Error("The sign-in email changed.");
+      if (audience) await rememberFormerAddress(tx, audience, r.memberId, r.oldEmail);
       // A link sent to the old address must not outlive it.
       await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, r.memberId), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome"])));
       return true;
     })
     .catch(() => false);
   if (!changed) return { state: "invalid" };
+
+  if (audience) await archiveFormerAddresses(r.memberId);
 
   // The same verb staff changes write, and like theirs no addresses: the audit
   // answers "who changed the sign-in address", and erasure has one place to

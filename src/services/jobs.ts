@@ -531,7 +531,7 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
   }
   await boss.createQueue(MAILCHIMP_SYNC_QUEUE);
   await boss.work(MAILCHIMP_SYNC_QUEUE, async (jobs) => {
-    const { syncMailchimpAudience, importMailchimpCampaigns, nightlyReconcileOptOuts } = await import("./mailchimp-sync.js");
+    const { syncMailchimpAudience, importMailchimpCampaigns, nightlyReconcileOptOuts, archiveFormerAddresses } = await import("./mailchimp-sync.js");
     for (const _ of jobs) {
       // Import FIRST, sync LAST. Both record into the extension's single
       // lastError/lastSyncAt slot, so whichever runs last wins the admin display —
@@ -544,6 +544,7 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
       // reflects overnight unsubscribes rather than re-asserting stale consent.
       await nightlyReconcileOptOuts();
       await syncMailchimpAudience();
+      await archiveFormerAddresses();
     }
   });
   await boss.createQueue(MAILCHIMP_ARCHIVE_QUEUE, { deleteAfterSeconds: 3600 });

@@ -127,6 +127,13 @@
       "when": 1797988765861,
       "tag": "20261223T011925_agent_link_as_member",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798054896877,
+      "tag": "20261223T194136_mailchimp_former_addresses",
+      "breakpoints": true
     }
   ]
 }
