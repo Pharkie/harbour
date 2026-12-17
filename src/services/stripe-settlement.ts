@@ -79,6 +79,12 @@ async function refuseIfArchived(memberId: string | null, effect: string, subscri
   // A merged-away record is no member either: a payment landing on it (a
   // Checkout it left open) is filed for the office to refund, not recorded.
   if (m.filingState !== "archived" && !m.deletedAt) return false;
+  // A replay can name the original member after their paid subscription
+  // moved to the survivor. Only that exact match rules out a refund alert.
+  if (subscriptionId && m.deletedAt) {
+    const owner = await subscriptionHolder(subscriptionId);
+    if (owner && owner === (await liveMemberOrMergedInto(eq(members.id, memberId), true))) return true;
+  }
   // No actor: a webhook did this, as with `membership.lapsed` from the nightly
   // sweep. `subjectLabel` as well as `subjectId`, because `audit_log.subject_id`
   // is `on delete set null`: without the name, erasing this person later would

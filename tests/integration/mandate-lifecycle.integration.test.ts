@@ -865,6 +865,7 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
 
       await stripe.applySettlement({ kind: "activate_membership", subscriptionId: "sub_live", customerId: "cus_l", memberId: merged, tierId, rejoinMemberId: null, rejoinMarketingOptIn: false });
 
+      expect((await auditFor(merged)).filter((r) => r.action === "membership.archived_payment")).toHaveLength(0);
       expect(cancelled).toEqual([]);
       const after = (await membershipRows(survivor)).find((r) => r.id === before.id)!;
       expect(after.status).toBe("active");
