@@ -5,13 +5,14 @@ import { and, asc, desc, eq, inArray, isNull, ne, or, sql, type SQL } from "driz
 import { db } from "../db/client.js";
 import { eventPeople, eventProposalClaims, eventProposals, events, formSubmissions, memberCommunications, members } from "../db/schema/index.js";
 import { forKey } from "../lib/api-key-grants.js";
-import { readsPersonEvent, roleCanEvent } from "../lib/capabilities.js";
+import { readsPersonEvent, roleCan, roleCanEvent } from "../lib/capabilities.js";
 import { CONFERENCE_CATEGORY } from "../lib/event-comp.js";
 import { callState, maxProposalBodyBytes, proposalErrors, readProposalPost, SESSION_KIND_LABEL, validateProposalCore, type CallState } from "../lib/conference-proposals.js";
 import {
   DECISION_LABEL,
   isProposalDecision,
   MAX_DECISION_NOTE,
+  PRIVACY_CASE_PATTERN,
   proposalAnswer,
   proposalsCsvFilename,
   proposalsCsvTable,
@@ -26,7 +27,7 @@ import { answerField, answerText, FILE_DEFAULTS, FILE_TYPE_ACCEPT, fileTypesPhra
 import { londonDayKey } from "../lib/format.js";
 import { UUID_RE } from "../lib/ids.js";
 import { nameOf, withoutTitle } from "../lib/member-name.js";
-import { recordAudit } from "./audit.js";
+import { announceAudit, recordAudit, recordAuditIn } from "./audit.js";
 import { ServiceError, type Actor } from "./authz.js";
 import { assertEventAccess, eventRefusal } from "./event-access.js";
 import { eventGuests, eventPeopleForEditor, setEventPeople } from "./event-people.js";
@@ -485,6 +486,12 @@ export async function claimProposal(actor: Actor, token: string, now: Date = new
   if (actor.id !== c.claimMemberId) return { state: "other_account", ...view };
 
   const linked = await db.transaction(async (tx) => {
+    // Take locks in the same order as a review. A receipt read before
+    // resolution may have been revoked while waiting for the proposal.
+    await tx.select({ id: eventProposals.id }).from(eventProposals).where(eq(eventProposals.id, c.proposalId)).for("update");
+    const [receipt] = await tx.select({ id: eventProposalClaims.id }).from(eventProposalClaims)
+      .where(and(eq(eventProposalClaims.id, tokenId(token)), eq(eventProposalClaims.memberId, actor.id!), isNull(eventProposalClaims.usedAt))).for("update");
+    if (!receipt) return false;
     const [row] = await tx
       .update(eventProposals)
       .set({ memberId: actor.id!, guestName: null, guestEmail: null, guestRecordId: null, updatedAt: now })
@@ -628,6 +635,9 @@ function toRow(actor: Actor, r: Stored, matches: Map<string, { memberId: string;
   const found = r.memberId || r.guestRecordId || r.guestReviewRequired ? null : (matches.get((r.guestEmail ?? "").trim().toLowerCase()) ?? null);
   return {
     id: r.id,
+    ...(r.guestReviewRequired
+      ? { privacyReview: "held" as const, canResolvePrivacy: canResolvePrivacy(actor) }
+      : r.guestRecordId ? { privacyReview: "resolved" as const, canResolvePrivacy: false } : {}),
     title: r.title,
     sessionKind: r.sessionKind,
     sentAt: r.createdAt.toISOString(),
@@ -636,6 +646,56 @@ function toRow(actor: Actor, r: Stored, matches: Map<string, { memberId: string;
     match: found && forKey(actor, [found], { basic: ["name"] })[0]!,
     inSpeakers: r.memberId ? memberSpeaking(speaking, r.memberId, r.memberEmail) : speaking.names.has(sameName(r.guestName)),
   };
+}
+
+/** In addition to reviewing this event, a human reviewer needs the
+ * access used for a person's erasure inventory. */
+function canResolvePrivacy(actor: Actor): boolean {
+  return !!actor?.id && !actor.viaKey && roleCan(actor, "people", "write");
+}
+
+/** Erasure takes its inventory before removing objects from storage. Do
+ * not let a reviewer attach another submission after that snapshot. The
+ * transaction holds only this advisory lock during external work. */
+export async function withProposalPrivacyLock<T>(memberId: string, run: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    const [lock] = await tx.execute<{ acquired: boolean }>(sql`select pg_try_advisory_xact_lock(hashtextextended(${`proposal-privacy:${memberId.toLowerCase()}`}, 0)) as acquired`);
+    if (!lock?.acquired) throw new ServiceError("invalid", "A privacy review or erasure is in progress. Reload the record and check again.");
+    return run(tx);
+  });
+}
+
+/** Only correct the private export/erasure association. A guest byline,
+ * an account claim and permission to make contact are separate decisions. */
+export async function resolveProposalPrivacy(actor: Actor, eventId: string, proposalId: string, input: unknown): Promise<ProposalDetail> {
+  await reviewedEvent(actor, eventId);
+  if (!canResolvePrivacy(actor)) throw new ServiceError("forbidden", "Sign in with access to edit people and review this event.");
+  const { memberId, name, email, reference, verified } = (input ?? {}) as Record<string, unknown>;
+  if (verified !== true || typeof reference !== "string" || !new RegExp(`^${PRIVACY_CASE_PATTERN}$`).test(reference)) {
+    throw new ServiceError("invalid", "Confirm the evidence and enter a case number of up to 12 digits.");
+  }
+  if (!UUID_RE.test(proposalId) || typeof memberId !== "string" || !UUID_RE.test(memberId)) {
+    throw new ServiceError("invalid", "Choose a person for this proposal.");
+  }
+  const auditId = await withProposalPrivacyLock(memberId, async (tx) => {
+    // Match the person the reviewer saw, never a lookup by guest email.
+    // Lock the person first, as address changes and merges do.
+    const [person] = await tx.select({ firstName: members.firstName, lastName: members.lastName, fullName: members.fullName, email: members.email })
+      .from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt), isNull(members.mergedIntoId), ne(members.filingState, "archived"))).for("update");
+    if (!person || person.email !== email || nameOf(person) !== name) {
+      throw new ServiceError("invalid", "This record has changed or is unavailable. Check the person again.");
+    }
+    const [changed] = await tx.update(eventProposals)
+      .set({ guestRecordId: memberId, guestReviewRequired: false, guestManualOnly: false, updatedAt: new Date() })
+      .where(and(eq(eventProposals.id, proposalId), eq(eventProposals.eventId, eventId), eq(eventProposals.guestReviewRequired, true),
+        isNull(eventProposals.memberId), isNull(eventProposals.guestRecordId)))
+      .returning({ id: eventProposals.id });
+    if (!changed) throw new ServiceError("invalid", "This proposal is no longer awaiting review. Reload the proposal.");
+    await tx.delete(eventProposalClaims).where(eq(eventProposalClaims.proposalId, proposalId));
+    return recordAuditIn(tx, { actor, action: "event.proposal_privacy_resolved", subjectId: memberId, detail: { eventId, proposalId, memberId, reference } });
+  });
+  await announceAudit(auditId, "event.proposal_privacy_resolved");
+  return getProposal(actor, eventId, proposalId);
 }
 
 /** Every proposal an event has had, newest first, for the Proposals tab. */
@@ -1029,7 +1089,14 @@ export async function deleteProposal(actor: Actor, eventId: string, proposalId: 
  *  pending claim link with it; then the files its answers stored. */
 async function removeSubmission(submissionId: string): Promise<void> {
   const keys = await fileKeysOf(submissionId);
-  await db.delete(formSubmissions).where(eq(formSubmissions.id, submissionId));
+  // Both the spam and guest removal routes must respect a privacy hold.
+  // Once resolved, erasure goes through the verified record's inventory.
+  await db.transaction(async (tx) => {
+    const [guest] = await tx.select({ id: eventProposals.id }).from(eventProposals)
+      .where(and(eq(eventProposals.submissionId, submissionId), currentProposalAddress)).for("update");
+    if (!guest) throw new ServiceError("invalid", "Check the privacy status before removing this proposal.");
+    await tx.delete(formSubmissions).where(eq(formSubmissions.id, submissionId));
+  });
   // `everywhere`: with R2 on, the box keeps a copy of each file too. A guest who
   // asks to be forgotten has no record for the erase to reach, so this is
   // their erase, and the copy goes with the rest.

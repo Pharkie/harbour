@@ -27,7 +27,7 @@ import { countOf } from "../lib/format.js";
 import { assertSection, type Actor } from "./authz.js";
 import { MEMBER_LINKS, splitRef } from "./member-links.js";
 import { recordAudit } from "./audit.js";
-import { deleteMemberProposals, memberProposalHoldings } from "./event-proposals.js";
+import { deleteMemberProposals, memberProposalHoldings, withProposalPrivacyLock } from "./event-proposals.js";
 import { revokeTicketRegistration } from "./event-zoom.js";
 import { deleteObject } from "./storage.js";
 import { assertMayEndStaffLogin } from "./staff-logins.js";
@@ -228,6 +228,12 @@ export const emailFingerprint = (email: string): string => createHash("sha256").
 export async function eraseMember(actor: Actor, memberId: string, typedName: string): Promise<EraseResult> {
   assertSection(actor, "people", "write");
   await assertMayEndStaffLogin(actor, memberId, "erase");
+  // Take the review lock before closing any checkouts or ending billing.
+  // A resolution cannot attach new files after the erasure inventory.
+  return withProposalPrivacyLock(memberId, () => eraseUnderLock(actor, memberId, typedName));
+}
+
+async function eraseUnderLock(actor: Actor, memberId: string, typedName: string): Promise<EraseResult> {
   const [person] = await db
     // email + sourceRef are read here, while the row still exists, for the
     // tombstone written below — after the delete there is nothing left to read.

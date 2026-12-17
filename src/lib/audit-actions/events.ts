@@ -40,6 +40,7 @@ export const EVENTS_AUDIT_ACTIONS = [
   // address shows on every event at it. A person's venue edits stay off the
   // trail, as their drafts do.
   "event.venue_created",
+  "event.proposal_privacy_resolved",
   // An API key's triage, audited as everything a key writes is (services/
   // mcp-events.ts): attendance marked, a guest proposal linked to the member
   // whose address it carries, a draft's proposal form changed. The same acts
@@ -127,6 +128,7 @@ export const EVENTS_AUDIT_LABELS: Record<EventsAuditAction, string> = {
   "event.speaker_photo_from_profile": "Used a profile photo as a speaker photo",
   "event.venue_created": "Added a venue",
   "event.attendance_marked": "Marked attendance at an event",
+  "event.proposal_privacy_resolved": "Confirmed a guest proposal for export and erasure",
   "event.proposal_linked": "Linked a proposal to a member",
   "event.proposal_form_changed": "Changed a call for proposals form",
   "event.changed": "Changed an event on the site",
@@ -168,6 +170,7 @@ export const EVENTS_AUDIT_KIND: Record<EventsAuditAction, AuditKind> = {
   "event.speaker_photo_from_profile": "events",
   "event.venue_created": "events",
   "event.attendance_marked": "events",
+  "event.proposal_privacy_resolved": "events",
   "event.proposal_linked": "events",
   "event.proposal_form_changed": "events",
   "event.changed": "events",

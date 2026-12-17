@@ -15,6 +15,8 @@ export const isProposalDecision = (v: unknown): v is ProposalDecision => v === "
 
 export const DECISION_LABEL: Record<ProposalDecision, string> = { accepted: "Accepted", declined: "Declined" };
 
+export const PRIVACY_CASE_PATTERN = "[1-9][0-9]{0,11}";
+
 /** The reviewer's note goes into an email as written. A letter, not an essay. */
 export const MAX_DECISION_NOTE = 4000;
 
@@ -24,6 +26,9 @@ export type Proposer = { name: string; email: string; memberId: string | null };
 
 /** One row of the review list. Dates are ISO strings: this crosses the wire. */
 export type ProposalRow = {
+  /** A protected guest stays signed out, even once a record is confirmed. */
+  privacyReview?: "held" | "resolved";
+  canResolvePrivacy?: boolean;
   id: string;
   title: string;
   sessionKind: ProposalSessionKind;
