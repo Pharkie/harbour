@@ -14,8 +14,8 @@ import { getTestDb, grantRoles, resetDb, testDbAvailable } from "./helpers.js";
 //
 // The rule: the success page signs nobody in, ever. The browser that paid gets
 // a grant to read the article or issue it bought, and nothing else
-// (services/purchase-grant.ts). The purchase email's link sets the account's
-// password, which is the only way into the account.
+// (services/purchase-grant.ts). The account requires a password, which a
+// first-time reader can set from the link in the purchase email.
 //
 // These drive the real route handlers against a real database. Nothing reaches
 // Stripe (`checkout.sessions.retrieve` answers from the map below) or SES
@@ -194,8 +194,13 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
     expect(await reads(browser, articleId, issueId)).toBe(true);
   });
 
-  it("an existing member's email: the purchase is theirs, nobody is signed in, and the paying browser reads it", async () => {
+  it("an existing member keeps their welcome and reset links when a guest purchase attaches to their account", async () => {
     const owner = await existing("member@example.org");
+    const expiresAt = new Date(Date.now() + 3_600_000);
+    const links = await db.insert(schema.passwordResetTokens).values([
+      { id: "held-welcome", memberId: owner, purpose: "welcome", expiresAt },
+      { id: "held-reset", memberId: owner, purpose: "reset", expiresAt },
+    ]).returning();
     const { sessionId, contributionId } = await paidGuest("member@example.org");
 
     const { res, browser } = await openSuccessPage(sessionId);
@@ -203,8 +208,38 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
     expect(res.headers.get("location")).toBe("/journal/bought?purchased=1");
     expect(browser.set).toEqual(["harbour_purchases"]);
     expect(await allSessions()).toHaveLength(0);
+    expect(await reads(browser, articleId, issueId)).toBe(true);
     const [c] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, contributionId));
     expect(c!.memberId).toBe(owner);
+    const held = await db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, owner));
+    expect(held).toHaveLength(links.length);
+    expect(held).toEqual(expect.arrayContaining(links));
+    expect(sent.some((m) => /\/reset-password\//.test(`${m.text ?? ""}${m.html ?? ""}`))).toBe(false);
+  });
+
+  it("a returning reader who can sign in gets no password link with their purchase", async () => {
+    const owner = await existing("returning-reader@example.org");
+    const { hashPassword } = await import("../../src/services/auth.js");
+    await db.insert(schema.authCredentials).values({ memberId: owner, type: "password", hashedPassword: hashPassword("a long enough passphrase 7") });
+    const { sessionId } = await paidGuest("returning-reader@example.org", "issue");
+
+    const { browser } = await openSuccessPage(sessionId);
+
+    expect(await reads(browser, null, issueId)).toBe(true);
+    expect(await journal.hasReadAccess({ id: owner, role: "member" }, null, issueId)).toBe(true);
+    expect(await db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, owner))).toHaveLength(0);
+  });
+
+  it("a buyer already on file can set a first password when they have no working link", async () => {
+    const email = "first-purchase@example.org";
+    const owner = await existing(email);
+    const { sessionId } = await paidGuest(email);
+
+    await openSuccessPage(sessionId);
+
+    const links = await db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, owner));
+    expect(links.map((l) => l.purpose)).toEqual(["set-password"]);
+    expect(sent.filter((m) => [m.to].flat().includes(email) && /\/reset-password\//.test(`${m.text ?? ""}${m.html ?? ""}`))).toHaveLength(1);
   });
 
   it("a staff member's email: no session, whatever the role", async () => {
