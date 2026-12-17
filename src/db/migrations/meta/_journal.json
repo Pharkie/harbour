@@ -85,6 +85,13 @@
       "when": 1797538382408,
       "tag": "20261217T201302_failed_renewal_subscription",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797538905355,
+      "tag": "20261217T202145_pending_join_names",
+      "breakpoints": true
     }
   ]
 }

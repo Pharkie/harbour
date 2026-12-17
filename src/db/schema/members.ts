@@ -753,3 +753,17 @@ export const memberWebsiteChecks = pgTable(
     index("member_website_checks_stale_idx").on(t.lastCheckedAt),
   ],
 );
+
+/** Signed-out retries are proposals until payment. Only the opaque attempt
+ * id goes to Stripe. Activation or expiry removes the proposed names. */
+export const pendingJoinNames = pgTable(
+  "pending_join_names",
+  {
+    attemptId: uuid("attempt_id").primaryKey(),
+    membershipId: uuid("membership_id").notNull().references(() => memberships.id, { onDelete: "cascade" }),
+    firstName: text("first_name").notNull(),
+    lastName: text("last_name").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("pending_join_names_membership_idx").on(t.membershipId)],
+);
