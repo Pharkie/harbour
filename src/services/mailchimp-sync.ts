@@ -178,10 +178,9 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
     // never enumerate and prune the whole Mailchimp audience, because that would
     // delete contacts the office added by other means.
     //
-    // SKIPPED on a bounded run: `people` is a subset there, so the archive set would
-    // wrongly include everyone left out of it. A partial sync must never archive.
+    // A bounded run only writes the contacts the caller chose to sync.
     const bounded = Boolean(opts.onlyEmails?.length || opts.limit != null);
-    const archived = bounded ? 0 : await archiveNoLongerConsenting(audienceId, new Set(people.map((p) => p.email.toLowerCase())));
+    const archived = bounded ? 0 : await archiveNoLongerConsenting(audienceId);
 
     // A run where contacts failed is not a clean run: recording ok regardless
     // would show a fresh green lastSyncAt on a night every upsert failed.
@@ -197,25 +196,26 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
   }
 }
 
-/** Archive people Harbour can no longer mail: opted out, or on the suppression
- *  list. Bounded to those two sets rather than diffing the whole audience. */
-async function archiveNoLongerConsenting(audienceId: string, reachable: Set<string>): Promise<number> {
-  const optedOut = await db
+/** An opt-out belongs to the current member. A suppression belongs to the address. */
+function archiveCandidates(email?: string) {
+  const optedOut = db
     .select({ email: members.email })
     .from(members)
-    .where(and(eq(members.marketingOptIn, false), isNull(members.deletedAt)));
-  const suppressed = await db.select({ email: emailSuppressions.email }).from(emailSuppressions);
+    .where(and(eq(members.marketingOptIn, false), isNull(members.deletedAt), email === undefined ? undefined : eq(members.email, email)));
+  const suppressed = db
+    .select({ email: emailSuppressions.email })
+    .from(emailSuppressions)
+    .where(email === undefined ? undefined : eq(emailSuppressions.email, email));
+  return optedOut.union(suppressed);
+}
 
-  const toArchive = new Set<string>();
-  for (const r of [...optedOut, ...suppressed]) {
-    const e = r.email.toLowerCase();
-    // Guard: never archive someone who IS currently reachable (e.g. a suppression
-    // row for an address that a different, consenting person now uses).
-    if (!reachable.has(e)) toArchive.add(e);
-  }
-
+async function archiveNoLongerConsenting(audienceId: string): Promise<number> {
   let archived = 0;
-  for (const email of toArchive) {
+  for (const { email } of await archiveCandidates()) {
+    // Earlier requests may have taken long enough for this address to change
+    // hands or for its consent or suppression to change. Check at each write.
+    const [current] = await archiveCandidates(email);
+    if (!current) continue;
     const res = await archiveMember(audienceId, email);
     if (res.ok) archived += 1;
   }
