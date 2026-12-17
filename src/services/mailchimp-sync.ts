@@ -197,6 +197,21 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
 }
 
 /** An opt-out belongs to the current member. A suppression belongs to the address. */
+async function shouldArchiveAddress(email: string): Promise<boolean> {
+  // The member email key is case-sensitive. Consider any historical spelling
+  // that Mailchimp maps to this same subscriber, in a single database snapshot.
+  const holders = db
+    .select({ optedIn: members.marketingOptIn, suppressed: sql<boolean>`false` })
+    .from(members)
+    .where(and(isNull(members.deletedAt), sql`lower(trim(${members.email})) = ${email}`));
+  const suppression = db
+    .select({ optedIn: sql<boolean>`false`, suppressed: sql<boolean>`true` })
+    .from(emailSuppressions)
+    .where(sql`lower(trim(${emailSuppressions.email})) = ${email}`);
+  const states = await holders.unionAll(suppression);
+  return states.some((state) => state.suppressed) || (states.length > 0 && states.every((state) => !state.optedIn));
+}
+
 async function archiveNoLongerConsenting(audienceId: string): Promise<number> {
   const optedOut = db
     .select({ email: members.email })
@@ -215,21 +230,6 @@ async function archiveNoLongerConsenting(audienceId: string): Promise<number> {
     if (res.ok) archived += 1;
   }
   return archived;
-}
-
-async function shouldArchiveAddress(email: string): Promise<boolean> {
-  // The member email key is case-sensitive. Consider any historical spelling
-  // that Mailchimp maps to this same subscriber, in a single database snapshot.
-  const holders = db
-    .select({ optedIn: members.marketingOptIn, suppressed: sql<boolean>`false` })
-    .from(members)
-    .where(and(isNull(members.deletedAt), sql`lower(trim(${members.email})) = ${email}`));
-  const suppression = db
-    .select({ optedIn: sql<boolean>`false`, suppressed: sql<boolean>`true` })
-    .from(emailSuppressions)
-    .where(sql`lower(trim(${emailSuppressions.email})) = ${email}`);
-  const states = await holders.unionAll(suppression);
-  return states.some((state) => state.suppressed) || (states.length > 0 && states.every((state) => !state.optedIn));
 }
 
 /** Whether erasing a person reaches Mailchimp (live extension, key, audience, and
