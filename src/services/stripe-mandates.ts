@@ -125,8 +125,12 @@ export async function cancelMandatesForArchivedMember(memberId: string): Promise
 export type StripeErasure = {
   subscriptions: { id: string; status: string }[];
   customers: string[];
-  /** Set when Stripe refused: which call, on what, and its message. */
-  failed?: { what: "subscription" | "customer" | "search"; id: string; error: string };
+  /** Ids Stripe said do not exist (`resource_missing`): nothing to end, but the
+   *  office can see Harbour held them. */
+  notFound: string[];
+  /** Set when Stripe refused: which call, on what, and its message. `not_configured`:
+   *  Harbour holds ids and Stripe is not connected. */
+  failed?: { what: "subscription" | "customer" | "search" | "not_configured"; id: string; error: string };
 };
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 300);
@@ -161,12 +165,12 @@ const errText = (err: unknown): string => (err instanceof Error ? err.message : 
  * gone counts as done.
  */
 export async function endStripeForErasure(args: { memberIds: string[]; subscriptionIds: string[]; customerIds: string[] }): Promise<StripeErasure> {
-  const out: StripeErasure = { subscriptions: [], customers: [] };
+  const out: StripeErasure = { subscriptions: [], customers: [], notFound: [] };
   if (!isStripeConfigured()) {
     // Ids held with no Stripe to end them: erasing would lose the only way to
     // find them again, so say so rather than succeed.
     const held = args.subscriptionIds[0] ?? args.customerIds[0];
-    return held ? { ...out, failed: { what: args.subscriptionIds[0] ? "subscription" : "customer", id: held, error: "Stripe is not configured" } } : out;
+    return held ? { ...out, failed: { what: "not_configured", id: held, error: "Stripe is not configured" } } : out;
   }
   const stripe = getStripe();
   const subs = new Set(args.subscriptionIds);
@@ -189,8 +193,9 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
     let status = "unknown";
     try {
       status = (await stripe.subscriptions.retrieve(id)).status;
-    } catch {
-      /* cancelOneMandate says what is wrong with it */
+    } catch (err) {
+      // Anything else is for cancelOneMandate to say.
+      if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") out.notFound.push(id);
     }
     const outcome = await cancelOneMandate(id);
     if (outcome.kind === "failed") return { ...out, failed: { what: "subscription", id, error: outcome.detail } };
@@ -201,7 +206,10 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
       await stripe.customers.del(id);
       out.customers.push(id);
     } catch (err) {
-      if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") continue;
+      if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") {
+        out.notFound.push(id);
+        continue;
+      }
       return { ...out, failed: { what: "customer", id, error: errText(err) } };
     }
   }
