@@ -1,9 +1,9 @@
 ---
 import { moduleOn, NEWSLETTER } from "../../lib/modules.js";
-import { getOfficeEmail } from "../../services/settings.js";
 import { isFirstTimeMember } from "../../services/membership.js";
 import SiteLayout from "../../layouts/SiteLayout.astro";
 import PageHead from "../../components/site/PageHead.astro";
+import { getOfficeEmail } from "../../services/settings.js";
 import { getIssueWithToc, hasReadAccess, listIssues, searchArticlesFaceted, type Facet } from "../../services/journal.js";
 import { purchaseGrantsFrom } from "../../services/purchase-grant.js";
 import FacetGroup from "../../components/site/FacetGroup.astro";
@@ -117,7 +117,7 @@ const facetGroups = groups
 const selected = !faceted && current ? await getIssueWithToc(current.slug) : null;
 const canDownload = selected ? await hasReadAccess(Astro.locals.actor, null, selected.issue.id, purchaseGrantsFrom(Astro.cookies)) : false;
 const purchaseFailed = sp.get("purchase") === "failed";
-const officeEmail = purchaseFailed ? await getOfficeEmail() : null;
+const officeEmail = purchaseFailed || !member ? await getOfficeEmail() : null;
 // No "sign in" for a signed-in reader, as on the issue's page: /sign-in bounces
 // an already-signed-in visitor to /account, dropping `next`. A signed-out
 // reader's link is the member gate's, so the sign-in page says why they came.
@@ -158,6 +158,11 @@ const clearFacetsHref = `/journal${clearFacetsParams.size ? `?${clearFacetsParam
     <p class="mt-5 text-body leading-[1.6] text-foreground lg:mt-6 lg:text-[1.125rem]">
       {JOURNAL_ABOUT}
     </p>
+    {!member && (
+      <p class="mt-3 text-body leading-[1.6] text-foreground lg:text-[1.125rem]">
+        For a back issue or a print copy, write to the office at <a href={`mailto:${officeEmail}`} class="text-primary underline">{officeEmail}</a>.
+      </p>
+    )}
   </PageHead>
 
   <form method="get" id="journal-form">
