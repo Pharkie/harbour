@@ -4,6 +4,7 @@ import { getOfficeEmail } from "../../services/settings.js";
 import { isFirstTimeMember } from "../../services/membership.js";
 import SiteLayout from "../../layouts/SiteLayout.astro";
 import PageHead from "../../components/site/PageHead.astro";
+import { getOfficeEmail } from "../../services/settings.js";
 import { getIssueWithToc, hasReadAccess, listIssues, searchArticlesFaceted, type Facet } from "../../services/journal.js";
 import { purchaseGrantsFrom } from "../../services/purchase-grant.js";
 import FacetGroup from "../../components/site/FacetGroup.astro";
@@ -51,6 +52,7 @@ const issues = await listIssues();
 // "Paid content", on the articles and the Circular alike (lib/membership-access.ts).
 const member = Astro.locals.actor?.id ? await isCurrentMember(Astro.locals.actor) : false;
 const current = issues[0] ?? null;
+const officeEmail = member ? null : await getOfficeEmail();
 
 // Faceted view data (only fetched when active).
 //
@@ -158,6 +160,11 @@ const clearFacetsHref = `/journal${clearFacetsParams.size ? `?${clearFacetsParam
     <p class="mt-5 text-body leading-[1.6] text-foreground lg:mt-6 lg:text-[1.125rem]">
       {JOURNAL_ABOUT}
     </p>
+    {!member && (
+      <p class="mt-3 text-body leading-[1.6] text-foreground lg:text-[1.125rem]">
+        For a back issue or a print copy, write to the office at <a href={`mailto:${officeEmail}`}>{officeEmail}</a>.
+      </p>
+    )}
   </PageHead>
 
   <form method="get" id="journal-form">
