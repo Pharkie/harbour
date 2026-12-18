@@ -1297,6 +1297,31 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       expect((await auditFor(id)).some((r) => r.action === "membership.erase_refund_owed")).toBe(true);
     });
 
+    it("🛑 a cancelled subscription that still carries a paid future invoice erases cleanly, with no refund note", async () => {
+      const id = await lapsedWith("erase-cancelled-paid@example.org", "canceled");
+      const end = Math.floor((Date.now() + 300 * DAY) / 1000);
+      subs.set("sub_canceled", { status: "canceled", items: { data: [{ current_period_end: end }] }, latest_invoice: { status: "paid", lines: { data: [{ period: { end } }] } } });
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      expect((await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "membership.erase_refund_owed"))).length).toBe(0);
+    });
+
+    it("🛑 a failed read of the subscription cancels nothing and refuses, so the erase can be retried", async () => {
+      const id = await lapsedWith("erase-readfail@example.org", "past_due");
+      beforeSubscriptionRead = async () => {
+        beforeSubscriptionRead = null;
+        throw new Error("Stripe timed out");
+      };
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "stripe" });
+      expect(cancelled).toEqual([]);
+      expect(await memberRow(id)).toBeDefined();
+      // The retry reads fine and finishes.
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+    });
+
     it("a membership that turns live mid-erase for a reason Stripe did not report refuses with no refund note", async () => {
       const id = await lapsedWith("erase-dates@example.org", "past_due");
       const row = db.update(schema.memberships).set({ status: "active", currentPeriodEnd: new Date(Date.now() + 300 * DAY) }).where(eq(schema.memberships.memberId, id));

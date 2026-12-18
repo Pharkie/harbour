@@ -201,10 +201,16 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
     try {
       const sub = await stripe.subscriptions.retrieve(id, { expand: ["latest_invoice"] });
       status = sub.status;
-      if (paymentCoversGraceCutoff(sub, new Date())) out.paidMidErase.push(id);
+      // Only one that was live before our cancel: a `canceled` subscription can
+      // keep a paid invoice for a future period (a refunded staff cancel), and
+      // nothing was taken by this erase.
+      if (sub.status !== "canceled" && sub.status !== "incomplete_expired" && paymentCoversGraceCutoff(sub, new Date())) out.paidMidErase.push(id);
     } catch (err) {
-      // Anything else is for cancelOneMandate to say.
       if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") out.notFound.push(id);
+      // 🛑 FAIL CLOSED: a read that failed cannot say whether a retry took
+      // payment, so this subscription is not cancelled and the erase is
+      // refused; trying again is safe.
+      else return { ...out, failed: { what: "subscription", id, error: errText(err) } };
     }
     const outcome = await cancelOneMandate(id);
     if (outcome.kind === "failed") return { ...out, failed: { what: "subscription", id, error: outcome.detail } };
