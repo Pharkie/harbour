@@ -52,7 +52,6 @@ const issues = await listIssues();
 // "Paid content", on the articles and the Circular alike (lib/membership-access.ts).
 const member = Astro.locals.actor?.id ? await isCurrentMember(Astro.locals.actor) : false;
 const current = issues[0] ?? null;
-const officeEmail = member ? null : await getOfficeEmail();
 
 // Faceted view data (only fetched when active).
 //
@@ -119,7 +118,7 @@ const facetGroups = groups
 const selected = !faceted && current ? await getIssueWithToc(current.slug) : null;
 const canDownload = selected ? await hasReadAccess(Astro.locals.actor, null, selected.issue.id, purchaseGrantsFrom(Astro.cookies)) : false;
 const purchaseFailed = sp.get("purchase") === "failed";
-const officeEmail = purchaseFailed ? await getOfficeEmail() : null;
+const officeEmail = purchaseFailed || !member ? await getOfficeEmail() : null;
 // No "sign in" for a signed-in reader, as on the issue's page: /sign-in bounces
 // an already-signed-in visitor to /account, dropping `next`. A signed-out
 // reader's link is the member gate's, so the sign-in page says why they came.
