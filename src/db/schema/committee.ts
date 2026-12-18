@@ -31,8 +31,8 @@ export const committeeAppointments = pgTable("committee_appointments", {
     .references(() => committeePositions.id, { onDelete: "cascade" }),
   /** The person holding the post; the service refuses an appointment without
    *  one. Nullable because erasing that person keeps the appointment, unlinked
-   *  (services/member-links.ts), and migration 0069 inserts the committee
-   *  unlinked for the seed to link. */
+   *  (services/member-links.ts), and the organisation’s content seed can
+   *  insert appointments for the development seed to link. */
   memberId: uuid("member_id").references(() => members.id, { onDelete: "set null" }),
   /** Shown when no member is linked (or as a hand-entered override of a linked
    *  member's name — e.g. an honorific the record doesn't carry). */
