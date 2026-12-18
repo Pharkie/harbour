@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { bundledContracts, destructiveStatements, MARKER } from "../../src/db/migration-contract";
 import { HISTORY, MIGRATION_FOLDERS } from "./_migration-folders";
 
 // EXPAND/CONTRACT: a migration must leave the PREVIOUS app version working.
@@ -31,21 +32,6 @@ import { HISTORY, MIGRATION_FOLDERS } from "./_migration-folders";
 // A destructive migration is not forbidden. It has to SAY why it is safe, in the
 // file, where whoever is staring at a broken deploy will find it.
 
-/** Statements that can break the previously-deployed version. Matched with SQL
- *  comments stripped, because this repo's migrations carry long prose headers
- *  and one that DISCUSSES dropping a column must not read as one that does. */
-const DESTRUCTIVE = /\b(drop\s+(column|table|type|constraint)|rename\s+(column|to)|set\s+not\s+null)\b/gi;
-
-/** The marker that makes a destructive migration deliberate rather than
- *  accidental. It must be followed by an actual reason ON THE SAME LINE.
- *
- *  🛑 `[ \t]`, never `\s`. `\s` matches a NEWLINE, so `\s*\S+` walks past the
- *  end of an empty marker and matches the first word of the SQL underneath:
- *  "-- EXPAND-CONTRACT:" followed by `alter table ... drop column` would satisfy
- *  the rule completely. The assertion below checks the pattern against a
- *  string shaped like a file, with the SQL on the line after the marker. */
-const MARKER = /--[ \t]*EXPAND-CONTRACT:[ \t]*\S+/;
-
 // Written before this rule existed and already applied to
 // production, so they cannot be edited — the file's hash is what drizzle records
 // in its ledger, and rewriting one to add a comment would not re-run it but
@@ -65,11 +51,35 @@ const GRANDFATHERED = new Set([
   "0124_drop_never_auto_archive",
 ]);
 
-const stripComments = (sql: string) => sql.replace(/--.*$/gm, "");
-
-function destructiveStatements(sql: string): string[] {
-  return [...new Set((stripComments(sql).match(DESTRUCTIVE) ?? []).map((m) => m.replace(/\s+/g, " ").toLowerCase()))];
-}
+// Applied before the rule learned to see these statements (added-NOT-NULL, type
+// changes, DROP DEFAULT, new constraints and unique indexes, DROP TRIGGER, enum
+// RENAME VALUE). Same reason as above: an applied migration is never edited.
+// Each line says why the previous version was fine at the time.
+const GRANDFATHERED_WIDENED: Record<string, string> = {
+  "0016_ancient_ben_urich": "applied before the widened rule saw: add constraint",
+  "0023_unknown_scrambler": "applied before the widened rule saw: add constraint",
+  "0033_easy_slayback": "applied before the widened rule saw: add constraint",
+  "0035_jittery_the_initiative": "applied before the widened rule saw: add constraint",
+  "0052_open_obadiah_stane": "applied before the widened rule saw: create unique index",
+  "0054_scoped_roles": "applied before the widened rule saw: alter type rename value",
+  "0058_declarations_nullable": "applied before the widened rule saw: drop default",
+  "0070_event_categories": "applied before the widened rule saw: add constraint",
+  "0082_doi_unique": "applied before the widened rule saw: create unique index",
+  "0103_mailchimp_campaigns": "applied before the widened rule saw: create unique index",
+  "0105_fee_setting_and_payment_source": "applied before the widened rule saw: drop default",
+  "0120_orcid_authentication": "applied before the widened rule saw: create unique index",
+  "20260821T100532_journal_issue_builds_one_active": "applied before the widened rule saw: create unique index",
+  "20260924T220129_journal_pages_and_articles_share_addresses": "applied before the widened rule saw: drop trigger",
+  "20260927T004756_ticket_type_sale_ends": "applied before the widened rule saw: add constraint",
+  "20261008T130912_subscription_payment_once_per_invoice": "applied before the widened rule saw: create unique index",
+  "20261029T123322_member_merged_into": "applied before the widened rule saw: add constraint",
+  "20261122T113120_auth_credentials_one_password": "applied before the widened rule saw: create unique index",
+  "20261128T143936_site_folders_system_key": "applied before the widened rule saw: create unique index",
+  "20261130T120357_site_pages_system_key": "applied before the widened rule saw: create unique index",
+  "20261202T154723_site_pages_wp_post_id": "applied before the widened rule saw: create unique index",
+  "20261214T140634_event_tickets_source_ref": "applied before the widened rule saw: create unique index (partial, on a new nullable column)",
+};
+const isGrandfathered = (tag: string) => GRANDFATHERED.has(tag) || tag in GRANDFATHERED_WIDENED;
 
 const read = (dir: string) =>
   readdirSync(dir)
@@ -85,7 +95,7 @@ describe.each(MIGRATION_FOLDERS)("migrations in $name leave the previous version
 
   it("makes every destructive migration say why the previous version survives", () => {
     const offenders = files
-      .filter((f) => !GRANDFATHERED.has(f.tag))
+      .filter((f) => !isGrandfathered(f.tag))
       .map((f) => ({ tag: f.tag, hits: destructiveStatements(f.sql), marked: MARKER.test(f.sql) }))
       .filter((f) => f.hits.length > 0 && !f.marked)
       .map((f) => `${f.tag}.sql — ${f.hits.join(", ")}`);
@@ -132,6 +142,43 @@ describe("the expand/contract detector", () => {
     expect(isOffender(reasoned), "a reasoned marker clears it").toBe(false);
   });
 
+  // One positive and one negative per widened pattern group.
+  it.each([
+    ["add column not null without default", "alter table members add column nick text not null;", "alter table members add column nick text not null default '';"],
+    ["alter column type", 'alter table members alter column town type varchar(40);', "alter table members alter column town set default 'x';"],
+    ["drop default", "alter table members alter column town drop default;", "alter table members alter column town set default 'x';"],
+    ["add constraint", 'alter table members add constraint "chk" check (age > 0);', "alter table members add column age int;"],
+    ["create unique index", 'create unique index "u" on members (email);', 'create index "u" on members (email);'],
+    ["drop trigger", "drop trigger t on members;", "create trigger t before insert on members for each row execute function f();"],
+    ["alter type rename value", "alter type role rename value 'a' to 'b';", "alter type role add value 'b';"],
+  ])("flags %s and not its additive twin", (label, bad, ok) => {
+    expect(destructiveStatements(bad)).toContain(label);
+    expect(destructiveStatements(ok)).not.toContain(label);
+  });
+
+  it("does not flag NOT NULL, constraints or indexes on a table created in the same migration", () => {
+    const sql =
+      'create table "things" ("id" serial primary key, "name" text not null);\n' +
+      'alter table "things" add column "slug" text not null;\n' +
+      'alter table "things" add constraint "u" unique ("slug");\n' +
+      'create unique index "i" on "things" ("name");\n';
+    expect(destructiveStatements(sql)).toEqual([]);
+  });
+
+  it("refuses a release that bundles a marked contract with an earlier migration on the same table", () => {
+    const expand = { tag: "a_expand", sql: 'alter table "members" add column "town_v2" text;' };
+    const contract = {
+      tag: "b_contract",
+      sql: '-- EXPAND-CONTRACT: nothing reads town any more.\nalter table "members" drop column "town";',
+    };
+    expect(bundledContracts([expand, contract])).toEqual([{ contract: "b_contract", expand: "a_expand", target: "members" }]);
+    // The contract alone (its expand shipped in an earlier release), or beside an unrelated migration, is fine.
+    expect(bundledContracts([contract])).toEqual([]);
+    expect(bundledContracts([{ tag: "a_other", sql: 'alter table "events" add column "x" text;' }, contract])).toEqual([]);
+    // A table created in this same release was never seen by the previous image.
+    expect(bundledContracts([{ tag: "a_new", sql: 'create table "members" ("id" int);' }, contract])).toEqual([]);
+  });
+
   it.runIf(HISTORY)("keeps the grandfather list honest", () => {
     // Every entry must still be a real migration of the applied history that is
     // still destructive. An entry that no longer matches is a licence nobody is
@@ -143,5 +190,10 @@ describe("the expand/contract detector", () => {
       return !f || destructiveStatements(f.sql).length === 0;
     });
     expect(stale, "grandfathered migrations that no longer exist or are no longer destructive").toEqual([]);
+    const staleWidened = Object.keys(GRANDFATHERED_WIDENED).filter((tag) => {
+      const f = files.find((x) => x.tag === tag);
+      return !f || destructiveStatements(f.sql).length === 0;
+    });
+    expect(staleWidened, "widened-grandfather entries that no longer exist or are no longer flagged").toEqual([]);
   });
 });
