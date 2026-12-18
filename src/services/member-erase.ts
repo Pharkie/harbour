@@ -153,7 +153,11 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
   const [cfg] = await db.select({ years: appSettings.retentionYears }).from(appSettings).limit(1);
   const years = cfg?.years ?? 6;
   const mailchimp = await (await import("./mailchimp-sync.js")).mailchimpErasureApplies();
-  const stripeCustomers = await n(db.select({ n: count() }).from(members).where(and(inArray(members.id, ids), isNotNull(members.stripeCustomerId))));
+  // A customer id on the record, or only a subscription id on a membership row
+  // (a customer that was nulled, or never stored): both mean Stripe holds them.
+  const stripeCustomers =
+    (await n(db.select({ n: count() }).from(members).where(and(inArray(members.id, ids), isNotNull(members.stripeCustomerId))))) +
+    (await n(db.select({ n: count() }).from(memberships).where(and(inArray(memberships.memberId, ids), isNotNull(memberships.stripeSubscriptionId)))));
 
   const kept = [
     ...keptLinks.map(({ kept: k }, i) => ({ label: countOf(linked[i]!, ...k.label), count: linked[i]!, reason: k.reason(years) })),
@@ -201,8 +205,10 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
 /** `storage`: a file could not be deleted, so nothing was erased.
  *  `stripe`: Stripe would not end a subscription or delete the customer, so
  *  nothing was erased.
+ *  `stripe_off`: Harbour holds Stripe ids but Stripe is not connected here, so
+ *  they cannot be ended and nothing was erased.
  *  `still_a_member`: the membership is live (or a join is in flight). */
-export type EraseResult = { ok: true; mailchimpByHand?: string[] } | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "stripe" | "still_a_member" };
+export type EraseResult = { ok: true; mailchimpByHand?: string[] } | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "stripe" | "stripe_off" | "still_a_member" };
 
 /**
  * The one definition of an erased person's email fingerprint.
@@ -251,6 +257,25 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   const duplicates = await mergedInto(memberId);
   const records = [person, ...duplicates];
 
+  // 🛑 NOT WHILE THE MEMBERSHIP IS LIVE, the rule archiving keeps
+  // (member-archive.ts) and the same question: a person erased mid-term has
+  // paid for the term. A request logged on a live member is archived once the
+  // membership ends (erasure-requests.ts), ready to erase then. Asked before the
+  // Checkout is closed (a live member's open page is none of our business, and
+  // closing it would be a side effect of a refusal), and again after, because
+  // closing a paid session settles it.
+  const stillAMember = async () =>
+    Boolean(
+      (
+        await db
+          .select({ id: memberships.id })
+          .from(memberships)
+          .where(and(inArray(memberships.memberId, records.map((r) => r.id)), or(eq(memberships.status, "pending"), liveMembership(new Date()))))
+          .limit(1)
+      )[0],
+    );
+  if (await stillAMember()) return { ok: false, reason: "still_a_member" };
+
   // 🛑 AN OPEN MEMBERSHIP CHECKOUT IS CLOSED FIRST. A rejoin by an archived
   // person, or a paid join by a contact, writes no pending membership row; only
   // `members.membership_checkout_session_id` records it, so the check below
@@ -264,20 +289,6 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     if (closed === "unknown") return { ok: false, reason: "stripe" };
   }
 
-  // 🛑 NOT WHILE THE MEMBERSHIP IS LIVE, the rule archiving keeps
-  // (member-archive.ts) and the same question: a person erased mid-term has
-  // paid for the term. A request logged on a live member is archived once the
-  // membership ends (erasure-requests.ts), ready to erase then.
-  const stillAMember = async () =>
-    Boolean(
-      (
-        await db
-          .select({ id: memberships.id })
-          .from(memberships)
-          .where(and(inArray(memberships.memberId, records.map((r) => r.id)), or(eq(memberships.status, "pending"), liveMembership(new Date()))))
-          .limit(1)
-      )[0],
-    );
   if (await stillAMember()) return { ok: false, reason: "still_a_member" };
 
   // 🛑 STRIPE ENDS BEFORE ANYTHING IS DELETED. Lapse spares a subscription
@@ -301,16 +312,33 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // be undone, and a storage refusal below leaves the record whole with its
   // customer gone. The same entry names what Stripe refused, so a permanent
   // refusal (a restricted key, say) can be told from an outage.
-  if (stripeEnded.subscriptions.length || stripeEnded.customers.length || stripeEnded.failed) {
+  if (stripeEnded.subscriptions.length || stripeEnded.customers.length || stripeEnded.notFound.length || stripeEnded.failed) {
     if (stripeEnded.failed) console.error(`[member-erase] Stripe refused ${stripeEnded.failed.what} ${stripeEnded.failed.id} —`, stripeEnded.failed.error);
     await recordAudit({ actor, action: "membership.erase_stripe", subjectId: memberId, subjectLabel: nameOf(person), detail: { ...stripeEnded } });
   }
-  if (stripeEnded.failed) return { ok: false, reason: "stripe" };
+  // 🛑 A DELETED CUSTOMER IS NOT KEPT AS THE PERSON'S, whatever refuses next:
+  // the record stays whole after a refusal, and `ownCardCaptureUrl` would open
+  // a portal on an id Stripe no longer has.
+  const gone = [...stripeEnded.customers, ...stripeEnded.notFound];
+  if (gone.length) await db.update(members).set({ stripeCustomerId: null }).where(and(inArray(members.id, recordIds), inArray(members.stripeCustomerId, gone)));
+  if (stripeEnded.failed) return { ok: false, reason: stripeEnded.failed.what === "not_configured" ? "stripe_off" : "stripe" };
   // 🛑 ASKED AGAIN: a retry Stripe had in hand can succeed while its
   // subscription is being ended, which makes the membership live and the person
-  // someone who has just paid. Refused here; the subscription is already ended,
-  // so it runs to the end of what they paid for and does not renew.
-  if (await stillAMember()) return { ok: false, reason: "still_a_member" };
+  // someone who has just paid. Refused here. Ending the subscription fired
+  // `customer.subscription.deleted`, which writes the membership as cancelled
+  // from today (applyCancelMembership), so they are NOT left running to the end
+  // of the term they paid for: they are cancelled, with the money taken. The
+  // office is told to refund it.
+  if (await stillAMember()) {
+    await recordAudit({
+      actor,
+      action: "membership.erase_refund_owed",
+      subjectId: memberId,
+      subjectLabel: nameOf(person),
+      detail: { subscriptions: stripeEnded.subscriptions.map((x) => x.id), customers: stripeEnded.customers },
+    });
+    return { ok: false, reason: "still_a_member" };
+  }
 
   // Collect the storage keys BEFORE anything is deleted — the cascade takes the
   // rows that name these files with it, and an unnamed file cannot be found

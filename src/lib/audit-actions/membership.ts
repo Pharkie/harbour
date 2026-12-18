@@ -31,6 +31,10 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
    *  refusal cannot leave an irreversible step unrecorded. Names what failed
    *  too, when Stripe refused. */
   "membership.erase_stripe",
+  /** A payment landed while Stripe was being ended for an erasure: the
+   *  subscription's cancellation wrote the membership cancelled, the erase was
+   *  refused, and the person has paid. The office refunds it. */
+  "membership.erase_refund_owed",
   /** A migrated member added a card through hosted Checkout, and the membership
    *  they hold renews itself from the renewal date they already had
    *  (services/stripe.ts → `start_autorenewal`).
@@ -151,6 +155,7 @@ export const MEMBERSHIP_AUDIT_LABELS: Record<MembershipAuditAction, string> = {
   "membership.old_mandate_cancelled": "Old subscription cancelled",
   "membership.old_mandate_not_cancelled": "Old subscription still live — cancel it in Stripe",
   "membership.erase_stripe": "Stripe subscriptions and customer ended for an erasure",
+  "membership.erase_refund_owed": "Paid while being erased, now cancelled: refund them in Stripe",
   // Same shape as the pair above it, and for the same reason: the two differ
   // only in what the reader must do, and the label is all they see in the list.
   "membership.autorenewal_started": "Card added — membership now renews itself",
@@ -220,6 +225,7 @@ export const MEMBERSHIP_AUDIT_KIND: Record<MembershipAuditAction, AuditKind> = {
   "membership.old_mandate_cancelled": "payments",
   "membership.old_mandate_not_cancelled": "payments",
   "membership.erase_stripe": "payments",
+  "membership.erase_refund_owed": "payments",
   "membership.autorenewal_started": "payments",
   "membership.autorenewal_not_started": "payments",
   "membership.renewal_needs_confirmation": "payments",

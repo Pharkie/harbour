@@ -78,7 +78,7 @@ describe.skipIf(!hasDb)("erasing a member (integration)", () => {
     await db.update(schema.memberships).set({ status: "lapsed" }).where(eq(schema.memberships.id, ms!.id));
     // A subscription id is held and there is no Stripe to end it: erasing would
     // lose the only way to find it again, so nothing is erased.
-    expect(await svc.eraseMember(actor, memberId, "Maya Kosch")).toEqual({ ok: false, reason: "stripe" });
+    expect(await svc.eraseMember(actor, memberId, "Maya Kosch")).toEqual({ ok: false, reason: "stripe_off" });
     expect(await exists()).toBe(true);
     await db.update(schema.memberships).set({ stripeSubscriptionId: null }).where(eq(schema.memberships.id, ms!.id));
     expect(await svc.eraseMember(actor, memberId, "Maya Kosch")).toEqual({ ok: true });
