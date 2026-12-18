@@ -68,6 +68,11 @@ export const POST: APIRoute = jsonRoute(async ({ params, request, locals }) => {
         if (r.reason === "storage") {
           return Response.json({ error: "Their uploaded files couldn't be deleted, so the record hasn't been erased. Try again." }, { status: 503 });
         }
+        if (r.reason === "paid_mid_erase")
+          throw new ServiceError("invalid", "A card payment came in while they were being erased, so their membership has been cancelled and the record hasn't been erased. Refund that payment in Stripe.");
+        if (r.reason === "stripe_off") {
+          return Response.json({ error: "Stripe isn't connected, so their payments can't be ended and the record hasn't been erased." }, { status: 503 });
+        }
         if (r.reason === "stripe") {
           return Response.json({ error: "Stripe wouldn't end their payments, so the record hasn't been erased. Try again." }, { status: 503 });
         }

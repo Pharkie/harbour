@@ -125,8 +125,17 @@ export async function cancelMandatesForArchivedMember(memberId: string): Promise
 export type StripeErasure = {
   subscriptions: { id: string; status: string }[];
   customers: string[];
-  /** Set when Stripe refused: which call, on what, and its message. */
-  failed?: { what: "subscription" | "customer" | "search"; id: string; error: string };
+  /** Subscriptions that had a paid invoice for a period still running when
+   *  Harbour went to end them, found by asking Stripe, not Harbour's rows (which
+   *  change only when webhooks arrive): a retry succeeded, so money was taken. */
+  paidMidErase: string[];
+  /** Ids Stripe said do not exist (`resource_missing`): nothing to end. That can
+   *  mean the id is from the other Stripe mode (live against test), so the audit
+   *  entry keeps each id for the office to check. */
+  notFound: string[];
+  /** Set when Stripe refused: which call, on what, and its message. `not_configured`:
+   *  Harbour holds ids and Stripe is not connected. */
+  failed?: { what: "subscription" | "customer" | "search" | "not_configured"; id: string; error: string };
 };
 
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 300);
@@ -161,12 +170,12 @@ const errText = (err: unknown): string => (err instanceof Error ? err.message : 
  * gone counts as done.
  */
 export async function endStripeForErasure(args: { memberIds: string[]; subscriptionIds: string[]; customerIds: string[] }): Promise<StripeErasure> {
-  const out: StripeErasure = { subscriptions: [], customers: [] };
+  const out: StripeErasure = { subscriptions: [], customers: [], notFound: [], paidMidErase: [] };
   if (!isStripeConfigured()) {
     // Ids held with no Stripe to end them: erasing would lose the only way to
     // find them again, so say so rather than succeed.
     const held = args.subscriptionIds[0] ?? args.customerIds[0];
-    return held ? { ...out, failed: { what: args.subscriptionIds[0] ? "subscription" : "customer", id: held, error: "Stripe is not configured" } } : out;
+    return held ? { ...out, failed: { what: "not_configured", id: held, error: "Stripe is not configured" } } : out;
   }
   const stripe = getStripe();
   const subs = new Set(args.subscriptionIds);
@@ -185,12 +194,23 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
     }
   }
   for (const id of subs) {
-    // The status is read first only to record it; cancelOneMandate reads it too.
+    // The status is read first to record it, and to see whether a retry has
+    // just taken payment: the caller has already found no live membership, so a
+    // paid invoice covering a period still running is money with no member.
     let status = "unknown";
     try {
-      status = (await stripe.subscriptions.retrieve(id)).status;
-    } catch {
-      /* cancelOneMandate says what is wrong with it */
+      const sub = await stripe.subscriptions.retrieve(id, { expand: ["latest_invoice"] });
+      status = sub.status;
+      // Only one that was live before our cancel: a `canceled` subscription can
+      // keep a paid invoice for a future period (a refunded staff cancel), and
+      // nothing was taken by this erase.
+      if (sub.status !== "canceled" && sub.status !== "incomplete_expired" && paymentCoversGraceCutoff(sub, new Date())) out.paidMidErase.push(id);
+    } catch (err) {
+      if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") out.notFound.push(id);
+      // 🛑 FAIL CLOSED: a read that failed cannot say whether a retry took
+      // payment, so this subscription is not cancelled and the erase is
+      // refused; trying again is safe.
+      else return { ...out, failed: { what: "subscription", id, error: errText(err) } };
     }
     const outcome = await cancelOneMandate(id);
     if (outcome.kind === "failed") return { ...out, failed: { what: "subscription", id, error: outcome.detail } };
@@ -201,7 +221,10 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
       await stripe.customers.del(id);
       out.customers.push(id);
     } catch (err) {
-      if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") continue;
+      if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") {
+        out.notFound.push(id);
+        continue;
+      }
       return { ...out, failed: { what: "customer", id, error: errText(err) } };
     }
   }
