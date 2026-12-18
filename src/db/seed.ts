@@ -12,7 +12,7 @@ import { seedEnvironmentRefusal } from "./seed-guard.js";
 import { seedNewsSection, seedWebsiteNav } from "./seed-website-nav.js";
 import { seedWpNews } from "./seed-wp-news.js";
 import { seedGeocodeCache } from "./seed-geocode-cache.js";
-import { unlinkedCommitteeAppointments } from "./seed-committee.js";
+import { committeeBadgeHolderIds, unlinkedCommitteeAppointments } from "./seed-committee.js";
 import { seedJournal } from "./seed-journal.js";
 import { ensureJournalFolder, importSiteDocuments, importSiteImages, indexNewsletterArchive } from "./seed-site-media.js";
 import { ensureFolder, uploadFile } from "../services/site-media.js";
@@ -2596,12 +2596,12 @@ async function main(): Promise<void> {
       .map((r) => r.memberId)
       .filter((id): id is string => id != null),
   );
-  const badgeHolders = inserted.filter((m) => !lifeEmails.has(m.email) && !alreadyLinked.has(m.id));
+  const badgeHolders = committeeBadgeHolderIds(FIXTURE, memberIdByEmail, lifeEmails, alreadyLinked);
   let committeeCount = 0;
   for (const [i, appt] of unlinked.entries()) {
-    const holder = badgeHolders[i];
-    if (!holder) break;
-    await db.update(committeeAppointments).set({ memberId: holder.id, displayName: null }).where(eq(committeeAppointments.id, appt.id));
+    const memberId = badgeHolders[i];
+    if (!memberId) break;
+    await db.update(committeeAppointments).set({ memberId, displayName: null }).where(eq(committeeAppointments.id, appt.id));
     committeeCount += 1;
   }
 

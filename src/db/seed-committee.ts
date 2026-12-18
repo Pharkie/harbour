@@ -22,3 +22,22 @@ export function unlinkedCommitteeAppointments(db: DbOrTx) {
       asc(committeeAppointments.id),
     );
 }
+
+/** Eligible committee members in fixture order, independent of INSERT RETURNING order. */
+export function committeeBadgeHolderIds(
+  fixture: readonly { email: string }[],
+  memberIdByEmail: ReadonlyMap<string, string>,
+  lifeEmails: ReadonlySet<string>,
+  alreadyLinked: ReadonlySet<string>,
+): string[] {
+  const seen = new Set(alreadyLinked);
+  const holders: string[] = [];
+  for (const { email } of fixture) {
+    if (lifeEmails.has(email)) continue;
+    const memberId = memberIdByEmail.get(email);
+    if (memberId === undefined || seen.has(memberId)) continue;
+    holders.push(memberId);
+    seen.add(memberId);
+  }
+  return holders;
+}
