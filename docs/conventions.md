@@ -87,8 +87,20 @@ it says why it is safe, in the file:
 alter table members drop column nickname;
 ```
 
-A test over the migrations flags `DROP COLUMN/TABLE/TYPE/CONSTRAINT`, `RENAME`
-and `SET NOT NULL` that lack the comment.
+A test over the migrations (`src/db/migration-contract.ts` holds the rules)
+flags, unless the file carries the comment: a drop of a column, table, type,
+constraint, index, view, function, trigger, sequence, schema, policy, default or
+identity; a rename (an index's excepted); `SET NOT NULL`; a new constraint or
+unique index; a column type change; `ADD ... NOT NULL` with no default. A table
+created in the same migration is exempt from the constraint, index and NOT NULL
+cases, and a view, function or trigger dropped and created again is no drop.
+It is a reader of SQL that catches honest mistakes, not a proof, and the
+drop-then-recreate exemption covers exact re-creations only (the same
+signature, the same table, created after the drop). It also flags `SET SCHEMA`,
+`ENABLE ROW LEVEL SECURITY`, `REVOKE`, the drop of an extension, domain,
+procedure or rule, and any SQL built at run time (`EXECUTE`, `format(...)`).
+The test sees one migration: a contract and the code change it relies on must
+also ship in different releases, which only the author can keep apart.
 
 🛑 **A migration that has been merged is never edited again.** Drizzle stores a
 hash of each file and decides what to run from the highest `created_at` it has
