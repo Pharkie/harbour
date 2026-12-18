@@ -94,6 +94,11 @@ identity; a rename (an index's excepted); `SET NOT NULL`; a new constraint or
 unique index; a column type change; `ADD ... NOT NULL` with no default. A table
 created in the same migration is exempt from the constraint, index and NOT NULL
 cases, and a view, function or trigger dropped and created again is no drop.
+It is a reader of SQL that catches honest mistakes, not a proof, and the
+drop-then-recreate exemption covers exact re-creations only (the same
+signature, the same table, created after the drop). It also flags `SET SCHEMA`,
+`ENABLE ROW LEVEL SECURITY`, `REVOKE`, the drop of an extension, domain,
+procedure or rule, and any SQL built at run time (`EXECUTE`, `format(...)`).
 The test sees one migration: a contract and the code change it relies on must
 also ship in different releases, which only the author can keep apart.
 

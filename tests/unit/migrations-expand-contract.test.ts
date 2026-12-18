@@ -125,6 +125,19 @@ describe("the expand/contract detector", () => {
     ["drop view", "drop view v;", "drop view if exists v;\ncreate view v as select 1;"],
     ["drop function", "drop function f(int);", "drop function if exists f(int);\ncreate or replace function f(int) returns int as $$ select 1 $$ language sql;"],
     ["drop trigger", "drop trigger if exists t on members;", "drop trigger if exists t on members;\ncreate trigger t before insert on members for each row execute function f();"],
+    // Only an EXACT re-creation, after the drop, keeps the object.
+    ["drop function", "drop function f(int);\ncreate function f(text, text) returns int as $$ select 1 $$ language sql;", "drop function f(int);\ncreate function f(int) returns int as $$ select 1 $$ language sql;"],
+    ["drop trigger", "drop trigger t on members;\ncreate trigger t before insert on people for each row execute function f();", "drop trigger t on members;\ncreate trigger t before insert on members for each row execute function f();"],
+    ["drop view", "create or replace view v as select 1;\ndrop view v;", "drop view v;\ncreate or replace view v as select 1;"],
+    ["drop view", "drop view a, b;\ncreate view a as select 1;", "drop view a, b;\ncreate view a as select 1;\ncreate view b as select 2;"],
+    ["set schema", "alter table members set schema archive;", "alter table members set default 'x';"],
+    ["drop extension", "drop extension citext;", "create extension if not exists citext;"],
+    ["drop domain", "drop domain email;", "create domain email as text;"],
+    ["drop procedure", "drop procedure p();", "create procedure p() language sql as $$ select 1 $$;"],
+    ["drop rule", "drop rule r on members;", "create rule r as on insert to members do nothing;"],
+    ["enable row level security", "alter table members enable row level security;", "alter table members disable row level security;"],
+    ["revoke", "revoke select on members from app;", "grant select on members to app;"],
+    ["dynamic sql", "DO $$ BEGIN EXECUTE format('alter table %I drop column x', t); END $$;", "create trigger t before insert on members for each row execute function f();"],
   ])("flags %s and not its additive twin", (label, bad, ok) => {
     expect(destructiveStatements(bad)).toContain(label);
     expect(destructiveStatements(ok)).not.toContain(label);
@@ -136,6 +149,14 @@ describe("the expand/contract detector", () => {
     expect(destructiveStatements('DO $$ BEGIN ALTER TABLE members ALTER "town" DROP DEFAULT; END $$;')).toContain("drop default");
     expect(destructiveStatements("alter table members alter column town SET /**/ NOT NULL;")).toContain("set not null");
     expect(destructiveStatements("/* alter table members drop column town; */ select 1;")).toEqual([]);
+  });
+
+  it("reads every ALTER TABLE in a statement, and is not fooled by quotes", () => {
+    expect(destructiveStatements('DO $$ BEGIN IF x THEN ALTER TABLE a ADD "x" text ELSE ALTER TABLE b DROP "y" END IF END $$;')).toContain("drop column");
+    // A `--` inside a string is no comment, and an apostrophe in a comment opens no string.
+    expect(destructiveStatements("alter table m add column a text default '--', drop column b;")).toContain("drop column");
+    expect(destructiveStatements("-- we don't need it\nalter table m drop column x; -- it's fine")).toContain("drop column");
+    expect(destructiveStatements("select 'drop column x; set not null';")).toEqual([]);
   });
 
   it("does not flag NOT NULL, constraints or indexes on a table created in the same migration", () => {
