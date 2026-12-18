@@ -125,8 +125,13 @@ export async function cancelMandatesForArchivedMember(memberId: string): Promise
 export type StripeErasure = {
   subscriptions: { id: string; status: string }[];
   customers: string[];
-  /** Ids Stripe said do not exist (`resource_missing`): nothing to end, but the
-   *  office can see Harbour held them. */
+  /** Subscriptions that had a paid invoice for a period still running when
+   *  Harbour went to end them, found by asking Stripe, not Harbour's rows (which
+   *  change only when webhooks arrive): a retry succeeded, so money was taken. */
+  paidMidErase: string[];
+  /** Ids Stripe said do not exist (`resource_missing`): nothing to end. That can
+   *  mean the id is from the other Stripe mode (live against test), so the audit
+   *  entry keeps each id for the office to check. */
   notFound: string[];
   /** Set when Stripe refused: which call, on what, and its message. `not_configured`:
    *  Harbour holds ids and Stripe is not connected. */
@@ -165,7 +170,7 @@ const errText = (err: unknown): string => (err instanceof Error ? err.message : 
  * gone counts as done.
  */
 export async function endStripeForErasure(args: { memberIds: string[]; subscriptionIds: string[]; customerIds: string[] }): Promise<StripeErasure> {
-  const out: StripeErasure = { subscriptions: [], customers: [], notFound: [] };
+  const out: StripeErasure = { subscriptions: [], customers: [], notFound: [], paidMidErase: [] };
   if (!isStripeConfigured()) {
     // Ids held with no Stripe to end them: erasing would lose the only way to
     // find them again, so say so rather than succeed.
@@ -189,10 +194,14 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
     }
   }
   for (const id of subs) {
-    // The status is read first only to record it; cancelOneMandate reads it too.
+    // The status is read first to record it, and to see whether a retry has
+    // just taken payment: the caller has already found no live membership, so a
+    // paid invoice covering a period still running is money with no member.
     let status = "unknown";
     try {
-      status = (await stripe.subscriptions.retrieve(id)).status;
+      const sub = await stripe.subscriptions.retrieve(id, { expand: ["latest_invoice"] });
+      status = sub.status;
+      if (paymentCoversGraceCutoff(sub, new Date())) out.paidMidErase.push(id);
     } catch (err) {
       // Anything else is for cancelOneMandate to say.
       if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") out.notFound.push(id);

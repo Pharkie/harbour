@@ -207,8 +207,10 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
  *  nothing was erased.
  *  `stripe_off`: Harbour holds Stripe ids but Stripe is not connected here, so
  *  they cannot be ended and nothing was erased.
+ *  `paid_mid_erase`: a card retry took payment while Stripe was being ended, so
+ *  the subscription is cancelled with the money taken; the office refunds it.
  *  `still_a_member`: the membership is live (or a join is in flight). */
-export type EraseResult = { ok: true; mailchimpByHand?: string[] } | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "stripe" | "stripe_off" | "still_a_member" };
+export type EraseResult = { ok: true; mailchimpByHand?: string[] } | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "stripe" | "stripe_off" | "paid_mid_erase" | "still_a_member" };
 
 /**
  * The one definition of an erased person's email fingerprint.
@@ -312,33 +314,39 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // be undone, and a storage refusal below leaves the record whole with its
   // customer gone. The same entry names what Stripe refused, so a permanent
   // refusal (a restricted key, say) can be told from an outage.
-  if (stripeEnded.subscriptions.length || stripeEnded.customers.length || stripeEnded.notFound.length || stripeEnded.failed) {
+  if (stripeEnded.subscriptions.length || stripeEnded.customers.length || stripeEnded.notFound.length || stripeEnded.paidMidErase.length || stripeEnded.failed) {
     if (stripeEnded.failed) console.error(`[member-erase] Stripe refused ${stripeEnded.failed.what} ${stripeEnded.failed.id} —`, stripeEnded.failed.error);
     await recordAudit({ actor, action: "membership.erase_stripe", subjectId: memberId, subjectLabel: nameOf(person), detail: { ...stripeEnded } });
   }
   // 🛑 A DELETED CUSTOMER IS NOT KEPT AS THE PERSON'S, whatever refuses next:
   // the record stays whole after a refusal, and `ownCardCaptureUrl` would open
   // a portal on an id Stripe no longer has.
+  // `notFound` ids are cleared too (Stripe has no such customer in this mode),
+  // but stay named in the audit entry above, since one may belong to the other
+  // Stripe mode (live against test) and be live there.
   const gone = [...stripeEnded.customers, ...stripeEnded.notFound];
   if (gone.length) await db.update(members).set({ stripeCustomerId: null }).where(and(inArray(members.id, recordIds), inArray(members.stripeCustomerId, gone)));
-  if (stripeEnded.failed) return { ok: false, reason: stripeEnded.failed.what === "not_configured" ? "stripe_off" : "stripe" };
-  // 🛑 ASKED AGAIN: a retry Stripe had in hand can succeed while its
-  // subscription is being ended, which makes the membership live and the person
-  // someone who has just paid. Refused here. Ending the subscription fired
-  // `customer.subscription.deleted`, which writes the membership as cancelled
-  // from today (applyCancelMembership), so they are NOT left running to the end
-  // of the term they paid for: they are cancelled, with the money taken. The
-  // office is told to refund it.
-  if (await stillAMember()) {
+  // 🛑 A RETRY TOOK PAYMENT while Stripe was being ended. Decided from what
+  // Stripe said (a paid invoice for a period still running), never from
+  // Harbour's rows: those change only as webhooks arrive, so `invoice.paid` and
+  // the `customer.subscription.deleted` our cancel fires may both be unapplied,
+  // or both applied (which writes the membership cancelled from today, so it is
+  // not live either). The person is left cancelled with the money taken, and
+  // the office is told to refund it.
+  if (stripeEnded.paidMidErase.length) {
     await recordAudit({
       actor,
       action: "membership.erase_refund_owed",
       subjectId: memberId,
       subjectLabel: nameOf(person),
-      detail: { subscriptions: stripeEnded.subscriptions.map((x) => x.id), customers: stripeEnded.customers },
+      detail: { subscriptions: stripeEnded.paidMidErase },
     });
-    return { ok: false, reason: "still_a_member" };
   }
+  if (stripeEnded.failed) return { ok: false, reason: stripeEnded.failed.what === "not_configured" ? "stripe_off" : "stripe" };
+  if (stripeEnded.paidMidErase.length) return { ok: false, reason: "paid_mid_erase" };
+  // Asked again for a change that is not Stripe's (a join started, dates set by
+  // staff mid-erase). No refund note: nobody is known to have paid.
+  if (await stillAMember()) return { ok: false, reason: "still_a_member" };
 
   // Collect the storage keys BEFORE anything is deleted — the cascade takes the
   // rows that name these files with it, and an unnamed file cannot be found

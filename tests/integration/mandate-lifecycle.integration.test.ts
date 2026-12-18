@@ -1263,20 +1263,48 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       expect(await memberRow(id)).toBeDefined();
     });
 
-    it("🛑 a retry that succeeds while Stripe is being ended makes them a member, and nothing is erased", async () => {
+    const paidRetry = (subId: string) => {
+      const end = Math.floor((Date.now() + 300 * DAY) / 1000);
+      subs.set(subId, { status: "active", items: { data: [{ current_period_end: end }] }, latest_invoice: { status: "paid", lines: { data: [{ period: { end } }] } } });
+    };
+
+    it("🛑 a retry that took payment: the office is told to refund, before either webhook arrives", async () => {
       const id = await lapsedWith("erase-race@example.org", "past_due");
-      // The renewal lands as soon as Stripe is asked about the subscription.
+      // The retry succeeds at Stripe just before Harbour reads the subscription;
+      // Harbour's rows have not changed (the usual order).
+      beforeSubscriptionRead = async (sid) => paidRetry(sid);
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "paid_mid_erase" });
+      expect(await memberRow(id)).toBeDefined();
+      const owed = (await auditFor(id)).find((r) => r.action === "membership.erase_refund_owed");
+      expect(owed!.detail).toMatchObject({ subscriptions: ["sub_past_due"] });
+      expect((await memberRow(id))!.stripeCustomerId).toBeNull();
+    });
+
+    it("🛑 the same, when both webhooks are applied first and the person reads as not live", async () => {
+      const id = await lapsedWith("erase-race2@example.org", "past_due");
+      beforeSubscriptionRead = async (sid) => paidRetry(sid);
+      // Both events land during the erase: the payment makes the row active,
+      // the cancellation writes it cancelled from now.
+      customerHook = async () => {
+        await db.update(schema.memberships).set({ status: "active", currentPeriodEnd: new Date(Date.now() + 300 * DAY) }).where(eq(schema.memberships.memberId, id));
+        await stripe.applySettlement({ kind: "cancel_membership", subscriptionId: "sub_past_due", cancelAt: new Date() });
+      };
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "paid_mid_erase" });
+      expect((await auditFor(id)).some((r) => r.action === "membership.erase_refund_owed")).toBe(true);
+    });
+
+    it("a membership that turns live mid-erase for a reason Stripe did not report refuses with no refund note", async () => {
+      const id = await lapsedWith("erase-dates@example.org", "past_due");
       const row = db.update(schema.memberships).set({ status: "active", currentPeriodEnd: new Date(Date.now() + 300 * DAY) }).where(eq(schema.memberships.memberId, id));
       customerHook = () => row.then(() => undefined);
       const erase = await import("../../src/services/member-erase.js");
 
       expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "still_a_member" });
-      expect(await memberRow(id)).toBeDefined();
-      // They have paid and Stripe's cancel has run: the office is told to refund,
-      // and the record no longer names the customer Stripe deleted.
-      const owed = (await auditFor(id)).find((r) => r.action === "membership.erase_refund_owed");
-      expect(owed!.detail).toMatchObject({ subscriptions: ["sub_past_due"], customers: ["cus_past_due"] });
-      expect((await memberRow(id))!.stripeCustomerId).toBeNull();
+      expect((await auditFor(id)).some((r) => r.action === "membership.erase_refund_owed")).toBe(false);
     });
 
     it("🛑 a live member's open Checkout is left alone: the membership check comes first", async () => {
