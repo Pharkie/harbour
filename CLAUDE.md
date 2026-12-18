@@ -40,7 +40,8 @@ before writing code, and `docs/architecture.md` for the architecture.
 - **Migrations** are hand-written: `bun run db:new <snake_case_name>`, then SQL,
   mirrored in `src/db/schema/`. A migration must leave the previous app version
   working: additive in one release, destructive split across two with an
-  `EXPAND-CONTRACT:` comment saying why it is safe. Never edit a migration that
+  `EXPAND-CONTRACT:` comment saying why it is safe (a contract names the
+  commit it relies on: `docs/conventions.md`). Never edit a migration that
   has been merged; correct it with a new one.
 - **Never ask a member for something the society already holds.** Search the
   member schema before adding a field; derive instead.

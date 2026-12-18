@@ -83,12 +83,21 @@ later release once nothing reads it. A destructive change is not forbidden, but
 it says why it is safe, in the file:
 
 ```sql
--- EXPAND-CONTRACT: nothing reads this column; added and unused in the previous release.
+-- EXPAND-CONTRACT: relies-on 1a2b3c4 the code stopped reading nickname there.
 alter table members drop column nickname;
 ```
 
-A test over the migrations flags `DROP COLUMN/TABLE/TYPE/CONSTRAINT`, `RENAME`
-and `SET NOT NULL` that lack the comment.
+A **contract** (a drop of a column, table, type, view, function, trigger,
+sequence, schema, policy, default or identity; a rename; `SET NOT NULL`) names
+the commit whose code stopped using what it removes, `relies-on <commit>`. A
+release refuses it unless that commit is already in the image the box is
+serving, since that image is what a rollback returns to, so the "stop using it"
+change and the drop cannot ship in one release. A **narrowing** (a new
+constraint or unique index, a type change, `ADD ... NOT NULL` with no default)
+needs only a reason: `-- EXPAND-CONTRACT: the column is new and nothing writes
+it yet.` Purely additive changes need neither. `src/db/migration-contract.ts`
+holds the rules; `tests/unit/migrations-expand-contract.test.ts` enforces them
+on every migration.
 
 🛑 **A migration that has been merged is never edited again.** Drizzle stores a
 hash of each file and decides what to run from the highest `created_at` it has

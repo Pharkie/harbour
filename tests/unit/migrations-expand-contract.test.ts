@@ -1,15 +1,24 @@
+import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { bundledContracts, destructiveStatements, MARKER } from "../../src/db/migration-contract";
-import { HISTORY, MIGRATION_FOLDERS } from "./_migration-folders";
+import {
+  destructiveStatements,
+  MARKER,
+  markerProblem,
+  parseServed,
+  releaseRefusals,
+  reliesOn,
+  type Served,
+} from "../../src/db/migration-contract";
+import { MIGRATION_FOLDERS } from "./_migration-folders";
 
 // EXPAND/CONTRACT: a migration must leave the PREVIOUS app version working.
 //
 // This is what makes a rollback possible at all. The box keeps the last few
-// image tags on purpose, so rolling the CODE back is a restart — but the
+// image tags on purpose, so rolling the CODE back is a restart, but the
 // migration has already run and most migrations cannot be reversed. A
 // down-migration would not help either: one that has never been executed is
 // fiction, and the moment you need it is the worst moment to find that out.
@@ -20,71 +29,34 @@ import { HISTORY, MIGRATION_FOLDERS } from "./_migration-folders";
 //
 //   deploy 1  add the new column, write to both, read the old one
 //   deploy 2  read the new one
-//   deploy 3  drop the old column
+//   deploy 3  drop the old column, marked `relies-on <deploy 2's commit>`
 //
 // The deploy order makes this load-bearing rather than theoretical.
 // deploy/deploy-steps.sh runs migrations FIRST and restarts the app afterwards,
-// so between the two the OLD code is serving the NEW schema — and if the deploy
+// so between the two the OLD code is serving the NEW schema, and if the deploy
 // then fails its health check, the old image is what gets restarted, against
-// that same new schema. Both of those are only safe because a migration must
-// leave the previous version working. That is what expand/contract buys.
+// that same new schema.
 //
-// A destructive migration is not forbidden. It has to SAY why it is safe, in the
-// file, where whoever is staring at a broken deploy will find it.
+// This test holds the per-MIGRATION half: a destructive migration says why the
+// previous version survives, and a contract names the commit it relies on. The
+// per-RELEASE half (that commit is in the image serving) is decided on the box,
+// by scripts/ops/check-migration-ledger.ts --release; its logic is tested here.
 
-// Written before this rule existed and already applied to
-// production, so they cannot be edited — the file's hash is what drizzle records
-// in its ledger, and rewriting one to add a comment would not re-run it but
-// WOULD make every later comparison lie. Pinned as a literal list so a NEW
-// destructive migration can never quietly join them.
-const GRANDFATHERED = new Set([
-  "0003_chief_blue_shield",
-  "0009_reshape_accreditation",
-  "0039_chilly_lightspeed",
-  "0040_vengeful_maverick",
-  "0074_institution_delete_restrict",
-  "0076_event_category_delete_restrict",
-  "0080_member_work_axes",
-  "0090_usage_pageviews_fulltext",
-  "0093_person_tags",
-  "0111_member_town",
-  "0124_drop_never_auto_archive",
-]);
-
-// Applied before the rule learned to see these statements (added-NOT-NULL, type
-// changes, DROP DEFAULT, new constraints and unique indexes, DROP TRIGGER, enum
-// RENAME VALUE). Same reason as above: an applied migration is never edited.
-// Each line says why the previous version was fine at the time.
-const GRANDFATHERED_WIDENED: Record<string, string> = {
-  "0016_ancient_ben_urich": "applied before the widened rule saw: add constraint",
-  "0023_unknown_scrambler": "applied before the widened rule saw: add constraint",
-  "0033_easy_slayback": "applied before the widened rule saw: add constraint",
-  "0035_jittery_the_initiative": "applied before the widened rule saw: add constraint",
-  "0052_open_obadiah_stane": "applied before the widened rule saw: create unique index",
-  "0054_scoped_roles": "applied before the widened rule saw: alter type rename value",
-  "0058_declarations_nullable": "applied before the widened rule saw: drop default",
-  "0070_event_categories": "applied before the widened rule saw: add constraint",
-  "0082_doi_unique": "applied before the widened rule saw: create unique index",
-  "0103_mailchimp_campaigns": "applied before the widened rule saw: create unique index",
-  "0105_fee_setting_and_payment_source": "applied before the widened rule saw: drop default",
-  "0120_orcid_authentication": "applied before the widened rule saw: create unique index",
-  "20260821T100532_journal_issue_builds_one_active": "applied before the widened rule saw: create unique index",
-  "20260924T220129_journal_pages_and_articles_share_addresses": "applied before the widened rule saw: drop trigger",
-  "20260927T004756_ticket_type_sale_ends": "applied before the widened rule saw: add constraint",
-  "20261008T130912_subscription_payment_once_per_invoice": "applied before the widened rule saw: create unique index",
-  "20261029T123322_member_merged_into": "applied before the widened rule saw: add constraint",
-  "20261122T113120_auth_credentials_one_password": "applied before the widened rule saw: create unique index",
-  "20261128T143936_site_folders_system_key": "applied before the widened rule saw: create unique index",
-  "20261130T120357_site_pages_system_key": "applied before the widened rule saw: create unique index",
-  "20261202T154723_site_pages_wp_post_id": "applied before the widened rule saw: create unique index",
+// Already applied, so never edited (the file's hash is what drizzle records).
+// Only migrations in this tree: an entry for a file no folder here holds could
+// never be checked, and would read as precedent.
+const GRANDFATHERED: Record<string, string> = {
   "20261214T140634_event_tickets_source_ref": "applied before the widened rule saw: create unique index (partial, on a new nullable column)",
 };
-const isGrandfathered = (tag: string) => GRANDFATHERED.has(tag) || tag in GRANDFATHERED_WIDENED;
 
 const read = (dir: string) =>
   readdirSync(dir)
     .filter((f) => f.endsWith(".sql"))
     .map((f) => ({ tag: f.slice(0, -".sql".length), sql: readFileSync(join(dir, f), "utf8") }));
+
+const ROOT = join(import.meta.dirname, "../..");
+const git = (...args: string[]) => spawnSync("git", ["-C", ROOT, ...args], { encoding: "utf8" });
+const HAS_GIT = git("rev-parse", "--verify", "HEAD").status === 0;
 
 describe.each(MIGRATION_FOLDERS)("migrations in $name leave the previous version working", ({ dir, fromBaseline }) => {
   const files = read(dir);
@@ -93,64 +65,88 @@ describe.each(MIGRATION_FOLDERS)("migrations in $name leave the previous version
     expect(files.length).toBeGreaterThan(fromBaseline ? 0 : 100);
   });
 
-  it("makes every destructive migration say why the previous version survives", () => {
+  it("makes every destructive migration say why the previous version survives, and every contract what it relies on", () => {
     const offenders = files
-      .filter((f) => !isGrandfathered(f.tag))
-      .map((f) => ({ tag: f.tag, hits: destructiveStatements(f.sql), marked: MARKER.test(f.sql) }))
-      .filter((f) => f.hits.length > 0 && !f.marked)
-      .map((f) => `${f.tag}.sql — ${f.hits.join(", ")}`);
+      .filter((f) => !(f.tag in GRANDFATHERED))
+      .map((f) => ({ tag: f.tag, problem: markerProblem(f.sql) }))
+      .filter((f) => f.problem !== null)
+      .map((f) => `${f.tag}.sql: ${f.problem}`);
 
     // If this fails: the migration removes or narrows something the currently
     // deployed version may still be using, so a rollback to that version breaks.
-    // Either split it (add now, drop in a later deploy once nothing reads it), or
-    // if the previous version genuinely cannot touch it, say so in the file:
+    // Split it (add now, drop in a later release once nothing reads it), then:
     //
-    //   -- EXPAND-CONTRACT: nothing reads this column; added and unused in 0131.
+    //   -- EXPAND-CONTRACT: relies-on 1a2b3c4 the code stopped reading town in 1a2b3c4.
+    //
+    // or, for a narrowing the previous version cannot trip over:
+    //
+    //   -- EXPAND-CONTRACT: the column is new and nothing writes it yet.
     expect(offenders).toEqual([]);
+  });
+
+  it.runIf(HAS_GIT)("names only relies-on commits this repo already holds", () => {
+    // A typo'd or unmerged commit would refuse every release until someone noticed.
+    const missing = files.flatMap((f) =>
+      reliesOn(f.sql)
+        .filter((c) => git("merge-base", "--is-ancestor", c, "HEAD").status !== 0)
+        .map((c) => `${f.tag}: ${c}`),
+    );
+    expect(missing).toEqual([]);
+  });
+
+  it("keeps the grandfather list honest", () => {
+    // Every entry must be a migration of a folder read here that would still
+    // fail without it. One that no longer does is a licence nobody is using.
+    const tags = new Map(MIGRATION_FOLDERS.flatMap((f) => read(f.dir)).map((f) => [f.tag, f.sql]));
+    const stale = Object.keys(GRANDFATHERED).filter((tag) => !tags.has(tag) || markerProblem(tags.get(tag)!) === null);
+    expect(stale, "grandfathered migrations that no longer exist here or no longer need it").toEqual([]);
   });
 });
 
 describe("the expand/contract detector", () => {
-  it("detects destructive SQL and not prose about it — the canary", () => {
+  it("detects destructive SQL and not prose about it: the canary", () => {
     // A regex that matched nothing would pass every folder above silently.
     expect(destructiveStatements("alter table members drop column nickname;")).toEqual(["drop column"]);
     expect(destructiveStatements("alter table members alter column town set not null;")).toEqual(["set not null"]);
-    // ...and does NOT fire on prose: a migration's header discussing a drop at
-    // length must not trip the rule.
     expect(destructiveStatements("-- we should drop column foo one day\nselect 1;")).toEqual([]);
-  });
-
-  it.runIf(HISTORY)("detects it where it is known to be in the applied history", () => {
-    // Both sides from the real files: a migration that genuinely drops a column.
-    const drops = read(HISTORY!.dir).find((f) => f.tag === "0124_drop_never_auto_archive");
-    expect(drops, "0124 should still exist").toBeTruthy();
-    expect(destructiveStatements(drops!.sql)).toContain("drop column");
   });
 
   it("does not let the marker be an empty gesture", () => {
     // Shaped like a FILE, with the SQL on the next line. Against a bare string
     // with nothing after the colon, a pattern that matches the first word of the
     // statement below would still pass.
-    const empty = "-- EXPAND-CONTRACT:\nalter table members drop column nickname;\n";
-    const reasoned = "-- EXPAND-CONTRACT: nothing reads it; added unused in 0131.\nalter table members drop column nickname;\n";
+    const empty = "-- EXPAND-CONTRACT:\nalter table members alter column town type text;\n";
+    const reasoned = "-- EXPAND-CONTRACT: nothing reads town yet.\nalter table members alter column town type text;\n";
     expect(MARKER.test(empty), "an empty marker must not satisfy the rule").toBe(false);
-    expect(MARKER.test(reasoned)).toBe(true);
-    // And the whole rule, end to end, on the same two strings. "Offender" is
-    // destructive AND unmarked — both are, so the marker is the only difference.
-    const isOffender = (sql: string) => destructiveStatements(sql).length > 0 && !MARKER.test(sql);
-    expect(isOffender(empty), "an empty marker leaves it an offender").toBe(true);
-    expect(isOffender(reasoned), "a reasoned marker clears it").toBe(false);
+    expect(markerProblem(empty)).toMatch(/^unmarked/);
+    expect(markerProblem(reasoned)).toBeNull();
+    // A relies-on with no reason after the commit is no marker of a contract either.
+    expect(reliesOn("-- EXPAND-CONTRACT: relies-on 1a2b3c4\nalter table m drop column x;")).toEqual([]);
   });
 
-  // One positive and one negative per widened pattern group.
+  // One positive and one negative per pattern group.
   it.each([
     ["add column not null without default", "alter table members add column nick text not null;", "alter table members add column nick text not null default '';"],
-    ["alter column type", 'alter table members alter column town type varchar(40);', "alter table members alter column town set default 'x';"],
+    ["add column not null without default", 'alter table members add "nick" text not null;', 'alter table members add "nick" text;'],
+    ["alter column type", "alter table members alter column town type varchar(40);", "alter table members alter column town set default 'x';"],
+    ["alter column type", 'alter table members alter "town" type varchar(40);', 'alter table members alter "town" set default \'x\';'],
     ["drop default", "alter table members alter column town drop default;", "alter table members alter column town set default 'x';"],
+    ["drop default", 'alter table members alter "town" drop default;', "alter table members alter column town drop not null;"],
     ["add constraint", 'alter table members add constraint "chk" check (age > 0);', "alter table members add column age int;"],
+    ["add constraint", 'alter table members add unique ("email");', 'alter table members add column "email2" text unique;'],
+    ["add constraint", "alter table members add check (age > 0);", "alter table members add column age int check (age > 0);"],
+    ["add constraint", "alter table members add primary key (id);", "alter table members add column id2 int;"],
     ["create unique index", 'create unique index "u" on members (email);', 'create index "u" on members (email);'],
+    ["drop column", 'alter table members drop "nick";', 'alter table members drop constraint "c";'],
+    ["drop column", 'alter table members drop if exists "nick";', 'alter table members add "nick" text;'],
+    ["rename column", 'alter table members rename "a" to "b";', 'alter table members add "a" text;'],
+    ["rename constraint", 'alter table members rename constraint "a" to "b";', 'alter table members add "a" text;'],
+    ["rename value", "alter type role rename value 'a' to 'b';", "alter type role add value 'b';"],
     ["drop trigger", "drop trigger t on members;", "create trigger t before insert on members for each row execute function f();"],
-    ["alter type rename value", "alter type role rename value 'a' to 'b';", "alter type role add value 'b';"],
+    ["drop identity", "alter table members alter column id drop identity;", "alter table members alter column id add generated always as identity;"],
+    ["drop sequence", "drop sequence s;", "create sequence s;"],
+    ["drop schema", "drop schema audit cascade;", "create schema audit;"],
+    ["drop policy", "drop policy p on members;", "create policy p on members using (true);"],
   ])("flags %s and not its additive twin", (label, bad, ok) => {
     expect(destructiveStatements(bad)).toContain(label);
     expect(destructiveStatements(ok)).not.toContain(label);
@@ -161,39 +157,80 @@ describe("the expand/contract detector", () => {
       'create table "things" ("id" serial primary key, "name" text not null);\n' +
       'alter table "things" add column "slug" text not null;\n' +
       'alter table "things" add constraint "u" unique ("slug");\n' +
-      'create unique index "i" on "things" ("name");\n';
+      'create unique index "i" on "public"."things" ("name");\n';
     expect(destructiveStatements(sql)).toEqual([]);
   });
 
-  it("refuses a release that bundles a marked contract with an earlier migration on the same table", () => {
-    const expand = { tag: "a_expand", sql: 'alter table "members" add column "town_v2" text;' };
-    const contract = {
-      tag: "b_contract",
-      sql: '-- EXPAND-CONTRACT: nothing reads town any more.\nalter table "members" drop column "town";',
-    };
-    expect(bundledContracts([expand, contract])).toEqual([{ contract: "b_contract", expand: "a_expand", target: "members" }]);
-    // The contract alone (its expand shipped in an earlier release), or beside an unrelated migration, is fine.
-    expect(bundledContracts([contract])).toEqual([]);
-    expect(bundledContracts([{ tag: "a_other", sql: 'alter table "events" add column "x" text;' }, contract])).toEqual([]);
-    // A table created in this same release was never seen by the previous image.
-    expect(bundledContracts([{ tag: "a_new", sql: 'create table "members" ("id" int);' }, contract])).toEqual([]);
+  it("does not exempt CREATE TABLE IF NOT EXISTS, or a same-named table in another schema", () => {
+    // IF NOT EXISTS may find the table already there, with old code using it.
+    expect(destructiveStatements('create table if not exists "things" ("id" int);\nalter table "things" add unique ("id");')).toContain("add constraint");
+    expect(destructiveStatements('create table "audit"."members" ("id" int);\nalter table "members" add unique ("id");')).toContain("add constraint");
+    expect(destructiveStatements('create table "audit"."members" ("id" int);\nalter table "audit"."members" add unique ("id");')).toEqual([]);
   });
 
-  it.runIf(HISTORY)("keeps the grandfather list honest", () => {
-    // Every entry must still be a real migration of the applied history that is
-    // still destructive. An entry that no longer matches is a licence nobody is
-    // using, and the next person would read it as precedent. (A tree that
-    // starts at the baseline has none of them, and needs none.)
-    const files = read(HISTORY!.dir);
-    const stale = [...GRANDFATHERED].filter((tag) => {
-      const f = files.find((x) => x.tag === tag);
-      return !f || destructiveStatements(f.sql).length === 0;
-    });
-    expect(stale, "grandfathered migrations that no longer exist or are no longer destructive").toEqual([]);
-    const staleWidened = Object.keys(GRANDFATHERED_WIDENED).filter((tag) => {
-      const f = files.find((x) => x.tag === tag);
-      return !f || destructiveStatements(f.sql).length === 0;
-    });
-    expect(staleWidened, "widened-grandfather entries that no longer exist or are no longer flagged").toEqual([]);
+  it("lets a narrowing pass on a plain reason, and asks a contract for the commit it relies on", () => {
+    const narrowing = "-- EXPAND-CONTRACT: the column is new and nothing writes it yet.\nalter table members add unique (handle);";
+    const contract = "-- EXPAND-CONTRACT: nothing reads town any more.\nalter table members drop column town;";
+    const relies = "-- EXPAND-CONTRACT: relies-on 1a2b3c4 the code stopped reading town there.\nalter table members drop column town;";
+    expect(markerProblem(narrowing)).toBeNull();
+    expect(markerProblem(contract)).toMatch(/no relies-on commit: drop column/);
+    expect(markerProblem(relies)).toBeNull();
+    expect(reliesOn(relies)).toEqual(["1a2b3c4"]);
+  });
+});
+
+describe("the release check, against the image the box serves", () => {
+  const STOPPED = "1a2b3c4d5e6f708192a3b4c5d6e7f80910a1b2c3"; // the "stop reading town" commit
+  const OLDER = "0000000000000000000000000000000000000001";
+  const drop = {
+    tag: "20270101T000000_drop_town",
+    sql: `-- EXPAND-CONTRACT: relies-on ${STOPPED.slice(0, 7)} the code stopped reading town there.\nalter table "members" drop column "town";`,
+  };
+  const serving = (...commits: string[]): Served => ({ kind: "commits", commits });
+
+  it("refuses the usual bundle: a code-only change and the drop it allows, in one release", () => {
+    // The box still serves the image before STOPPED, which reads town.
+    expect(releaseRefusals([drop], serving(OLDER))).toEqual([
+      { tag: drop.tag, reason: `it relies on commit ${STOPPED.slice(0, 7)}, which the image the box serves does not contain` },
+    ]);
+  });
+
+  it("lets the drop through once the image serving holds the commit", () => {
+    expect(releaseRefusals([drop], serving(STOPPED, OLDER))).toEqual([]);
+  });
+
+  it("refuses after a rollback, when the image serving is older again", () => {
+    // Released with STOPPED, smoke failed, rolled back: the box serves OLDER.
+    expect(releaseRefusals([drop], serving(OLDER))).toHaveLength(1);
+  });
+
+  it("passes additive and narrowing migrations with no relies-on at all", () => {
+    const additive = { tag: "a", sql: 'alter table "members" add column "town_v2" text references "towns"("id");' };
+    const narrowing = { tag: "b", sql: '-- EXPAND-CONTRACT: new column, nothing writes it.\ncreate unique index "u" on "members" ("town_v2");' };
+    expect(releaseRefusals([additive, narrowing], serving(OLDER))).toEqual([]);
+    expect(releaseRefusals([additive, narrowing], { kind: "unknown", why: "x" })).toEqual([]);
+  });
+
+  it("refuses a contract that names no commit, and a relies-on it cannot check", () => {
+    const bare = { tag: "c", sql: "-- EXPAND-CONTRACT: trust me.\nalter table members drop column town;" };
+    expect(releaseRefusals([bare], { kind: "none" })[0]!.reason).toMatch(/names no relies-on commit/);
+    expect(releaseRefusals([drop], { kind: "unknown", why: "could not fetch" })[0]!.reason).toMatch(/cannot be told: could not fetch/);
+  });
+
+  it("passes a contract when nothing is serving, as there is nothing to roll back to", () => {
+    expect(releaseRefusals([drop], { kind: "none" })).toEqual([]);
+  });
+
+  it("lets an operator through by the migration's tag, and only that one", () => {
+    const other = { ...drop, tag: "20270101T000001_drop_more" };
+    expect(releaseRefusals([drop, other], serving(OLDER), new Set([drop.tag])).map((r) => r.tag)).toEqual([other.tag]);
+  });
+
+  it("reads the box's list", () => {
+    expect(parseServed("none\n")).toEqual({ kind: "none" });
+    expect(parseServed("unknown: no tag\n")).toEqual({ kind: "unknown", why: "no tag" });
+    expect(parseServed("").kind).toBe("unknown");
+    expect(parseServed(`${STOPPED}\n${OLDER}\n`)).toEqual(serving(STOPPED, OLDER));
+    expect(parseServed(`${STOPPED}\nfatal: bad object\n`).kind).toBe("unknown");
   });
 });
