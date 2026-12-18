@@ -25,6 +25,7 @@ const PHOTO_REFUSALS: Record<string, string> = {
   bad_type: `Use one of: ${PHOTO_TYPES.join(", ")}`,
   too_big: `Photo is over ${Math.round(MAX_PHOTO_BYTES / 1024 / 1024)}MB`,
   storage: "Storage write failed",
+  storage_remove: "The photo could not be removed",
   no_file: "Choose a photo first",
   no_photo: "No photo to remove",
 };
@@ -87,7 +88,9 @@ export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: U
     if (!(await putObject(key, down.bytes, down.contentType))) return { ok: false, reason: "storage" };
     // If the superseded object cannot be deleted, keep its pointer so erasure can find it.
     if (current.avatarPath && current.avatarPath !== key && !(await deleteObject(current.avatarPath, { everywhere: true }))) {
-      await deleteObject(key, { everywhere: true });
+      if (!(await deleteObject(key, { everywhere: true }))) {
+        console.error(`[member-photo] Rollback failed; stranded storage key: ${key}`);
+      }
       return { ok: false, reason: "storage" };
     }
     await tx.update(members).set({ avatarPath: key }).where(eq(members.id, memberId));

@@ -103,17 +103,37 @@ describe.skipIf(!hasDb)("speaker photo (integration)", () => {
     await expect(up(web as never, onConference)).rejects.toThrow();
   });
 
-  it("🛑 keeps the old file and the column when the old object will not delete", async () => {
-    expect(await up(admin as never, onConference)).toEqual({ ok: true });
-    const before = await path(onConference);
-    // A different extension is a different key: the old one must go, or be kept findable.
-    await db.update(schema.members).set({ speakerPhotoPath: `members/${onConference}/speaker.jpg` }).where(eq(schema.members.id, onConference));
+  it("🛑 keeps the old file and column, and reports the stranded key if rollback fails", async () => {
+    const store = await import("../../src/services/storage.js");
+    const oldKey = `members/${onConference}/speaker.jpg`;
+    const newKey = `members/${onConference}/speaker.png`;
+    const avatar = `members/${onConference}/avatar.png`;
+    expect(await store.putObject(oldKey, new Uint8Array(PNG), "image/jpeg")).toBe(true);
+    expect(await store.putObject(avatar, new Uint8Array(PNG), "image/png")).toBe(true);
+    await db.update(schema.members).set({ speakerPhotoPath: oldKey, avatarPath: avatar }).where(eq(schema.members.id, onConference));
     storage.failDeletes = true;
-    expect(await up(admin as never, onConference)).toEqual({ ok: false, reason: "storage" });
-    expect(await path(onConference)).toBe(`members/${onConference}/speaker.jpg`);
-    expect(before).toMatch(/speaker\./);
-    expect(await photo.removeSpeakerPhoto(admin as never, onConference)).toBe("storage");
-    expect(await path(onConference), "the column was nulled over a file that is still there").not.toBeNull();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await up(admin as never, onConference)).toEqual({ ok: false, reason: "storage" });
+      expect(await path(onConference)).toBe(oldKey);
+      expect(await store.getObject(newKey)).not.toBeNull();
+      expect(error).toHaveBeenCalledWith(`[speaker-photo] Rollback failed; stranded storage key: ${newKey}`);
+      error.mockClear();
+      expect(await photo.copyProfileToSpeakerPhoto(admin as never, onConference, true, confId)).toEqual({ ok: false, reason: "storage" });
+      expect(error).toHaveBeenCalledWith(`[speaker-photo] Rollback failed; stranded storage key: ${newKey}`);
+      expect(await path(onConference)).toBe(oldKey);
+      expect(await photo.removeSpeakerPhoto(admin as never, onConference)).toBe("storage");
+      const { DELETE } = await import("../../src/pages/api/members/[id]/speaker-photo.js");
+      const response = await DELETE({ params: { id: onConference }, locals: { actor: admin } } as never) as Response;
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({ error: "The photo could not be removed" });
+      expect(await path(onConference)).toBe(oldKey);
+      expect(await store.getObject(oldKey)).not.toBeNull();
+    } finally {
+      error.mockRestore();
+      storage.failDeletes = false;
+      for (const key of [oldKey, newKey, avatar]) await store.deleteObject(key, { everywhere: true });
+    }
   });
 
   it("🛑 writes an Activity line each time a profile photo is used, and keeps it when an upload clears the columns", async () => {

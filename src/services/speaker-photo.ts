@@ -74,7 +74,9 @@ export async function uploadSpeakerPhoto(actor: Actor, memberId: string, bytes: 
   // erasure cannot find: the column stays on it, the new object goes, and the
   // request fails.
   if (m.path && m.path !== key && !(await deleteObject(m.path, { everywhere: true }))) {
-    await deleteObject(key, { everywhere: true });
+    if (!(await deleteObject(key, { everywhere: true }))) {
+      console.error(`[speaker-photo] Rollback failed; stranded storage key: ${key}`);
+    }
     return { ok: false, reason: "storage" };
   }
   await db.update(members).set({ speakerPhotoPath: key, speakerPhotoPermissionBy: null, speakerPhotoPermissionAt: null }).where(eq(members.id, memberId));
@@ -107,7 +109,9 @@ export async function copyProfileToSpeakerPhoto(actor: Actor, memberId: string, 
   const key = `members/${memberId}/speaker.${ext}`;
   if (!(await putObject(key, bytes, mime))) return { ok: false, reason: "storage" };
   if (m.path && m.path !== key && !(await deleteObject(m.path, { everywhere: true }))) {
-    await deleteObject(key, { everywhere: true });
+    if (!(await deleteObject(key, { everywhere: true }))) {
+      console.error(`[speaker-photo] Rollback failed; stranded storage key: ${key}`);
+    }
     return { ok: false, reason: "storage" };
   }
   await db.update(members).set({ speakerPhotoPath: key, speakerPhotoPermissionBy: actor?.id ?? null, speakerPhotoPermissionAt: new Date() }).where(eq(members.id, memberId));
