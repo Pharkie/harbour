@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
@@ -62,11 +62,69 @@ describe.skipIf(!hasDb)("erasing a guest speaker's headshot, and the committee p
     await speaker(await eventOf("talk"), ada, img);
 
     const inv = await erase.eraseInventory(actor, ada);
-    expect(inv!.deleted.map((d) => d.label)).toContain("1 speaker headshot in Website files");
+    expect(inv!.deleted.map((d) => d.label)).toContain("Speaker headshot in Website files: “Ada Nkemelu”");
     expect(inv!.kept.filter((k) => k.label.startsWith("Website file"))).toEqual([]);
 
     expect(await erase.eraseMember(actor, ada, "Ada Nkemelu")).toEqual({ ok: true });
     expect(await fileRows(img)).toEqual([]);
+  });
+
+  it("records the deleted and kept file ids in the audit entry", async () => {
+    const ada = await person("ada@example.org");
+    const bo = await person("bo@example.org", "Bo", "Other");
+    const gone = await headshot("Gone");
+    const stays = await headshot("Stays");
+    await speaker(await eventOf("talk"), ada, gone);
+    await speaker(await eventOf("t2"), ada, stays);
+    await speaker(await eventOf("t3"), bo, stays);
+    await erase.eraseMember(actor, ada, "Ada Nkemelu");
+    const [row] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.deleted"));
+    expect((row!.detail as { headshots: unknown }).headshots).toEqual({ deleted: [gone], kept: [stays] });
+  });
+
+  it("refuses the whole erase when storage will not delete a headshot, leaving the file and the person", async () => {
+    const ada = await person("ada@example.org");
+    const img = await headshot("Ada Nkemelu");
+    await speaker(await eventOf("talk"), ada, img);
+    const storage = await import("../../src/services/storage.js");
+    const spy = vi.spyOn(storage, "deleteObject").mockResolvedValue(false);
+    try {
+      expect(await erase.eraseMember(actor, ada, "Ada Nkemelu")).toEqual({ ok: false, reason: "storage" });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fileRows(img)).toHaveLength(1);
+    expect(await db.select().from(schema.members).where(eq(schema.members.id, ada))).toHaveLength(1);
+  });
+
+  it("keeps a headshot an earlier published version of a page showed", async () => {
+    const ada = await person("ada@example.org");
+    const img = await headshot("Old page photo");
+    await speaker(await eventOf("talk"), ada, img);
+    const words = (body: string) => ({ title: "T", heading: "T", description: "", body });
+    const [page] = await db.insert(schema.sitePages).values({ slug: "about", draft: words("<p>now</p>"), published: words("<p>now</p>"), publishedAt: new Date() }).returning();
+    await db.insert(schema.sitePageVersions).values({ pageId: page!.id, content: words(`<img src="/api/website/image/${img}">`) });
+    expect(await erase.eraseMember(actor, ada, "Ada Nkemelu")).toEqual({ ok: true, keptFiles: ["Old page photo"] });
+  });
+
+  it("does not let the erased person's own bio keep their headshot", async () => {
+    const ada = await person("ada@example.org");
+    const img = await headshot("Ada Nkemelu");
+    await db.insert(schema.eventPeople).values({ eventId: await eventOf("talk"), memberId: ada, imageId: img, name: "Dr Ada", bio: `<img src="/api/website/image/${img}">` });
+    expect(await erase.eraseMember(actor, ada, "Ada Nkemelu")).toEqual({ ok: true });
+    expect(await fileRows(img)).toEqual([]);
+  });
+
+  it("names an email only to a role that can read emails, and decides the same for both", async () => {
+    const ada = await person("ada@example.org");
+    const img = await headshot("In an email");
+    await speaker(await eventOf("talk"), ada, img);
+    await db.insert(schema.emailCampaigns).values({ subject: "Secret subject", blocks: [{ type: "image", url: `/api/website/image/${img}` }] } as never);
+    const [sec] = await db.insert(schema.members).values({ email: "s@example.org", firstName: "S", lastName: "Ecretary" }).returning({ id: schema.members.id });
+    await db.insert(schema.memberRoles).values({ memberId: sec!.id, role: "registration_admin" });
+    const reason = async (a: { id: string; role: string }) => (await erase.eraseInventory(a as never, ada))!.kept.find((k) => k.label.startsWith("Website file"))!.reason;
+    expect(await reason({ id: sec!.id, role: "registration_admin" })).not.toContain("Secret subject");
+    expect(await reason(actor)).toContain("Secret subject");
   });
 
   it("also takes the earlier versions the bin holds for it", async () => {

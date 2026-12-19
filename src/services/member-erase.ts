@@ -25,6 +25,7 @@ import {
   supervisionArrangements,
 } from "../db/schema/index.js";
 import { countOf } from "../lib/format.js";
+import { roleCan, type Section } from "../lib/capabilities.js";
 import { assertSection, type Actor } from "./authz.js";
 import { MEMBER_LINKS, splitRef } from "./member-links.js";
 import { recordAudit } from "./audit.js";
@@ -101,6 +102,9 @@ async function storageKeysFor(memberId: string): Promise<string[]> {
   return [person?.avatarPath, person?.speakerPhotoPath, ...subs.flatMap((s) => [s.key, s.reflectionKey]), ...cpd.map((r) => r.key), ...sup.map((r) => r.key), ...officerFiles.map((r) => r.key), ...proposalFiles].filter((k): k is string => Boolean(k));
 }
 
+/** What the reader's role may read, for words that name an email or an unpublished event. */
+const readsOf = (actor: Actor) => (section: Section) => roleCan(actor, section, "read");
+
 export async function eraseInventory(actor: Actor, memberId: string): Promise<EraseInventory | null> {
   assertSection(actor, "people", "write");
   const [person] = await db.select({ id: members.id, email: members.email }).from(members).where(eq(members.id, memberId)).limit(1);
@@ -149,7 +153,7 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
     n(db.select({ n: count() }).from(eventWaitingList).where(inArray(eventWaitingList.memberId, ids))),
     // The headshots on their event entries sit in the website file library, not
     // in any row of theirs: counted by the same test the erase deletes by.
-    headshotsOfPeople(ids),
+    headshotsOfPeople(ids, readsOf(actor)),
   ]);
 
   // Read straight off the settings row rather than through getSettings(),
@@ -195,7 +199,9 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
       // (photograph, insurance certificates, CPD evidence, supervision
       // confirmations), which the erase removes from storage.
       { label: countOf(files, "uploaded file"), count: files },
-      ...(headshots.free.length ? [{ label: countOf(headshots.free.length, "speaker headshot in Website files", "speaker headshots in Website files"), count: headshots.free.length }] : []),
+      // Each by title: the library file is deleted for good, not binned, and the
+      // title is what the office knows it by.
+      ...headshots.free.map((h) => ({ label: `Speaker headshot in Website files: “${h.title}”`, count: 1 })),
       ...(mailchimp ? [{ label: "Mailchimp contact, permanently", count: null }] : []),
       // The customer, its saved card and any subscription still running go.
       // The charges and invoices already made stay in Stripe's records, and
@@ -363,7 +369,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // than half-done.
   // Their guest-speaker headshots in the website file library are theirs too,
   // unless something else uses them (`headshotsOfPeople`): those stay, named.
-  const headshots = await headshotsOfPeople(recordIds);
+  const headshots = await headshotsOfPeople(recordIds, readsOf(actor));
   const keys = [...(await Promise.all(records.map((r) => storageKeysFor(r.id)))).flat(), ...headshots.free.flatMap((h) => h.keys)];
   // And their conference proposals' submissions, for the same reason: the
   // answers hold no member id, so the cascade from `members` cannot find them.
@@ -395,7 +401,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     action: "member.deleted",
     subjectId: memberId,
     subjectLabel: nameOf(person),
-    detail: { erased: true, restorable: false, files: keys.length, ...(stripeEnded.subscriptions.length || stripeEnded.customers.length ? { stripe: { subscriptions: stripeEnded.subscriptions, customers: stripeEnded.customers } } : {}), ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}) },
+    detail: { erased: true, restorable: false, files: keys.length, ...(headshots.free.length || headshots.kept.length ? { headshots: { deleted: headshots.free.map((h) => h.id), kept: headshots.kept.map((h) => h.id) } } : {}), ...(stripeEnded.subscriptions.length || stripeEnded.customers.length ? { stripe: { subscriptions: stripeEnded.subscriptions, customers: stripeEnded.customers } } : {}), ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}) },
   });
 
   for (const record of records) await eraseRecord(record, record === person);
@@ -404,8 +410,12 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   await deleteMemberProposals(submissionIds);
   // One row each. The cascades do the rest, and the `set null` columns leave
   // the anonymised rows the inventory promised.
-  await db.delete(members).where(inArray(members.id, records.map((r) => r.id)));
-  await removeHeadshotRows(headshots.free.map((h) => h.id));
+  // With their library rows, in one transaction: a throw cannot leave a headshot row
+  // behind that names an erased person.
+  await db.transaction(async (tx) => {
+    await removeHeadshotRows(tx, headshots.free.map((h) => h.id));
+    await tx.delete(members).where(inArray(members.id, records.map((r) => r.id)));
+  });
   if (heldStaffRoles.length > 0) {
     const { noticeStaffRecordEnded } = await import("./staff-change-notice.js");
     void noticeStaffRecordEnded({ actor, kind: "erased", name: nameOf(person), roles: heldStaffRoles, email: person.email });

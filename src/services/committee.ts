@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { committeeAppointments, committeePositions, members } from "../db/schema/index.js";
@@ -331,7 +331,7 @@ export async function hasCommitteeAppointment(memberId: string): Promise<boolean
   return row != null;
 }
 
-/** Their photo is on /committee, so public: they hold an active appointment AND
+/** Their photo is on /committee, so public: they are not archived, hold an active appointment AND
  *  have switched "Show my photo on the committee page" on. */
 export async function showsCommitteePhoto(memberId: string): Promise<boolean> {
   const [row] = await db
@@ -339,7 +339,7 @@ export async function showsCommitteePhoto(memberId: string): Promise<boolean> {
     .from(committeeAppointments)
     .innerJoin(committeePositions, eq(committeePositions.id, committeeAppointments.positionId))
     .innerJoin(members, eq(members.id, committeeAppointments.memberId))
-    .where(and(eq(committeeAppointments.memberId, memberId), eq(committeePositions.active, true), eq(members.showCommitteePhoto, true)))
+    .where(and(eq(committeeAppointments.memberId, memberId), eq(committeePositions.active, true), eq(members.showCommitteePhoto, true), ne(members.filingState, "archived")))
     .limit(1);
   return row != null;
 }
