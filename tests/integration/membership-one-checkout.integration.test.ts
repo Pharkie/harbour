@@ -591,6 +591,7 @@ describe.skipIf(!hasDb)("membership: one membership, one payment (integration)",
       const cs = "cs_fake_1";
       // What they bought is the UK tier, so settlement has to change the row.
       sessions.get(cs)!.metadata.tierId = tierId;
+      sessions.get(cs)!.metadata.owedPennies = String(PRICE);
       expect(await pointerOf(id)).toBe(cs);
       payOnStripe(cs);
 
