@@ -156,11 +156,31 @@ describe("the expand/contract detector", () => {
   });
 
   it.each([
-    "drop view if exists v cascade; create view v as select 1;",
+    "drop view if exists v restrict; create view v as select 1;",
     "drop materialized view v restrict; create materialized view v as select 1;",
     "drop function f (int) restrict; create function f(int) returns int as $$ select 1 $$ language sql;",
+    "drop view v, w restrict; create view v as select 1; create view w as select 2;",
   ])("accepts a re-created object with a DROP modifier: %s", (sql) => {
     expect(markerProblem(sql)).toBeNull();
+  });
+
+  it.each([
+    ["drop view", "drop view if exists v cascade; create view v as select 1;"],
+    ["drop materialized view", "drop materialized view v cascade; create materialized view v as select 1;"],
+    ["drop function", "drop function f(int) cascade; create function f(int) returns int as $$ select 1 $$ language sql;"],
+    ["drop view", "drop view v, w cascade; create view v as select 1; create view w as select 2;"],
+  ])("flags %s with CASCADE even when all named objects are re-created", (label, sql) => {
+    expect(markerProblem(sql)).toBe(label);
+  });
+
+  it("compares complete function signatures containing type modifiers", () => {
+    const drop = "drop function f(numeric(10, 2), varchar(255), int) restrict;";
+    expect(markerProblem(drop + "create function f(numeric(10,2), varchar(255), int) returns int as $$ select 1 $$ language sql;")).toBeNull();
+    expect(markerProblem(drop + "create function f(numeric(10,2), varchar(255), text) returns int as $$ select 1 $$ language sql;")).toBe("drop function");
+    expect(markerProblem(drop + "create function f(numeric(10,2), varchar(255)) returns int as $$ select 1 $$ language sql;")).toBe("drop function");
+    expect(markerProblem("drop function f(numeric(10,2)), g(varchar(255)) restrict;" +
+      "create function f(numeric(10,2)) returns int as $$ select 1 $$ language sql;" +
+      "create function g(varchar(255)) returns int as $$ select 1 $$ language sql;")).toBeNull();
   });
 
   it("sees the keyword-less forms inside a DO block and after a block comment", () => {
