@@ -56,6 +56,8 @@ const expireRefuses = new Set<string>();
 vi.mock("stripe", () => {
   class FakeStripe {
     static errors = { StripeError: FakeStripeError };
+    // Settlement asks what is already refunded on the charge: nothing here.
+    paymentIntents = { retrieve: async () => ({ latest_charge: { amount_refunded: 0 } }) };
     checkout = {
       sessions: {
         create: async (params: SessionParams) => {

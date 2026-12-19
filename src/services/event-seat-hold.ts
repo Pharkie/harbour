@@ -11,7 +11,7 @@ import { UUID_RE } from "../lib/ids.js";
 import { recordAudit } from "./audit.js";
 import { loadEventForEmail } from "./event-reminders.js";
 import { marketingFooterLinks } from "./unsubscribe.js";
-import { applySettlement, getStripe, isStripeConfigured, planSettlement, type Settlement } from "./stripe.js";
+import { applySettlement, RefundReadFailed, getStripe, isStripeConfigured, planSettlement, type Settlement } from "./stripe.js";
 
 // ── Giving back the places an unpaid checkout was holding ────────────────────
 //
@@ -357,7 +357,14 @@ export async function sweepExpiredSeatHolds(now: Date = new Date()): Promise<{ s
     const sessionId = typeof recorded === "string" ? recorded : null;
     const verdict = await sweepVerdict(c.id, sessionId, c.createdAt < untrackedCutoff);
     if (verdict?.release) released += await releaseExpiredBooking(verdict.release, { sessionId, via: "sweep" });
-    if (verdict?.settle) settled += (await applySettlement(verdict.settle)).changed;
+    if (verdict?.settle) {
+      try {
+        settled += (await applySettlement(verdict.settle)).changed;
+      } catch (err) {
+        if (!(err instanceof RefundReadFailed)) throw err;
+        console.error("[seat-hold] sweep:", err.message);
+      }
+    }
   }
   if (released > 0) console.info(`[seat-hold] sweep released ${released} unpaid event place(s); checkout.session.expired is not arriving for them.`);
   if (settled > 0) console.warn(`[seat-hold] sweep settled ${settled} paid event booking(s); checkout.session.completed is not arriving for them. Check the webhook endpoint.`);

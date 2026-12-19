@@ -11,7 +11,7 @@ import { seatHeldLine, seatHoldExpiresAt } from "../lib/event-seat-hold.js";
 import { getStripe, isStripeConfigured } from "./stripe-client.js";
 import { ONE_PAYMENT } from "./stripe-refunds.js";
 import { asString, idOf, planSettlement } from "./stripe-settlement-plan.js";
-import { applySettlement } from "./stripe-settlement.js";
+import { applySettlement, RefundReadFailed } from "./stripe-settlement.js";
 import { ORG_SHORT_NAME } from "../lib/org.js";
 
 // The Stripe layer, the one door to Stripe: callers import from here, and the
@@ -37,7 +37,7 @@ export { getStripe, isStripeConfigured } from "./stripe-client.js";
 export { refundContribution, type RefundOutcome } from "./stripe-refunds.js";
 export { planSettlement, type Settlement } from "./stripe-settlement-plan.js";
 export { cancelMandateForLapsedMembership, cancelMandatesForArchivedMember } from "./stripe-mandates.js";
-export { applySettlement } from "./stripe-settlement.js";
+export { applySettlement, RefundReadFailed } from "./stripe-settlement.js";
 
 const WEBHOOK_SECRET = env("STRIPE_WEBHOOK_SECRET");
 
@@ -591,7 +591,13 @@ export async function claimCheckoutSession(
   if (plan.kind !== "settle_contribution") return { ok: false };
   const contributionId = plan.contributionId;
   // 🛑 A REFUSED PAYMENT IS NOT A PAID ONE: no claim, no grant, no "purchased".
-  if ((await applySettlement(plan)).refused) return { ok: false, refused: true };
+  try {
+    if ((await applySettlement(plan)).refused) return { ok: false, refused: true };
+  } catch (err) {
+    // The money is recorded and the buyer has paid; the webhook reconciles a refund.
+    if (!(err instanceof RefundReadFailed)) throw err;
+    console.error("[stripe] return page:", err.message);
+  }
 
   const [c] = await db
     .select({ memberId: contributions.memberId, type: contributions.type, status: contributions.status })
