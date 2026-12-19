@@ -74,6 +74,8 @@ vi.mock("stripe", async (importActual) => {
     static errors = actual.default.errors;
     /** The genuine HMAC verification. */
     webhooks = actual.default.webhooks;
+    // Settlement asks what is already refunded on the charge: nothing here.
+    paymentIntents = { retrieve: async () => ({ latest_charge: { amount_refunded: 0 } }) };
     checkout = {
       sessions: {
         create: async (params: { metadata: { contributionId: string }; line_items: { price_data: { unit_amount: number } }[] }) => {

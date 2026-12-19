@@ -20,6 +20,8 @@ vi.mock("stripe", () => {
   let count = 0;
   class FakeStripe {
     static errors = { StripeError: class extends Error {} };
+    // Settlement asks what is already refunded on the charge: nothing here.
+    paymentIntents = { retrieve: async () => ({ latest_charge: { amount_refunded: 0 } }) };
     checkout = {
       sessions: {
         create: async () => {
