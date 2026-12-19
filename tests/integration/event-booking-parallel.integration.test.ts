@@ -46,22 +46,26 @@ describe.skipIf(!hasDb)("booking presses in parallel (integration)", () => {
   const live = (eventId: string) =>
     db.select().from(schema.eventTickets).where(and(eq(schema.eventTickets.eventId, eventId), isNull(schema.eventTickets.cancelledAt)));
 
-  it("paid member rate pressed in several tabs leaves exactly one live member-rate place", async () => {
+  it("paid member rate pressed in several tabs gives one place; the rest are told to try again", async () => {
     const ev = await event(3000);
     const actor = await member();
 
     const results = await Promise.all(Array.from({ length: PRESSES }, () => events.bookEvent(actor, ev.id, { ticketLabel: "Member" })));
 
-    // Each press finds the earlier hold, closes it (no Session was ever opened
-    // here, so it is clear) and releases it; the last one stands.
-    expect(results.every((r) => r.ok)).toBe(true);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.filter((r) => !r.ok).every((r) => !r.ok && r.reason === "payment_unavailable")).toBe(true);
     expect((await live(ev.id)).filter((t) => t.ticketType === "Member")).toHaveLength(1);
   });
 
-  it("an abandoned hold is released by a retry, which is not refused", async () => {
+  it("a hold with no Session made just now is unknown; one older than the window is released", async () => {
     const ev = await event(3000);
     const actor = await member();
-    expect((await events.bookEvent(actor, ev.id, { ticketLabel: "Member" })).ok).toBe(true);
+    const first = await events.bookEvent(actor, ev.id, { ticketLabel: "Member" });
+    expect(first.ok).toBe(true);
+    expect(await events.bookEvent(actor, ev.id, { ticketLabel: "Member" })).toEqual({ ok: false, reason: "payment_unavailable" });
+    expect((await live(ev.id)).filter((t) => t.ticketType === "Member")).toHaveLength(1);
+
+    await db.update(schema.contributions).set({ createdAt: new Date(Date.now() - 5 * 60_000) });
     expect((await events.bookEvent(actor, ev.id, { ticketLabel: "Member" })).ok).toBe(true);
     expect((await live(ev.id)).filter((t) => t.ticketType === "Member")).toHaveLength(1);
   });

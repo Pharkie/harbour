@@ -116,9 +116,9 @@ export async function holdsMemberRate(
 
 /** This member's own unpaid member-rate holds on the event: the ticket money
  *  ids, each a place held while its buyer is on Stripe's page. */
-async function ownMemberRateHolds(conn: BookingTx, eventId: string, memberId: string): Promise<string[]> {
+async function ownMemberRateHolds(conn: BookingTx, eventId: string, memberId: string): Promise<{ id: string; hasSession: boolean; createdAt: Date }[]> {
   const rows = await conn
-    .select({ id: contributions.id })
+    .select({ id: contributions.id, metadata: contributions.metadata, createdAt: contributions.createdAt })
     .from(eventTickets)
     .innerJoin(eventTicketTypes, eq(eventTicketTypes.id, ticketTypeOf()))
     .innerJoin(contributions, eq(contributions.id, eventTickets.contributionId))
@@ -131,8 +131,13 @@ async function ownMemberRateHolds(conn: BookingTx, eventId: string, memberId: st
         eq(contributions.status, "pending"),
       ),
     );
-  return [...new Set(rows.map((r) => r.id))];
+  const byId = new Map(rows.map((r) => [r.id, { id: r.id, hasSession: typeof r.metadata?.checkoutSessionId === "string", createdAt: r.createdAt }]));
+  return [...byId.values()];
 }
+
+/** How long a hold with no Checkout Session recorded is taken to be a press
+ *  still opening one. Opening a Session takes about a second. */
+const NEW_HOLD_GRACE_MS = 60_000;
 
 /** Release a hold whose Stripe page is closed: the seat, its money and any gift
  *  carried by the same Session. Reuses the seat-hold release, which touches
@@ -654,7 +659,13 @@ export async function bookEvent(
     // and this is a second member rate; unknown, nobody is charged twice on a
     // guess; clear, the hold is released and this booking carries on.
     if (memberId && tier.audience === "members") {
-      for (const holdId of await ownMemberRateHolds(tx, eventId, memberId)) {
+      for (const hold of await ownMemberRateHolds(tx, eventId, memberId)) {
+        const holdId = hold.id;
+        // 🛑 A hold with NO Session recorded is either abandoned or a press still
+        // between booking and opening Checkout (a double-click, a second tab).
+        // Releasing the second would open Checkout against deleted rows, so a
+        // young one is unknown; an older one is abandoned and is clear.
+        if (!hold.hasSession && Date.now() - hold.createdAt.getTime() < NEW_HOLD_GRACE_MS) return { refused: "payment_unavailable" as const };
         const earlier = await closeEarlierCheckout(holdId);
         if (earlier === "paid") return { refused: "already_booked" as const };
         if (earlier === "unknown") return { refused: "payment_unavailable" as const };
