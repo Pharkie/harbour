@@ -71,10 +71,12 @@ const ALTER_COLUMN = new RegExp(String.raw`^alter\s+(?:column\s+)?${PART}\s+(.*)
 /** Views, functions and triggers, keyed so only an EXACT re-creation matches a drop. */
 const DROP_LIST = /\bdrop\s+(view|materialized\s+view|function)\s+(?:if\s+exists\s+)?(.*)$/;
 const LIST_ITEM = new RegExp(String.raw`^${NAME}(?=\s|\(|$)`);
-const DROP_TRIGGER = new RegExp(String.raw`\bdrop\s+trigger\s+(?:if\s+exists\s+)?${NAME}\s+on\s+${NAME}`, "g");
+const DROP_TRIGGER = /\bdrop\s+trigger\b(.*)$/;
+const TRIGGER_ITEM = new RegExp(String.raw`^\s+(?:if\s+exists\s+)?(${PART})\s+on\s+${NAME}(?:\s+restrict)?$`);
 const CREATE_VIEW = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?(view|materialized\s+view)\s+(?:if\s+not\s+exists\s+)?${NAME}(?!\s*\.)(?=\s|\(|$)`, "g");
 const CREATE_FUNCTION = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?function\s+${NAME}\s*\(`, "g");
-const CREATE_TRIGGER = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+${NAME}\b.*?\bon\s+${NAME}`, "g");
+const CREATE_TRIGGER = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+(${PART})\s+(?:before|after|instead\s+of)\s+(?:"[^"]+"|[^"])*?\bon\s+`, "g");
+const TRIGGER_TABLE = new RegExp(String.raw`^${NAME}(?!\s*\.)(?=\s|$)`);
 
 /** The closing parenthesis of an argument list, including any nested type modifiers. */
 function argumentListEnd(s: string): number {
@@ -153,14 +155,23 @@ export function destructiveStatements(sql: string): string[] {
         drops.push({ key: `${kind} ${qualified(m[1], m[2]!)}${sig}`, label: `drop ${kind}`, at });
       }
     }
-    for (const m of f.matchAll(DROP_TRIGGER)) drops.push({ key: `trigger ${unquote(m[2]!)} on ${qualified(m[3], m[4]!)}`, label: "drop trigger", at });
+    const trigger = DROP_TRIGGER.exec(f);
+    if (trigger) {
+      const m = TRIGGER_ITEM.exec(trigger[1]!);
+      if (m) drops.push({ key: `trigger ${unquote(m[1]!)} on ${qualified(m[2], m[3]!)}`, label: "drop trigger", at });
+      // CASCADE or an unidentified object cannot be proved safe by re-creation.
+      else found.add("drop trigger");
+    }
     for (const m of f.matchAll(CREATE_VIEW)) creates.push({ key: `${norm(m[1]!)} ${qualified(m[2], m[3]!)}`, at });
     for (const m of f.matchAll(CREATE_FUNCTION)) {
       const tail = f.slice(m.index! + m[0].length - 1);
       const end = argumentListEnd(tail);
       if (end !== -1) creates.push({ key: `function ${qualified(m[1], m[2]!)}(${args(tail.slice(1, end))})`, at });
     }
-    for (const m of f.matchAll(CREATE_TRIGGER)) creates.push({ key: `trigger ${unquote(m[2]!)} on ${qualified(m[3], m[4]!)}`, at });
+    for (const m of f.matchAll(CREATE_TRIGGER)) {
+      const table = TRIGGER_TABLE.exec(f.slice(m.index! + m[0].length));
+      if (table) creates.push({ key: `trigger ${unquote(m[1]!)} on ${qualified(table[1], table[2]!)}`, at });
+    }
   });
   for (const d of drops) if (!creates.some((c) => c.key === d.key && c.at > d.at)) found.add(d.label);
 

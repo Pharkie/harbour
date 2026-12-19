@@ -151,6 +151,15 @@ describe("the expand/contract detector", () => {
     ["drop view", "drop view v; create view v /* schema */ . other as select 1;"],
     ["drop materialized view", "drop materialized view β;"],
     ["drop function", "drop function f(int), β(int); create function f(int) returns int as $$ select 1 $$ language sql;"],
+    ["drop trigger", "drop trigger tβ on members;"],
+    ["drop trigger", "drop trigger β on members;"],
+    ["drop trigger", "drop trigger t on membersβ; create trigger t before insert on members for each row execute function f();"],
+    ["drop trigger", "drop trigger t on β.members;"],
+    ["drop trigger", "drop trigger t on members; create trigger tβ before insert on members for each row execute function f();"],
+    ["drop trigger", "drop trigger t on members; create trigger t before insert on membersβ for each row execute function f();"],
+    ["drop trigger", "drop trigger t on members; create trigger t before insert on members .other for each row execute function f();"],
+    ["drop trigger", "drop trigger t on members; create trigger t before insert on members.other for each row execute function f();"],
+    ["drop trigger", 'drop trigger t on members; create trigger t before update of "a on members b" on people for each row execute function f();'],
   ])("flags %s when an object cannot be identified exactly", (label, sql) => {
     expect(markerProblem(sql)).toBe(label);
   });
@@ -160,6 +169,10 @@ describe("the expand/contract detector", () => {
     "drop materialized view v restrict; create materialized view v as select 1;",
     "drop function f (int) restrict; create function f(int) returns int as $$ select 1 $$ language sql;",
     "drop view v, w restrict; create view v as select 1; create view w as select 2;",
+    "drop trigger if exists t on members restrict; create trigger t before insert on members for each row execute function f();",
+    'drop trigger "t" on "public"."members" restrict; create or replace trigger "t" before insert on "public"."members" for each row execute function f();',
+    'drop trigger "tβ" on "audit"."members"; create constraint trigger "tβ" after insert on "audit"."members" for each row execute function f();',
+    'drop trigger t on people; create trigger t before update of "a on members b" on people for each row execute function f();',
   ])("accepts a re-created object with a DROP modifier: %s", (sql) => {
     expect(markerProblem(sql)).toBeNull();
   });
@@ -169,6 +182,7 @@ describe("the expand/contract detector", () => {
     ["drop materialized view", "drop materialized view v cascade; create materialized view v as select 1;"],
     ["drop function", "drop function f(int) cascade; create function f(int) returns int as $$ select 1 $$ language sql;"],
     ["drop view", "drop view v, w cascade; create view v as select 1; create view w as select 2;"],
+    ["drop trigger", "drop trigger if exists t on members cascade; create trigger t before insert on members for each row execute function f();"],
   ])("flags %s with CASCADE even when all named objects are re-created", (label, sql) => {
     expect(markerProblem(sql)).toBe(label);
   });
