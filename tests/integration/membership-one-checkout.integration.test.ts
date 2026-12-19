@@ -57,6 +57,8 @@ const expireRefusals = new Set<string>();
 /** Stripe unreachable for every look-up. */
 let stripeDown = false;
 const retrieved: string[] = [];
+/** Runs in the middle of an expire: what another request does in that moment. */
+let whileExpiring: (() => Promise<void>) | null = null;
 const cancelled: string[] = [];
 const refunds: { params: Record<string, unknown>; idempotencyKey?: string }[] = [];
 
@@ -122,6 +124,7 @@ vi.mock("stripe", async (importActual) => {
           if (s?.status !== "open") throw noSuch("Only open Checkout Sessions can be expired");
           s.status = "expired";
           expired.push(id);
+          await whileExpiring?.();
           return sessionObject(id, s);
         },
       },
@@ -250,6 +253,7 @@ describe.skipIf(!hasDb)("membership: one membership, one payment (integration)",
     expired.length = 0;
     lookupRefusals.clear();
     expireRefusals.clear();
+    whileExpiring = null;
     stripeDown = false;
     retrieved.length = 0;
     cancelled.length = 0;
@@ -581,14 +585,16 @@ describe.skipIf(!hasDb)("membership: one membership, one payment (integration)",
     it("a page paid meanwhile is settled, and the change is refused", async () => {
       const id = await memberWithPage("student", null);
       await db.update(schema.memberships).set({ currentPeriodEnd: new Date(Date.now() - 30 * DAY) }).where(eq(schema.memberships.memberId, id));
-      await db.update(schema.memberships).set({ tierId }).where(eq(schema.memberships.memberId, id));
+      expect((await tierOf(id)).slug, "starts on the student tier").toBe("student");
       await press({ id, role: "member" });
       expect(created).toHaveLength(1);
       const cs = "cs_fake_1";
+      // What they bought is the UK tier, so settlement has to change the row.
+      sessions.get(cs)!.metadata.tierId = tierId;
       expect(await pointerOf(id)).toBe(cs);
       payOnStripe(cs);
 
-      await expect((await change())(staff, id, { toSlug: "student" })).rejects.toThrow(/just paid/);
+      await expect((await change())(staff, id, { toSlug: "uk-member" })).rejects.toThrow(/just paid/);
       expect(expired).toEqual([]);
       expect(await pointerOf(id), "settled: pointer cleared").toBeNull();
       const r = await tierOf(id);
@@ -596,6 +602,30 @@ describe.skipIf(!hasDb)("membership: one membership, one payment (integration)",
       // The next try reads the settled record and goes through.
       await (await change())(staff, id, { toSlug: "student" });
       expect((await tierOf(id)).slug).toBe("student");
+    });
+
+    it("a page paid meanwhile is settled and a cancel of the waiting move is refused too", async () => {
+      const id = await memberWithPage("student", null);
+      await (await change())(staff, id, { toSlug: "uk-member" });
+      expect((await tierOf(id)).pending).not.toBeNull();
+      sessions.set("cs_paid", { status: "open", metadata: { memberId: id, tierId }, created: now() });
+      await db.update(schema.members).set({ membershipCheckoutSessionId: "cs_paid" }).where(eq(schema.members.id, id));
+      payOnStripe("cs_paid");
+
+      await expect((await cancelMove())(staff, id)).rejects.toThrow(/just paid/);
+      expect(expired).toEqual([]);
+      expect(await pointerOf(id), "settled: pointer cleared").toBeNull();
+      expect((await tierOf(id)).sub, "settled from Stripe's record").toBe(subOf("cs_paid"));
+    });
+
+    it("a newer page remembered while the old one was being closed survives the clear", async () => {
+      const id = await memberWithPage("uk-member", "cs_old");
+      whileExpiring = async () => {
+        await db.update(schema.members).set({ membershipCheckoutSessionId: "cs_newer" }).where(eq(schema.members.id, id));
+      };
+      await (await change())(staff, id, { toSlug: "student" });
+      expect(expired).toEqual(["cs_old"]);
+      expect(await pointerOf(id)).toBe("cs_newer");
     });
 
     it("a page Stripe will not expire (paid in the last second) refuses and changes nothing", async () => {
