@@ -18,7 +18,7 @@ import { memberSlugBase, memberSlugTaken, uniqueMemberSlug } from "./directory.j
 import { fileAsMember, fileBackAsContact } from "./member-archive.js";
 import { currentMembershipFirst, currentMembershipId, isAbandonedJoin, liveMembership } from "./membership-check.js";
 import { recordTierChange } from "./membership-tier-history.js";
-import { cancelPendingTierMove } from "./pending-tier-move.js";
+import { cancelPendingTierMove, closeOpenCheckoutOrRefuse } from "./pending-tier-move.js";
 import { NO_PENDING_MOVE, renewalTierId } from "./pending-tier-columns.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 import {
@@ -1539,26 +1539,30 @@ export async function changeMembershipTier(actor: Actor, memberId: string, input
   assertSection(actor, "people", "write");
   const now = input.now ?? new Date();
 
-  const [row] = await db
-    .select({
-      membershipId: memberships.id,
-      subscriptionId: memberships.stripeSubscriptionId,
-      fromTierId: membershipTiers.id,
-      fromSlug: membershipTiers.slug,
-      fromName: membershipTiers.name,
-      fromBillingInterval: membershipTiers.billingInterval,
-      fromPricePennies: membershipTiers.pricePennies,
-      fromAsksStillTraining: membershipTiers.asksStillTraining,
-      fromStripePriceId: membershipTiers.stripePriceId,
-      pendingTierId: memberships.pendingTierId,
-      status: memberships.status,
-      currentPeriodEnd: memberships.currentPeriodEnd,
-    })
-    .from(memberships)
-    .innerJoin(membershipTiers, eq(membershipTiers.id, memberships.tierId))
-    .where(eq(memberships.memberId, memberId))
-    .orderBy(currentMembershipFirst(now))
-    .limit(1);
+  const readRow = async () => {
+    const [r] = await db
+      .select({
+        membershipId: memberships.id,
+        subscriptionId: memberships.stripeSubscriptionId,
+        fromTierId: membershipTiers.id,
+        fromSlug: membershipTiers.slug,
+        fromName: membershipTiers.name,
+        fromBillingInterval: membershipTiers.billingInterval,
+        fromPricePennies: membershipTiers.pricePennies,
+        fromAsksStillTraining: membershipTiers.asksStillTraining,
+        fromStripePriceId: membershipTiers.stripePriceId,
+        pendingTierId: memberships.pendingTierId,
+        status: memberships.status,
+        currentPeriodEnd: memberships.currentPeriodEnd,
+      })
+      .from(memberships)
+      .innerJoin(membershipTiers, eq(membershipTiers.id, memberships.tierId))
+      .where(eq(memberships.memberId, memberId))
+      .orderBy(currentMembershipFirst(now))
+      .limit(1);
+    return r;
+  };
+  let row = await readRow();
   if (!row) throw new ServiceError("not_found", "This person has no membership to change.");
 
   const [to] = await db.select().from(membershipTiers).where(eq(membershipTiers.slug, input.toSlug)).limit(1);
@@ -1577,6 +1581,16 @@ export async function changeMembershipTier(actor: Actor, memberId: string, input
   if (!fromBillable && tierIsBillable(to) && !(row.currentPeriodEnd && row.currentPeriodEnd > now)) {
     throw new ServiceError("invalid", "Set a renewal date first, then change the tier.");
   }
+
+  // The open Checkout is closed before any move, now or scheduled
+  // (`closeOpenCheckoutOrRefuse`). The record is read again after it: a payment
+  // settled by its webhook between the first read and the close must not be
+  // changed from a stale row (its subscription's Price, a move to Life's
+  // cancel).
+  await closeOpenCheckoutOrRefuse(memberId);
+  row = (await readRow())!;
+  if (!row) throw new ServiceError("not_found", "This person has no membership to change.");
+  if (to.slug === row.fromSlug) throw new ServiceError("invalid", "They're already on that tier.");
 
   // 🛑 OFF A STUDENT TIER, ONTO ONE THAT BILLS, WAITS FOR THE RENEWAL DATE: a
   // student stays a student until their year is up. Nothing
