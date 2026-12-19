@@ -1578,6 +1578,16 @@ export async function changeMembershipTier(actor: Actor, memberId: string, input
     throw new ServiceError("invalid", "Set a renewal date first, then change the tier.");
   }
 
+  // 🛑 THE MEMBER'S OPEN MEMBERSHIP CHECKOUT IS CLOSED BEFORE ANY MOVE, now or
+  // scheduled, as `startJoin` closes one before opening another. Left open
+  // (Renew now, say), paying it would write the old tier back with no
+  // tier-change row, and clear a waiting move. One paid meanwhile has just been
+  // settled, so the record this call read is stale: refuse, and the next try
+  // reads the settled one. Stripe unreachable says nothing about the page.
+  const earlier = await closeEarlierMembershipCheckout(memberId);
+  if (earlier === "paid") throw new ServiceError("invalid", "They had just paid for their membership, so their record has changed. Open it again and check the tier before changing it.");
+  if (earlier === "unknown") throw new ServiceError("invalid", "Stripe could not be reached to close their open payment page. Try again shortly.");
+
   // 🛑 OFF A STUDENT TIER, ONTO ONE THAT BILLS, WAITS FOR THE RENEWAL DATE: a
   // student stays a student until their year is up. Nothing
   // moves today but the Price on their subscription, so the renewal bills the
