@@ -9,7 +9,7 @@ import { currentMembershipFirst } from "./membership-check.js";
 import { recordTierChange } from "./membership-tier-history.js";
 import { MEMBERSHIP_GRACE_DAYS } from "./lapse-memberships.js";
 import { NO_PENDING_MOVE } from "./pending-tier-columns.js";
-import { isStripeConfigured, updateSubscriptionTier } from "./stripe.js";
+import { closeEarlierMembershipCheckout, isStripeConfigured, updateSubscriptionTier } from "./stripe.js";
 
 // A staff move OFF a student tier waits for the renewal date
 // (`changeMembershipTier` schedules it). The membership keeps `pending_tier_id`
@@ -202,11 +202,26 @@ export async function takeBackMove(membershipId: string, pendingId: string): Pro
   return cleared.length > 0;
 }
 
+/**
+ * 🛑 THE MEMBER'S OPEN MEMBERSHIP CHECKOUT IS CLOSED BEFORE STAFF MOVE, OR TAKE
+ * BACK A MOVE OF, THEIR TIER, as `startJoin` closes one before opening another.
+ * Left open (Renew now, say), paying it would write its tier over the change
+ * with no tier-change row. One paid meanwhile has just been settled, so what
+ * the caller read is stale: refuse, and the next try reads the settled record.
+ * Stripe unreachable says nothing about the page.
+ */
+export async function closeOpenCheckoutOrRefuse(memberId: string): Promise<void> {
+  const earlier = await closeEarlierMembershipCheckout(memberId);
+  if (earlier === "paid") throw new ServiceError("invalid", "They had just paid for their membership, so their record has changed. Open it again and check the tier before changing it.");
+  if (earlier === "unknown") throw new ServiceError("invalid", "Stripe could not be reached to close their open payment page. Try again shortly.");
+}
+
 /** Take back a waiting move: they stay on their tier, and the subscription goes
  *  back to the Price it was on (no proration), so the renewal bills what it
  *  always did. */
 export async function cancelPendingTierMove(actor: Actor, memberId: string, opts: { now?: Date } = {}): Promise<{ fromTier: string; toTier: string; summary: string }> {
   assertSection(actor, "people", "write");
+  await closeOpenCheckoutOrRefuse(memberId);
   const w = await waitingMove(memberId, opts.now ?? new Date());
   if (!(await takeBackMove(w.membershipId, w.pendingId))) throw new ServiceError("invalid", "That change has already been made.");
   const backTo = w.priorPriceId ?? w.fromPriceId;

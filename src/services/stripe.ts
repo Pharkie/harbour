@@ -101,7 +101,13 @@ export async function closeEarlierCheckout(contributionId: string): Promise<"cle
 export async function closeEarlierMembershipCheckout(memberId: string): Promise<"clear" | "paid" | "unknown"> {
   if (!UUID_RE.test(memberId) || !isStripeConfigured()) return "clear";
   const [m] = await db.select({ sessionId: members.membershipCheckoutSessionId }).from(members).where(eq(members.id, memberId)).limit(1);
-  return m?.sessionId ? closeCheckoutSession(m.sessionId) : "clear";
+  if (!m?.sessionId) return "clear";
+  const answer = await closeCheckoutSession(m.sessionId);
+  // 🛑 A Session closed (or long gone) is forgotten, so a pointer left behind
+  // never makes a later Stripe outage refuse someone with no page open. Only
+  // that Session's id is cleared: a newer one opened meanwhile stays.
+  if (answer === "clear") await db.update(members).set({ membershipCheckoutSessionId: null }).where(and(eq(members.id, memberId), eq(members.membershipCheckoutSessionId, m.sessionId)));
+  return answer;
 }
 
 /** Remember the membership Session just opened for this person (see above).
