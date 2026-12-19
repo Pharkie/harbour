@@ -1,7 +1,7 @@
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { contributions, members, membershipTiers } from "../db/schema/index.js";
+import { auditLog, contributions, members, membershipTiers } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
 
 import { recordAudit } from "./audit.js";
@@ -68,7 +68,19 @@ export async function fileAmountMismatch(input: {
   paid: Paid;
   ref: Record<string, string | null | undefined>;
 }): Promise<void> {
-  console.error("[stripe] settlement refused: the payment does not match what was owed", { effect: input.effect, expected: input.expected, paid: input.paid, ...input.ref });
+  // ONCE PER PAYMENT: the webhook, the return-page claim and the daily sweeps
+  // all see the same refused payment, and each would file it again. Keyed on the
+  // payment intent or subscription, else the contribution.
+  const [key, value] = (["paymentIntentId", "subscriptionId", "contributionId"] as const).map((k) => [k, input.ref[k]] as const).find(([, v]) => v != null) ?? [null, null];
+  if (key && value) {
+    const [seen] = await db
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .where(and(eq(auditLog.action, "payment.amount_mismatch"), sql`${auditLog.detail}->>${key} = ${value}`))
+      .limit(1);
+    if (seen) return;
+  }
+  console.error("[stripe] settlement refused: the payment does not match what was owed. The Stripe payment is held and a refused subscription stays live; the office reconciles it from the audit trail.", { effect: input.effect, expected: input.expected, paid: input.paid, ...input.ref });
   let subjectLabel: string | null = null;
   if (input.memberId) {
     const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, input.memberId)).limit(1);

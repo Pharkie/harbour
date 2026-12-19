@@ -180,7 +180,7 @@ describe.skipIf(!hasDb)("a first invoice that overtakes its Checkout Session", (
 
   /** `invoice.payment_succeeded` in the shape this API version sends it: the
    *  subscription and its metadata snapshot live under `parent`. */
-  const invoicePaid = (args: { invoiceId: string; sub: string; customer: string; memberId: string; tierId: string; periodEnd: number }) =>
+  const invoicePaid = (args: { invoiceId: string; sub: string; customer: string; memberId: string; tierId: string; periodEnd: number; amount?: number; owed?: number }) =>
     JSON.stringify({
       id: `evt_${args.invoiceId}`,
       type: "invoice.payment_succeeded",
@@ -189,15 +189,16 @@ describe.skipIf(!hasDb)("a first invoice that overtakes its Checkout Session", (
           id: args.invoiceId,
           customer: args.customer,
           created: Math.floor(Date.now() / 1000),
-          parent: { type: "subscription_details", subscription_details: { subscription: args.sub, metadata: { memberId: args.memberId, tierId: args.tierId } } },
+          parent: { type: "subscription_details", subscription_details: { subscription: args.sub, metadata: { memberId: args.memberId, tierId: args.tierId, ...(args.owed != null ? { owedPennies: String(args.owed), owedCurrency: "gbp" } : {}) } } },
           billing_reason: "subscription_create",
-          amount_paid: 5000,
+          amount_paid: args.amount ?? 5000,
+          currency: "gbp",
           lines: { data: [{ period: { end: args.periodEnd } }] },
         },
       },
     });
 
-  const sessionCompleted = (args: { sub: string; customer: string; memberId: string; tierId: string; rejoin?: boolean }) =>
+  const sessionCompleted = (args: { sub: string; customer: string; memberId: string; tierId: string; rejoin?: boolean; amount?: number; owed?: number }) =>
     JSON.stringify({
       id: `evt_cs_${args.sub}`,
       type: "checkout.session.completed",
@@ -210,9 +211,9 @@ describe.skipIf(!hasDb)("a first invoice that overtakes its Checkout Session", (
           subscription: args.sub,
           customer: args.customer,
           client_reference_id: args.memberId,
-          amount_total: 5000,
+          amount_total: args.amount ?? 5000,
           currency: "gbp",
-          metadata: { memberId: args.memberId, tierId: args.tierId, ...(args.rejoin ? { rejoinMemberId: args.memberId, rejoinMarketingOptIn: "1" } : {}) },
+          metadata: { memberId: args.memberId, tierId: args.tierId, ...(args.owed != null ? { owedPennies: String(args.owed), owedCurrency: "gbp" } : {}), ...(args.rejoin ? { rejoinMemberId: args.memberId, rejoinMarketingOptIn: "1" } : {}) },
         },
       },
     });
@@ -389,6 +390,47 @@ describe.skipIf(!hasDb)("a first invoice that overtakes its Checkout Session", (
   });
 
   // ── 4. What the adoption refuses ───────────────────────────────────────────
+
+  describe("🛑 a payment that did not match the tier is refused whichever event arrives first", () => {
+    const refusals = () => db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "payment.amount_mismatch"));
+
+    it("a refused Session is not activated by its own first invoice, and the office hears once", async () => {
+      const tierId = await aTier();
+      const memberId = await aMember(`cheap-${n}@example.org`);
+      const periodEnd = Math.floor(Date.now() / 1000) + YEAR;
+      stripeHolds("sub_cheap", { customer: "cus_cheap", memberId, tierId, invoiceId: "in_cheap", periodEnd });
+
+      expect((await (await post(sessionCompleted({ sub: "sub_cheap", customer: "cus_cheap", memberId, tierId, amount: 100 }))).json()).changed).toBe(0);
+      await post(invoicePaid({ invoiceId: "in_cheap", sub: "sub_cheap", customer: "cus_cheap", memberId, tierId, periodEnd, amount: 100 }));
+      expect(await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, memberId))).toHaveLength(0);
+      expect(await refusals()).toHaveLength(1);
+    });
+
+    it("invoice first (the usual order): refused there, and the Session then adds nothing", async () => {
+      const tierId = await aTier();
+      const memberId = await aMember(`cheap2-${n}@example.org`);
+      const periodEnd = Math.floor(Date.now() / 1000) + YEAR;
+      stripeHolds("sub_cheap2", { customer: "cus_cheap2", memberId, tierId, invoiceId: "in_cheap2", periodEnd });
+
+      await post(invoicePaid({ invoiceId: "in_cheap2", sub: "sub_cheap2", customer: "cus_cheap2", memberId, tierId, periodEnd, amount: 100 }));
+      await post(sessionCompleted({ sub: "sub_cheap2", customer: "cus_cheap2", memberId, tierId, amount: 100 }));
+      expect(await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, memberId))).toHaveLength(0);
+      expect(await refusals()).toHaveLength(1);
+    });
+
+    it("a member who paid the price the page showed is activated although the tier's price has since moved", async () => {
+      const tierId = await aTier();
+      await db.update(schema.membershipTiers).set({ pricePennies: 6000 }).where(eq(schema.membershipTiers.id, tierId));
+      const memberId = await aMember(`moved-${n}@example.org`);
+      const periodEnd = Math.floor(Date.now() / 1000) + YEAR;
+      stripeHolds("sub_moved", { customer: "cus_moved", memberId, tierId, invoiceId: "in_moved", periodEnd });
+
+      await post(invoicePaid({ invoiceId: "in_moved", sub: "sub_moved", customer: "cus_moved", memberId, tierId, periodEnd, owed: 5000 }));
+      await post(sessionCompleted({ sub: "sub_moved", customer: "cus_moved", memberId, tierId, owed: 5000 }));
+      expect((await membershipOf(memberId)).status).toBe("active");
+      expect(await refusals()).toHaveLength(0);
+    });
+  });
 
   it("adopts nothing from a LATER cycle's invoice, which is a different question", async () => {
     // Scoped to `subscription_create`, the ordering window. A cycle invoice for a

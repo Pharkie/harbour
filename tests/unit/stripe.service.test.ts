@@ -102,6 +102,8 @@ describe("planSettlement — subscriptions", () => {
       occurredAt: new Date(1_756_000_000_000),
       amountTotalPennies: null,
       currency: null,
+      owedPennies: null,
+      owedCurrency: null,
     });
   });
 

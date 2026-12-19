@@ -299,7 +299,16 @@ describe.skipIf(!hasDb)("applySettlement (integration)", () => {
     it("refuses another currency, and a Session that reported no amount", async () => {
       const c = await aContribution({ type: "donation", amountPennies: 5000 });
       expect((await applySettlement(paid(c, 5000, "usd"))).changed).toBe(0);
-      expect((await applySettlement(paid(c, null, null))).changed).toBe(0);
+      expect((await applySettlement({ ...paid(c, null, null), paymentIntentId: "pi_none" })).changed).toBe(0);
+      expect(await mismatches()).toHaveLength(2);
+    });
+
+    it("files the refusal ONCE per payment, however many times it is seen", async () => {
+      const c = await aContribution({ type: "event_ticket", amountPennies: 9000 });
+      for (let i = 0; i < 3; i++) await applySettlement(paid(c, 100));
+      expect(await mismatches()).toHaveLength(1);
+      // Another payment for the same row is another entry.
+      await applySettlement({ ...paid(c, 100), paymentIntentId: "pi_other" });
       expect(await mismatches()).toHaveLength(2);
     });
 

@@ -80,6 +80,7 @@ const invoiceObject = (subId: string, sub: FakeSub) => ({
   status: "paid",
   billing_reason: "subscription_create",
   amount_paid: PRICE,
+  currency: "gbp",
   customer: sub.customer,
   created: sub.created,
   status_transitions: { paid_at: sub.created },

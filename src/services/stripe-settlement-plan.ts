@@ -53,6 +53,13 @@ export type Settlement =
        *  tier's price before anything is activated (see `settle_contribution`). */
       amountTotalPennies?: number | null;
       currency?: string | null;
+      /** What the Session was opened to charge, written into its metadata by this
+       *  server (`createMembershipCheckout`). Compared with the charge in place of
+       *  the tier's CURRENT price, so a price change while somebody was paying
+       *  does not refuse them. Null on a Session without it (the tier's price is
+       *  then what is owed). */
+      owedPennies?: number | null;
+      owedCurrency?: string | null;
     }
   | {
       /**
@@ -76,6 +83,12 @@ export type Settlement =
       invoiceId: string | null;
       billingReason: string | null;
       amountPaidPennies: number | null;
+      /** The invoice's currency, and what the subscription's metadata says it was
+       *  opened to charge: both are handed to an adopted activation, which is
+       *  checked like the Session's. */
+      currency?: string | null;
+      subscriptionOwedPennies?: number | null;
+      subscriptionOwedCurrency?: string | null;
       /**
        * The Stripe customer the invoice was billed to — a second way to find
        * whose membership this is when the row does not yet carry the
@@ -294,6 +307,12 @@ const cardExpYear = (v: unknown): number | null => {
   return typeof v === "number" && Number.isInteger(v) && v >= thisYear - 25 && v <= thisYear + 25 ? v : null;
 };
 
+/** `owedPennies` off metadata this server wrote: whole pence, else null. */
+const owedPenniesOf = (meta: unknown): number | null => {
+  const raw = asString((meta as { owedPennies?: unknown } | null | undefined)?.owedPennies);
+  return raw != null && /^\d{1,9}$/.test(raw) ? Number(raw) : null;
+};
+
 /**
  * Map a Stripe event to the single DB change it implies. PURE — no I/O — so the
  * branch logic is unit-tested against hand-built events. Unhandled events are an
@@ -338,6 +357,8 @@ export function planSettlement(event: Stripe.Event): Settlement {
           occurredAt: secondsToDate(s.created),
           amountTotalPennies: typeof s.amount_total === "number" ? s.amount_total : null,
           currency: asString(s.currency),
+          owedPennies: owedPenniesOf(s.metadata),
+          owedCurrency: asString(s.metadata?.owedCurrency),
         };
       }
       const contributionId = asString(s.metadata?.contributionId);
@@ -408,6 +429,9 @@ export function planSettlement(event: Stripe.Event): Settlement {
         invoiceId: asString(inv.id),
         billingReason: asString((inv as unknown as { billing_reason?: unknown }).billing_reason),
         amountPaidPennies: typeof inv.amount_paid === "number" ? inv.amount_paid : null,
+        currency: asString(inv.currency),
+        subscriptionOwedPennies: owedPenniesOf(meta),
+        subscriptionOwedCurrency: asString(meta.owedCurrency),
         customerId: idOf(inv.customer),
         ...(joinAttemptId ? { joinAttemptId } : {}),
         subscriptionMemberId: asString(meta.memberId),

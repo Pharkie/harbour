@@ -74,6 +74,8 @@ const sessionObject = (id: string, s: FakeSession) => ({
   customer: s.status === "complete" ? customerOf(id) : s.customer,
   metadata: s.metadata,
   client_reference_id: s.metadata.memberId,
+  amount_total: PRICE,
+  currency: "gbp",
   created: s.created,
 });
 
@@ -83,6 +85,7 @@ const invoiceObject = (subId: string, sub: FakeSub) => ({
   status: "paid",
   billing_reason: "subscription_create",
   amount_paid: PRICE,
+  currency: "gbp",
   customer: sub.customer,
   created: sub.created,
   status_transitions: { paid_at: sub.created },

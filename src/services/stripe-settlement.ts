@@ -174,7 +174,8 @@ async function reinstateIfRejoining(s: Extract<Settlement, { kind: "activate_mem
 const CLEAR_PAYMENT_ACTION = { paymentActionRequiredAt: null, paymentActionInvoiceId: null, paymentActionUrl: null } as const;
 
 /** What `applySettlement` reports: the settlement's kind and the rows it changed. */
-type Applied = { applied: Settlement["kind"]; changed: number };
+/** `refused`: not settled, because the payment did not match what was owed. */
+type Applied = { applied: Settlement["kind"]; changed: number; refused?: "amount_mismatch" };
 
 /** Apply a settlement to the DB. Idempotent: re-delivered events are safe. */
 export async function applySettlement(s: Settlement): Promise<Applied> {
@@ -219,7 +220,7 @@ async function applySettleContribution(s: Extract<Settlement, { kind: "settle_co
     const { exists, owed, memberId } = await contributionsOwed([s.contributionId, ...(s.alsoContributionIds ?? [])]);
     if (exists && !matchesWhatWasOwed(owed, s)) {
       await fileAmountMismatch({ effect: s.kind, memberId, expected: owed, paid: s, ref: { contributionId: s.contributionId, paymentIntentId: s.paymentIntentId } });
-      return { applied: s.kind, changed: 0 };
+      return { applied: s.kind, changed: 0, refused: "amount_mismatch" };
     }
   }
   // Only flip a row not yet settled, so a re-delivered webhook is a no-op.
@@ -378,13 +379,15 @@ async function failedRenewalHolder(subscriptionId: string) {
 async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_membership" }>): Promise<Applied> {
   // 🛑 THE SESSION MUST HAVE CHARGED THE TIER'S PRICE (see `applySettleContribution`).
   if (s.amountTotalPennies !== undefined || s.currency !== undefined) {
-    // A Session naming no tier cannot be checked, so it is refused. One naming a
-    // tier that does not exist is left to fail the foreign key as before, which
-    // Stripe retries (it is not a price to compare).
-    const owed = s.tierId ? await tierOwed(s.tierId) : null;
+    // What this Session was opened to charge (its own metadata), else the tier's
+    // price now. A Session naming no tier cannot be checked, so it is refused. One
+    // naming a tier that does not exist is left to fail the foreign key as before,
+    // which Stripe retries (it is not a price to compare).
+    const stamped = s.owedPennies != null && s.owedCurrency ? { pennies: s.owedPennies, currency: s.owedCurrency } : null;
+    const owed = stamped ?? (s.tierId ? await tierOwed(s.tierId) : null);
     if (!s.tierId || (owed && !matchesWhatWasOwed(owed, s))) {
       await fileAmountMismatch({ effect: s.kind, memberId: s.memberId, expected: owed, paid: s, ref: { tierId: s.tierId, subscriptionId: s.subscriptionId } });
-      return { applied: s.kind, changed: 0 };
+      return { applied: s.kind, changed: 0, refused: "amount_mismatch" };
     }
   }
   if (await failedRenewalHolder(s.subscriptionId)) return { applied: s.kind, changed: 0 };
@@ -759,6 +762,12 @@ async function applyRenewMembership(s: Extract<Settlement, { kind: "renew_member
         rejoinMemberId: null,
         rejoinMarketingOptIn: false,
         occurredAt: s.occurredAt ?? null,
+        // The first invoice is the payment: it is checked like the Session's, or a
+        // refused Session would be activated by its invoice. (`currency` undefined
+        // is a settlement built by hand, which carries no amount to check.)
+        ...(s.currency !== undefined
+          ? { amountTotalPennies: s.amountPaidPennies, currency: s.currency, owedPennies: s.subscriptionOwedPennies ?? null, owedCurrency: s.subscriptionOwedCurrency ?? null }
+          : {}),
       });
       renewHolder = await subscriptionHolder(s.subscriptionId);
     }
