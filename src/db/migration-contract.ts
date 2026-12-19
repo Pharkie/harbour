@@ -70,9 +70,9 @@ const ALTER_COLUMN = new RegExp(String.raw`^alter\s+(?:column\s+)?${PART}\s+(.*)
 
 /** Views, functions and triggers, keyed so only an EXACT re-creation matches a drop. */
 const DROP_LIST = /\bdrop\s+(view|materialized\s+view|function)\s+(?:if\s+exists\s+)?(.*)$/;
-const LIST_ITEM = new RegExp(String.raw`^${NAME}\s*(?:\(([^)]*)\))?`);
+const LIST_ITEM = new RegExp(String.raw`^${NAME}(?:\s*\(([^)]*)\))?(?:\s+(?:cascade|restrict))?$`);
 const DROP_TRIGGER = new RegExp(String.raw`\bdrop\s+trigger\s+(?:if\s+exists\s+)?${NAME}\s+on\s+${NAME}`, "g");
-const CREATE_VIEW = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?(view|materialized\s+view)\s+(?:if\s+not\s+exists\s+)?${NAME}`, "g");
+const CREATE_VIEW = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?(view|materialized\s+view)\s+(?:if\s+not\s+exists\s+)?${NAME}(?=\s|\(|$)`, "g");
 const CREATE_FUNCTION = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?function\s+${NAME}\s*\(([^)]*)\)`, "g");
 const CREATE_TRIGGER = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+${NAME}\b.*?\bon\s+${NAME}`, "g");
 

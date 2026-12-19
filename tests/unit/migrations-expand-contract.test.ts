@@ -145,10 +145,20 @@ describe("the expand/contract detector", () => {
 
   it.each([
     ["drop view", "drop view v, β; create view v as select 1;"],
+    ["drop view", "drop view v, vβ; create view v as select 1;"],
+    ["drop view", "drop view v; create view vβ as select 1;"],
     ["drop materialized view", "drop materialized view β;"],
     ["drop function", "drop function f(int), β(int); create function f(int) returns int as $$ select 1 $$ language sql;"],
-  ])("flags %s when a list item cannot be identified", (label, sql) => {
+  ])("flags %s when an object cannot be identified exactly", (label, sql) => {
     expect(markerProblem(sql)).toBe(label);
+  });
+
+  it.each([
+    "drop view if exists v cascade; create view v as select 1;",
+    "drop materialized view v restrict; create materialized view v as select 1;",
+    "drop function f (int) restrict; create function f(int) returns int as $$ select 1 $$ language sql;",
+  ])("accepts a re-created object with a DROP modifier: %s", (sql) => {
+    expect(markerProblem(sql)).toBeNull();
   });
 
   it("sees the keyword-less forms inside a DO block and after a block comment", () => {
