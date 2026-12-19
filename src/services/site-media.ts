@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 
-import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { eventPeople, events, hcIssuePage, siteFiles, siteFolders, sitePages } from "../db/schema/index.js";
+import { eventPeople, events, hcIssuePage, siteFiles, siteFilesBin, siteFolders, sitePages } from "../db/schema/index.js";
 import {
   DOCUMENT_CATEGORIES,
   DOCUMENT_CATEGORY_LABELS,
@@ -718,10 +718,15 @@ async function siteUsage(): Promise<SiteUsage> {
  * somebody publishes it. The page scan reads `draft` as well as `published`
  * for the same reason.
  */
-async function eventPictures(where?: SQL): Promise<{ slug: string; pictures: Set<string> }[]> {
+async function eventPictures(where?: SQL, exceptPeople: string[] = []): Promise<{ slug: string; pictures: Set<string> }[]> {
   const [rows, headshots] = await Promise.all([
     db.select({ id: events.id, slug: events.slug, imageId: events.imageId, speakers: events.speakers }).from(events).where(where),
-    db.select({ eventId: eventPeople.eventId, imageId: eventPeople.imageId }).from(eventPeople).where(isNotNull(eventPeople.imageId)),
+    // `exceptPeople`: people being erased, whose own entries go with them and so
+    // are not a use (`headshotsOfPeople`).
+    db
+      .select({ eventId: eventPeople.eventId, imageId: eventPeople.imageId })
+      .from(eventPeople)
+      .where(and(isNotNull(eventPeople.imageId), exceptPeople.length ? notInArray(eventPeople.memberId, exceptPeople) : undefined)),
   ]);
   const onRows = new Map<string, (string | null)[]>();
   for (const h of headshots) onRows.set(h.eventId, [...(onRows.get(h.eventId) ?? []), h.imageId]);
@@ -1197,15 +1202,64 @@ async function filesCoveredBy(coverId: string): Promise<string[]> {
 }
 
 /** Which addresses use this file — site pages (draft or published) and events. */
-async function pagesUsing(mediaId: string): Promise<string[]> {
+async function pagesUsing(mediaId: string, exceptPeople: string[] = []): Promise<string[]> {
   const [rows, eventRows] = await Promise.all([
     db.select({ slug: sitePages.slug, draft: sitePages.draft, published: sitePages.published }).from(sitePages),
-    eventPictures(),
+    eventPictures(undefined, exceptPeople),
   ]);
   return [
     ...rows.filter((r) => pageUsesMedia(r.draft, mediaId) || pageUsesMedia(r.published, mediaId)).map((r) => `/${r.slug}`),
     ...eventRows.filter((ev) => ev.pictures.has(mediaId)).map((ev) => `/events/${ev.slug}`),
   ];
+}
+
+/** A library file an erasure would take (nothing else uses it), with every
+ *  stored object it owns: its own, and the earlier versions the bin keeps. */
+export type ErasableHeadshot = { id: string; title: string; keys: string[] };
+/** One it would not: still used, so the office decides, with where. */
+export type KeptHeadshot = { id: string; title: string; usedOn: string[] };
+
+/**
+ * The headshots on these people's event entries (`event_people.image_id`, a
+ * library file) and whether each can go with them. 🛑 DELETED ONLY WHEN
+ * NOTHING ELSE USES IT, by every test the Files screen's own delete applies
+ * (`deletableFile`: pages, events, other people's headshots, covers) plus what
+ * else links to it by address (`linksTo`: emails, templates, articles,
+ * recordings, bios), the erased people's own entries not counting. A file with
+ * any use stays, named with where, for the office to remove from Website files.
+ * NO ACTOR: read after the caller's own check.
+ */
+export async function headshotsOfPeople(memberIds: string[]): Promise<{ free: ErasableHeadshot[]; kept: KeptHeadshot[] }> {
+  if (!memberIds.length) return { free: [], kept: [] };
+  const mine = await db.selectDistinct({ id: eventPeople.imageId }).from(eventPeople).where(and(inArray(eventPeople.memberId, memberIds), isNotNull(eventPeople.imageId)));
+  const ids = mine.map((m) => m.id).filter((id): id is string => Boolean(id));
+  if (!ids.length) return { free: [], kept: [] };
+  const [files, bin] = await Promise.all([
+    db.select().from(siteFiles).where(inArray(siteFiles.id, ids)),
+    db.select({ key: siteFilesBin.storageKey, fileId: siteFilesBin.fileId }).from(siteFilesBin).where(inArray(siteFilesBin.fileId, ids)),
+  ]);
+  const { linksTo, fileLinkLine } = await import("./site-file-links.js");
+  const links = await linksTo(new Set(ids.map((i) => i.toLowerCase())));
+  const free: ErasableHeadshot[] = [];
+  const kept: KeptHeadshot[] = [];
+  for (const f of files) {
+    const [pages, covers] = await Promise.all([pagesUsing(f.id, memberIds), filesCoveredBy(f.id)]);
+    const lines = (links.get(f.id.toLowerCase()) ?? []).map((l) => fileLinkLine(l, (n) => `“${n}”`, () => true));
+    // Another row on the same stored object would lose its bytes with this one.
+    const [sharesKey] = await db.select({ id: siteFiles.id }).from(siteFiles).where(and(eq(siteFiles.storageKey, f.storageKey), ne(siteFiles.id, f.id))).limit(1);
+    const usedOn = [...new Set([...pages, ...covers.map((c) => `the cover of ${c}`), ...lines, ...(sharesKey ? ["another library file"] : [])])];
+    if (usedOn.length) kept.push({ id: f.id, title: f.title, usedOn });
+    else free.push({ id: f.id, title: f.title, keys: [f.storageKey, ...bin.filter((b) => b.fileId === f.id).map((b) => b.key)] });
+  }
+  return { free, kept };
+}
+
+/** After the erase: the library rows (and their earlier versions in the bin)
+ *  of the files `headshotsOfPeople` said could go. Their objects went first. */
+export async function removeHeadshotRows(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  await db.delete(siteFilesBin).where(inArray(siteFilesBin.fileId, ids));
+  await db.delete(siteFiles).where(inArray(siteFiles.id, ids));
 }
 
 /**
