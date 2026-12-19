@@ -58,6 +58,7 @@ const selectCommittee = {
   mAvatar: members.avatarPath,
   mShowPhoto: members.showCommitteePhoto,
   mDeleted: members.deletedAt,
+  mFiling: members.filingState,
 };
 
 /** The public committee — active positions grouped exec / subcommittee, each with
@@ -79,6 +80,11 @@ export async function getCommittee(): Promise<CommitteeView> {
       byPos.set(r.posId, entry);
     }
     if (!r.appId) continue; // position with no appointment yet (mailbox only)
+    // 🛑 AN ARCHIVED PERSON IS OFF THE PUBLIC PAGE, name override and all: archiving
+    // takes them out of everything the public sees, and the appointment stays as
+    // the Society's record (the admin list still shows it). Reinstating brings
+    // them back with it.
+    if (r.memberId != null && r.mFiling === "archived") continue;
     // A soft-deleted linked member falls back to the stored display name.
     const linked = r.memberId != null && r.mDeleted == null;
     // displayName is an override: when set it wins even for a linked member (an

@@ -78,7 +78,7 @@ export const POST: APIRoute = jsonRoute(async ({ params, request, locals }) => {
         }
         throw new ServiceError("not_found", "No such person.");
       }
-      return Response.json({ ok: true, ...(r.mailchimpByHand ? { mailchimpByHand: r.mailchimpByHand } : {}) });
+      return Response.json({ ok: true, ...(r.mailchimpByHand ? { mailchimpByHand: r.mailchimpByHand } : {}), ...(r.keptFiles ? { keptFiles: r.keptFiles } : {}) });
     }
     default:
       throw new ServiceError("invalid", 'Say what to do: "archive", "reinstate" or "erase".');
