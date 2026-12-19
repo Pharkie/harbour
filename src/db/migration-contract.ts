@@ -70,11 +70,26 @@ const ALTER_COLUMN = new RegExp(String.raw`^alter\s+(?:column\s+)?${PART}\s+(.*)
 
 /** Views, functions and triggers, keyed so only an EXACT re-creation matches a drop. */
 const DROP_LIST = /\bdrop\s+(view|materialized\s+view|function)\s+(?:if\s+exists\s+)?(.*)$/;
-const LIST_ITEM = new RegExp(String.raw`^${NAME}\s*(?:\(([^)]*)\))?`);
+const LIST_ITEM = new RegExp(String.raw`^${NAME}(?=\s|\(|$)`);
 const DROP_TRIGGER = new RegExp(String.raw`\bdrop\s+trigger\s+(?:if\s+exists\s+)?${NAME}\s+on\s+${NAME}`, "g");
-const CREATE_VIEW = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?(view|materialized\s+view)\s+(?:if\s+not\s+exists\s+)?${NAME}`, "g");
-const CREATE_FUNCTION = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?function\s+${NAME}\s*\(([^)]*)\)`, "g");
+const CREATE_VIEW = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?(view|materialized\s+view)\s+(?:if\s+not\s+exists\s+)?${NAME}(?!\s*\.)(?=\s|\(|$)`, "g");
+const CREATE_FUNCTION = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?function\s+${NAME}\s*\(`, "g");
 const CREATE_TRIGGER = new RegExp(String.raw`\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+${NAME}\b.*?\bon\s+${NAME}`, "g");
+
+/** The closing parenthesis of an argument list, including any nested type modifiers. */
+function argumentListEnd(s: string): number {
+  if (s[0] !== "(") return -1;
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '"') quoted = !quoted;
+    if (quoted) continue;
+    if (ch === "(") depth++;
+    else if (ch === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
 
 /** Splits `a, b (c, d), e` at the commas outside brackets. */
 function topLevelParts(s: string): string[] {
@@ -117,23 +132,34 @@ export function destructiveStatements(sql: string): string[] {
 
   // Each drop of a view, function or trigger, and each creation, with the
   // fragment it is in: a drop is no drop when the same object, signature and
-  // table included, is created again AFTER it.
+  // table included, is created again AFTER it without cascading to dependents.
   const drops: { key: string; label: string; at: number }[] = [];
   const creates: { key: string; at: number }[] = [];
   fragments.forEach((f, at) => {
     const list = DROP_LIST.exec(f);
     if (list) {
       const kind = norm(list[1]!);
-      for (const item of topLevelParts(list[2]!)) {
+      if (/\s+cascade$/.test(list[2]!)) found.add(`drop ${kind}`);
+      const items = list[2]!.replace(/\s+(?:cascade|restrict)$/, "");
+      for (const item of topLevelParts(items)) {
         const m = LIST_ITEM.exec(item);
-        if (!m) break;
-        const sig = kind === "function" ? `(${args(m[3])})` : "";
+        const tail = m ? item.slice(m[0].length).trim() : "";
+        if (!m || (tail && argumentListEnd(tail) !== tail.length - 1)) {
+          // An unidentified object cannot be proved to have been re-created.
+          found.add(`drop ${kind}`);
+          break;
+        }
+        const sig = kind === "function" ? `(${args(tail.slice(1, -1))})` : "";
         drops.push({ key: `${kind} ${qualified(m[1], m[2]!)}${sig}`, label: `drop ${kind}`, at });
       }
     }
     for (const m of f.matchAll(DROP_TRIGGER)) drops.push({ key: `trigger ${unquote(m[2]!)} on ${qualified(m[3], m[4]!)}`, label: "drop trigger", at });
     for (const m of f.matchAll(CREATE_VIEW)) creates.push({ key: `${norm(m[1]!)} ${qualified(m[2], m[3]!)}`, at });
-    for (const m of f.matchAll(CREATE_FUNCTION)) creates.push({ key: `function ${qualified(m[1], m[2]!)}(${args(m[3])})`, at });
+    for (const m of f.matchAll(CREATE_FUNCTION)) {
+      const tail = f.slice(m.index! + m[0].length - 1);
+      const end = argumentListEnd(tail);
+      if (end !== -1) creates.push({ key: `function ${qualified(m[1], m[2]!)}(${args(tail.slice(1, end))})`, at });
+    }
     for (const m of f.matchAll(CREATE_TRIGGER)) creates.push({ key: `trigger ${unquote(m[2]!)} on ${qualified(m[3], m[4]!)}`, at });
   });
   for (const d of drops) if (!creates.some((c) => c.key === d.key && c.at > d.at)) found.add(d.label);
