@@ -561,6 +561,33 @@ describe.skipIf(!hasDb)("the 30-minute hold on a paid event place (integration)"
       expect((await bookAs(actor, ev.id, "Member")).ok).toBe(true);
     });
 
+    it("a second member-rate press while the first is unpaid closes its Session and books afresh", async () => {
+      const { ev, actor } = await memberRateEvent();
+      expect((await bookAs(actor, ev.id, "Member")).ok).toBe(true);
+      stripeSays.set("cs_test_1", "open");
+
+      expect((await bookAs(actor, ev.id, "Member")).ok).toBe(true);
+      expect(expired).toContain("cs_test_1");
+      expect((await tickets()).filter((t) => t.ticketType === "Member")).toHaveLength(1);
+    });
+
+    it("a second member-rate press is told they already have the place when the first was paid", async () => {
+      const { ev, actor } = await memberRateEvent();
+      expect((await bookAs(actor, ev.id, "Member")).ok).toBe(true);
+      stripeSays.set("cs_test_1", "paid");
+
+      expect(await bookAs(actor, ev.id, "Member")).toMatchObject({ ok: false, reason: "already_booked" });
+    });
+
+    it("a second member-rate press is refused payment_unavailable when Stripe cannot say", async () => {
+      const { ev, actor } = await memberRateEvent();
+      expect((await bookAs(actor, ev.id, "Member")).ok).toBe(true);
+      stripeSays.set("cs_test_1", new Error("Stripe is down"));
+
+      expect(await bookAs(actor, ev.id, "Member")).toMatchObject({ ok: false, reason: "payment_unavailable" });
+      expect(await tickets()).toHaveLength(1);
+    });
+
     it("keeps the hold when Stripe will not close the Session", async () => {
       const ev = await paidEvent();
       const res = await book(ev.id);
