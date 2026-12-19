@@ -147,6 +147,8 @@ describe("the expand/contract detector", () => {
     ["drop view", "drop view v, β; create view v as select 1;"],
     ["drop view", "drop view v, vβ; create view v as select 1;"],
     ["drop view", "drop view v; create view vβ as select 1;"],
+    ["drop view", "drop view v; create view v .other as select 1;"],
+    ["drop view", "drop view v; create view v /* schema */ . other as select 1;"],
     ["drop materialized view", "drop materialized view β;"],
     ["drop function", "drop function f(int), β(int); create function f(int) returns int as $$ select 1 $$ language sql;"],
   ])("flags %s when an object cannot be identified exactly", (label, sql) => {
