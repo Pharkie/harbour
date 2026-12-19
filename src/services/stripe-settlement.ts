@@ -610,6 +610,7 @@ async function applyStartAutorenewal(s: Extract<Settlement, { kind: "start_autor
       sub: memberships.stripeSubscriptionId,
       periodEnd: memberships.currentPeriodEnd,
       priceId: membershipTiers.stripePriceId,
+      currency: membershipTiers.currency,
     })
     .from(memberships)
     // 🛑 A staff move waiting for the renewal prices the subscription: the
@@ -684,7 +685,11 @@ async function applyStartAutorenewal(s: Extract<Settlement, { kind: "start_autor
         default_payment_method: paymentMethodId,
         billing_cycle_anchor: anchor,
         proration_behavior: "none",
-        metadata: { memberId: s.memberId, tierId: ms.tierId },
+        // `owedPennies: 0`: nothing is charged now (the first invoice is the
+        // £0 one before the anchor), and an invoice that overtakes the row's
+        // subscription stamp is adopted and checked against THIS, not the
+        // tier's price (`applyActivateMembership`).
+        metadata: { memberId: s.memberId, tierId: ms.tierId, owedPennies: "0", owedCurrency: ms.currency },
       },
       { idempotencyKey: `card-setup-${s.setupIntentId}` },
     );

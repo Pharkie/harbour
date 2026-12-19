@@ -418,6 +418,18 @@ describe.skipIf(!hasDb)("a first invoice that overtakes its Checkout Session", (
       expect(await refusals()).toHaveLength(1);
     });
 
+    it("🛑 the £0 first invoice of an auto-renewal subscription that overtakes the row's stamp is not a mismatch", async () => {
+      const tierId = await aTier();
+      const memberId = await aMember(`autorenew-${n}@example.org`);
+      const periodEnd = Math.floor(Date.now() / 1000) + YEAR;
+      stripeHolds("sub_auto", { customer: "cus_auto", memberId, tierId, invoiceId: "in_auto", periodEnd });
+      await post(invoicePaid({ invoiceId: "in_auto", sub: "sub_auto", customer: "cus_auto", memberId, tierId, periodEnd, amount: 0, owed: 0 }));
+      expect(await refusals()).toHaveLength(0);
+      // Without the stamp the same invoice reads as a £0 payment for a £50 tier.
+      await post(invoicePaid({ invoiceId: "in_auto2", sub: "sub_auto2", customer: "cus_auto", memberId, tierId, periodEnd, amount: 0 }));
+      expect(await refusals()).toHaveLength(1);
+    });
+
     it("a member who paid the price the page showed is activated although the tier's price has since moved", async () => {
       const tierId = await aTier();
       await db.update(schema.membershipTiers).set({ pricePennies: 6000 }).where(eq(schema.membershipTiers.id, tierId));

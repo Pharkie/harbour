@@ -4,7 +4,7 @@ import { db } from "../db/client.js";
 import { auditLog, contributions, members, membershipTiers } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
 
-import { recordAudit } from "./audit.js";
+import { recordAuditIn } from "./audit.js";
 
 // ── Settlement: does the money match what was owed? ─────────────────────────
 // A signed `checkout.session.completed` proves Stripe sent it, not that the
@@ -68,36 +68,42 @@ export async function fileAmountMismatch(input: {
   paid: Paid;
   ref: Record<string, string | null | undefined>;
 }): Promise<void> {
-  // ONCE PER PAYMENT: the webhook, the return-page claim and the daily sweeps
-  // all see the same refused payment, and each would file it again. Keyed on the
-  // payment intent or subscription, else the contribution.
-  const [key, value] = (["paymentIntentId", "subscriptionId", "contributionId"] as const).map((k) => [k, input.ref[k]] as const).find(([, v]) => v != null) ?? [null, null];
-  if (key && value) {
-    const [seen] = await db
-      .select({ id: auditLog.id })
-      .from(auditLog)
-      .where(and(eq(auditLog.action, "payment.amount_mismatch"), sql`${auditLog.detail}->>${key} = ${value}`))
-      .limit(1);
-    if (seen) return;
-  }
-  console.error("[stripe] settlement refused: the payment does not match what was owed. The Stripe payment is held and a refused subscription stays live; the office reconciles it from the audit trail.", { effect: input.effect, expected: input.expected, paid: input.paid, ...input.ref });
   let subjectLabel: string | null = null;
   if (input.memberId) {
     const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, input.memberId)).limit(1);
     subjectLabel = m ? nameOf(m) : null;
   }
-  await recordAudit({
-    actor: null,
-    action: "payment.amount_mismatch",
-    subjectId: input.memberId,
-    subjectLabel,
-    detail: {
-      effect: input.effect,
-      expectedPennies: input.expected?.pennies ?? null,
-      expectedCurrency: input.expected?.currency ?? null,
-      paidPennies: input.paid.amountTotalPennies ?? null,
-      paidCurrency: input.paid.currency ?? null,
-      ...Object.fromEntries(Object.entries(input.ref).filter(([, v]) => v != null)),
-    },
+  // ONCE PER PAYMENT: the webhook, the return-page claim and the daily sweeps
+  // all see the same refused payment, usually within the same second. Keyed on
+  // the payment intent or subscription, else the contribution. The advisory lock
+  // (held to the end of the transaction, no migration needed) makes the
+  // look-then-file atomic, so two concurrent refusals cannot both file.
+  const [key, value] = (["paymentIntentId", "subscriptionId", "contributionId"] as const).map((k) => [k, input.ref[k]] as const).find(([, v]) => v != null) ?? [null, null];
+  const filed = await db.transaction(async (tx) => {
+    if (key && value) {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`payment.amount_mismatch:${key}:${value}`}))`);
+      const [seen] = await tx
+        .select({ id: auditLog.id })
+        .from(auditLog)
+        .where(and(eq(auditLog.action, "payment.amount_mismatch"), sql`${auditLog.detail}->>${key} = ${value}`))
+        .limit(1);
+      if (seen) return false;
+    }
+    await recordAuditIn(tx, {
+      actor: null,
+      action: "payment.amount_mismatch",
+      subjectId: input.memberId,
+      subjectLabel,
+      detail: {
+        effect: input.effect,
+        expectedPennies: input.expected?.pennies ?? null,
+        expectedCurrency: input.expected?.currency ?? null,
+        paidPennies: input.paid.amountTotalPennies ?? null,
+        paidCurrency: input.paid.currency ?? null,
+        ...Object.fromEntries(Object.entries(input.ref).filter(([, v]) => v != null)),
+      },
+    });
+    return true;
   });
+  if (filed) console.error("[stripe] settlement refused: the payment does not match what was owed. The Stripe payment is held and a refused subscription stays live; the office reconciles it from the audit trail.", { effect: input.effect, expected: input.expected, paid: input.paid, ...input.ref });
 }

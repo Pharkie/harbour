@@ -312,6 +312,21 @@ describe.skipIf(!hasDb)("applySettlement (integration)", () => {
       expect(await mismatches()).toHaveLength(2);
     });
 
+    it("files ONCE when the webhook and the return page refuse the same payment at the same moment", async () => {
+      const c = await aContribution({ type: "event_ticket", amountPennies: 9000 });
+      await Promise.all([applySettlement(paid(c, 100)), applySettlement(paid(c, 100)), applySettlement(paid(c, 100))]);
+      expect(await mismatches()).toHaveLength(1);
+    });
+
+    it("a paid combined booking whose companion row was released before settlement is refused, and nothing settles", async () => {
+      const ticket = await aContribution({ type: "event_ticket", amountPennies: 4000 });
+      const gift = await aContribution({ type: "donation", amountPennies: 1000 });
+      await db.delete(schema.contributions).where(eq(schema.contributions.id, gift.id));
+      expect((await applySettlement({ ...paid(ticket, 5000), alsoContributionIds: [gift.id] })).refused).toBe("amount_mismatch");
+      const [row] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, ticket.id));
+      expect(row!.status).toBe("pending");
+    });
+
     it("compares a combined booking with the SUM of its rows, and settles none on a mismatch", async () => {
       const ticket = await aContribution({ type: "event_ticket", amountPennies: 4000 });
       const gift = await aContribution({ type: "donation", amountPennies: 1000 });

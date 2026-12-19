@@ -265,6 +265,32 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
 
   // ── claimCheckoutSession ───────────────────────────────────────────────────
 
+  describe("closing the earlier page: a refused payment is not a paid one", () => {
+    it("payment mode: a Session that charged the wrong amount answers unknown, and the row stays pending", async () => {
+      const id = await pending("registration_fee", 5500);
+      await db.update(schema.contributions).set({ metadata: { checkoutSessionId: "cs_old" } }).where(eq(schema.contributions.id, id));
+      const held = { id: "cs_old", mode: "payment", status: "complete", payment_status: "paid", metadata: { contributionId: id }, payment_intent: "pi_old" };
+      sessions.set("cs_old", { ...held, amount_total: 100, currency: "gbp" });
+      expect(await stripe.closeEarlierCheckout(id)).toBe("unknown");
+      const [row] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, id));
+      expect(row!.status).toBe("pending");
+      // The same Session at the right amount is paid.
+      sessions.set("cs_old", { ...held, ...(await paidFor([id])) });
+      expect(await stripe.closeEarlierCheckout(id)).toBe("paid");
+    });
+
+    it("subscription mode: a membership Session below the tier's price answers unknown, and nothing activates", async () => {
+      const [tier] = await db.insert(schema.membershipTiers).values({ slug: "uk-member", name: "UK member", pricePennies: 5000, billingInterval: "year", stripePriceId: "price_uk" }).returning();
+      const [m] = await db.insert(schema.members).values({ email: "closer@example.org", firstName: "Clo", lastName: "Ser", membershipCheckoutSessionId: "cs_sub" }).returning();
+      const session = { id: "cs_sub", status: "complete", mode: "subscription", payment_status: "paid", subscription: "sub_x", customer: "cus_x", metadata: { memberId: m!.id, tierId: tier!.id }, amount_total: 100, currency: "gbp", created: Math.floor(Date.now() / 1000) };
+      sessions.set("cs_sub", session);
+      expect(await stripe.closeEarlierMembershipCheckout(m!.id)).toBe("unknown");
+      expect(await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, m!.id))).toHaveLength(0);
+      sessions.set("cs_sub", { ...session, amount_total: 5000 });
+      expect(await stripe.closeEarlierMembershipCheckout(m!.id)).toBe("paid");
+    });
+  });
+
   describe("claimCheckoutSession — the success redirect", () => {
     /** A paid Checkout Session as Stripe would return it on the success redirect. */
     const paidSession = async (id: string, contributionId: string, extra: Record<string, unknown> = {}) =>
