@@ -108,6 +108,10 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
   "membership.free_year_declined",
   "accreditation.renewal_queried",
   "payment.refunded",
+  /** A signed Stripe payment that charged something other than what the row it
+   *  names was owed (or a tier's price), refused and left unsettled for the
+   *  office to reconcile in Stripe (services/stripe-settlement-amount.ts). */
+  "payment.amount_mismatch",
   // A Gift Aid claim recorded as filed with HMRC, and one removed because it was
   // recorded by mistake (services/gift-aid.ts). The removal's entry keeps what
   // the claim said, since the claim itself is gone.
@@ -184,6 +188,7 @@ export const MEMBERSHIP_AUDIT_LABELS: Record<MembershipAuditAction, string> = {
   "membership.free_year_declined": "Declined a free first year",
   "accreditation.renewal_queried": "Queried a UKCP renewal",
   "payment.refunded": "Payment refunded",
+  "payment.amount_mismatch": "Stripe payment did not match what was owed, not settled: needs review",
   "gift_aid.claim_filed": "Recorded a Gift Aid claim as filed",
   "gift_aid.claim_removed": "Removed a Gift Aid claim",
   // Says what happened to the gift as well as to the payment, for the reason
@@ -215,6 +220,7 @@ export const MEMBERSHIP_AUDIT_KIND: Record<MembershipAuditAction, AuditKind> = {
   // verbs leave out: it lands here, under Payments, where somebody looking for
   // money goes.
   "payment.refunded": "payments",
+  "payment.amount_mismatch": "payments",
   "gift_aid.claim_filed": "payments",
   "gift_aid.claim_removed": "payments",
 

@@ -152,6 +152,8 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
       payment_status: "paid",
       metadata: { contributionId: c!.id },
       payment_intent: `pi_guest_${n}`,
+      amount_total: values.amountPennies,
+      currency: "gbp",
       customer_details: { email, name: "Typed On Stripe" },
     });
     return { sessionId, contributionId: c!.id };

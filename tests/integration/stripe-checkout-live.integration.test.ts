@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+import { getTestDb, paidFor, resetDb, testDbAvailable } from "./helpers.js";
 import { ORG_SHORT_NAME } from "../../src/lib/org.js";
 
 // 🛑 EVERY ONE-OFF CHECKOUT WAS TESTED ONLY AS A REFUSAL.
@@ -231,7 +231,7 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
 
   describe("claimCheckoutSession — the success redirect", () => {
     /** A paid Checkout Session as Stripe would return it on the success redirect. */
-    const paidSession = (id: string, contributionId: string, extra: Record<string, unknown> = {}) =>
+    const paidSession = async (id: string, contributionId: string, extra: Record<string, unknown> = {}) =>
       sessions.set(id, {
         id,
         mode: "payment",
@@ -239,6 +239,7 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
         metadata: { contributionId },
         payment_intent: "pi_claimed",
         customer_details: { email: "buyer@example.org", name: "A Buyer" },
+        ...(await paidFor([contributionId])),
         ...extra,
       });
 
@@ -252,7 +253,7 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
         .values({ email: `buyer-${n++}@example.org`, firstName: "A", lastName: "Buyer" })
         .returning({ id: schema.members.id });
       const id = await pending("article_purchase", 800, member!.id);
-      paidSession("cs_claim_1", id);
+      await paidSession("cs_claim_1", id);
 
       const first = await stripe.claimCheckoutSession("cs_claim_1");
       // Nobody is signed in from here; the first claim may grant the purchase.

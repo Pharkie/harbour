@@ -331,3 +331,17 @@ export async function resetDb() {
   const { appSettings } = await import("../../src/db/schema/index.js");
   await db.insert(appSettings).values(DEFAULT_SETTINGS).onConflictDoNothing();
 }
+
+/**
+ * What a Checkout Session for these contribution rows reports: their summed
+ * amount and currency, as `amount_total` and `currency`. Settlement refuses a
+ * payment that charged anything else (`stripe-settlement-amount.ts`).
+ */
+export async function paidFor(ids: string[]): Promise<{ amount_total: number; currency: string }> {
+  const db = await getTestDb();
+  const { inArray } = await import("drizzle-orm");
+  const { contributions } = await import("../../src/db/schema/index.js");
+  const uuids = ids.filter((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
+  const rows = uuids.length ? await db.select({ amountPennies: contributions.amountPennies, currency: contributions.currency }).from(contributions).where(inArray(contributions.id, uuids)) : [];
+  return { amount_total: rows.reduce((n, r) => n + r.amountPennies, 0), currency: rows[0]?.currency ?? "gbp" };
+}

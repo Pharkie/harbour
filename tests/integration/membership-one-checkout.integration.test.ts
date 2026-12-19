@@ -69,6 +69,8 @@ const sessionObject = (id: string, s: FakeSession) => ({
   customer: s.status === "complete" ? `cus_${id}` : null,
   metadata: s.metadata,
   client_reference_id: s.metadata.memberId,
+  amount_total: PRICE,
+  currency: "gbp",
   created: s.created,
 });
 

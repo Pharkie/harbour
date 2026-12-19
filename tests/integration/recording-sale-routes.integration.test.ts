@@ -42,6 +42,7 @@ const asStripe = (id: string, s: FakeSession) => ({
   metadata: { contributionId: s.contributionId, contributionType: s.type },
   payment_intent: s.status === "complete" ? `pi_${id}` : null,
   amount_total: s.amount,
+  currency: "gbp",
   customer_details: { email: null, name: null },
 });
 

@@ -573,18 +573,12 @@ export async function claimCheckoutSession(
     return { ok: false };
   }
   if (session.mode !== "payment" || session.payment_status !== "paid") return { ok: false };
-  const contributionId = asString(session.metadata?.contributionId) ?? asString(session.client_reference_id);
-  if (!contributionId) return { ok: false };
-
-  await applySettlement({
-    kind: "settle_contribution",
-    contributionId,
-    paymentIntentId: idOf(session.payment_intent),
-    invoiceId: idOf(session.invoice),
-    customerEmail: asString(session.customer_details?.email),
-    customerName: asString(session.customer_details?.name),
-    amountTotalPennies: typeof session.amount_total === "number" ? session.amount_total : null,
-  });
+  // The same plan the webhook makes, so the id comes from metadata alone and the
+  // amount check sees every row the Session paid for.
+  const plan = planSettlement({ type: "checkout.session.completed", data: { object: session } } as unknown as Stripe.Event);
+  if (plan.kind !== "settle_contribution") return { ok: false };
+  const contributionId = plan.contributionId;
+  await applySettlement(plan);
 
   const [c] = await db
     .select({ memberId: contributions.memberId, type: contributions.type, status: contributions.status })

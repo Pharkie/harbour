@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+import { getTestDb, paidFor, resetDb, testDbAvailable } from "./helpers.js";
 
 // 🛑 THE SINGLE ENTRY POINT FOR EVERY SETTLEMENT, AND IT HAD NO TEST OF ANY KIND.
 //
@@ -119,12 +119,14 @@ describe.skipIf(!hasDb)("POST /api/stripe/webhook (integration)", () => {
     return c!.id;
   }
 
-  const sessionCompleted = (contributionId: string, extra: Record<string, unknown> = {}) =>
-    JSON.stringify({
+  const sessionCompleted = async (contributionId: string, extra: Record<string, unknown> = {}) => {
+    const also = (extra.metadata as { alsoContributionIds?: string } | undefined)?.alsoContributionIds;
+    return JSON.stringify({
       id: "evt_test_1",
       type: "checkout.session.completed",
-      data: { object: { mode: "payment", payment_status: "paid", metadata: { contributionId }, payment_intent: "pi_settled_1", ...extra } },
+      data: { object: { mode: "payment", payment_status: "paid", metadata: { contributionId }, payment_intent: "pi_settled_1", ...(await paidFor([contributionId, ...(also ? [also] : [])])), ...extra } },
     });
+  };
 
   const statusOf = async (id: string) => {
     const [row] = await db
@@ -159,7 +161,7 @@ describe.skipIf(!hasDb)("POST /api/stripe/webhook (integration)", () => {
   });
 
   it("refuses an unsigned delivery with 400", async () => {
-    const res = await post(sessionCompleted(await pendingTicket()), { "content-type": "application/json" });
+    const res = await post(await sessionCompleted(await pendingTicket()), { "content-type": "application/json" });
     expect(res.status).toBe(400);
     expect(await res.text()).toBe("Missing stripe-signature");
   });
@@ -169,7 +171,7 @@ describe.skipIf(!hasDb)("POST /api/stripe/webhook (integration)", () => {
     // stopped verifying would pass every other test here — and anybody who could
     // guess a contribution id could mark it paid.
     const id = await pendingTicket();
-    const res = await post(sessionCompleted(id), {
+    const res = await post(await sessionCompleted(id), {
       "content-type": "application/json",
       "stripe-signature": "t=1756900000,v1=0000000000000000000000000000000000000000000000000000000000000000",
     });
@@ -183,7 +185,7 @@ describe.skipIf(!hasDb)("POST /api/stripe/webhook (integration)", () => {
     // endpoint misconfiguration takes (the beta's secret pasted into prod, or the
     // reverse), and it must not settle anything.
     const id = await pendingTicket();
-    const payload = sessionCompleted(id);
+    const payload = await sessionCompleted(id);
     const res = await post(payload, {
       "content-type": "application/json",
       "stripe-signature": RealStripe.webhooks.generateTestHeaderString({ payload, secret: "whsec_someone_elses_endpoint" }),
@@ -196,7 +198,7 @@ describe.skipIf(!hasDb)("POST /api/stripe/webhook (integration)", () => {
 
   it("settles the contribution named by a validly signed session, and says so", async () => {
     const id = await pendingTicket();
-    const res = await signed(sessionCompleted(id));
+    const res = await signed(await sessionCompleted(id));
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ type: "checkout.session.completed", settlement: "settle_contribution", changed: 1 });
@@ -215,7 +217,7 @@ describe.skipIf(!hasDb)("POST /api/stripe/webhook (integration)", () => {
     // it found the work already done — a non-2xx here would put Stripe into a
     // three-day retry over a payment that is fully settled.
     const id = await pendingTicket();
-    const payload = sessionCompleted(id);
+    const payload = await sessionCompleted(id);
     expect((await (await signed(payload)).json()).changed).toBe(1);
     const second = await signed(payload);
     expect(second.status).toBe(200);
@@ -232,7 +234,7 @@ describe.skipIf(!hasDb)("POST /api/stripe/webhook (integration)", () => {
       .values({ type: "donation", amountPennies: 1000, status: "pending" })
       .returning({ id: schema.contributions.id });
 
-    const res = await signed(sessionCompleted(ticket, { metadata: { contributionId: ticket, alsoContributionIds: gift!.id } }));
+    const res = await signed(await sessionCompleted(ticket, { metadata: { contributionId: ticket, alsoContributionIds: gift!.id } }));
     expect(res.status).toBe(200);
     expect((await statusOf(ticket)).status).toBe("succeeded");
     expect((await statusOf(gift!.id)).status).toBe("succeeded");
@@ -255,7 +257,7 @@ describe.skipIf(!hasDb)("POST /api/stripe/webhook (integration)", () => {
       {
         type: "checkout.session.completed",
         id: "evt_pretty_1",
-        data: { object: { payment_intent: "pi_pretty_1", metadata: { contributionId: id }, payment_status: "paid", mode: "payment" } },
+        data: { object: { payment_intent: "pi_pretty_1", metadata: { contributionId: id }, payment_status: "paid", mode: "payment", ...(await paidFor([id])) } },
       },
       null,
       2,
@@ -274,7 +276,7 @@ describe.skipIf(!hasDb)("POST /api/stripe/webhook (integration)", () => {
     // is the same shape as the transient DB faults this branch exists for — the
     // route must not swallow it into a 200, because Stripe would then never
     // redeliver and the payment would have no row.
-    const res = await signed(sessionCompleted("not-a-uuid"));
+    const res = await signed(await sessionCompleted("not-a-uuid"));
     expect(res.status).toBe(500);
     // The body says out loud that a retry is wanted. It is read by a human in the
     // Stripe Dashboard's event log, which is the only place this text ever

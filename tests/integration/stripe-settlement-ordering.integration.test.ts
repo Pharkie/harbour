@@ -210,6 +210,8 @@ describe.skipIf(!hasDb)("a first invoice that overtakes its Checkout Session", (
           subscription: args.sub,
           customer: args.customer,
           client_reference_id: args.memberId,
+          amount_total: 5000,
+          currency: "gbp",
           metadata: { memberId: args.memberId, tierId: args.tierId, ...(args.rejoin ? { rejoinMemberId: args.memberId, rejoinMarketingOptIn: "1" } : {}) },
         },
       },
