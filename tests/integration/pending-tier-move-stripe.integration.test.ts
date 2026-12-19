@@ -211,6 +211,22 @@ describe.skipIf(!hasDb)("a waiting move off a student tier, with Stripe live (in
     expect(subPrice.get("sub_paid")).toBe("price_overseas");
   });
 
+  it.each([true, false])("a replay does not pay for a later move back to its bought tier (Session date present: %s)", async (dated) => {
+    const m = await aStudent({ periodEnd: new Date(Date.now() + 60 * DAY) });
+    const paid = { kind: "activate_membership", subscriptionId: "sub_paid", customerId: "cus_paid", memberId: m.id, tierId: ukId, rejoinMemberId: null, rejoinMarketingOptIn: false, ...(dated ? { occurredAt: new Date(Date.now() - 1000) } : {}) } as const;
+    await stripe.applySettlement(paid);
+    await membership.changeMembershipTier(admin, m.id, { toSlug: "student" });
+    await membership.changeMembershipTier(admin, m.id, { toSlug: "uk-member" });
+    expect(await tierOf(m.id)).toEqual({ slug: "student", pendingId: ukId });
+
+    // The next renewal is overdue, but this is still last year's Checkout.
+    await db.update(schema.memberships).set({ currentPeriodEnd: new Date(Date.now() - DAY) }).where(eq(schema.memberships.memberId, m.id));
+    await stripe.applySettlement(paid);
+    expect(await tierOf(m.id)).toEqual({ slug: "student", pendingId: ukId });
+    const history = await db.select().from(schema.membershipTierChanges).where(eq(schema.membershipTierChanges.memberId, m.id));
+    expect(history).toHaveLength(1);
+  });
+
   it("a retry still completes the paid pending move if its history write failed after activation", async () => {
     const m = await aStudent({ periodEnd: new Date(Date.now() + 10 * DAY) });
     await membership.changeMembershipTier(admin, m.id, { toSlug: "uk-member" });

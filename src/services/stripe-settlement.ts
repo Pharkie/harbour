@@ -1,10 +1,10 @@
 import type Stripe from "stripe";
-import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { baseUrl } from "../lib/env.js";
 import { UUID_RE } from "../lib/ids.js";
-import { accreditationSubmissions, authCredentials, pendingJoinNames, auditLog, contributions, paymentDisputes, giftAidDeclarations, members, membershipPeriods, memberships, membershipTiers } from "../db/schema/index.js";
+import { accreditationSubmissions, authCredentials, pendingJoinNames, auditLog, contributions, paymentDisputes, giftAidDeclarations, members, membershipPeriods, memberships, membershipTierChanges, membershipTiers } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
 
 import { recordAudit } from "./audit.js";
@@ -507,8 +507,20 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
     });
     if (!written.length) return applySettlement(s);
     if (pendingPaid) {
-      const { applyPendingTierMove } = await import("./pending-tier-move.js");
-      await applyPendingTierMove(existing[0].id);
+      // A move OFF the bought tier since Checkout means the matching pending
+      // tier is a later change back to it. Only the next renewal can apply it.
+      // With no Session timestamp, any such history takes precedence.
+      const movedSince = held === s.subscriptionId && s.tierId
+        ? await db.select({ id: membershipTierChanges.id }).from(membershipTierChanges).where(and(
+            eq(membershipTierChanges.membershipId, row.id),
+            eq(membershipTierChanges.fromTierId, s.tierId),
+            s.occurredAt ? gte(membershipTierChanges.changedAt, s.occurredAt) : undefined,
+          )).limit(1)
+        : [];
+      if (!movedSince.length) {
+        const { applyPendingTierMove } = await import("./pending-tier-move.js");
+        await applyPendingTierMove(row.id);
+      }
     }
     await recordActivationOn(holder, s);
     if (holder) await cancelMandates(holder, superseded, "activation");
