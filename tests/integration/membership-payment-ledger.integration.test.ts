@@ -22,6 +22,8 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
 /** Invoice id → the payment intent that paid it. Absent: Stripe is unreachable. */
 const paidBy = new Map<string, string>();
+/** Payment intent → pennies already refunded on its charge, as Stripe would say. */
+const refundedOn = new Map<string, number>();
 
 vi.mock("stripe", () => {
   class FakeStripeError extends Error {}
@@ -35,7 +37,7 @@ vi.mock("stripe", () => {
       },
     };
     // Settlement asks what is already refunded on the charge: nothing here.
-    paymentIntents = { retrieve: async () => ({ latest_charge: { amount_refunded: 0 } }) };
+    paymentIntents = { retrieve: async (id: string) => ({ latest_charge: { amount_refunded: refundedOn.get(id) ?? 0 } }) };
     // Read by the best-effort card capture and activation tidy-up, both of
     // which swallow a refusal; nothing here is about them.
     subscriptions = {
@@ -78,6 +80,7 @@ describe.skipIf(!hasDb)("membership payments in the money ledger (integration)",
   beforeEach(async () => {
     await resetDb();
     paidBy.clear();
+    refundedOn.clear();
     const [t] = await db
       .insert(schema.membershipTiers)
       .values({ slug: "uk-member", name: "UK member", pricePennies: 5000, billingInterval: "year", stripePriceId: "price_uk" })
@@ -205,5 +208,25 @@ describe.skipIf(!hasDb)("membership payments in the money ledger (integration)",
 
     const own = await members.paymentsByMemberForAdmin(superadmin, member);
     expect(own.map((p) => [p.label, p.amountPennies])).toEqual([["Membership", 6000]]);
+  });
+
+  it("a Dashboard refund that beat the membership payment is on it when it is recorded", async () => {
+    await aMember({ subscriptionId: "sub_early" });
+    paidBy.set("in_early", "pi_early");
+    refundedOn.set("pi_early", 5000);
+    await stripe.applySettlement({ kind: "record_refund", paymentIntentId: "pi_early", refundedPennies: 5000, refundId: "re_early" }); // matches nothing
+    await stripe.applySettlement(renewal({ subscriptionId: "sub_early", invoiceId: "in_early" }));
+    const [row] = await ledger("in_early");
+    expect(row).toMatchObject({ status: "refunded", refundAmountPennies: 5000 });
+  });
+
+  it("a row recorded with no payment intent gets it on a redelivery, and the refund with it", async () => {
+    await aMember({ subscriptionId: "sub_fill" });
+    await stripe.applySettlement(renewal({ subscriptionId: "sub_fill", invoiceId: "in_fill" })); // Stripe dark
+    expect((await ledger("in_fill"))[0]!.stripePaymentIntentId).toBeNull();
+    paidBy.set("in_fill", "pi_fill");
+    refundedOn.set("pi_fill", 5000);
+    await stripe.applySettlement(renewal({ subscriptionId: "sub_fill", invoiceId: "in_fill" }));
+    expect((await ledger("in_fill"))[0]).toMatchObject({ stripePaymentIntentId: "pi_fill", status: "refunded", refundAmountPennies: 5000 });
   });
 });
