@@ -235,7 +235,7 @@ async function applySettleContribution(s: Extract<Settlement, { kind: "settle_co
     .where(and(inArray(contributions.id, [s.contributionId, ...(s.alsoContributionIds ?? [])]), unsettled))
     .returning({ id: contributions.id });
   const rows = settled.filter((row) => row.id === s.contributionId);
-  if (s.paymentIntentId) await reconcileLosses(s.paymentIntentId);
+  if (s.paymentIntentId) await reconcileReturns(s.paymentIntentId);
 
   // The follow-on effects (guest-account linkage, fee marking) are driven by
   // the contribution's CURRENT state, not by whether *this* delivery flipped
@@ -1188,6 +1188,30 @@ async function applyMoneyReturned(s: ReturnedMoney): Promise<Applied> {
   return { applied: s.kind, changed };
 }
 
+/**
+ * 🛑 WHAT A DASHBOARD REFUND DID BEFORE THE PAYMENT WAS RECORDED.
+ * `charge.refunded` for an intent no row carries yet matches nothing and is
+ * answered 200, so it is never redelivered. Called wherever a payment intent
+ * is first stamped on a row: it asks Stripe how much of the charge is refunded
+ * NOW and allocates that, which holds in any order of arrival (and is a no-op
+ * when the refund event already landed, since a row's carried amount is
+ * accounted for). A payment with nothing refunded costs one read.
+ */
+async function reconcileRefunds(paymentIntentId: string) {
+  if (!isStripeConfigured()) return;
+  const intent = await getStripe().paymentIntents.retrieve(paymentIntentId, { expand: ["latest_charge"] });
+  const charge = intent.latest_charge;
+  const refundedPennies = charge && typeof charge === "object" ? charge.amount_refunded : 0;
+  if (!refundedPennies || refundedPennies <= 0) return;
+  await applyMoneyReturned({ kind: "record_refund", paymentIntentId, refundedPennies, refundId: null });
+}
+
+/** Everything Stripe did to a payment before Harbour recorded it. */
+async function reconcileReturns(paymentIntentId: string) {
+  await reconcileLosses(paymentIntentId);
+  await reconcileRefunds(paymentIntentId);
+}
+
 async function reconcileLosses(paymentIntentId: string) {
   const pending = await db.select().from(paymentDisputes).where(and(
     eq(paymentDisputes.paymentIntentId, paymentIntentId), eq(paymentDisputes.outcome, "awaiting_payment"),
@@ -1385,7 +1409,7 @@ async function recordMembershipPayment(s: Extract<Settlement, { kind: "renew_mem
     .where(and(eq(contributions.type, "subscription"), eq(contributions.stripeInvoiceId, s.invoiceId)))
     .limit(1);
   if (recorded) {
-    if (recorded.intent) await reconcileLosses(recorded.intent);
+    if (recorded.intent) await reconcileReturns(recorded.intent);
     return;
   }
   const intent = await invoicePaymentIntent(s.invoiceId);
@@ -1404,7 +1428,7 @@ async function recordMembershipPayment(s: Extract<Settlement, { kind: "renew_mem
       createdAt: s.paidAt ?? s.occurredAt ?? new Date(),
     })
     .onConflictDoNothing({ target: contributions.stripeInvoiceId, where: sql`type = 'subscription' and stripe_invoice_id is not null` });
-  if (intent) await reconcileLosses(intent);
+  if (intent) await reconcileReturns(intent);
 }
 
 /**

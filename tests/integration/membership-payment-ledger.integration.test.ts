@@ -34,6 +34,8 @@ vi.mock("stripe", () => {
         return { data: params.status === "paid" ? [{ payment: { type: "payment_intent", payment_intent: pi } }] : [] };
       },
     };
+    // Settlement asks what is already refunded on the charge: nothing here.
+    paymentIntents = { retrieve: async () => ({ latest_charge: { amount_refunded: 0 } }) };
     // Read by the best-effort card capture and activation tidy-up, both of
     // which swallow a refusal; nothing here is about them.
     subscriptions = {
