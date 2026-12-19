@@ -126,7 +126,11 @@ export function destructiveStatements(sql: string): string[] {
       const kind = norm(list[1]!);
       for (const item of topLevelParts(list[2]!)) {
         const m = LIST_ITEM.exec(item);
-        if (!m) break;
+        if (!m) {
+          // An unidentified object cannot be proved to have been re-created.
+          found.add(`drop ${kind}`);
+          break;
+        }
         const sig = kind === "function" ? `(${args(m[3])})` : "";
         drops.push({ key: `${kind} ${qualified(m[1], m[2]!)}${sig}`, label: `drop ${kind}`, at });
       }

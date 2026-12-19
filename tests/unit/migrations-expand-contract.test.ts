@@ -143,6 +143,14 @@ describe("the expand/contract detector", () => {
     expect(destructiveStatements(ok)).not.toContain(label);
   });
 
+  it.each([
+    ["drop view", "drop view v, β; create view v as select 1;"],
+    ["drop materialized view", "drop materialized view β;"],
+    ["drop function", "drop function f(int), β(int); create function f(int) returns int as $$ select 1 $$ language sql;"],
+  ])("flags %s when a list item cannot be identified", (label, sql) => {
+    expect(markerProblem(sql)).toBe(label);
+  });
+
   it("sees the keyword-less forms inside a DO block and after a block comment", () => {
     expect(destructiveStatements('DO $$ BEGIN ALTER TABLE members DROP "town"; END $$;')).toContain("drop column");
     expect(destructiveStatements('/* tidy */ ALTER TABLE members RENAME "a" TO "b";')).toContain("rename column");
