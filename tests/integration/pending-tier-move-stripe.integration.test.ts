@@ -227,22 +227,28 @@ describe.skipIf(!hasDb)("a waiting move off a student tier, with Stripe live (in
     expect(history).toHaveLength(1);
   });
 
-  it("a retry still completes the paid pending move if its history write failed after activation", async () => {
+  it("a failed move history write rolls back activation and the retry settles both once", async () => {
     const m = await aStudent({ periodEnd: new Date(Date.now() + 10 * DAY) });
     await membership.changeMembershipTier(admin, m.id, { toSlug: "uk-member" });
+    await pending.applyPendingTierMoveNow(admin, m.id);
+    await membership.changeMembershipTier(admin, m.id, { toSlug: "student" });
+    await membership.changeMembershipTier(admin, m.id, { toSlug: "uk-member" });
     await db.update(schema.memberships).set({ currentPeriodEnd: new Date(Date.now() - 4 * DAY) }).where(eq(schema.memberships.memberId, m.id));
-    const paid = { kind: "activate_membership", subscriptionId: "sub_retry_move", customerId: "cus_retry", memberId: m.id, tierId: ukId, rejoinMemberId: null, rejoinMarketingOptIn: false, occurredAt: new Date() } as const;
+    const paid = { kind: "activate_membership", subscriptionId: "sub_retry_move", customerId: "cus_retry", memberId: m.id, tierId: ukId, rejoinMemberId: null, rejoinMarketingOptIn: false } as const;
     historyFailsFor.add(m.id);
     await expect(stripe.applySettlement(paid)).rejects.toThrow("history write refused");
     const [row] = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, m.id));
-    expect(row!.stripeSubscriptionId).toBe("sub_retry_move");
+    expect(row!.stripeSubscriptionId).toBeNull();
     expect(await tierOf(m.id)).toEqual({ slug: "student", pendingId: ukId });
 
     historyFailsFor.delete(m.id);
     await stripe.applySettlement(paid);
+    await stripe.applySettlement(paid);
+    const [after] = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, m.id));
+    expect(after!.stripeSubscriptionId).toBe("sub_retry_move");
     expect(await tierOf(m.id)).toEqual({ slug: "uk-member", pendingId: null });
     const history = await db.select().from(schema.membershipTierChanges).where(and(eq(schema.membershipTierChanges.memberId, m.id), eq(schema.membershipTierChanges.toTierId, ukId)));
-    expect(history).toHaveLength(1);
+    expect(history).toHaveLength(2); // One older move and one paid move.
   });
 
   it("card capture with a move waiting subscribes them on the new tier's Price", async () => {

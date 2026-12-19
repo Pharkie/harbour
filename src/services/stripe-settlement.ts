@@ -1,10 +1,10 @@
 import type Stripe from "stripe";
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { baseUrl } from "../lib/env.js";
 import { UUID_RE } from "../lib/ids.js";
-import { accreditationSubmissions, authCredentials, pendingJoinNames, auditLog, contributions, paymentDisputes, giftAidDeclarations, members, membershipPeriods, memberships, membershipTierChanges, membershipTiers } from "../db/schema/index.js";
+import { accreditationSubmissions, authCredentials, pendingJoinNames, auditLog, contributions, paymentDisputes, giftAidDeclarations, members, membershipPeriods, memberships, membershipTiers } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
 
 import { recordAudit } from "./audit.js";
@@ -468,16 +468,17 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
     // ahead of the renewal, adopted early) leaves the move for the renewal.
     const forPending = existing[0].pendingTierId != null && s.tierId === existing[0].pendingTierId;
     const periodAhead = existing[0].currentPeriodEnd != null && existing[0].currentPeriodEnd.getTime() > Date.now();
-    const pendingPaid = forPending && !periodAhead;
+    const pendingPaid = held !== s.subscriptionId && forPending && !periodAhead;
     // A subscription already held has had its bought tier recorded. A later
     // staff tier change or waiting move takes precedence over this Session's
-    // original tier. Still finish a matching, paid pending move below if the
-    // first delivery stopped after stamping the subscription.
+    // original tier. A paid pending move and the subscription stamp commit
+    // together, so a retry never needs to write tier or pending move columns.
     const tierCols = held === s.subscriptionId || forPending
       ? {}
       : { ...(s.tierId ? { tierId: s.tierId } : {}), ...(existing[0].pendingTierId && s.tierId ? NO_PENDING_MOVE : {}) };
     const row = existing[0];
-    const written = await db.transaction(async (tx) => {
+    const pendingTierMoves = pendingPaid ? await import("./pending-tier-move.js") : null;
+    const { activated, pendingMove } = await db.transaction(async (tx) => {
       const activated = await tx
         .update(memberships)
         .set({ status: "active", stripeSubscriptionId: s.subscriptionId, renewalType: "auto", updatedAt: new Date(), ...(startNow ? { startedAt: new Date() } : {}), ...tierCols })
@@ -486,9 +487,12 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
           holder ? eq(memberships.memberId, holder) : undefined,
           held ? eq(memberships.stripeSubscriptionId, held) : isNull(memberships.stripeSubscriptionId),
           sql`${memberships.failedRenewalSubscriptionId} is distinct from ${s.subscriptionId}`,
+          pendingPaid ? eq(memberships.pendingTierId, row.pendingTierId!) : undefined,
         ))
         .returning({ id: memberships.id });
-      if (!activated.length || !startNow || row.status !== "pending") return activated;
+      if (!activated.length) return { activated, pendingMove: null };
+      const pendingMove = pendingTierMoves ? await pendingTierMoves.applyPendingTierMoveInTransaction(tx, row.id, { expectedPendingId: row.pendingTierId! }) : null;
+      if (!startNow || row.status !== "pending") return { activated, pendingMove };
 
       // Only the first successful activation can consume the proposed names.
       // A duplicate delivery, a losing payment or a different membership cannot.
@@ -503,25 +507,10 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
           ))),
         ));
       }
-      return activated;
+      return { activated, pendingMove };
     });
-    if (!written.length) return applySettlement(s);
-    if (pendingPaid) {
-      // A move OFF the bought tier since Checkout means the matching pending
-      // tier is a later change back to it. Only the next renewal can apply it.
-      // With no Session timestamp, any such history takes precedence.
-      const movedSince = held === s.subscriptionId && s.tierId
-        ? await db.select({ id: membershipTierChanges.id }).from(membershipTierChanges).where(and(
-            eq(membershipTierChanges.membershipId, row.id),
-            eq(membershipTierChanges.fromTierId, s.tierId),
-            s.occurredAt ? gte(membershipTierChanges.changedAt, s.occurredAt) : undefined,
-          )).limit(1)
-        : [];
-      if (!movedSince.length) {
-        const { applyPendingTierMove } = await import("./pending-tier-move.js");
-        await applyPendingTierMove(row.id);
-      }
-    }
+    if (!activated.length) return applySettlement(s);
+    if (pendingTierMoves) await pendingTierMoves.completePendingTierMove(pendingMove);
     await recordActivationOn(holder, s);
     if (holder) await cancelMandates(holder, superseded, "activation");
     await completeActivation(s.subscriptionId, holder);
