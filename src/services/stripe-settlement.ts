@@ -469,7 +469,11 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
     const forPending = existing[0].pendingTierId != null && s.tierId === existing[0].pendingTierId;
     const periodAhead = existing[0].currentPeriodEnd != null && existing[0].currentPeriodEnd.getTime() > Date.now();
     const pendingPaid = forPending && !periodAhead;
-    const tierCols = forPending
+    // A subscription already held has had its bought tier recorded. A later
+    // staff tier change or waiting move takes precedence over this Session's
+    // original tier. Still finish a matching, paid pending move below if the
+    // first delivery stopped after stamping the subscription.
+    const tierCols = held === s.subscriptionId || forPending
       ? {}
       : { ...(s.tierId ? { tierId: s.tierId } : {}), ...(existing[0].pendingTierId && s.tierId ? NO_PENDING_MOVE : {}) };
     const row = existing[0];

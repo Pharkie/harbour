@@ -188,6 +188,47 @@ describe.skipIf(!hasDb)("a waiting move off a student tier, with Stripe live (in
     expect(r.pendingId).toBe(ukId);
   });
 
+  it("replaying an activation preserves the tier staff subsequently changed and their next waiting move", async () => {
+    const m = await aStudent({ periodEnd: new Date(Date.now() + 60 * DAY) });
+    const paid = { kind: "activate_membership", subscriptionId: "sub_paid", customerId: "cus_paid", memberId: m.id, tierId: ukId, rejoinMemberId: null, rejoinMarketingOptIn: false, occurredAt: new Date() } as const;
+    await stripe.applySettlement(paid);
+    expect((await tierOf(m.id)).slug).toBe("uk-member");
+
+    await membership.changeMembershipTier(admin, m.id, { toSlug: "student" });
+    await stripe.applySettlement(paid);
+    expect(await tierOf(m.id)).toEqual({ slug: "student", pendingId: null });
+
+    const [other] = await db.insert(schema.membershipTiers).values({ slug: "overseas", name: "Overseas member", pricePennies: 4500, billingInterval: "year", stripePriceId: "price_overseas" }).returning();
+    await membership.changeMembershipTier(admin, m.id, { toSlug: "overseas" });
+    const [before] = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, m.id));
+    expect(before!.pendingTierId).toBe(other!.id);
+
+    await stripe.applySettlement(paid);
+    const [after] = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, m.id));
+    expect(await tierOf(m.id)).toEqual({ slug: "student", pendingId: other!.id });
+    expect(after!.pendingTierAfter).toEqual(before!.pendingTierAfter);
+    expect(after!.pendingTierPriorPriceId).toEqual(before!.pendingTierPriorPriceId);
+    expect(subPrice.get("sub_paid")).toBe("price_overseas");
+  });
+
+  it("a retry still completes the paid pending move if its history write failed after activation", async () => {
+    const m = await aStudent({ periodEnd: new Date(Date.now() + 10 * DAY) });
+    await membership.changeMembershipTier(admin, m.id, { toSlug: "uk-member" });
+    await db.update(schema.memberships).set({ currentPeriodEnd: new Date(Date.now() - 4 * DAY) }).where(eq(schema.memberships.memberId, m.id));
+    const paid = { kind: "activate_membership", subscriptionId: "sub_retry_move", customerId: "cus_retry", memberId: m.id, tierId: ukId, rejoinMemberId: null, rejoinMarketingOptIn: false, occurredAt: new Date() } as const;
+    historyFailsFor.add(m.id);
+    await expect(stripe.applySettlement(paid)).rejects.toThrow("history write refused");
+    const [row] = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, m.id));
+    expect(row!.stripeSubscriptionId).toBe("sub_retry_move");
+    expect(await tierOf(m.id)).toEqual({ slug: "student", pendingId: ukId });
+
+    historyFailsFor.delete(m.id);
+    await stripe.applySettlement(paid);
+    expect(await tierOf(m.id)).toEqual({ slug: "uk-member", pendingId: null });
+    const history = await db.select().from(schema.membershipTierChanges).where(and(eq(schema.membershipTierChanges.memberId, m.id), eq(schema.membershipTierChanges.toTierId, ukId)));
+    expect(history).toHaveLength(1);
+  });
+
   it("card capture with a move waiting subscribes them on the new tier's Price", async () => {
     const m = await aStudent({ periodEnd: new Date(Date.now() + 60 * DAY), customer: "cus_stu" });
     await membership.changeMembershipTier(admin, m.id, { toSlug: "uk-member" });
