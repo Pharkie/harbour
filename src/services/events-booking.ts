@@ -16,7 +16,7 @@ import { saleLastDay, saleOver } from "../lib/event-tiers.js";
 import { excoCompApplies } from "../lib/event-comp.js";
 import { bookableBy } from "../lib/event-price.js";
 import { withoutTitle } from "../lib/member-name.js";
-import { isStripeConfigured } from "./stripe.js";
+import { closeEarlierCheckout, isStripeConfigured } from "./stripe.js";
 import { isOnExco } from "./committee.js";
 import { cleanDietary, eventAsksDietary } from "../lib/dietary.js";
 import { londonDayKey } from "../lib/format.js";
@@ -112,6 +112,44 @@ export async function holdsMemberRate(
     )
     .limit(1);
   return row != null;
+}
+
+/** This member's own unpaid member-rate holds on the event: the ticket money
+ *  ids, each a place held while its buyer is on Stripe's page. */
+async function ownMemberRateHolds(conn: BookingTx, eventId: string, memberId: string): Promise<string[]> {
+  const rows = await conn
+    .select({ id: contributions.id })
+    .from(eventTickets)
+    .innerJoin(eventTicketTypes, eq(eventTicketTypes.id, ticketTypeOf()))
+    .innerJoin(contributions, eq(contributions.id, eventTickets.contributionId))
+    .where(
+      and(
+        eq(eventTickets.eventId, eventId),
+        eq(eventTickets.memberId, memberId),
+        isNull(eventTickets.cancelledAt),
+        eq(eventTicketTypes.audience, "members"),
+        eq(contributions.status, "pending"),
+      ),
+    );
+  return [...new Set(rows.map((r) => r.id))];
+}
+
+/** Release a hold whose Stripe page is closed: the seat, its money and any gift
+ *  carried by the same Session. Reuses the seat-hold release, which touches
+ *  nothing settled. */
+async function releaseHold(conn: BookingTx, ticketContributionId: string): Promise<void> {
+  const [c] = await conn.select({ metadata: contributions.metadata }).from(contributions).where(eq(contributions.id, ticketContributionId)).limit(1);
+  const sessionId = typeof c?.metadata?.checkoutSessionId === "string" ? c.metadata.checkoutSessionId : null;
+  const ids = [ticketContributionId];
+  if (sessionId) {
+    const sameSession = await conn
+      .select({ id: contributions.id })
+      .from(contributions)
+      .where(and(eq(contributions.status, "pending"), sql`${contributions.metadata}->>'checkoutSessionId' = ${sessionId}`));
+    for (const r of sameSession) if (!ids.includes(r.id)) ids.push(r.id);
+  }
+  const { releaseExpiredBooking } = await import("./event-seat-hold.js");
+  await releaseExpiredBooking(ids, { sessionId, via: "cancel" });
 }
 
 /** A published event's slug, for the routes that know it only by id. */
@@ -253,6 +291,11 @@ export type BookResult =
         /** A declared rate, and the booker did not tick that they are eligible. */
         | "needs_declaration"
         | "bad_ticket"
+        /** The member's earlier Checkout turned out to be paid: they already
+         *  hold the place. */
+        | "already_booked"
+        /** Stripe could not say whether their earlier Checkout was paid. */
+        | "payment_unavailable"
         | "need_contact"
         /** A signed-out booker's email fails `isEmailAddress`. */
         | "bad_email"
@@ -489,7 +532,7 @@ export async function bookEvent(
   // 🛑 A STUDENT MEMBERS' RATE IS CHECKED AGAINST THE ACCOUNT: a current
   // membership on a training tier (`hasCurrentStudentMembership`). Asked only
   // where the event has such a rate, so no other booking pays for the query.
-  const memberRate = isMember && !(await holdsMemberRate(eventId, memberId, { countHolds: true }));
+  const memberRate = isMember && !(await holdsMemberRate(eventId, memberId));
   const isStudent = isMember && tiers.some((t) => t.studentMembersOnly) && (await isCurrentStudentMember(actor));
   // A student rate with no places left is no longer theirs, and the public rate
   // opens to them (lib/event-price.ts `bookableBy`). Counted only for a student
@@ -604,12 +647,25 @@ export async function bookEvent(
     // advisory lock queues them: the second asks again below, after the first
     // has committed. Taken before the event's row lock, always in this order.
     if (memberId) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`book:${eventId}:${memberId}`}, 0))`);
-    if (memberId && tier.audience === "members" && (await holdsMemberRate(eventId, memberId, { countHolds: true, conn: tx }))) {
-      return { refused: "bad_ticket" as const };
+    // 🛑 ONE MEMBER-RATE HOLD PER PERSON AND EVENT, and a retry is not refused.
+    // An earlier unpaid member-rate hold (a second tab, or Back from Stripe's
+    // page, which releases nothing) has its Stripe page closed first, as the
+    // recording and fee paths do (`closeEarlierCheckout`): paid, it is settled
+    // and this is a second member rate; unknown, nobody is charged twice on a
+    // guess; clear, the hold is released and this booking carries on.
+    if (memberId && tier.audience === "members") {
+      for (const holdId of await ownMemberRateHolds(tx, eventId, memberId)) {
+        const earlier = await closeEarlierCheckout(holdId);
+        if (earlier === "paid") return { refused: "already_booked" as const };
+        if (earlier === "unknown") return { refused: "payment_unavailable" as const };
+        await releaseHold(tx, holdId);
+      }
+      if (await holdsMemberRate(eventId, memberId, { conn: tx })) return { refused: "bad_ticket" as const };
     }
-    // The comp is asked again too. If the other press took it, this one is an
-    // ordinary booking at the tier's price.
-    if (compPlaces > 0 && (await ownTicketsFor(eventId, memberId, { countHolds: true, conn: tx })).count > 0) {
+    // The comp is asked again too. If the other press took it (its row is
+    // written settled, so the plain read sees it), this press is an ordinary
+    // booking at the tier's price, as a second sequential press already is.
+    if (compPlaces > 0 && (await ownTicketsFor(eventId, memberId, { conn: tx })).count > 0) {
       compPlaces = 0;
       chargeablePennies = pricePennies;
       if (chargeablePennies > 0 && !isStripeConfigured()) return { refused: "payments_not_live" as const };

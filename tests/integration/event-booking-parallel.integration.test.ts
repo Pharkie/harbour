@@ -46,25 +46,50 @@ describe.skipIf(!hasDb)("booking presses in parallel (integration)", () => {
   const live = (eventId: string) =>
     db.select().from(schema.eventTickets).where(and(eq(schema.eventTickets.eventId, eventId), isNull(schema.eventTickets.cancelledAt)));
 
-  it("paid member rate pressed in several tabs gives one place; the rest are refused", async () => {
+  it("paid member rate pressed in several tabs leaves exactly one live member-rate place", async () => {
     const ev = await event(3000);
     const actor = await member();
 
     const results = await Promise.all(Array.from({ length: PRESSES }, () => events.bookEvent(actor, ev.id, { ticketLabel: "Member" })));
 
-    expect(results.filter((r) => r.ok)).toHaveLength(1);
-    expect(results.filter((r) => !r.ok).every((r) => !r.ok && r.reason === "bad_ticket")).toBe(true);
+    // Each press finds the earlier hold, closes it (no Session was ever opened
+    // here, so it is clear) and releases it; the last one stands.
+    expect(results.every((r) => r.ok)).toBe(true);
     expect((await live(ev.id)).filter((t) => t.ticketType === "Member")).toHaveLength(1);
   });
 
-  it("a hold backed out of gives the member rate back", async () => {
+  it("an abandoned hold is released by a retry, which is not refused", async () => {
     const ev = await event(3000);
     const actor = await member();
-    const first = await events.bookEvent(actor, ev.id, { ticketLabel: "Member" });
-    expect(first.ok).toBe(true);
-    expect(await events.bookEvent(actor, ev.id, { ticketLabel: "Member" })).toEqual({ ok: false, reason: "bad_ticket" });
-    if (first.ok) await events.releaseUnpaidBooking(actor, ev.id, first, "stripe_error");
     expect((await events.bookEvent(actor, ev.id, { ticketLabel: "Member" })).ok).toBe(true);
+    expect((await events.bookEvent(actor, ev.id, { ticketLabel: "Member" })).ok).toBe(true);
+    expect((await live(ev.id)).filter((t) => t.ticketType === "Member")).toHaveLength(1);
+  });
+
+  it("a Member press and a Standard press at once never leave two member-rate places", async () => {
+    const ev = await event(3000);
+    const actor = await member();
+    const results = await Promise.all([
+      events.bookEvent(actor, ev.id, { ticketLabel: "Member" }),
+      events.bookEvent(actor, ev.id, { ticketLabel: "Standard" }),
+      events.bookEvent(actor, ev.id, { ticketLabel: "Member" }),
+      events.bookEvent(actor, ev.id, { ticketLabel: "Standard" }),
+    ]);
+    expect(results.some((r) => r.ok)).toBe(true);
+    expect((await live(ev.id)).filter((t) => t.ticketType === "Member").length).toBeLessThanOrEqual(1);
+  });
+
+  it("the committee's free place pressed in parallel on a members' tier is free once", async () => {
+    const ev = await event(3000);
+    const actor = await member();
+    const [pos] = await db.insert(schema.committeePositions).values({ title: "Chair", grouping: "exec" }).returning({ id: schema.committeePositions.id });
+    await db.insert(schema.committeeAppointments).values({ positionId: pos!.id, memberId: actor.id });
+
+    const results = await Promise.all(Array.from({ length: PRESSES }, () => events.bookEvent(actor, ev.id, { ticketLabel: "Member" })));
+
+    const freeOnes = (await db.select().from(schema.eventTickets).where(eq(schema.eventTickets.eventId, ev.id))).filter((t) => t.pricePennies === 0);
+    expect(results.some((r) => r.ok)).toBe(true);
+    expect(freeOnes.length).toBeLessThanOrEqual(1);
   });
 
   it("the committee's free place pressed in parallel is free once; the rest are charged", async () => {
