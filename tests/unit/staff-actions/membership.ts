@@ -32,7 +32,8 @@ export const MEMBERSHIP_ACTIONS: Record<string, Record<string, Entry>> = {
   "membership-tiers": { listAdminTiers: "People read", tiersScreenState: "People read", createTier: "settings edit", updateTier: "settings edit", reorderTiers: "settings edit" },
   "membership": { startJoin: "self", setOwnAutoRenewal: "self", ownBillingPortalUrl: "self", ownCardCaptureUrl: "self", ownRenewalFacts: "self", claimOwnCardSetup: "self",
     changeMembershipTier: "person.membership edit", turnOffAutoRenewalForMember: "person.membership edit", getStudentCheck: "self", answerStudentCheck: "self", applyStudentTierMove: "self" },
-  "pending-tier-move": { applyPendingTierMove: "none", cancelPendingTierMove: "person.membership edit", applyPendingTierMoveNow: "person.membership edit" },
+  // The transaction helper is internal to the already gated move and settlement.
+  "pending-tier-move": { applyPendingTierMove: "none", applyPendingTierMoveInTransaction: "none", cancelPendingTierMove: "person.membership edit", applyPendingTierMoveNow: "person.membership edit" },
   "reflection": { getReflectionFile: "self" },
   "stripe-refunds": { refundContribution: "none" },
   "tier-archive": { planTierArchive: "settings edit", archiveTier: "settings edit", restoreTier: "settings edit" },
