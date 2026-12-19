@@ -58,10 +58,10 @@ const notJustHeld = () => or(isNull(eventTickets.contributionId), ne(contributio
 export async function ownTicketsFor(
   eventId: string,
   memberId: string | null | undefined,
-  opts: { countHolds?: boolean } = {},
+  opts: { countHolds?: boolean; conn?: BookingTx | typeof db } = {},
 ): Promise<{ count: number; firstBookedAt: Date | null }> {
   if (!memberId || !UUID_RE.test(eventId)) return { count: 0, firstBookedAt: null };
-  const rows = await db
+  const rows = await (opts.conn ?? db)
     .select({ createdAt: eventTickets.createdAt })
     .from(eventTickets)
     .leftJoin(contributions, eq(contributions.id, eventTickets.contributionId))
@@ -84,9 +84,16 @@ export async function ownTicketsFor(
  * panel does not offer the member rate a second time. A cancelled place gives
  * it back, and a place only held for payment never took it (`notJustHeld`).
  */
-export async function holdsMemberRate(eventId: string, memberId: string | null | undefined): Promise<boolean> {
+export async function holdsMemberRate(
+  eventId: string,
+  memberId: string | null | undefined,
+  /** `countHolds`: a place held for payment counts too. Asked by `bookEvent`
+   *  alone, so a second tab cannot open a second member-rate Session while the
+   *  first is unpaid; the event page and the "back out" path leave it off. */
+  opts: { countHolds?: boolean; conn?: BookingTx | typeof db } = {},
+): Promise<boolean> {
   if (!memberId || !UUID_RE.test(eventId)) return false;
-  const [row] = await db
+  const [row] = await (opts.conn ?? db)
     .select({ id: eventTickets.id })
     .from(eventTickets)
     .innerJoin(eventTicketTypes, eq(eventTicketTypes.id, ticketTypeOf()))
@@ -100,7 +107,7 @@ export async function holdsMemberRate(eventId: string, memberId: string | null |
         // `audience: "members"` too (lib/ticket-audience.ts), so a place at
         // either uses up the member rate for this event.
         eq(eventTicketTypes.audience, "members"),
-        notJustHeld(),
+        opts.countHolds ? undefined : notJustHeld(),
       ),
     )
     .limit(1);
@@ -482,7 +489,7 @@ export async function bookEvent(
   // 🛑 A STUDENT MEMBERS' RATE IS CHECKED AGAINST THE ACCOUNT: a current
   // membership on a training tier (`hasCurrentStudentMembership`). Asked only
   // where the event has such a rate, so no other booking pays for the query.
-  const memberRate = isMember && !(await holdsMemberRate(eventId, memberId));
+  const memberRate = isMember && !(await holdsMemberRate(eventId, memberId, { countHolds: true }));
   const isStudent = isMember && tiers.some((t) => t.studentMembersOnly) && (await isCurrentStudentMember(actor));
   // A student rate with no places left is no longer theirs, and the public rate
   // opens to them (lib/event-price.ts `bookableBy`). Counted only for a student
@@ -537,7 +544,7 @@ export async function bookEvent(
   //
   // The category test comes FIRST because it is the cheap one: an excluded event
   // asks neither the committee table nor the ticket table.
-  const compPlaces =
+  let compPlaces =
     memberId && excoCompApplies(ev.category, await committeeTicketScope()) && (await isOnExco(memberId)) && (await ownTicketsFor(eventId, memberId)).count === 0
       ? 1
       : 0;
@@ -584,13 +591,29 @@ export async function bookEvent(
   // the alternative is a booking that quietly drops what someone meant to give.
   // What is owed is the place's price, or nothing where it is the committee's
   // free place.
-  const chargeablePennies = compPlaces > 0 ? 0 : pricePennies;
+  let chargeablePennies = compPlaces > 0 ? 0 : pricePennies;
   if ((chargeablePennies > 0 || donationPennies > 0) && !isStripeConfigured()) return { ok: false, reason: "payments_not_live" };
 
   // One transaction: the contribution (the money record) and the ticket (the
   // seat) must both exist or neither — a crash between them would otherwise
   // orphan a payment with no seat, or seat someone with no payment record.
   const written = await db.transaction(async (tx) => {
+    // 🛑 ONE PERSON AT A TIME PER EVENT. The member rate and the committee's free
+    // place are each once per member per event, decided by a read above and
+    // written here, so two presses (two tabs) would both pass the read. The
+    // advisory lock queues them: the second asks again below, after the first
+    // has committed. Taken before the event's row lock, always in this order.
+    if (memberId) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`book:${eventId}:${memberId}`}, 0))`);
+    if (memberId && tier.audience === "members" && (await holdsMemberRate(eventId, memberId, { countHolds: true, conn: tx }))) {
+      return { refused: "bad_ticket" as const };
+    }
+    // The comp is asked again too. If the other press took it, this one is an
+    // ordinary booking at the tier's price.
+    if (compPlaces > 0 && (await ownTicketsFor(eventId, memberId, { countHolds: true, conn: tx })).count > 0) {
+      compPlaces = 0;
+      chargeablePennies = pricePennies;
+      if (chargeablePennies > 0 && !isStripeConfigured()) return { refused: "payments_not_live" as const };
+    }
     // 🛑 THE ROOM IS COUNTED HERE, UNDER THE EVENT'S ROW LOCK, BEFORE ANYTHING
     // IS WRITTEN. The checks above answer early; this one is the authority:
     // every booking on this event queues on its row and counts after the one
