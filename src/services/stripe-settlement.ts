@@ -14,6 +14,7 @@ import { getStripe, isStripeConfigured } from "./stripe-client.js";
 import { ONE_PAYMENT, onePaymentOf, refundSecondPayment, refundSecondPaymentLine, repeatPurchaseOf, secondFeePaymentOf } from "./stripe-refunds.js";
 import { asString, idOf, subscriptionPeriodEnd, type Settlement } from "./stripe-settlement-plan.js";
 import { cancelMandates, fileSupersededMandate, invoicePaymentIntent, isStaleActivation, recordActivationOn, refundSecondSubscription, refuseIfSuperseded, secondSubscriptionOf, subscriptionHolder, supersededMandateIds } from "./stripe-mandates.js";
+import { contributionsOwed, fileAmountMismatch, matchesWhatWasOwed, tierOwed } from "./stripe-settlement-amount.js";
 import { sendCardUpdateReminder, sendMembershipRenewalReceipt, sendMembershipWelcome, sendRenewalConfirmationAsk } from "./stripe-settlement-emails.js";
 
 // ── Settlement: the applier ──────────────────────────────────────────────────
@@ -173,7 +174,8 @@ async function reinstateIfRejoining(s: Extract<Settlement, { kind: "activate_mem
 const CLEAR_PAYMENT_ACTION = { paymentActionRequiredAt: null, paymentActionInvoiceId: null, paymentActionUrl: null } as const;
 
 /** What `applySettlement` reports: the settlement's kind and the rows it changed. */
-type Applied = { applied: Settlement["kind"]; changed: number };
+/** `refused`: not settled, because the payment did not match what was owed. */
+type Applied = { applied: Settlement["kind"]; changed: number; refused?: "amount_mismatch" };
 
 /** Apply a settlement to the DB. Idempotent: re-delivered events are safe. */
 export async function applySettlement(s: Settlement): Promise<Applied> {
@@ -210,6 +212,17 @@ export async function applySettlement(s: Settlement): Promise<Applied> {
 
 /** `applySettlement` for a `settle_contribution` settlement. */
 async function applySettleContribution(s: Extract<Settlement, { kind: "settle_contribution" }>): Promise<Applied> {
+  // 🛑 WHAT THE SESSION CHARGED MUST BE WHAT THE ROWS WERE OWED, before any row
+  // moves. A mismatch is refused and filed for the office; the rows stay as
+  // they are. (`undefined` only on a settlement built by hand: the plan always
+  // sets the fields, null when Stripe sent none, and null is refused.)
+  if (s.amountTotalPennies !== undefined || s.currency !== undefined) {
+    const { exists, owed, memberId } = await contributionsOwed([s.contributionId, ...(s.alsoContributionIds ?? [])]);
+    if (exists && !matchesWhatWasOwed(owed, s)) {
+      await fileAmountMismatch({ effect: s.kind, memberId, expected: owed, paid: s, ref: { contributionId: s.contributionId, paymentIntentId: s.paymentIntentId } });
+      return { applied: s.kind, changed: 0, refused: "amount_mismatch" };
+    }
+  }
   // Only flip a row not yet settled, so a re-delivered webhook is a no-op.
   // 🛑 NOR ONE REFUNDED SINCE: the success page opened again, or Stripe
   // redelivering, would otherwise mark money already given back as taken.
@@ -364,6 +377,19 @@ async function failedRenewalHolder(subscriptionId: string) {
 
 /** `applySettlement` for a `activate_membership` settlement. */
 async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_membership" }>): Promise<Applied> {
+  // 🛑 THE SESSION MUST HAVE CHARGED THE TIER'S PRICE (see `applySettleContribution`).
+  if (s.amountTotalPennies !== undefined || s.currency !== undefined) {
+    // What this Session was opened to charge (its own metadata), else the tier's
+    // price now. A Session naming no tier cannot be checked, so it is refused. One
+    // naming a tier that does not exist is left to fail the foreign key as before,
+    // which Stripe retries (it is not a price to compare).
+    const stamped = s.owedPennies != null && s.owedCurrency ? { pennies: s.owedPennies, currency: s.owedCurrency } : null;
+    const owed = stamped ?? (s.tierId ? await tierOwed(s.tierId) : null);
+    if (!s.tierId || (owed && !matchesWhatWasOwed(owed, s))) {
+      await fileAmountMismatch({ effect: s.kind, memberId: s.memberId, expected: owed, paid: s, ref: { tierId: s.tierId, subscriptionId: s.subscriptionId } });
+      return { applied: s.kind, changed: 0, refused: "amount_mismatch" };
+    }
+  }
   if (await failedRenewalHolder(s.subscriptionId)) return { applied: s.kind, changed: 0 };
   const holder = s.memberId ?? (await subscriptionHolder(s.subscriptionId));
   await reinstateIfRejoining(s);
@@ -584,6 +610,7 @@ async function applyStartAutorenewal(s: Extract<Settlement, { kind: "start_autor
       sub: memberships.stripeSubscriptionId,
       periodEnd: memberships.currentPeriodEnd,
       priceId: membershipTiers.stripePriceId,
+      currency: membershipTiers.currency,
     })
     .from(memberships)
     // 🛑 A staff move waiting for the renewal prices the subscription: the
@@ -658,7 +685,11 @@ async function applyStartAutorenewal(s: Extract<Settlement, { kind: "start_autor
         default_payment_method: paymentMethodId,
         billing_cycle_anchor: anchor,
         proration_behavior: "none",
-        metadata: { memberId: s.memberId, tierId: ms.tierId },
+        // `owedPennies: 0`: nothing is charged now (the first invoice is the
+        // £0 one before the anchor), and an invoice that overtakes the row's
+        // subscription stamp is adopted and checked against THIS, not the
+        // tier's price (`applyActivateMembership`).
+        metadata: { memberId: s.memberId, tierId: ms.tierId, owedPennies: "0", owedCurrency: ms.currency },
       },
       { idempotencyKey: `card-setup-${s.setupIntentId}` },
     );
@@ -736,6 +767,12 @@ async function applyRenewMembership(s: Extract<Settlement, { kind: "renew_member
         rejoinMemberId: null,
         rejoinMarketingOptIn: false,
         occurredAt: s.occurredAt ?? null,
+        // The first invoice is the payment: it is checked like the Session's, or a
+        // refused Session would be activated by its invoice. (`currency` undefined
+        // is a settlement built by hand, which carries no amount to check.)
+        ...(s.currency !== undefined
+          ? { amountTotalPennies: s.amountPaidPennies, currency: s.currency, owedPennies: s.subscriptionOwedPennies ?? null, owedCurrency: s.subscriptionOwedCurrency ?? null }
+          : {}),
       });
       renewHolder = await subscriptionHolder(s.subscriptionId);
     }

@@ -945,7 +945,7 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       it("a paid Checkout is settled first, so the merge sees two current memberships and refuses", async () => {
         const survivor = await aMemberWith("live10@example.org", { status: "active", endsAt: new Date(now.getTime() + 100 * DAY) });
         const merged = await aMemberWith("dupe10@example.org", { status: "lapsed" });
-        await openFor(merged, "cs_paid", { id: "cs_paid", status: "complete", mode: "subscription", payment_status: "paid", subscription: "sub_paid", customer: "cus_p", metadata: { memberId: merged, tierId }, created: Math.floor(Date.now() / 1000) });
+        await openFor(merged, "cs_paid", { id: "cs_paid", status: "complete", mode: "subscription", payment_status: "paid", subscription: "sub_paid", customer: "cus_p", metadata: { memberId: merged, tierId }, amount_total: 5000, currency: "gbp", created: Math.floor(Date.now() / 1000) });
 
         await expect(merge(survivor, merged)).rejects.toThrow(/Both records hold a current membership/);
 
@@ -1394,6 +1394,8 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
         subscription: "sub_paid_join",
         customer: "cus_paid_join",
         metadata: { memberId: id, tierId },
+        amount_total: 5000,
+        currency: "gbp",
         created: Math.floor(Date.now() / 1000),
       });
       const erase = await import("../../src/services/member-erase.js");

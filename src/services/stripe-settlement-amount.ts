@@ -1,0 +1,109 @@
+import { and, eq, inArray, sql } from "drizzle-orm";
+
+import { db } from "../db/client.js";
+import { auditLog, contributions, members, membershipTiers } from "../db/schema/index.js";
+import { nameOf } from "../lib/member-name.js";
+
+import { recordAuditIn } from "./audit.js";
+
+// ── Settlement: does the money match what was owed? ─────────────────────────
+// A signed `checkout.session.completed` proves Stripe sent it, not that the
+// Session is one Harbour opened for the amount on the row it names. This is
+// the comparison the applier makes before it settles; a mismatch is refused
+// and filed for the office (`payment.amount_mismatch`), and the row is left as
+// it was.
+//
+// Every Session Harbour opens charges exactly the row's `amountPennies`, or the
+// sum of the rows a combined Checkout carries, or the tier's price: one
+// quantity, no discount, no tax, no adjustable amount (docs in the PR that
+// added this list each kind). A donation's amount is the payer's, typed
+// BEFORE Checkout and stored on the row, so it matches too.
+
+type Expected = { pennies: number; currency: string };
+type Paid = { amountTotalPennies?: number | null; currency?: string | null };
+
+/** Equal amount and currency. A Session that reported no amount cannot be
+ *  verified, so it is a mismatch. */
+export function matchesWhatWasOwed(expected: Expected | null, paid: Paid): boolean {
+  if (!expected) return false;
+  if (typeof paid.amountTotalPennies !== "number" || paid.amountTotalPennies !== expected.pennies) return false;
+  return (paid.currency ?? "").toLowerCase() === expected.currency.toLowerCase();
+}
+
+/**
+ * What the contributions a Checkout carries add up to, or null when one of them
+ * is missing (released since, or never ours) or they differ in currency.
+ * `exists` is false when the primary row is not there at all: nothing to settle
+ * and nothing to compare, as before.
+ */
+export async function contributionsOwed(ids: string[]): Promise<{ exists: boolean; owed: Expected | null; memberId: string | null }> {
+  const rows = await db
+    .select({ id: contributions.id, amountPennies: contributions.amountPennies, currency: contributions.currency, memberId: contributions.memberId })
+    .from(contributions)
+    .where(inArray(contributions.id, ids));
+  const primary = rows.find((r) => r.id === ids[0]);
+  if (!primary) return { exists: false, owed: null, memberId: null };
+  const sameCurrency = rows.every((r) => r.currency.toLowerCase() === primary.currency.toLowerCase());
+  const owed = rows.length === new Set(ids).size && sameCurrency ? { pennies: rows.reduce((n, r) => n + r.amountPennies, 0), currency: primary.currency } : null;
+  return { exists: true, owed, memberId: primary.memberId };
+}
+
+/** The tier's price, or null when the tier does not exist. */
+export async function tierOwed(tierId: string | null): Promise<Expected | null> {
+  if (!tierId) return null;
+  const [t] = await db.select({ pricePennies: membershipTiers.pricePennies, currency: membershipTiers.currency }).from(membershipTiers).where(eq(membershipTiers.id, tierId)).limit(1);
+  return t ? { pennies: t.pricePennies, currency: t.currency } : null;
+}
+
+/**
+ * Refuse: log at error level and file `payment.amount_mismatch` where the
+ * office reads payments, naming only the Stripe and Harbour identifiers needed
+ * to reconcile (the payment is real; the office decides, in Stripe, whether to
+ * refund it).
+ */
+export async function fileAmountMismatch(input: {
+  effect: string;
+  memberId: string | null;
+  expected: Expected | null;
+  paid: Paid;
+  ref: Record<string, string | null | undefined>;
+}): Promise<void> {
+  let subjectLabel: string | null = null;
+  if (input.memberId) {
+    const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, input.memberId)).limit(1);
+    subjectLabel = m ? nameOf(m) : null;
+  }
+  // ONCE PER PAYMENT: the webhook, the return-page claim and the daily sweeps
+  // all see the same refused payment, usually within the same second. Keyed on
+  // the payment intent or subscription, else the contribution. The advisory lock
+  // (held to the end of the transaction, no migration needed) makes the
+  // look-then-file atomic, so two concurrent refusals cannot both file.
+  const [key, value] = (["paymentIntentId", "subscriptionId", "contributionId"] as const).map((k) => [k, input.ref[k]] as const).find(([, v]) => v != null) ?? [null, null];
+  const filed = await db.transaction(async (tx) => {
+    if (key && value) {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`payment.amount_mismatch:${key}:${value}`}))`);
+      const [seen] = await tx
+        .select({ id: auditLog.id })
+        .from(auditLog)
+        .where(and(eq(auditLog.action, "payment.amount_mismatch"), sql`${auditLog.detail}->>${key} = ${value}`))
+        .limit(1);
+      if (seen) return false;
+    }
+    await recordAuditIn(tx, {
+      actor: null,
+      action: "payment.amount_mismatch",
+      subjectId: input.memberId,
+      subjectLabel,
+      detail: {
+        effect: input.effect,
+        expectedPennies: input.expected?.pennies ?? null,
+        expectedCurrency: input.expected?.currency ?? null,
+        paidPennies: input.paid.amountTotalPennies ?? null,
+        paidCurrency: input.paid.currency ?? null,
+        ...Object.fromEntries(Object.entries(input.ref).filter(([, v]) => v != null)),
+      },
+    });
+    return true;
+  });
+  if (filed) console.error("[stripe] settlement refused: the payment does not match what was owed. The Stripe payment is held and a refused subscription stays live; the office reconciles it from the audit trail.", { effect: input.effect, expected: input.expected, paid: input.paid, ...input.ref });
+}

@@ -431,7 +431,7 @@ describe.skipIf(!hasDb)("card capture for a member Stripe has never heard of (in
         default_payment_method: "pm_saved",
         billing_cycle_anchor: Math.floor(renews.getTime() / 1000),
         proration_behavior: "none",
-        metadata: { memberId: m.id, tierId },
+        metadata: { memberId: m.id, tierId, owedPennies: "0", owedCurrency: "gbp" },
       });
       // The guard against a create whose response was lost being retried into a
       // SECOND subscription — two charges a year, for ever.

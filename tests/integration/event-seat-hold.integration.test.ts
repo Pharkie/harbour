@@ -36,7 +36,13 @@ type SessionParams = {
   custom_text?: { submit?: { message?: string } };
   success_url?: string;
   cancel_url?: string;
+  line_items?: { price_data: { currency: string; unit_amount: number } }[];
 };
+/** What Stripe reports a Session charged: its lines' sum, as `amount_total`. */
+const chargedBy = (p: SessionParams) => ({
+  amount_total: (p.line_items ?? []).reduce((n, l) => n + l.price_data.unit_amount, 0),
+  currency: p.line_items?.[0]?.price_data.currency ?? "gbp",
+});
 const created: SessionParams[] = [];
 /** What `retrieve` answers, by Session id: a status, or an error to throw.
  *  `complete` is a Session whose payment is still processing; `paid` is a
@@ -72,6 +78,7 @@ vi.mock("stripe", () => {
             payment_intent: paid ? `pi_${id}` : null,
             client_reference_id: params.client_reference_id,
             metadata: params.metadata,
+            ...chargedBy(params),
           };
         },
         expire: async (id: string) => {
@@ -180,7 +187,7 @@ describe.skipIf(!hasDb)("the 30-minute hold on a paid event place (integration)"
     return {
       type: "checkout.session.completed",
       data: {
-        object: { id: `cs_test_${sessionIndex + 1}`, mode: p.mode, status: "complete", payment_status: "paid", payment_intent: `pi_${sessionIndex + 1}`, client_reference_id: p.client_reference_id, metadata: p.metadata },
+        object: { id: `cs_test_${sessionIndex + 1}`, mode: p.mode, status: "complete", payment_status: "paid", payment_intent: `pi_${sessionIndex + 1}`, client_reference_id: p.client_reference_id, metadata: p.metadata, ...chargedBy(p) },
       },
     } as unknown as Stripe.Event;
   }
