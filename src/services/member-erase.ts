@@ -5,6 +5,7 @@ import { and, count, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm
 import { db } from "../db/client.js";
 import {
   accreditationAdminItems,
+  committeeAppointments,
   apiKeyHolds,
   accreditationSubmissions,
   contributions,
@@ -24,12 +25,14 @@ import {
   supervisionArrangements,
 } from "../db/schema/index.js";
 import { countOf } from "../lib/format.js";
+import { roleCan, type Section } from "../lib/capabilities.js";
 import { assertSection, type Actor } from "./authz.js";
 import { MEMBER_LINKS, splitRef } from "./member-links.js";
 import { recordAudit } from "./audit.js";
 import { deleteMemberProposals, memberProposalHoldings } from "./event-proposals.js";
 import { revokeTicketRegistration } from "./event-zoom.js";
 import { deleteObject } from "./storage.js";
+import { headshotsOfPeople, removeHeadshotRows } from "./site-media.js";
 import { assertMayEndStaffLogin } from "./staff-logins.js";
 import { liveMembership } from "./membership-check.js";
 import { nameOf } from "../lib/member-name.js";
@@ -99,6 +102,9 @@ async function storageKeysFor(memberId: string): Promise<string[]> {
   return [person?.avatarPath, person?.speakerPhotoPath, ...subs.flatMap((s) => [s.key, s.reflectionKey]), ...cpd.map((r) => r.key), ...sup.map((r) => r.key), ...officerFiles.map((r) => r.key), ...proposalFiles].filter((k): k is string => Boolean(k));
 }
 
+/** What the reader's role may read, for words that name an email or an unpublished event. */
+const readsOf = (actor: Actor) => (section: Section) => roleCan(actor, section, "read");
+
 export async function eraseInventory(actor: Actor, memberId: string): Promise<EraseInventory | null> {
   assertSection(actor, "people", "write");
   const [person] = await db.select({ id: members.id, email: members.email }).from(members).where(eq(members.id, memberId)).limit(1);
@@ -117,7 +123,7 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
       db.execute<{ n: number }>(sql`select count(*)::int as n from ${sql.identifier(table)} where ${sql.identifier(column)} in (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})`).then((r) => Number(r[0]?.n ?? 0)),
     ),
   );
-  const [linked, notes, comms, files, suppressed, equalityAnswered, proposals, waiting] = await Promise.all([
+  const [linked, notes, comms, files, suppressed, equalityAnswered, proposals, waiting, headshots] = await Promise.all([
     keptCounts,
     n(db.select({ n: count() }).from(memberNotes).where(inArray(memberNotes.memberId, ids))),
     n(db.select({ n: count() }).from(memberCommunications).where(inArray(memberCommunications.memberId, ids))),
@@ -145,6 +151,9 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
     // Their requests to be emailed when a place comes up at an event: ON DELETE
     // CASCADE, so they go with the record, and the dialog says so.
     n(db.select({ n: count() }).from(eventWaitingList).where(inArray(eventWaitingList.memberId, ids))),
+    // The headshots on their event entries sit in the website file library, not
+    // in any row of theirs: counted by the same test the erase deletes by.
+    headshotsOfPeople(ids, readsOf(actor)),
   ]);
 
   // Read straight off the settings row rather than through getSettings(),
@@ -169,6 +178,9 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
       count: equalityAnswered,
       reason: "Separated from the record when they were sent, so there is no row to delete. They were told this before answering.",
     },
+    // A headshot something else still uses stays in Website files: said here, and
+    // again in the result, so the office can remove it by hand if it should go.
+    ...headshots.kept.map((h) => ({ label: `Website file “${h.title}”`, count: 1, reason: `Still used on ${h.usedOn.join(", ")}, so it stays. Remove it in Website files if it should go.` })),
   ].filter((k) => k.count > 0);
 
   return {
@@ -187,6 +199,9 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
       // (photograph, insurance certificates, CPD evidence, supervision
       // confirmations), which the erase removes from storage.
       { label: countOf(files, "uploaded file"), count: files },
+      // Each by title: the library file is deleted for good, not binned, and the
+      // title is what the office knows it by.
+      ...headshots.free.map((h) => ({ label: `Speaker headshot in Website files: “${h.title}”`, count: 1 })),
       ...(mailchimp ? [{ label: "Mailchimp contact, permanently", count: null }] : []),
       // The customer, its saved card and any subscription still running go.
       // The charges and invoices already made stay in Stripe's records, and
@@ -210,7 +225,7 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
  *  `paid_mid_erase`: a card retry took payment while Stripe was being ended, so
  *  the subscription is cancelled with the money taken; the office refunds it.
  *  `still_a_member`: the membership is live (or a join is in flight). */
-export type EraseResult = { ok: true; mailchimpByHand?: string[] } | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "stripe" | "stripe_off" | "paid_mid_erase" | "still_a_member" };
+export type EraseResult = { ok: true; mailchimpByHand?: string[]; keptFiles?: string[] } | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "stripe" | "stripe_off" | "paid_mid_erase" | "still_a_member" };
 
 /**
  * The one definition of an erased person's email fingerprint.
@@ -352,7 +367,10 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // rows that name these files with it, and an unnamed file cannot be found
   // again. A failure here aborts the erase with the record still intact rather
   // than half-done.
-  const keys = (await Promise.all(records.map((r) => storageKeysFor(r.id)))).flat();
+  // Their guest-speaker headshots in the website file library are theirs too,
+  // unless something else uses them (`headshotsOfPeople`): those stay, named.
+  const headshots = await headshotsOfPeople(recordIds, readsOf(actor));
+  const keys = [...(await Promise.all(records.map((r) => storageKeysFor(r.id)))).flat(), ...headshots.free.flatMap((h) => h.keys)];
   // And their conference proposals' submissions, for the same reason: the
   // answers hold no member id, so the cascade from `members` cannot find them.
   const submissionIds = (await Promise.all(records.map((r) => memberProposalHoldings(r.id)))).flatMap((p) => p.submissionIds);
@@ -383,7 +401,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     action: "member.deleted",
     subjectId: memberId,
     subjectLabel: nameOf(person),
-    detail: { erased: true, restorable: false, files: keys.length, ...(stripeEnded.subscriptions.length || stripeEnded.customers.length ? { stripe: { subscriptions: stripeEnded.subscriptions, customers: stripeEnded.customers } } : {}), ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}) },
+    detail: { erased: true, restorable: false, files: keys.length, ...(headshots.free.length || headshots.kept.length ? { headshots: { deleted: headshots.free.map((h) => h.id), kept: headshots.kept.map((h) => h.id) } } : {}), ...(stripeEnded.subscriptions.length || stripeEnded.customers.length ? { stripe: { subscriptions: stripeEnded.subscriptions, customers: stripeEnded.customers } } : {}), ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}) },
   });
 
   for (const record of records) await eraseRecord(record, record === person);
@@ -392,12 +410,18 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   await deleteMemberProposals(submissionIds);
   // One row each. The cascades do the rest, and the `set null` columns leave
   // the anonymised rows the inventory promised.
-  await db.delete(members).where(inArray(members.id, records.map((r) => r.id)));
+  // With their library rows, in one transaction: a throw cannot leave a headshot row
+  // behind that names an erased person.
+  await db.transaction(async (tx) => {
+    await removeHeadshotRows(tx, headshots.free.map((h) => h.id));
+    await tx.delete(members).where(inArray(members.id, records.map((r) => r.id)));
+  });
   if (heldStaffRoles.length > 0) {
     const { noticeStaffRecordEnded } = await import("./staff-change-notice.js");
     void noticeStaffRecordEnded({ actor, kind: "erased", name: nameOf(person), roles: heldStaffRoles, email: person.email });
   }
-  return mailchimpByHand.length ? { ok: true, mailchimpByHand } : { ok: true };
+  const keptFiles = headshots.kept.map((h) => h.title);
+  return { ok: true, ...(mailchimpByHand.length ? { mailchimpByHand } : {}), ...(keptFiles.length ? { keptFiles } : {}) };
 }
 
 type ErasedRecord = { id: string; email: string; sourceRef: string | null; fullName: string | null; firstName: string | null; lastName: string | null };
@@ -438,6 +462,11 @@ async function eraseRecord(person: ErasedRecord, isPerson: boolean): Promise<voi
   // could stop it. Deleting it would silently re-enable delivery to an address
   // that asked us to stop, so it stays, and the inventory says so.
   await db.update(emailRecipients).set({ email: "" }).where(eq(emailRecipients.memberId, memberId));
+
+  // Their committee appointments stay as the Society's record of who held
+  // office, unlinked (`on delete set null`), but a display name typed on one is
+  // their name: left, the public committee page would go on printing it.
+  await db.update(committeeAppointments).set({ displayName: null }).where(eq(committeeAppointments.memberId, memberId));
 
   // THEIR SEATS, on the same principle: the row stays, the person goes.
   // `event_tickets.member_id` is `set null`, which keeps the seat as the count

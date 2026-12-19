@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, notInArray } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { emailCampaigns, emailCampaignTemplates, eventMessages, eventPeople, eventRecordings, events, journalArticles, systemEmailOverrides } from "../db/schema/index.js";
@@ -64,7 +64,7 @@ const keyOf = (l: FileLink): string => JSON.stringify(l);
  * the raw words (lib/site-files.ts `mediaIdsOnPage`), which finds every link
  * the report's extraction finds there, and a bare address too.
  */
-export async function linksTo(ids: ReadonlySet<string>): Promise<Map<string, FileLink[]>> {
+export async function linksTo(ids: ReadonlySet<string>, exceptPeople: readonly string[] = []): Promise<Map<string, FileLink[]>> {
   const out = new Map<string, FileLink[]>();
   if (!ids.size) return out;
   const { collectLinks } = await import("./content-links.js");
@@ -75,7 +75,8 @@ export async function linksTo(ids: ReadonlySet<string>): Promise<Map<string, Fil
     db.select().from(systemEmailOverrides),
     db.select({ subject: eventMessages.subject, body: eventMessages.body, eventId: eventMessages.eventId }).from(eventMessages),
     db.select({ id: events.id, slug: events.slug, title: events.title, published: events.published, description: events.description, links: events.links, speakers: events.speakers }).from(events),
-    db.select({ eventId: eventPeople.eventId, bio: eventPeople.bio }).from(eventPeople),
+    // `exceptPeople`: people being erased, whose own bios go with them.
+    db.select({ eventId: eventPeople.eventId, bio: eventPeople.bio }).from(eventPeople).where(exceptPeople.length ? notInArray(eventPeople.memberId, [...exceptPeople]) : undefined),
     db.select({ id: journalArticles.id, title: journalArticles.title, abstract: journalArticles.abstract, bodyHtml: journalArticles.bodyHtml, license: journalArticles.license, publishedAt: journalArticles.publishedAt }).from(journalArticles),
     db.select({ id: eventRecordings.id, eventId: eventRecordings.eventId, url: eventRecordings.url }).from(eventRecordings).innerJoin(events, eq(events.id, eventRecordings.eventId)),
   ]);
