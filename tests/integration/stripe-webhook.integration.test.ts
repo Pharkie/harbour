@@ -46,6 +46,8 @@ vi.mock("stripe", async (importActual) => {
     // `Stripe.webhooks`, so this is the same HMAC verification production runs —
     // `constructEvent` here really does reject a forged signature.
     webhooks = actual.default.webhooks;
+    // Settlement asks what is already refunded on the charge: nothing here.
+    paymentIntents = { retrieve: async () => ({ latest_charge: { amount_refunded: 0 } }) };
     checkout = {
       sessions: {
         create: async (params: unknown) => {

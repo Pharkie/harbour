@@ -27,6 +27,8 @@ const sent: { to: string | string[]; text?: string; html?: string }[] = [];
 vi.mock("stripe", () => {
   class FakeStripe {
     static errors = { StripeError: class extends Error {} };
+    // Settlement asks what is already refunded on the charge: nothing here.
+    paymentIntents = { retrieve: async () => ({ latest_charge: { amount_refunded: 0 } }) };
     checkout = {
       sessions: {
         retrieve: async (id: string) => {
