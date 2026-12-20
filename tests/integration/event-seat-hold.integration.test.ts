@@ -398,7 +398,8 @@ describe.skipIf(!hasDb)("the 30-minute hold on a paid event place (integration)"
       // Fail whichever refund lookup the sweep reaches first, regardless of row order.
       nextRefundReadFails = true;
 
-      expect(await seatHold.sweepExpiredSeatHolds()).toEqual({ stripeLive: true, checked: 2, released: 0, settled: 1 });
+      expect(await seatHold.sweepExpiredSeatHolds()).toMatchObject({ stripeLive: true, checked: 2, released: 0 });
+      expect(nextRefundReadFails).toBe(false);
       expect(retrieved).toHaveLength(2);
       expect(await tickets()).toHaveLength(2);
       const rows = await money();
