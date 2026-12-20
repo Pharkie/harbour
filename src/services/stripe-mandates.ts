@@ -6,6 +6,7 @@ import { contributions, members, memberships } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
 
 import { recordAudit } from "./audit.js";
+import { fileHeldMembershipPayment, type heldMembershipPayment } from "./stripe-held-payment-notice.js";
 import { getStripe, isStripeConfigured } from "./stripe-client.js";
 import { refundSecondPaymentLine } from "./stripe-refunds.js";
 import { asString, idOf, secondsToDate, subscriptionPeriodEnd, type Settlement } from "./stripe-settlement-plan.js";
@@ -295,23 +296,22 @@ async function isSupersededMandate(memberId: string, subscriptionId: string): Pr
 }
 
 /** True when the settlement was refused and filed. Callers return `changed: 0`. */
-export async function refuseIfSuperseded(memberId: string | null, subscriptionId: string, effect: string): Promise<boolean> {
+export async function refuseIfSuperseded(memberId: string | null, subscriptionId: string, effect: string, payment: ReturnType<typeof heldMembershipPayment> = null): Promise<boolean> {
   if (!memberId) return false;
   if (!(await isSupersededMandate(memberId, subscriptionId))) return false;
-  await fileSupersededMandate(memberId, subscriptionId, { effect });
+  await fileSupersededMandate(memberId, subscriptionId, { effect }, payment);
   return true;
 }
 
 /** The `membership.superseded_mandate_payment` entry, written by both refusals. */
-export async function fileSupersededMandate(memberId: string, subscriptionId: string, detail: { effect: string; reason?: string }): Promise<void> {
+export async function fileSupersededMandate(memberId: string, subscriptionId: string, detail: { effect: string; reason?: string }, payment: ReturnType<typeof heldMembershipPayment> = null): Promise<void> {
   const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, memberId)).limit(1);
-  await recordAudit({
-    actor: null,
+  await fileHeldMembershipPayment({
     action: "membership.superseded_mandate_payment",
     subjectId: memberId,
     subjectLabel: m ? nameOf(m) : null,
     detail: { subscriptionId, ...detail },
-  });
+  }, payment, "A payment arrived for a superseded membership subscription.");
 }
 
 /**

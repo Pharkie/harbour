@@ -2,9 +2,11 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { auditLog, contributions, members, membershipTiers } from "../db/schema/index.js";
+import { contributionLabel } from "../lib/contributions.js";
 import { nameOf } from "../lib/member-name.js";
 
 import { recordAuditIn } from "./audit.js";
+import { claimHeldPaymentNoticeIn, sendHeldPaymentNotice } from "./stripe-held-payment-notice.js";
 
 // ── Settlement: does the money match what was owed? ─────────────────────────
 // A signed `checkout.session.completed` proves Stripe sent it, not that the
@@ -36,16 +38,16 @@ export function matchesWhatWasOwed(expected: Expected | null, paid: Paid): boole
  * `exists` is false when the primary row is not there at all: nothing to settle
  * and nothing to compare, as before.
  */
-export async function contributionsOwed(ids: string[]): Promise<{ exists: boolean; owed: Expected | null; memberId: string | null }> {
+export async function contributionsOwed(ids: string[]): Promise<{ exists: boolean; owed: Expected | null; memberId: string | null; purpose: string }> {
   const rows = await db
-    .select({ id: contributions.id, amountPennies: contributions.amountPennies, currency: contributions.currency, memberId: contributions.memberId })
+    .select({ id: contributions.id, amountPennies: contributions.amountPennies, currency: contributions.currency, memberId: contributions.memberId, type: contributions.type })
     .from(contributions)
     .where(inArray(contributions.id, ids));
   const primary = rows.find((r) => r.id === ids[0]);
-  if (!primary) return { exists: false, owed: null, memberId: null };
+  if (!primary) return { exists: false, owed: null, memberId: null, purpose: "Payment" };
   const sameCurrency = rows.every((r) => r.currency.toLowerCase() === primary.currency.toLowerCase());
   const owed = rows.length === new Set(ids).size && sameCurrency ? { pennies: rows.reduce((n, r) => n + r.amountPennies, 0), currency: primary.currency } : null;
-  return { exists: true, owed, memberId: primary.memberId };
+  return { exists: true, owed, memberId: primary.memberId, purpose: [...new Set(rows.map((row) => contributionLabel(row.type)))].join(" and ") };
 }
 
 /** The tier's price, or null when the tier does not exist. */
@@ -63,6 +65,7 @@ export async function tierOwed(tierId: string | null): Promise<Expected | null> 
  */
 export async function fileAmountMismatch(input: {
   effect: string;
+  purpose: string;
   memberId: string | null;
   expected: Expected | null;
   paid: Paid;
@@ -79,7 +82,8 @@ export async function fileAmountMismatch(input: {
   // (held to the end of the transaction, no migration needed) makes the
   // look-then-file atomic, so two concurrent refusals cannot both file.
   const [key, value] = (["paymentIntentId", "subscriptionId", "contributionId"] as const).map((k) => [k, input.ref[k]] as const).find(([, v]) => v != null) ?? [null, null];
-  const filed = await db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
+    const notify = value ? await claimHeldPaymentNoticeIn(tx, value) : false;
     if (key && value) {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`payment.amount_mismatch:${key}:${value}`}))`);
       const [seen] = await tx
@@ -87,7 +91,7 @@ export async function fileAmountMismatch(input: {
         .from(auditLog)
         .where(and(eq(auditLog.action, "payment.amount_mismatch"), sql`${auditLog.detail}->>${key} = ${value}`))
         .limit(1);
-      if (seen) return false;
+      if (seen) return { filed: false, notify: false };
     }
     await recordAuditIn(tx, {
       actor: null,
@@ -101,9 +105,14 @@ export async function fileAmountMismatch(input: {
         paidPennies: input.paid.amountTotalPennies ?? null,
         paidCurrency: input.paid.currency ?? null,
         ...Object.fromEntries(Object.entries(input.ref).filter(([, v]) => v != null)),
+        ...(notify ? { heldPaymentNoticeKey: value } : {}),
       },
     });
-    return true;
+    return { filed: true, notify };
   });
-  if (filed) console.error("[stripe] settlement refused: the payment does not match what was owed. The Stripe payment is held and a refused subscription stays live; the office reconciles it from the audit trail.", { effect: input.effect, expected: input.expected, paid: input.paid, ...input.ref });
+  if (!result.filed) return;
+  console.error("[stripe] settlement refused: the payment does not match what was owed. The Stripe payment is held and a refused subscription stays live; the office reconciles it from the audit trail.", { effect: input.effect, expected: input.expected, paid: input.paid, ...input.ref });
+  if (result.notify) await sendHeldPaymentNotice("The amount or currency does not match what was owed.", subjectLabel, input.purpose, {
+    key: value ?? "", pennies: input.paid.amountTotalPennies, currency: input.paid.currency, ref: input.ref.paymentIntentId ?? input.ref.invoiceId ?? input.ref.subscriptionId ?? "",
+  });
 }

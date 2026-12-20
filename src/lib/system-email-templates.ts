@@ -59,6 +59,7 @@ export const SYSTEM_EMAIL_KEYS = [
   // To every superadmin when staff access changes or a full copy of the data is
   // downloaded (services/staff-change-notice.ts).
   "staff-change-notice",
+  "payment-held-office",
   "supervision-confirm",
   "website-unreachable",
   "member-welcome",
@@ -748,6 +749,27 @@ export const EDITABLE_EMAILS: Record<SystemEmailKey, EditableEmailBody> = {
       heading: "{headline}",
       body: "{what}\n\n{when}",
       ctaLabel: "Open the activity log",
+    },
+  },
+  "payment-held-office": {
+    name: "Held Stripe payment",
+    when: "To the membership office when Harbour refuses to settle a Stripe payment that needs reconciliation.",
+    kind: "action",
+    unsigned: true,
+    category: "account",
+    placeholders: [
+      { token: "payer", label: "Payer" },
+      { token: "amount", label: "Amount and currency" },
+      { token: "purpose", label: "Purpose of payment" },
+      { token: "reason", label: "Reason held" },
+    ],
+    sample: { payer: "Jane Smith", amount: "50.00 GBP", purpose: "Membership", reason: "The amount or currency does not match what was owed." },
+    details: [],
+    defaults: {
+      subject: "Stripe payment needs review",
+      heading: "Stripe payment needs review",
+      body: "A payment of {amount} from {payer} for {purpose} was held.\n\n{reason}\n\nPlease review the payment and reconcile it or refund it in Stripe.",
+      ctaLabel: "Open in Stripe",
     },
   },
   "website-unreachable": {

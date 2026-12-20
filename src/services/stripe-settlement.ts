@@ -14,6 +14,7 @@ import { getStripe, isStripeConfigured } from "./stripe-client.js";
 import { ONE_PAYMENT, onePaymentOf, refundSecondPayment, refundSecondPaymentLine, repeatPurchaseOf, secondFeePaymentOf } from "./stripe-refunds.js";
 import { asString, idOf, subscriptionPeriodEnd, type Settlement } from "./stripe-settlement-plan.js";
 import { cancelMandates, fileSupersededMandate, invoicePaymentIntent, isStaleActivation, recordActivationOn, refundSecondSubscription, refuseIfSuperseded, secondSubscriptionOf, subscriptionHolder, supersededMandateIds } from "./stripe-mandates.js";
+import { fileHeldMembershipPayment, heldMembershipPayment } from "./stripe-held-payment-notice.js";
 import { contributionsOwed, fileAmountMismatch, matchesWhatWasOwed, tierOwed } from "./stripe-settlement-amount.js";
 import { sendCardUpdateReminder, sendMembershipRenewalReceipt, sendMembershipWelcome, sendRenewalConfirmationAsk } from "./stripe-settlement-emails.js";
 
@@ -66,7 +67,7 @@ async function memberLabel(memberId: string): Promise<string | null> {
  * because reinstating carries a consent rule (member-archive.ts), and an
  * archived person cannot sign in, so this is a stale mandate, not a rejoin.
  */
-async function refuseIfArchived(memberId: string | null, effect: string, subscriptionId?: string): Promise<boolean> {
+async function refuseIfArchived(memberId: string | null, effect: string, subscriptionId?: string, payment: ReturnType<typeof heldMembershipPayment> = null): Promise<boolean> {
   if (!memberId) return false;
   if (!UUID_RE.test(memberId)) return true;
   const [m] = await db
@@ -90,13 +91,12 @@ async function refuseIfArchived(memberId: string | null, effect: string, subscri
   // sweep. `subjectLabel` as well as `subjectId`, because `audit_log.subject_id`
   // is `on delete set null`: without the name, erasing this person later would
   // leave an entry about nobody.
-  await recordAudit({
-    actor: null,
+  await fileHeldMembershipPayment({
     action: "membership.archived_payment",
     subjectId: memberId,
     subjectLabel: nameOf(m),
     detail: subscriptionId && m.deletedAt ? { effect, subscriptionId } : { effect },
-  });
+  }, payment, "A payment arrived for an archived or merged record.");
   // A payment on a merged-away record bought a subscription no row will ever
   // carry: it is ended here, or it would rebill every year.
   // Unless a row now carries it: a redelivered Session for a record merged
@@ -225,9 +225,9 @@ async function applySettleContribution(s: Extract<Settlement, { kind: "settle_co
   // they are. (`undefined` only on a settlement built by hand: the plan always
   // sets the fields, null when Stripe sent none, and null is refused.)
   if (s.amountTotalPennies !== undefined || s.currency !== undefined) {
-    const { exists, owed, memberId } = await contributionsOwed([s.contributionId, ...(s.alsoContributionIds ?? [])]);
+    const { exists, owed, memberId, purpose } = await contributionsOwed([s.contributionId, ...(s.alsoContributionIds ?? [])]);
     if (exists && !matchesWhatWasOwed(owed, s)) {
-      await fileAmountMismatch({ effect: s.kind, memberId, expected: owed, paid: s, ref: { contributionId: s.contributionId, paymentIntentId: s.paymentIntentId } });
+      await fileAmountMismatch({ effect: s.kind, purpose, memberId, expected: owed, paid: s, ref: { contributionId: s.contributionId, paymentIntentId: s.paymentIntentId, invoiceId: s.invoiceId } });
       return { applied: s.kind, changed: 0, refused: "amount_mismatch" };
     }
   }
@@ -394,14 +394,14 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
     const stamped = s.owedPennies != null && s.owedCurrency ? { pennies: s.owedPennies, currency: s.owedCurrency } : null;
     const owed = stamped ?? (s.tierId ? await tierOwed(s.tierId) : null);
     if (!s.tierId || (owed && !matchesWhatWasOwed(owed, s))) {
-      await fileAmountMismatch({ effect: s.kind, memberId: s.memberId, expected: owed, paid: s, ref: { tierId: s.tierId, subscriptionId: s.subscriptionId } });
+      await fileAmountMismatch({ effect: s.kind, purpose: "Membership", memberId: s.memberId, expected: owed, paid: s, ref: { tierId: s.tierId, subscriptionId: s.subscriptionId, invoiceId: s.invoiceId } });
       return { applied: s.kind, changed: 0, refused: "amount_mismatch" };
     }
   }
   if (await failedRenewalHolder(s.subscriptionId)) return { applied: s.kind, changed: 0 };
   const holder = s.memberId ?? (await subscriptionHolder(s.subscriptionId));
   await reinstateIfRejoining(s);
-  if (await refuseIfArchived(holder, s.kind, s.subscriptionId)) return { applied: s.kind, changed: 0 };
+  if (await refuseIfArchived(holder, s.kind, s.subscriptionId, heldMembershipPayment(s))) return { applied: s.kind, changed: 0 };
   // The row being paid for, else the row holding this subscription.
   //
   // 🛑 NOT `currentMembershipFirst`, the order every "their membership"
@@ -434,7 +434,7 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
   // supersede read below, because the whole harm of a replay is what that read
   // then hands to `cancelMandates`: the member's LIVE mandate.
   if (existing[0] && isStaleActivation(existing[0], s)) {
-    if (holder) await fileSupersededMandate(holder, s.subscriptionId, { effect: s.kind, reason: "checkout session older than the membership it would replace" });
+    if (holder) await fileSupersededMandate(holder, s.subscriptionId, { effect: s.kind, reason: "checkout session older than the membership it would replace" }, heldMembershipPayment(s));
     return { applied: s.kind, changed: 0 };
   }
   // 🛑 READ BEFORE THE WRITE BELOW, which stamps the new subscription id over
@@ -545,7 +545,7 @@ async function applyActivateMembership(s: Extract<Settlement, { kind: "activate_
       return true;
     });
     if (!inserted) {
-      await refuseIfArchived(memberId, s.kind, s.subscriptionId);
+      await refuseIfArchived(memberId, s.kind, s.subscriptionId, heldMembershipPayment(s));
       return { applied: s.kind, changed: 0 };
     }
     await recordActivationOn(holder, s);
@@ -773,6 +773,7 @@ async function applyRenewMembership(s: Extract<Settlement, { kind: "renew_member
       await applySettlement({
         kind: "activate_membership",
         subscriptionId: s.subscriptionId,
+        invoiceId: s.invoiceId,
         customerId: s.customerId ?? null,
         memberId: adoptee,
         ...(s.joinAttemptId ? { joinAttemptId: s.joinAttemptId } : {}),
@@ -793,10 +794,10 @@ async function applyRenewMembership(s: Extract<Settlement, { kind: "renew_member
   // Before the two refusals below: they refuse the membership, never the
   // money, which is in the Society's account either way.
   await recordMembershipPayment(s, renewHolder);
-  if (await refuseIfArchived(renewHolder, s.kind)) return { applied: s.kind, changed: 0 };
+  if (await refuseIfArchived(renewHolder, s.kind, undefined, heldMembershipPayment(s))) return { applied: s.kind, changed: 0 };
   // The backstop. Returns 0 rather than throwing, which is what stops Stripe
   // redelivering an invoice that can never settle — see `isSupersededMandate`.
-  if (await refuseIfSuperseded(renewHolder, s.subscriptionId, s.kind)) return { applied: s.kind, changed: 0 };
+  if (await refuseIfSuperseded(renewHolder, s.subscriptionId, s.kind, heldMembershipPayment(s))) return { applied: s.kind, changed: 0 };
   // A successful charge clears any prior failure flag and re-confirms active.
   //
   // 🛑 AND IT CLEARS THE CONFIRM-YOUR-RENEWAL ASK, whichever invoice paid: the

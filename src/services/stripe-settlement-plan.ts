@@ -29,6 +29,7 @@ export type Settlement =
     }
   | {
       kind: "activate_membership";
+      invoiceId?: string | null;
       joinAttemptId?: string;
       subscriptionId: string;
       customerId: string | null;
@@ -344,6 +345,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
           kind: "activate_membership",
           ...(joinAttemptId ? { joinAttemptId } : {}),
           subscriptionId,
+          ...(idOf(s.invoice) ? { invoiceId: idOf(s.invoice) } : {}),
           customerId: idOf(s.customer),
           memberId: asString(s.metadata?.memberId),
           tierId: asString(s.metadata?.tierId),
