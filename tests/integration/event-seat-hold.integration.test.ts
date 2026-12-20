@@ -398,7 +398,7 @@ describe.skipIf(!hasDb)("the 30-minute hold on a paid event place (integration)"
       // Fail whichever refund lookup the sweep reaches first, regardless of row order.
       nextRefundReadFails = true;
 
-      expect(await seatHold.sweepExpiredSeatHolds()).toMatchObject({ stripeLive: true, checked: 2, released: 0 });
+      expect(await seatHold.sweepExpiredSeatHolds()).toMatchObject({ stripeLive: true, checked: 2, released: 0, settled: 2 });
       expect(nextRefundReadFails).toBe(false);
       expect(retrieved).toHaveLength(2);
       expect(await tickets()).toHaveLength(2);
@@ -406,6 +406,7 @@ describe.skipIf(!hasDb)("the 30-minute hold on a paid event place (integration)"
       expect(rows.map((r) => r.status)).toEqual(["succeeded", "succeeded"]);
       expect(rows.find((r) => r.id === first.contributionId)!.stripePaymentIntentId).toBe("pi_cs_test_1");
       expect(rows.find((r) => r.id === second.contributionId)!.stripePaymentIntentId).toBe("pi_cs_test_2");
+      expect(await seatHold.sweepExpiredSeatHolds()).toMatchObject({ checked: 0, settled: 0 });
     });
 
     it("leaves a Session Stripe says is still open (one from before the hold) for another day", async () => {
