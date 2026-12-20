@@ -84,6 +84,7 @@ describe.skipIf(!hasDb)("membership payments in the money ledger (integration)",
 
   beforeEach(async () => {
     await resetDb();
+    await db.insert(schema.committeePositions).values({ title: "Membership Secretary", mailbox: "membership@example.org" });
     sendSystemEmail.mockClear();
     paidBy.clear();
     refundedOn.clear();
@@ -190,10 +191,9 @@ describe.skipIf(!hasDb)("membership payments in the money ledger (integration)",
     await Promise.all([stripe.applySettlement(paid), stripe.applySettlement(paid)]);
     await stripe.applySettlement({ ...paid, invoiceId: "in_archived_later" });
     expect(officeNotices()).toHaveLength(2);
-    const { mailbox } = await import("../../src/lib/org.js");
-    expect(officeNotices()[0]).toEqual(["payment-held-office", mailbox("membership"), {
-      vars: { payer: "Ruth Aldous", amount: "50.00 GBP", purpose: "Membership", reason: expect.stringContaining("archived") },
-      ctaUrl: "https://dashboard.stripe.com/test/invoices/in_archived",
+    const { baseUrl } = await import("../../src/lib/env.js");
+    expect(officeNotices()[0]).toEqual(["payment-held-office", "membership@example.org", {
+      ctaUrl: `${baseUrl()}/admin/notifications`,
     }]);
     await stripe.applySettlement({ kind: "resume_membership", subscriptionId: "sub_archived" });
     expect(officeNotices()).toHaveLength(2);
@@ -219,13 +219,23 @@ describe.skipIf(!hasDb)("membership payments in the money ledger (integration)",
     const entry = { action: "membership.archived_payment" as const, subjectId: id, subjectLabel: "Ruth Aldous", detail: { effect: "activate_membership" } };
     const payment = { key: "sub_audit_failure", pennies: 5000, currency: "gbp", ref: "in_audit_failure" };
     // A missing foreign-key subject makes the actual audit write fail.
-    await expect(fileHeldMembershipPayment({ ...entry, subjectId: "00000000-0000-4000-8000-000000000000" }, payment, "Archived")).rejects.toThrow();
+    await expect(fileHeldMembershipPayment({ ...entry, subjectId: "00000000-0000-4000-8000-000000000000" }, payment)).rejects.toThrow();
     expect(officeNotices()).toHaveLength(0);
 
-    await fileHeldMembershipPayment(entry, payment, "Archived");
+    await fileHeldMembershipPayment(entry, payment);
     expect(officeNotices()).toHaveLength(1);
     const audit = await db.select().from(schema.auditLog).where(eq(schema.auditLog.subjectId, id));
     expect(audit).toHaveLength(1);
+  });
+
+  it("keeps a paid refusal filed with no configured role mailbox", async () => {
+    await db.delete(schema.committeePositions);
+    await aMember({ subscriptionId: "sub_no_mailbox", filingState: "archived" });
+    const paid = { ...renewal({ subscriptionId: "sub_no_mailbox", invoiceId: "in_no_mailbox" }), currency: "gbp" };
+    await stripe.applySettlement(paid);
+    const [audit] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "membership.archived_payment"));
+    expect(audit?.detail).toMatchObject({ heldPaymentNoticeKey: "in_no_mailbox", stripePaymentRef: "in_no_mailbox", paidPennies: 5000, paidCurrency: "gbp" });
+    expect(officeNotices()).toHaveLength(0);
   });
 
   it("keeps the refusal filed when the email service throws", async () => {
@@ -254,7 +264,7 @@ describe.skipIf(!hasDb)("membership payments in the money ledger (integration)",
     expect((await stripe.applySettlement(paid)).changed).toBe(0);
     expect((await stripe.applySettlement(paid)).changed).toBe(0);
     expect(officeNotices()).toHaveLength(1);
-    expect(officeNotices()[0]?.[2]).toMatchObject({ vars: { reason: expect.stringContaining("superseded") } });
+    expect(officeNotices()[0]?.[2]).toMatchObject({ ctaUrl: expect.stringContaining("/admin/notifications") });
     await stripe.applySettlement({ kind: "resume_membership", subscriptionId: "sub_old" });
     expect(officeNotices()).toHaveLength(1);
   });
@@ -263,10 +273,9 @@ describe.skipIf(!hasDb)("membership payments in the money ledger (integration)",
     const [c] = await db.insert(schema.contributions).values({ type: "donation", status: "pending", amountPennies: 5000 }).returning();
     const paid = { kind: "settle_contribution" as const, contributionId: c!.id, paymentIntentId: "pi_guest", invoiceId: null, customerEmail: "guest@example.org", customerName: "Guest Person", amountTotalPennies: 100, currency: "gbp" };
     await Promise.all([stripe.applySettlement(paid), stripe.applySettlement(paid)]);
-    const { mailbox } = await import("../../src/lib/org.js");
-    expect(officeNotices()).toEqual([["payment-held-office", mailbox("membership"), {
-      vars: { payer: "a guest", amount: "1.00 GBP", purpose: "Donation", reason: expect.stringContaining("amount or currency") },
-      ctaUrl: "https://dashboard.stripe.com/test/payments/pi_guest",
+    const { baseUrl } = await import("../../src/lib/env.js");
+    expect(officeNotices()).toEqual([["payment-held-office", "membership@example.org", {
+      ctaUrl: `${baseUrl()}/admin/notifications`,
     }]]);
   });
 

@@ -311,7 +311,7 @@ export async function fileSupersededMandate(memberId: string, subscriptionId: st
     subjectId: memberId,
     subjectLabel: m ? nameOf(m) : null,
     detail: { subscriptionId, ...detail },
-  }, payment, "A payment arrived for a superseded membership subscription.");
+  }, payment);
 }
 
 /**

@@ -30,6 +30,8 @@ export const MEMBERSHIP_PARITY: AreaParity = {
     "POST /api/members/[id]/free-year": ["decide_free_year"],
   },
   websiteOnly: {
+    "GET /api/notifications": "The screen's own: queue for the signed-in committee role holder",
+    "POST /api/notifications": "Risk 3: resolving a held payment can issue an irreversible refund and requires a signed-in decision",
     // A move off a student tier swaps the Stripe Price today, which no Undo reaches (17 Nov).
     "POST /api/members/[id]/tier-move": "Risk 3: a move off a student tier swaps the Stripe Price today, which no Undo reaches; made or cancelled on the record (17 Nov)",
     "DELETE /api/members/[id]/tier-move": "Risk 3: a move off a student tier swaps the Stripe Price today, which no Undo reaches; made or cancelled on the record (17 Nov)",

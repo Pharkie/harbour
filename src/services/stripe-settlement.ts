@@ -69,15 +69,21 @@ async function memberLabel(memberId: string): Promise<string | null> {
  */
 async function refuseIfArchived(memberId: string | null, effect: string, subscriptionId?: string, payment: ReturnType<typeof heldMembershipPayment> = null): Promise<boolean> {
   if (!memberId) return false;
-  if (!UUID_RE.test(memberId)) return true;
+  if (!UUID_RE.test(memberId)) {
+    await fileMissingMemberPayment(effect, payment, "member identifier invalid");
+    return true;
+  }
   const [m] = await db
     .select({ filingState: members.filingState, deletedAt: members.deletedAt, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName })
     .from(members)
     .where(eq(members.id, memberId))
     .limit(1);
-  // Late deliveries can still name an erased record. There is no subject to
-  // audit or membership to write, and a retry cannot bring the record back.
-  if (!m) return true;
+  // Late deliveries can still name an erased record. File only the payment,
+  // as no member record remains and a retry cannot bring it back.
+  if (!m) {
+    await fileMissingMemberPayment(effect, payment, "member record missing");
+    return true;
+  }
   // A merged-away record is no member either: a payment landing on it (a
   // Checkout it left open) is filed for the office to refund, not recorded.
   if (m.filingState !== "archived" && !m.deletedAt) return false;
@@ -95,8 +101,8 @@ async function refuseIfArchived(memberId: string | null, effect: string, subscri
     action: "membership.archived_payment",
     subjectId: memberId,
     subjectLabel: nameOf(m),
-    detail: subscriptionId && m.deletedAt ? { effect, subscriptionId } : { effect },
-  }, payment, "A payment arrived for an archived or merged record.");
+    detail: { effect, ...(m.deletedAt ? { reason: "member record merged", subscriptionId } : {}) },
+  }, payment);
   // A payment on a merged-away record bought a subscription no row will ever
   // carry: it is ended here, or it would rebill every year.
   // Unless a row now carries it: a redelivered Session for a record merged
@@ -104,6 +110,17 @@ async function refuseIfArchived(memberId: string | null, effect: string, subscri
   // and that one is the member's live mandate.
   if (subscriptionId && m.deletedAt && !(await subscriptionHolder(subscriptionId))) await cancelMandates(memberId, [subscriptionId], "merge");
   return true;
+}
+
+/** A paid delivery that names a missing member cannot restore their identity. */
+async function fileMissingMemberPayment(effect: string, payment: ReturnType<typeof heldMembershipPayment>, reason: string): Promise<void> {
+  if (!payment) return;
+  await fileHeldMembershipPayment({
+    action: "membership.missing_member_payment",
+    subjectId: null,
+    subjectLabel: null,
+    detail: { effect, reason },
+  }, payment);
 }
 
 /**
@@ -794,6 +811,18 @@ async function applyRenewMembership(s: Extract<Settlement, { kind: "renew_member
   // Before the two refusals below: they refuse the membership, never the
   // money, which is in the Society's account either way.
   await recordMembershipPayment(s, renewHolder);
+  if (!renewHolder && s.subscriptionMemberId) {
+    const named = s.subscriptionMemberId;
+    if (!UUID_RE.test(named)) {
+      await fileMissingMemberPayment(s.kind, heldMembershipPayment(s), "member identifier invalid");
+      return { applied: s.kind, changed: 0 };
+    }
+    const [member] = await db.select({ id: members.id }).from(members).where(eq(members.id, named)).limit(1);
+    if (!member) {
+      await fileMissingMemberPayment(s.kind, heldMembershipPayment(s), "member record missing");
+      return { applied: s.kind, changed: 0 };
+    }
+  }
   if (await refuseIfArchived(renewHolder, s.kind, undefined, heldMembershipPayment(s))) return { applied: s.kind, changed: 0 };
   // The backstop. Returns 0 rather than throwing, which is what stops Stripe
   // redelivering an invoice that can never settle — see `isSupersededMandate`.
@@ -1489,7 +1518,7 @@ async function memberForInvoice(memberIdFromMetadata: string | null, customerId:
     const named = UUID_RE.test(memberIdFromMetadata)
       ? await liveMemberOrMergedInto(eq(members.id, memberIdFromMetadata), followMerge)
       : null;
-    if (named || !followMerge) return named;
+    return named;
   }
   if (!customerId) return null;
   return liveMemberOrMergedInto(eq(members.stripeCustomerId, customerId), followMerge);

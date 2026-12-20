@@ -15,6 +15,7 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
    *  `membership.lapsed`. It needs a human: reinstating is a filing decision no
    *  webhook should make. */
   "membership.archived_payment",
+  "membership.missing_member_payment",
   /** A membership ended and Harbour ended the Stripe mandate with it
    *  (services/stripe.ts → `cancelMandates`): archiving a record, any
    *  activation that replaces an older subscription, and a second subscription
@@ -153,6 +154,7 @@ export const MEMBERSHIP_AUDIT_LABELS: Record<MembershipAuditAction, string> = {
   // Says what happened and what it needs, because it is the rare entry somebody
   // has to ACT on: the payment is real and the record is filed away.
   "membership.archived_payment": "Payment on an archived record — needs review",
+  "membership.missing_member_payment": "Payment without a member record — needs review",
   // Names the SUBSCRIPTION, not the person: the two labels differ only in what
   // the reader must do. The second reads as an instruction because it needs a
   // human, and missing it leaves a member charged twice.
@@ -209,6 +211,7 @@ export const MEMBERSHIP_AUDIT_KIND: Record<MembershipAuditAction, AuditKind> = {
   "membership.lapsed": "filing",
   "membership.lapse_payment_confirmed": "filing",
   "membership.archived_payment": "filing",
+  "membership.missing_member_payment": "payments",
   // Beside it for the same reason: not the fundraiser's doing, nothing about
   // the fund to review, and the reader who wants it is already filtering for
   // the other two.

@@ -35,6 +35,11 @@ export const MEMBERSHIP_ACTIONS: Record<string, Record<string, Entry>> = {
   // The transaction helper is internal to the already gated move and settlement.
   "pending-tier-move": { applyPendingTierMove: "none", applyPendingTierMoveInTransaction: "none", cancelPendingTierMove: "person.membership edit", applyPendingTierMoveNow: "person.membership edit" },
   "reflection": { getReflectionFile: "self" },
-  "stripe-refunds": { refundContribution: "none" },
+  "stripe-refunds": { refundContribution: "none", recordRefundAudit: "none" },
+  "notification-roles": { notificationAccess: "staff" },
+  // Eligibility returns null to everyone without the grant. Only an authorised
+  // update can execute a job. Both gates are exercised in notifications.integration.
+  "notification-refunds": { notificationRefund: "none" },
+  "notifications": { listNotifications: "staff", updateNotification: "notification holder" },
   "tier-archive": { planTierArchive: "settings edit", archiveTier: "settings edit", restoreTier: "settings edit" },
 };

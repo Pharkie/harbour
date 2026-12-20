@@ -144,6 +144,7 @@ describe.skipIf(!hasDb)("a first invoice that overtakes its Checkout Session", (
 
   beforeEach(async () => {
     await resetDb();
+    await db.insert(schema.committeePositions).values({ title: "Membership Secretary", mailbox: "membership@example.org" });
     systemEmails.length = 0;
     subs.clear();
     customerDefaultPm.clear();
@@ -528,8 +529,13 @@ describe.skipIf(!hasDb)("a first invoice that overtakes its Checkout Session", (
     expect(await res.json()).toMatchObject({ settlement: "activate_membership", changed: 0 });
     expect(await db.select().from(schema.memberships).where(eq(schema.memberships.stripeSubscriptionId, "sub_closed"))).toHaveLength(0);
     expect(await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.rejoined"))).toHaveLength(0);
-    const { mailbox } = await import("../../src/lib/org.js");
-    expect(systemEmails).toEqual(state === "merged" ? [{ key: "payment-held-office", to: mailbox("membership") }] : []);
+    await post(body);
+    expect(systemEmails).toEqual([{ key: "payment-held-office", to: "membership@example.org" }]);
+    if (state === "erased") {
+      const [audit] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "membership.missing_member_payment"));
+      expect(audit).toMatchObject({ subjectId: null, subjectLabel: null, detail: { heldPaymentNoticeKey: "sub_closed", paidPennies: 5000 } });
+      expect(JSON.stringify(audit)).not.toContain(memberId);
+    }
   });
 
   it("keeps the payment but refuses to adopt an erased member's first invoice through its customer", async () => {
@@ -545,8 +551,18 @@ describe.skipIf(!hasDb)("a first invoice that overtakes its Checkout Session", (
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ settlement: "renew_membership", changed: 0 });
     expect(await db.select().from(schema.memberships).where(eq(schema.memberships.stripeSubscriptionId, "sub_erased"))).toHaveLength(0);
-    expect(await db.select().from(schema.contributions).where(eq(schema.contributions.stripeInvoiceId, "in_erased"))).toHaveLength(1);
-    expect(systemEmails).toHaveLength(0);
+    await post(body);
+    const ledger = await db.select().from(schema.contributions).where(eq(schema.contributions.stripeInvoiceId, "in_erased"));
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]?.memberId).toBeNull();
+    const [audit] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "membership.missing_member_payment"));
+    expect(audit).toMatchObject({ subjectId: null, subjectLabel: null, detail: { heldPaymentNoticeKey: "sub_erased", stripePaymentRef: "in_erased", paidPennies: 5000 } });
+    expect(JSON.stringify(audit)).not.toContain(memberId);
+    await post(sessionCompleted({ sub: "sub_erased", customer, memberId, tierId }));
+    expect(systemEmails).toEqual([{ key: "payment-held-office", to: "membership@example.org" }]);
+    const all = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "membership.missing_member_payment"));
+    expect(all.map((row) => row.detail?.effect).sort()).toEqual(["activate_membership", "renew_membership"]);
+    expect(JSON.stringify(all)).not.toContain(memberId);
   });
 
   it("returns a retryable response for a different foreign key failure", async () => {

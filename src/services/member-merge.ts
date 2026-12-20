@@ -1,6 +1,6 @@
 import { and, eq, exists, inArray, isNull, sql } from "drizzle-orm";
 
-import { db } from "../db/client.js";
+import { db, type DbOrTx } from "../db/client.js";
 import { members, memberships, membershipTiers } from "../db/schema/index.js";
 import { deriveStatus } from "../lib/member-status.js";
 import { assertCan, assertSection, ServiceError, type Actor } from "./authz.js";
@@ -29,22 +29,11 @@ export type { DuplicateGroup, DuplicateMember };
 
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
 
-/** Groups of likely-duplicate members — linked (transitively) by a shared email
- *  or a shared first+last name. Each returned group has 2+ members. */
-export async function findDuplicateGroups(actor: Actor): Promise<DuplicateGroup[]> {
-  // Merging duplicates is Record history and data requests (row 13), and
-  // finding them is a sweep of the whole list: both, whole. Each group shows
-  // town, joined and accreditation, which every role holding both reads.
-  assertCan(actor, "people.list", "read");
-  assertCan(actor, "person.records", "read");
-  const rows = await db
-    .select({ id: members.id, fullName: members.fullName, first: members.firstName, last: members.lastName, email: members.email, createdAt: members.createdAt, updatedAt: members.updatedAt, accreditation: members.accreditation, town: members.town, filingState: members.filingState })
-    .from(members)
-    .where(isNull(members.deletedAt));
+type DuplicateKey = { id: string; email: string; first: string; last: string };
+const emailKey = (r: DuplicateKey) => norm(r.email);
+const nameKey = (r: DuplicateKey) => (r.first.trim() && r.last.trim() ? `${norm(r.first)} ${norm(r.last)}` : "");
 
-  const emailKey = (r: (typeof rows)[number]) => norm(r.email);
-  const nameKey = (r: (typeof rows)[number]) => (r.first.trim() && r.last.trim() ? `${norm(r.first)} ${norm(r.last)}` : "");
-
+function groupedDuplicates<T extends DuplicateKey>(rows: T[]) {
   // Union-find over members; link any two that share an email or a name key.
   const parent = new Map<string, string>(rows.map((r) => [r.id, r.id]));
   const find = (x: string): string => {
@@ -73,7 +62,33 @@ export async function findDuplicateGroups(actor: Actor): Promise<DuplicateGroup[
     (byRoot.get(root) ?? byRoot.set(root, []).get(root)!).push(r);
   }
 
-  const grouped = [...byRoot.values()].filter((g) => g.length >= 2);
+  return [...byRoot.values()].filter((g) => g.length >= 2);
+}
+
+// The bell needs only the group count. Skip record details, membership
+// history and survivor suggestions until the existing screen is opened.
+export async function countDuplicateGroups(actor: Actor, tx: DbOrTx = db): Promise<number> {
+  assertCan(actor, "people.list", "read");
+  assertCan(actor, "person.records", "read");
+  const rows = await tx.select({ id: members.id, first: members.firstName, last: members.lastName, email: members.email })
+    .from(members).where(isNull(members.deletedAt));
+  return groupedDuplicates(rows).length;
+}
+
+/** Groups of likely-duplicate members — linked (transitively) by a shared email
+ *  or a shared first+last name. Each returned group has 2+ members. */
+export async function findDuplicateGroups(actor: Actor): Promise<DuplicateGroup[]> {
+  // Merging duplicates is Record history and data requests (row 13), and
+  // finding them is a sweep of the whole list: both, whole. Each group shows
+  // town, joined and accreditation, which every role holding both reads.
+  assertCan(actor, "people.list", "read");
+  assertCan(actor, "person.records", "read");
+  const rows = await db
+    .select({ id: members.id, fullName: members.fullName, first: members.firstName, last: members.lastName, email: members.email, createdAt: members.createdAt, updatedAt: members.updatedAt, accreditation: members.accreditation, town: members.town, filingState: members.filingState })
+    .from(members)
+    .where(isNull(members.deletedAt));
+
+  const grouped = groupedDuplicates(rows);
   const groupedIds = grouped.flatMap((g) => g.map((r) => r.id));
   const membership = await membershipLabels(groupedIds);
   const firstJoined = await firstJoinedByMember(groupedIds);

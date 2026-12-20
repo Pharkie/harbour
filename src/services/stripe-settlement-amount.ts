@@ -3,10 +3,11 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { auditLog, contributions, members, membershipTiers } from "../db/schema/index.js";
 import { contributionLabel } from "../lib/contributions.js";
+import { UUID_RE } from "../lib/ids.js";
 import { nameOf } from "../lib/member-name.js";
 
 import { recordAuditIn } from "./audit.js";
-import { claimHeldPaymentNoticeIn, sendHeldPaymentNotice } from "./stripe-held-payment-notice.js";
+import { claimHeldPaymentNoticeIn, sendRoleAlert } from "./stripe-held-payment-notice.js";
 
 // ── Settlement: does the money match what was owed? ─────────────────────────
 // A signed `checkout.session.completed` proves Stripe sent it, not that the
@@ -72,9 +73,11 @@ export async function fileAmountMismatch(input: {
   ref: Record<string, string | null | undefined>;
 }): Promise<void> {
   let subjectLabel: string | null = null;
-  if (input.memberId) {
+  let subjectId: string | null = null;
+  if (input.memberId && UUID_RE.test(input.memberId)) {
     const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, input.memberId)).limit(1);
     subjectLabel = m ? nameOf(m) : null;
+    if (m) subjectId = input.memberId;
   }
   // ONCE PER PAYMENT: the webhook, the return-page claim and the daily sweeps
   // all see the same refused payment, usually within the same second. Keyed on
@@ -82,8 +85,9 @@ export async function fileAmountMismatch(input: {
   // (held to the end of the transaction, no migration needed) makes the
   // look-then-file atomic, so two concurrent refusals cannot both file.
   const [key, value] = (["paymentIntentId", "subscriptionId", "contributionId"] as const).map((k) => [k, input.ref[k]] as const).find(([, v]) => v != null) ?? [null, null];
+  const stripePaymentRef = input.ref.paymentIntentId ?? input.ref.invoiceId ?? input.ref.subscriptionId ?? null;
   const result = await db.transaction(async (tx) => {
-    const notify = value ? await claimHeldPaymentNoticeIn(tx, value) : false;
+    const notify = value && stripePaymentRef && (input.paid.amountTotalPennies ?? 0) > 0 ? await claimHeldPaymentNoticeIn(tx, value) : false;
     if (key && value) {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`payment.amount_mismatch:${key}:${value}`}))`);
       const [seen] = await tx
@@ -96,7 +100,7 @@ export async function fileAmountMismatch(input: {
     await recordAuditIn(tx, {
       actor: null,
       action: "payment.amount_mismatch",
-      subjectId: input.memberId,
+      subjectId,
       subjectLabel,
       detail: {
         effect: input.effect,
@@ -105,6 +109,7 @@ export async function fileAmountMismatch(input: {
         paidPennies: input.paid.amountTotalPennies ?? null,
         paidCurrency: input.paid.currency ?? null,
         ...Object.fromEntries(Object.entries(input.ref).filter(([, v]) => v != null)),
+        stripePaymentRef,
         ...(notify ? { heldPaymentNoticeKey: value } : {}),
       },
     });
@@ -112,7 +117,5 @@ export async function fileAmountMismatch(input: {
   });
   if (!result.filed) return;
   console.error("[stripe] settlement refused: the payment does not match what was owed. The Stripe payment is held and a refused subscription stays live; the office reconciles it from the audit trail.", { effect: input.effect, expected: input.expected, paid: input.paid, ...input.ref });
-  if (result.notify) await sendHeldPaymentNotice("The amount or currency does not match what was owed.", subjectLabel, input.purpose, {
-    key: value ?? "", pennies: input.paid.amountTotalPennies, currency: input.paid.currency, ref: input.ref.paymentIntentId ?? input.ref.invoiceId ?? input.ref.subscriptionId ?? "",
-  });
+  if (result.notify) await sendRoleAlert("membership");
 }
