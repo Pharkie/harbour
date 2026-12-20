@@ -52,12 +52,21 @@ const retrieved: string[] = [];
 /** Sessions `expire` was asked to close, and the ones it refuses. */
 const expired: string[] = [];
 const expireRefuses = new Set<string>();
+let nextRefundReadFails = false;
 
 vi.mock("stripe", () => {
   class FakeStripe {
     static errors = { StripeError: FakeStripeError };
-    // Settlement asks what is already refunded on the charge: nothing here.
-    paymentIntents = { retrieve: async () => ({ latest_charge: { amount_refunded: 0 } }) };
+    // A single failed refund lookup must not stop the rest of a sweep.
+    paymentIntents = {
+      retrieve: async () => {
+        if (nextRefundReadFails) {
+          nextRefundReadFails = false;
+          throw new Error("Stripe refund lookup unavailable");
+        }
+        return { latest_charge: { amount_refunded: 0 } };
+      },
+    };
     checkout = {
       sessions: {
         create: async (params: SessionParams) => {
@@ -136,6 +145,7 @@ describe.skipIf(!hasDb)("the 30-minute hold on a paid event place (integration)"
     stripeSays.clear();
     expired.length = 0;
     expireRefuses.clear();
+    nextRefundReadFails = false;
   });
 
   afterEach(() => {
@@ -375,6 +385,26 @@ describe.skipIf(!hasDb)("the 30-minute hold on a paid event place (integration)"
 
       expect((await deliver(completedEvent(0))).changed).toBe(0);
       expect((await seatHold.sweepExpiredSeatHolds()).checked, "settled, so no longer a candidate").toBe(0);
+    });
+
+    it("continues settling other paid bookings after a refund lookup fails", async () => {
+      const ev = await paidEvent();
+      const first = await book(ev.id);
+      const second = await book(ev.id);
+      await age(first.contributionId!, 26 * HOUR);
+      await age(second.contributionId!, 26 * HOUR);
+      stripeSays.set("cs_test_1", "paid");
+      stripeSays.set("cs_test_2", "paid");
+      // Fail whichever refund lookup the sweep reaches first, regardless of row order.
+      nextRefundReadFails = true;
+
+      expect(await seatHold.sweepExpiredSeatHolds()).toEqual({ stripeLive: true, checked: 2, released: 0, settled: 1 });
+      expect(retrieved).toHaveLength(2);
+      expect(await tickets()).toHaveLength(2);
+      const rows = await money();
+      expect(rows.map((r) => r.status)).toEqual(["succeeded", "succeeded"]);
+      expect(rows.find((r) => r.id === first.contributionId)!.stripePaymentIntentId).toBe("pi_cs_test_1");
+      expect(rows.find((r) => r.id === second.contributionId)!.stripePaymentIntentId).toBe("pi_cs_test_2");
     });
 
     it("leaves a Session Stripe says is still open (one from before the hold) for another day", async () => {
