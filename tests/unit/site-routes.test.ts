@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   DEVELOPER_PAGES,
@@ -19,6 +19,16 @@ import {
   reservedAddressRefusal,
   sharedSlugOf,
 } from "../../src/lib/site-routes.js";
+
+// The installation owns its legacy map. Supply example addresses so the
+// reservation tests exercise the same behaviour even on a fresh installation.
+vi.mock("../../src/site/legacy-redirects.js", () => ({
+  REDIRECTS: {
+    "/former-membership": "/membership",
+    "/old-pages/example": "/about",
+  },
+  PATTERNS: [],
+}));
 
 // The pin behind `lib/site-routes.ts`. That module is a hand-kept list and says
 // so; this test is what stops it being a hand-kept list that LIES, the failure
@@ -125,14 +135,12 @@ describe("reserved public routes", () => {
     expect(sharedSlugOf("about/journal")).toBeNull();
   });
 
-  // The organisation's own legacy map is src/site/legacy-redirects.ts; an install with none has no such addresses.
-  it.skipIf(LEGACY_REDIRECT_SOURCES.length === 0)("refuses an address the legacy WordPress map already 301s", () => {
+  it("refuses an address the legacy map already 301s", () => {
     // lib/redirects.ts 301s these to a Harbour page at cut-over. A new editable
     // page on one would be shadowed by the redirect and never seen — the same
     // failure isReservedPath exists to prevent, and just as invisible.
-    expect(LEGACY_REDIRECT_SOURCES.length).toBeGreaterThan(10);
+    expect(LEGACY_REDIRECT_SOURCES).toEqual(["former-membership", "old-pages/example"]);
     for (const slug of LEGACY_REDIRECT_SOURCES) expect(isReservedPath(slug)).toBe(true);
-    expect(isReservedPath("sea-constitution")).toBe(true);
   });
 
   it("leaves an unused address free", () => {
@@ -157,13 +165,13 @@ describe("reserved public routes", () => {
     expect(codeOwnsBelow("")).toBe(false);
   });
 
-  it.skipIf(LEGACY_REDIRECT_SOURCES.length === 0)("says why an address is taken: a developer page, or where the code forwards it", () => {
+  it("says why an address is taken: a developer page, or where the code forwards it", () => {
     expect(reservedAddressRefusal("contact")).toBe("/contact is a developer page, so it can't be used for an editable one");
     expect(reservedAddressRefusal("events/anything")).toBe("/events/anything is a developer page, so it can't be used for an editable one");
     expect(reservedAddressRefusal("about/news/bulletin-content")).toBe(
       "/about/news/bulletin-content forwards to /about/publications/bulletin-guidelines, so a page can't live there",
     );
-    expect(reservedAddressRefusal("sea-constitution")).toBe("/sea-constitution forwards to /constitution, so a page can't live there");
+    expect(reservedAddressRefusal("former-membership")).toBe("/former-membership forwards to /membership, so a page can't live there");
     expect(reservedAddressRefusal("supervision-guidance")).toBeNull();
   });
 
@@ -282,11 +290,11 @@ describe("whether the chrome may still link somewhere", () => {
     expect(chromeLinkIsLive("/anything-at-all", null)).toBe(true);
   });
 
-  it.skipIf(LEGACY_REDIRECT_SOURCES.length === 0)("counts a redirect source as reserved but NOT as a route that serves it", () => {
+  it("counts a redirect source as reserved but NOT as a route that serves it", () => {
     // The two questions have different answers, which is why isCodeRoute exists
     // separately: a legacy address is reserved (no page may claim it) and
     // nothing renders there, so it must not be treated as always-live chrome.
-    const legacy = "publications"; // the WordPress address, 301'd to /about/publications
+    const legacy = "former-membership";
     expect(LEGACY_REDIRECT_SOURCES).toContain(legacy);
     expect(isReservedPath(legacy)).toBe(true);
     expect(isCodeRoute(legacy)).toBe(false);

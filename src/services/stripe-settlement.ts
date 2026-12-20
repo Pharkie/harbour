@@ -184,7 +184,7 @@ export async function applySettlement(s: Settlement): Promise<Applied> {
       const applied = await applySettleContribution(s);
       // LAST: after the guest link, receipt and every other follow-on effect,
       // so a refund that beat the payment finds its payer and its notice.
-      if (s.paymentIntentId && !applied.refused) await reconcileRefunds(s.paymentIntentId);
+      if (s.paymentIntentId && !applied.refused) await reconcileRefunds(s.paymentIntentId, applied.changed);
       return applied;
     }
     case "activate_membership":
@@ -193,7 +193,7 @@ export async function applySettlement(s: Settlement): Promise<Applied> {
       return applyStartAutorenewal(s);
     case "renew_membership": {
       const applied = await applyRenewMembership(s);
-      if (s.invoiceId) await reconcileInvoiceRefund(s.invoiceId);
+      if (s.invoiceId) await reconcileInvoiceRefund(s.invoiceId, applied.changed);
       return applied;
     }
     case "cancel_membership":
@@ -1203,8 +1203,13 @@ async function applyMoneyReturned(s: ReturnedMoney): Promise<Applied> {
 }
 
 /** Stripe could not say what is refunded on a charge. The webhook answers 500
- *  and Stripe retries; a return page catches it and the webhook reconciles. */
-export class RefundReadFailed extends Error {}
+ *  and Stripe retries; a return page catches it and the webhook reconciles.
+ *  `changed` counts changes already committed before the failed read. */
+export class RefundReadFailed extends Error {
+  constructor(message: string, readonly changed: number) {
+    super(message);
+  }
+}
 
 /**
  * 🛑 WHAT A DASHBOARD REFUND DID BEFORE THE PAYMENT WAS RECORDED.
@@ -1215,14 +1220,14 @@ export class RefundReadFailed extends Error {}
  * already landed: what a row carries is already accounted for). A short
  * timeout and one retry; a failure throws `RefundReadFailed`.
  */
-async function reconcileRefunds(paymentIntentId: string) {
+async function reconcileRefunds(paymentIntentId: string, changed: number) {
   if (!isStripeConfigured()) return;
   let charge: unknown;
   try {
     const intent = await getStripe().paymentIntents.retrieve(paymentIntentId, { expand: ["latest_charge"] }, { timeout: 5000, maxNetworkRetries: 1 });
     charge = intent.latest_charge;
   } catch (err) {
-    throw new RefundReadFailed(`could not read what is refunded on ${paymentIntentId}: ${err instanceof Error ? err.message : String(err)}`);
+    throw new RefundReadFailed(`could not read what is refunded on ${paymentIntentId}: ${err instanceof Error ? err.message : String(err)}`, changed);
   }
   if (!charge || typeof charge !== "object") {
     console.warn(`[stripe] ${paymentIntentId} has no expanded charge; its refunds were not read`);
@@ -1234,10 +1239,10 @@ async function reconcileRefunds(paymentIntentId: string) {
 }
 
 /** `reconcileRefunds` for a membership invoice's recorded payment. */
-async function reconcileInvoiceRefund(invoiceId: string) {
+async function reconcileInvoiceRefund(invoiceId: string, changed: number) {
   const [row] = await db.select({ intent: contributions.stripePaymentIntentId }).from(contributions)
     .where(and(eq(contributions.type, "subscription"), eq(contributions.stripeInvoiceId, invoiceId))).limit(1);
-  if (row?.intent) await reconcileRefunds(row.intent);
+  if (row?.intent) await reconcileRefunds(row.intent, changed);
 }
 
 async function reconcileLosses(paymentIntentId: string) {
