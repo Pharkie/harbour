@@ -214,7 +214,7 @@ const isActive = (i: number): boolean => i === activeIndex && activeIndex >= 0;
                   href={href}
                   aria-current={isActive(i) ? "page" : undefined}
                   class:list={[
-                    "pm-control whitespace-nowrap text-foreground no-underline hover:text-action",
+                    "pm-control text-foreground no-underline hover:text-action",
                     isActive(i) && "nav-current",
                   ]}
                 >
@@ -371,7 +371,12 @@ const isActive = (i: number): boolean => i === activeIndex && activeIndex >= 0;
      never goes under 17px, the design system's menu size. */
   .hdr { --hdr-gap: 28px; --hdr-nav-gap: 28px; --hdr-nav-size: 18px; }
   .hdr-row { column-gap: var(--hdr-gap); }
-  .hdr-nav { column-gap: var(--hdr-nav-gap); font-size: var(--hdr-nav-size); }
+  .hdr-nav { min-width: 0; column-gap: var(--hdr-nav-gap); font-size: var(--hdr-nav-size); }
+  /* Editable labels can occupy more than one line within a link. Keep the
+     neighbouring controls in the row and use emergency breaks for long words. */
+  .hdr-nav > a, #mobile-nav > a { overflow-wrap: anywhere; }
+  /* Keep the current-page bar below the last line when a label wraps. */
+  .hdr-nav > .nav-current::after { top: max(calc(50% + 1.1em), 100%); }
   .hdr-cluster { column-gap: var(--hdr-gap); }
   .hdr-signin { font-size: var(--hdr-nav-size); }
 
