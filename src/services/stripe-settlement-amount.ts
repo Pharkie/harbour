@@ -104,6 +104,7 @@ export async function fileAmountMismatch(input: {
       subjectLabel,
       detail: {
         effect: input.effect,
+        purpose: input.purpose,
         expectedPennies: input.expected?.pennies ?? null,
         expectedCurrency: input.expected?.currency ?? null,
         paidPennies: input.paid.amountTotalPennies ?? null,

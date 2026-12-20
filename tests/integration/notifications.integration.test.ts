@@ -141,6 +141,8 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     const { id, version } = (await svc.listNotifications(admin)).items[0]!;
     const submitted = svc.updateNotification(admin, { id, version, action: "refund" });
     await startedPromise;
+    const [request] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "payment.held_refund_requested"));
+    expect(request?.detail).toMatchObject({ noticeId: id.slice("payment:".length) });
     try {
       const active = (await svc.listNotifications(admin)).items[0]!;
       expect(active).toMatchObject({ state: "underway", canUpdate: false });
@@ -152,6 +154,19 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     }
     expect(execute).toHaveBeenCalledOnce();
     expect((await svc.listNotifications(admin)).items[0]).toMatchObject({ state: "resolved" });
+  });
+
+  it("allows a superadmin to report an interrupted refund without retrying it", async () => {
+    await held();
+    const { id } = (await svc.listNotifications(admin)).items[0]!;
+    await db.insert(schema.staffNotifications).values({ id, role: "membership", state: "underway", refundState: "executing",
+      version: 1, updatedAt: new Date(Date.now() - 16 * 60_000) });
+    const [item] = (await svc.listNotifications(admin)).items;
+    expect(item?.canUpdate).toBe(true);
+    expect(item?.canRefund).toBeFalsy();
+    await expect(svc.updateNotification(admin, { id, version: 1, action: "refund" })).rejects.toMatchObject({ code: "forbidden" });
+    await svc.updateNotification(admin, { id, version: 1, action: "resolve", note: "Checked the refund in Stripe." });
+    expect((await svc.listNotifications(admin)).items[0]?.state).toBe("resolved");
   });
 
   it("keeps an ambiguous refund underway and bars retries", async () => {
@@ -190,6 +205,7 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     expect(create).toHaveBeenCalledExactlyOnceWith({ payment_intent: "pi_only", amount: 1234 }, { idempotencyKey: `harbour-refund-${row.id}` });
     expect(result.items[0]?.canRefund).toBeFalsy();
     const [ledger] = await db.select().from(schema.contributions);
+    if (status === "failed") expect(ledger?.refundNote).toBeNull();
     expect(ledger?.status).toBe(status === "succeeded" ? "refunded" : "succeeded");
     expect(ledger?.refundAmountPennies).toBe(status === "succeeded" ? 1234 : null);
     expect(result.items[0]?.state).toBe(status === "succeeded" ? "resolved" : status === "pending" ? "underway" : "attention");
@@ -199,7 +215,7 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     const { detail, create } = await refundable("succeeded");
     const job = await refunds.notificationRefund(admin, detail);
     await db.insert(schema.paymentDisputes).values({ disputeId: "dp_example", paymentIntentId: "pi_only", amountPennies: 1234, outcome: "open" });
-    expect(await job!.execute()).toBe("failed");
+    expect(await job!.execute()).toBe("not_attempted");
     await db.delete(schema.paymentDisputes);
     await db.insert(schema.contributions).values({ type: "donation", status: "succeeded", amountPennies: 50, stripePaymentIntentId: "pi_only" });
     expect(await refunds.notificationRefund(admin, detail)).toBeNull();

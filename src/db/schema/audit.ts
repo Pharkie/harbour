@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 import { members } from "./members.js";
@@ -28,6 +29,8 @@ export const auditLog = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    index("audit_log_held_notice_idx").on(sql`(${t.detail}->>'heldPaymentNoticeKey')`, t.createdAt, t.id)
+      .where(sql`(${t.detail}->>'heldPaymentNoticeKey') IS NOT NULL`),
     index("audit_log_subject_idx").on(t.subjectId, t.createdAt),
     index("audit_log_recent_idx").on(t.createdAt),
     index("audit_log_actor_idx").on(t.actorId, t.createdAt),

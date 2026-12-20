@@ -51,6 +51,7 @@ const DIRECT_INSERTS = new Set(["services/monitor-login.ts"]);
 const DYNAMIC_IN_TRANSACTION = new Map<string, string>([
   ["services/campaigns-schedule.ts", "a campaign's stop or schedule verb, none of them watched"],
   ["services/campaigns-send.ts", "a campaign's stop verb, none of them watched"],
+  ["services/notifications.ts", "held payment refund request, no staff access change"],
   ["services/stripe-held-payment-notice.ts", "archived and superseded payment refusals, neither changes staff access"],
   ["services/journal-retire.ts", "a journal retirement verb, none of them watched"],
 ]);

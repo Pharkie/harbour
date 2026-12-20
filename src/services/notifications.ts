@@ -2,14 +2,15 @@ import { asc, eq, sql } from "drizzle-orm";
 
 import { db, type DbOrTx } from "../db/client.js";
 import { auditLog, staffNotifications } from "../db/schema/index.js";
-import { can } from "../lib/capabilities.js";
+import { can, holdsRole } from "../lib/capabilities.js";
 import { env } from "../lib/env.js";
 import type { NotificationItem, NotificationsResponse, NotificationState, NotificationUpdate } from "../lib/notifications.js";
 import { classifyKeyMode } from "../lib/stripe-keys.js";
 import { ServiceError, type Actor } from "./authz.js";
 import { countDuplicateGroups } from "./member-merge.js";
 import { notificationAccess } from "./notification-roles.js";
-import { notificationRefund } from "./notification-refunds.js";
+import { recordAuditIn } from "./audit.js";
+import { notificationRefund, type NotificationRefundOutcome } from "./notification-refunds.js";
 import { sendRoleAlert } from "./stripe-held-payment-notice.js";
 
 type Access = Awaited<ReturnType<typeof notificationAccess>>;
@@ -19,13 +20,16 @@ type Notice = Pick<typeof auditLog.$inferSelect, "id" | "action" | "detail" | "c
 const DUPLICATES = "duplicates";
 const paymentId = (notice: Notice) => `payment:${notice.id}`;
 
-async function heldNotices(tx: DbOrTx): Promise<Notice[]> {
+async function heldNotices(tx: DbOrTx, id?: string): Promise<Notice[]> {
   const key = sql<string>`${auditLog.detail}->>'heldPaymentNoticeKey'`;
+  // Restrict a write to its payment, retaining the same canonical winner
+  // even if the audit trail contains historical duplicate deliveries.
+  const payment = id ? sql`AND ${key} = (SELECT detail->>'heldPaymentNoticeKey' FROM audit_log WHERE id = ${id})` : sql``;
   // The committed notice claim, not email delivery, is the source of truth.
   return tx.selectDistinctOn([key], {
     id: auditLog.id, action: auditLog.action, detail: auditLog.detail, createdAt: auditLog.createdAt,
   }).from(auditLog)
-    .where(sql`jsonb_typeof(${auditLog.detail}->'heldPaymentNoticeKey') = 'string' AND ${key} <> ''`)
+    .where(sql`jsonb_typeof(${auditLog.detail}->'heldPaymentNoticeKey') = 'string' AND ${key} IS NOT NULL AND ${key} <> '' ${payment}`)
     .orderBy(key, asc(auditLog.createdAt), asc(auditLog.id));
 }
 
@@ -78,7 +82,13 @@ function paymentItem(notice: Notice, row: Workflow | undefined, actor: Actor, ac
   const canReview = access.money || (membership && can(actor, "person.payments", "read"));
   const state = row?.state ?? "attention";
   const detail = notice.detail ?? {};
-  const reason = notice.action === "payment.amount_mismatch" ? "The payment amount or currency did not match what was owed."
+  // Recovery only permits reporting what happened. A durable claim always
+  // disables the refund button, even after an interrupted request.
+  const executing = row?.refundState === "executing";
+  const interrupted = executing && Date.now() - row.updatedAt.getTime() >= 15 * 60_000;
+  const recovery = interrupted && holdsRole(actor, "superadmin");
+  const reason = interrupted ? "Refund confirmation was interrupted. Ask a superadmin to check Stripe and report the outcome."
+    : notice.action === "payment.amount_mismatch" ? "The payment amount or currency did not match what was owed."
     : notice.action === "membership.superseded_mandate_payment" ? "A payment was received on a superseded membership mandate."
     : notice.action === "membership.archived_payment" ? "A payment was received for an archived or merged member record."
     : notice.action === "membership.missing_member_payment" ? "A membership payment could not be matched to a member record."
@@ -98,7 +108,7 @@ function paymentItem(notice: Notice, row: Workflow | undefined, actor: Actor, ac
     history: row && canReview ? historyOf(row) : [],
     ...(canReview && amount ? { amount } : {}),
     ...(access.money && ref ? { stripeRef: ref, ...(mode !== "unknown" ? { stripeUrl: `https://dashboard.stripe.com${mode === "test" ? "/test" : ""}/${area}/${encodeURIComponent(ref)}` } : {}) } : {}),
-    canUpdate: canReview && state !== "resolved" && row?.refundState !== "executing",
+    canUpdate: canReview && state !== "resolved" && (!row?.refundState || access.money) && (!executing || recovery),
     canRefer: role === "membership" && state !== "resolved" && row?.refundState !== "executing",
   };
 }
@@ -164,7 +174,7 @@ export async function updateNotification(actor: Actor, input: unknown): Promise<
       if (old) item = duplicateItem(old, actor);
       if (update.action !== "progress") throw new ServiceError("invalid", "Resolve the remaining duplicate groups in People.");
     } else {
-      notice = (await heldNotices(tx)).find((row) => paymentId(row) === update.id);
+      notice = (await heldNotices(tx, update.id.slice("payment:".length))).find((row) => paymentId(row) === update.id);
       old = await workflow(tx, update.id);
       if (notice) item = paymentItem(notice, old, actor, access);
     }
@@ -180,6 +190,8 @@ export async function updateNotification(actor: Actor, input: unknown): Promise<
       }
       refund = await notificationRefund(actor, notice.detail, tx);
       if (!refund) throw new ServiceError("forbidden", "This payment cannot be refunded here.");
+      await recordAuditIn(tx, { actor, action: "payment.held_refund_requested",
+        detail: { noticeId: notice.id, invoice: notice.detail?.stripePaymentRef, amount: refund.amount } });
     }
     const role = update.action === "refer" ? "treasurer" : item.role;
     const state = update.action === "resolve" ? "resolved" : update.action === "refer" ? "attention" : "underway";
@@ -187,14 +199,14 @@ export async function updateNotification(actor: Actor, input: unknown): Promise<
     const history: Workflow["history"] = [...(old?.history ?? []), {
       at: updatedAt.toISOString(), note: refund ? "Refund requested." : update.action === "refer" ? "Referred to the Treasurer." : update.note!, role: item.role,
     }];
-    const row: Workflow = { id: item.id, role, state, count: old?.count ?? null, version: item.version + 1, refundState: refund ? "executing" : old?.refundState ?? null, history, updatedAt };
+    const row: Workflow = { id: item.id, role, state, count: old?.count ?? null, version: item.version + 1, refundState: refund ? "executing" : old?.refundState === "executing" ? "pending" : old?.refundState ?? null, history, updatedAt };
     await tx.insert(staffNotifications).values(row).onConflictDoUpdate({ target: staffNotifications.id, set: row });
     return refund;
   });
   if (refundJob) {
     // The claim is durable before contacting Stripe. A missing or ambiguous
     // reply leaves this notification awaiting investigation, without retries.
-    let result: "confirmed" | "pending" | "failed";
+    let result: NotificationRefundOutcome;
     try {
       result = await refundJob.execute();
     } catch {
@@ -203,14 +215,15 @@ export async function updateNotification(actor: Actor, input: unknown): Promise<
     await db.transaction(async (tx) => {
       await locked(tx, update.id);
       const old = await workflow(tx, update.id);
-      if (!old || old.refundState !== "executing") throw new Error("Refund claim disappeared.");
+      if (!old || old.refundState !== "executing") return; // A manual reconciliation wins over a late reply.
       const updatedAt = new Date();
       const note = result === "confirmed" ? "Refund confirmed."
+        : result === "not_attempted" ? "The payment changed. No refund request was sent."
         : result === "failed" ? "Refund was not completed. Check Stripe before taking further action."
         : "Refund outcome requires a manual check in Stripe.";
-      const state = result === "confirmed" ? "resolved" : result === "failed" ? "attention" : "underway";
+      const state = result === "confirmed" ? "resolved" : result === "pending" ? "underway" : "attention";
       await tx.update(staffNotifications).set({
-        refundState: result, state, updatedAt, version: old.version + 1,
+        refundState: result === "not_attempted" ? "failed" : result, state, updatedAt, version: old.version + 1,
         history: [...old.history, { at: updatedAt.toISOString(), note, role: old.role }],
       }).where(eq(staffNotifications.id, update.id));
     });

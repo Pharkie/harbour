@@ -108,6 +108,7 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
   // Approving clears those stamps; this entry is what survives that.
   "membership.free_year_declined",
   "accreditation.renewal_queried",
+  "payment.held_refund_requested",
   "payment.refunded",
   /** A signed Stripe payment that charged something other than what the row it
    *  names was owed (or a tier's price), refused and left unsettled for the
@@ -189,6 +190,7 @@ export const MEMBERSHIP_AUDIT_LABELS: Record<MembershipAuditAction, string> = {
   "membership.free_year_approved": "Approved a free first year",
   "membership.free_year_declined": "Declined a free first year",
   "accreditation.renewal_queried": "Queried a UKCP renewal",
+  "payment.held_refund_requested": "Requested a refund for a held payment",
   "payment.refunded": "Payment refunded",
   "payment.amount_mismatch": "Stripe payment did not match what was owed, not settled: needs review",
   "gift_aid.claim_filed": "Recorded a Gift Aid claim as filed",
@@ -222,6 +224,7 @@ export const MEMBERSHIP_AUDIT_KIND: Record<MembershipAuditAction, AuditKind> = {
   // triggered. That includes per-attendee cancel-and-refund, which the events
   // verbs leave out: it lands here, under Payments, where somebody looking for
   // money goes.
+  "payment.held_refund_requested": "payments",
   "payment.refunded": "payments",
   "payment.amount_mismatch": "payments",
   "gift_aid.claim_filed": "payments",

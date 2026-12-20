@@ -8,7 +8,7 @@ import type { Actor } from "./authz.js";
 import { getStripe, isStripeConfigured } from "./stripe-client.js";
 import { recordRefundAudit } from "./stripe-refunds.js";
 
-type Outcome = "confirmed" | "pending" | "failed";
+export type NotificationRefundOutcome = "confirmed" | "pending" | "failed" | "not_attempted";
 
 // The staff workflow has already claimed this notice before execute runs.
 // A subscription or an email alone never identifies a refundable charge.
@@ -41,7 +41,7 @@ export async function notificationRefund(actor: Actor, detail: Record<string, un
   const marker = "Held membership payment — check refund status in Stripe.";
   return {
     amount: pounds(amount),
-    async execute(): Promise<Outcome> {
+    async execute(): Promise<NotificationRefundOutcome> {
       // Only a single-row payment qualifies. Leave the amount untouched until
       // confirmation so a webhook can reconcile even after a lost response.
       const claimed = await db.transaction(async (conn) => {
@@ -50,12 +50,26 @@ export async function notificationRefund(actor: Actor, detail: Record<string, un
         await conn.update(contributions).set({ refundNote: marker }).where(eq(contributions.id, row.id));
         return true;
       });
-      if (!claimed) return "failed";
-      const refund = await getStripe().refunds.create(
-        { payment_intent: intent, amount },
-        { idempotencyKey: `harbour-refund-${row.id}` },
-      );
-      if (refund.status === "failed" || refund.status === "canceled") return "failed";
+      if (!claimed) return "not_attempted";
+      const release = async () => {
+        await db.update(contributions).set({ refundNote: null }).where(and(
+          eq(contributions.id, row.id), eq(contributions.status, "succeeded"), eq(contributions.refundNote, marker),
+        ));
+        return "failed" as const;
+      };
+      let refund;
+      try {
+        refund = await getStripe().refunds.create(
+          { payment_intent: intent, amount },
+          { idempotencyKey: `harbour-refund-${row.id}` },
+        );
+      } catch (error) {
+        // Explicit rejections are different from lost replies and provider errors.
+        const type = (error as { type?: string } | null)?.type;
+        if (type === "StripeInvalidRequestError" || type === "StripeCardError") return release();
+        return "pending";
+      }
+      if (refund.status === "failed" || refund.status === "canceled") return release();
       if (refund.status !== "succeeded" || refund.amount !== amount || refund.currency !== "gbp"
         || refund.payment_intent !== intent || !refund.id) return "pending";
       const [changed] = await db.update(contributions).set({
