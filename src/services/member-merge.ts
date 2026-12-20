@@ -307,11 +307,16 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
         where o.n = 0 or x.started_at < o.first_start`);
       await tx.delete(memberships).where(eq(memberships.memberId, mergedId));
     } else {
+      // A current membership's customer may displace the survivor's old one.
+      // Keep that customer on the merged record for late invoices and erasure.
+      // Read both old values in one statement, before either is overwritten.
       await tx.execute(sql`
-        update members s set stripe_customer_id = m.stripe_customer_id
-        from members m
+        update members target
+        set stripe_customer_id = case when target.id = s.id then m.stripe_customer_id else s.stripe_customer_id end
+        from members s, members m
         where s.id = ${survivorId} and m.id = ${mergedId} and m.stripe_customer_id is not null
-          and (s.stripe_customer_id is null or ${mergedLive})`);
+          and (s.stripe_customer_id is null or ${mergedLive})
+          and (target.id = s.id or (target.id = m.id and s.stripe_customer_id <> m.stripe_customer_id))`);
     }
 
     // 2. Dedupe the unique-keyed tables (delete merged rows that would collide),
