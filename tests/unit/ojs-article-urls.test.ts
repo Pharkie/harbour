@@ -1,7 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ojsSubmissionId, parseOjsArticleAddress } from "../../src/lib/ojs-article-urls.js";
 import { resolveRedirect } from "../../src/lib/redirects.js";
+
+// An example installation redirects unrecognised OJS journal URLs to its
+// journal landing page. Exercise the fallback even without a real legacy map.
+vi.mock("../../src/site/legacy-redirects.js", () => ({
+  REDIRECTS: {},
+  PATTERNS: [{ test: /^\/ea(?:\/|$)/, to: () => "/journal" }],
+}));
 
 // Which old OJS addresses the middleware looks up as an article. Anything this
 // does not match falls through to lib/redirects.ts, unchanged.
@@ -41,8 +48,7 @@ describe("parseOjsArticleAddress", () => {
     expect(parseOjsArticleAddress(path)).toBeNull();
   });
 
-  // The OJS address rules are the organisation's own legacy map (src/site/legacy-redirects.ts).
-  it.skipIf(resolveRedirect("/ea/article/view/abc") === null)("an unmatched OJS address still reaches the journal through the redirect map", () => {
+  it("an unmatched OJS address still reaches the journal through the redirect map", () => {
     expect(resolveRedirect("/ea/article/view/abc")).toBe("/journal");
   });
 });
