@@ -2,9 +2,10 @@ import { and, eq } from "drizzle-orm";
 
 import { db, type DbOrTx } from "../db/client.js";
 import { contributions, paymentDisputes } from "../db/schema/index.js";
-import { holdsRole } from "../lib/capabilities.js";
 import { pounds } from "../lib/format.js";
+import type { NotificationRole } from "../lib/notifications.js";
 import type { Actor } from "./authz.js";
+import { notificationAccess } from "./notification-roles.js";
 import { getStripe, isStripeConfigured } from "./stripe-client.js";
 import { recordRefundAudit } from "./stripe-refunds.js";
 
@@ -12,8 +13,8 @@ export type NotificationRefundOutcome = "confirmed" | "pending" | "failed" | "no
 
 // The staff workflow has already claimed this notice before execute runs.
 // A subscription or an email alone never identifies a refundable charge.
-export async function notificationRefund(actor: Actor, detail: Record<string, unknown> | null, tx: DbOrTx = db) {
-  if (!actor?.id || actor.viaKey || !holdsRole(actor, "superadmin") || !isStripeConfigured()) return null;
+export async function notificationRefund(actor: Actor, detail: Record<string, unknown> | null, role: NotificationRole, tx: DbOrTx = db) {
+  if (!actor?.id || actor.viaKey || !isStripeConfigured()) return null;
   const invoice = detail?.stripePaymentRef;
   const amount = detail?.paidPennies;
   if (typeof invoice !== "string" || !/^in_[A-Za-z0-9_]+$/.test(invoice)
@@ -35,6 +36,7 @@ export async function notificationRefund(actor: Actor, detail: Record<string, un
       .where(eq(paymentDisputes.paymentIntentId, intent)).limit(1);
     return dispute ? null : { row, intent };
   }
+  if (!(await notificationAccess(actor, tx)).roles.includes(role)) return null;
   const original = await match(tx, false);
   if (!original) return null;
   const { row, intent } = original;
@@ -47,6 +49,7 @@ export async function notificationRefund(actor: Actor, detail: Record<string, un
       const claimed = await db.transaction(async (conn) => {
         const current = await match(conn, true);
         if (current?.row.id !== row.id || current.intent !== intent) return false;
+        if (!(await notificationAccess(actor, conn)).roles.includes(role)) return false;
         await conn.update(contributions).set({ refundNote: marker }).where(eq(contributions.id, row.id));
         return true;
       });

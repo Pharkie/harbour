@@ -131,10 +131,12 @@ export async function listNotifications(actor: Actor): Promise<NotificationsResp
     if (!item) continue;
     const row = byId.get(item.id);
     if (item.canUpdate && !row?.refundState && isMembershipNotice(notice)) {
-      const refund = await notificationRefund(actor, notice.detail);
+      const refund = await notificationRefund(actor, notice.detail, item.role);
       if (refund) {
         item.canRefund = true;
         item.amount = refund.amount;
+        // Identify the exact invoice at confirmation without granting dashboard access.
+        if (typeof notice.detail?.stripePaymentRef === "string") item.stripeRef = notice.detail.stripePaymentRef;
       }
     }
     items.push(item);
@@ -188,7 +190,7 @@ export async function updateNotification(actor: Actor, input: unknown): Promise<
       if (!notice || !isMembershipNotice(notice) || old?.refundState) {
         throw new ServiceError("forbidden", "This payment cannot be refunded here.");
       }
-      refund = await notificationRefund(actor, notice.detail, tx);
+      refund = await notificationRefund(actor, notice.detail, item.role, tx);
       if (!refund) throw new ServiceError("forbidden", "This payment cannot be refunded here.");
       await recordAuditIn(tx, { actor, action: "payment.held_refund_requested",
         detail: { noticeId: notice.id, invoice: notice.detail?.stripePaymentRef, amount: refund.amount } });
