@@ -22,6 +22,7 @@ const dateText = (iso: string) => shortDateTime(new Date(iso));
 export function Notifications() {
   const { data, loading, error, reload, setData } = useNotifications();
   const [params, setParams] = useSearchParams();
+  const [actionError, setActionError] = useState<string | null>(null);
   const items = data?.items ?? [];
   const requested = items.find((item) => item.id === params.get("id"));
   const tab = TABS.find((t) => t.key === params.get("tab")) ?? TABS.find((t) => t.key === requested?.state) ?? TABS[0]!;
@@ -43,14 +44,16 @@ export function Notifications() {
       ) : data && (
         <>
           <div className="max-sm:[&_[role=tablist]]:px-1 max-sm:[&_[role=tab]]:px-1.5">
-            <HarbourTabs label="Notification status" items={TABS.map((t) => ({ ...t, count: items.filter((item) => item.state === t.key).length }))} value={tab.key} onChange={(key) => setParams({ tab: key })} />
+            <HarbourTabs label="Notification status" items={TABS.map((t) => ({ ...t, count: items.filter((item) => item.state === t.key).length }))} value={tab.key} onChange={(key) => { setActionError(null); setParams({ tab: key }); }} />
           </div>
+          <LoadError message={actionError} className="px-4 pt-4 text-ui-xs text-danger sm:px-7" />
           <div className="grid gap-4 px-4 py-5 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:px-7">
             <ul aria-label={tab.label} className="min-w-0 self-start overflow-hidden rounded-(--radius-lg) border border-border bg-surface divide-y divide-border">
               {rows.length === 0 && <li className="p-4 text-ui text-foreground-subtle">{tab.empty}</li>}
               {rows.map((item) => (
                 <li key={item.id}>
                   <button type="button" aria-current={item.id === selected?.id ? "true" : undefined} className={`block w-full break-words border-l-2 px-4 py-3 text-left hover:bg-recessed ${item.id === selected?.id ? "border-primary bg-recessed" : "border-transparent"}`} onClick={() => {
+                    setActionError(null);
                     setParams({ tab: tab.key, id: item.id });
                     // The detail follows the list on narrow screens; reveal it when a row is opened.
                     if (window.matchMedia("(max-width: 767px)").matches) {
@@ -64,7 +67,7 @@ export function Notifications() {
                 </li>
               ))}
             </ul>
-            {selected && <NotificationDetail key={`${selected.id}:${selected.version}`} item={selected} loading={loading} onChanged={setData} />}
+            {selected && <NotificationDetail key={`${selected.id}:${selected.version}`} item={selected} loading={loading} onChanged={setData} onError={setActionError} reload={reload} />}
           </div>
         </>
       )}
@@ -72,27 +75,28 @@ export function Notifications() {
   );
 }
 
-function NotificationDetail({ item, loading, onChanged }: { item: NotificationItem; loading: boolean; onChanged: (data: NotificationsResponse) => void }) {
+function NotificationDetail({ item, loading, onChanged, onError, reload }: { item: NotificationItem; loading: boolean; onChanged: (data: NotificationsResponse) => void; onError: (message: string | null) => void; reload: () => void }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const { confirm, confirmDialog } = useConfirm();
   const open = item.state !== "resolved";
   const unavailable = busy || loading;
+  const referLabel = item.referTo ? `Refer to ${roleName(item.referTo)}` : null;
 
   const submit = async (action: NotificationUpdate["action"]) => {
     if (unavailable) return;
-    setError(null);
+    onError(null);
     try {
-      if (action === "refer" && !(await confirm({ title: "Send to the Treasurer?", facts: [item.title, "The Treasurer will take over the decision. No money will move."], confirmLabel: "Send to Treasurer", cancelLabel: "Keep here", tone: "primary" }))) return;
-      if (action === "resolve" && !(await confirm({ title: "Report the outcome?", facts: [item.title, note.trim(), "Harbour will mark this notification resolved."], confirmLabel: "Report outcome", cancelLabel: "Keep editing", tone: "primary" }))) return;
+      if (action === "refer" && (!referLabel || !(await confirm({ title: `${referLabel}?`, facts: [item.title, "Everyone with access keeps their existing permissions. No money will move."], confirmLabel: referLabel, cancelLabel: "Keep as is", tone: "primary" })))) return;
+      if (action === "resolve" && !(await confirm({ title: "Report the outcome?", facts: [item.title, note.trim(), "Harbour will mark this notification resolved for everyone."], confirmLabel: "Report outcome", cancelLabel: "Keep editing", tone: "primary" }))) return;
       if (action === "refund" && !(await confirm({ title: `Refund ${item.amount ?? "the payment"} in Stripe?`, facts: [item.title, item.stripeRef ?? null, "Return this payment to the original payment method. This does not change the subscription."], confirmLabel: "Confirm refund", cancelLabel: "Keep open", typeToConfirm: item.amount ?? item.stripeRef }))) return;
       setBusy(true);
       const update: NotificationUpdate = { id: item.id, version: item.version, action, ...(action === "progress" || action === "resolve" ? { note: note.trim() } : {}) };
       const response = await api<NotificationsResponse>("POST", "/api/notifications", update);
       onChanged(response);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn’t update the notification.");
+      onError(e instanceof Error ? e.message : "Couldn’t update the notification.");
+      reload();
     } finally {
       setBusy(false);
     }
@@ -116,12 +120,13 @@ function NotificationDetail({ item, loading, onChanged }: { item: NotificationIt
           <dl className="mt-4 grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2 border-y border-border py-3 text-ui-sm">
             {item.amount && <><dt>Payment</dt><dd className="font-semibold">{item.amount}</dd></>}
             {item.stripeRef && <><dt>Stripe reference</dt><dd className="break-all mono">{item.stripeRef}</dd></>}
-            <dt>Assigned to</dt><dd>{roleName(item.role)}</dd>
+            <dt>Shared with</dt><dd>Membership Secretary, Treasurer and superadmins</dd>
+            {item.referredTo && <><dt>Referred to</dt><dd>{roleName(item.referredTo)}</dd></>}
           </dl>
           <div className="mt-4 flex flex-wrap gap-2">
             {item.stripeUrl && <a href={item.stripeUrl} target="_blank" rel="noreferrer" className="btn btn-secondary">Open in Stripe ↗</a>}
             {open && item.canRefund === true && <button type="button" className="btn btn-primary" disabled={unavailable} onClick={() => void submit("refund")}>Refund {item.amount ?? "payment"} in Stripe…</button>}
-            {open && item.canRefer === true && <button type="button" className="btn btn-ghost" disabled={unavailable} onClick={() => void submit("refer")}>Send to Treasurer…</button>}
+            {open && item.canRefer === true && referLabel && <button type="button" className="btn btn-ghost" disabled={unavailable} onClick={() => void submit("refer")}>{referLabel}…</button>}
           </div>
           {open && item.canUpdate === true && (
             <div className="mt-5 space-y-2">
@@ -134,14 +139,13 @@ function NotificationDetail({ item, loading, onChanged }: { item: NotificationIt
               </div>
             </div>
           )}
-          <LoadError message={error} />
           {item.history.length > 0 && (
             <section className="mt-6 border-t border-border pt-4" aria-label="Activity">
               <h3 className="text-ui font-semibold">Activity</h3>
               <ul className="divide-y divide-border">
                 {[...item.history].reverse().map((entry, i) => (
                   <li key={`${entry.at}:${i}`} className="py-3">
-                    <p className="text-ui-xs text-foreground-subtle">{roleName(entry.role)} · <time dateTime={entry.at}>{dateText(entry.at)}</time></p>
+                    <p className="text-ui-xs text-foreground-subtle">{entry.actorName ?? roleName(entry.role)} · <time dateTime={entry.at}>{dateText(entry.at)}</time></p>
                     <p className="mt-1 whitespace-pre-wrap text-ui-sm">{entry.note}</p>
                   </li>
                 ))}

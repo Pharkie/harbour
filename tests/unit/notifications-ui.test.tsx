@@ -12,7 +12,7 @@ import type { NotificationItem, NotificationUpdate } from "../../src/lib/notific
 
 const common = { role: "membership", state: "attention", updatedAt: "2026-12-20T10:00:00Z", version: 1, history: [] } as const;
 const duplicate: NotificationItem = { ...common, history: [], id: "duplicates", kind: "duplicates", title: "Possible duplicate members", description: "3 groups to check", count: 3 };
-const payment: NotificationItem = { ...common, history: [], id: "payment", kind: "payment", title: "Payment held", description: "Two payments for one renewal", amount: "£85.00", stripeRef: "pi_test", stripeUrl: "https://dashboard.stripe.com/payments/pi_test", canRefer: true };
+const payment: NotificationItem = { ...common, history: [], id: "payment", kind: "payment", title: "Payment held", description: "Two payments for one renewal", amount: "£85.00", stripeRef: "pi_test", stripeUrl: "https://dashboard.stripe.com/payments/pi_test", canRefer: true, referTo: "treasurer" };
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -64,18 +64,37 @@ describe("Notifications", () => {
     const updates: NotificationUpdate[] = [];
     const fetcher = await opened([duplicate, payment], "/notifications?id=payment", (update) => {
       updates.push(update);
-      return [duplicate];
+      return [duplicate, { ...payment, state: "underway", version: 2, referredTo: "treasurer", referTo: undefined, canRefer: false, canUpdate: true, history: [{ at: common.updatedAt, role: "membership", actorName: "Alex Example", note: "Referred to Treasurer" }] }];
     });
     expect(detail()?.textContent).toContain("pi_test");
     expect(detail()?.querySelector("a")?.getAttribute("href")).toBe(payment.stripeUrl);
     expect(button("Refund £85.00 in Stripe…")).toBeUndefined();
     expect(detail()?.querySelector("textarea")).toBeNull();
-    await act(async () => button("Send to Treasurer…")!.click());
+    await act(async () => button("Refer to Treasurer…")!.click());
     expect(updates).toEqual([]);
-    await act(async () => button("Send to Treasurer")!.click());
+    await act(async () => button("Refer to Treasurer")!.click());
     expect(updates).toEqual([{ id: "payment", action: "refer", version: 1 }]);
     expect(fetcher.mock.calls.filter(([, init]) => init?.method !== "POST")).toHaveLength(1);
-    expect(detail()?.textContent).toContain("3 groups remaining");
+    expect(detail()?.textContent).toContain("Referred to");
+    expect(detail()?.textContent).toContain("Alex Example");
+    expect(button("Underway 1")?.getAttribute("aria-selected")).toBe("true");
+    expect(detail()?.querySelector("textarea")).not.toBeNull();
+  });
+
+  it("offers referral back to the Membership Secretary and refreshes on a rejected stale action", async () => {
+    const item = { ...payment, role: "treasurer", referTo: "membership" } as const;
+    const fetcher = await opened([item], "/notifications?id=payment");
+    expect(button("Refer to Membership Secretary…")).toBeDefined();
+    await act(async () => button("Refer to Membership Secretary…")!.click());
+    expect(button("Refer to Membership Secretary")).toBeDefined();
+
+    fetcher.mockImplementationOnce(async () => new Response(JSON.stringify({ error: "This notification has changed. Refresh and try again." }), { status: 400 }));
+    fetcher.mockImplementationOnce(async () => new Response(JSON.stringify({ enabled: true, items: [{ ...item, state: "resolved", version: 2, canRefer: false }] })));
+    await act(async () => button("Refer to Membership Secretary")!.click());
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method !== "POST")).toHaveLength(2);
+    expect(button("Resolved 1")?.getAttribute("aria-selected")).toBe("true");
+    expect(button("Refer to Membership Secretary…")).toBeUndefined();
+    expect(host?.querySelector("[role=alert]")?.textContent).toContain("This notification has changed.");
   });
 
   it("shows progress actions only where the server permits them and honours the state tab", async () => {

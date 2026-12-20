@@ -185,6 +185,15 @@ describe.skipIf(!hasDb)("membership payments in the money ledger (integration)",
 
   const officeNotices = () => sendSystemEmail.mock.calls.filter(([key]) => key === "payment-held-office");
 
+  it.each(["treasurer@example.org", "Membership@example.org"])("alerts distinct role mailboxes once on replay (%s)", async (mailbox) => {
+    await db.insert(schema.committeePositions).values({ title: "Treasurer", mailbox });
+    await aMember({ subscriptionId: "sub_shared", filingState: "archived" });
+    const paid = { ...renewal({ subscriptionId: "sub_shared", invoiceId: "in_shared" }), currency: "gbp" };
+    await Promise.all([stripe.applySettlement(paid), stripe.applySettlement(paid)]);
+    const expected = mailbox.startsWith("treasurer") ? ["membership@example.org", mailbox] : ["membership@example.org"];
+    expect(officeNotices().map(([, to]) => to)).toEqual(expected);
+  });
+
   it("emails the office once for each archived payment, even with simultaneous replays", async () => {
     await aMember({ subscriptionId: "sub_archived", filingState: "archived" });
     const paid = { ...renewal({ subscriptionId: "sub_archived", invoiceId: "in_archived" }), currency: "gbp" };

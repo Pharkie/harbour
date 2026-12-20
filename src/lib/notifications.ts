@@ -10,11 +10,13 @@ export type NotificationItem = {
   state: NotificationState;
   updatedAt: string;
   version: number;
-  history: { at: string; note: string; role: NotificationRole }[];
+  history: { at: string; note: string; role: NotificationRole; actorName?: string; referredTo?: NotificationRole }[];
   count?: number;
   stripeRef?: string;
   stripeUrl?: string;
   amount?: string;
+  referredTo?: NotificationRole;
+  referTo?: NotificationRole;
   canRefer?: boolean;
   canUpdate?: boolean;
   canRefund?: boolean;

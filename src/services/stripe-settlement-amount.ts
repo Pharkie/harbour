@@ -118,5 +118,5 @@ export async function fileAmountMismatch(input: {
   });
   if (!result.filed) return;
   console.error("[stripe] settlement refused: the payment does not match what was owed. The Stripe payment is held and a refused subscription stays live; the office reconciles it from the audit trail.", { effect: input.effect, expected: input.expected, paid: input.paid, ...input.ref });
-  if (result.notify) await sendRoleAlert("membership");
+  if (result.notify) await sendRoleAlert("membership", "treasurer");
 }

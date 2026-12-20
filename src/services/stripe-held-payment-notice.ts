@@ -12,12 +12,20 @@ import { sendSystemEmail } from "./system-emails.js";
 type Payment = { key: string; pennies: number | null | undefined; currency: string | null | undefined; ref: string };
 
 /** The alert contains only a link to Harbour; the payment details stay there. */
-export async function sendRoleAlert(role: NotificationRole): Promise<void> {
+export async function sendRoleAlert(...roles: NotificationRole[]): Promise<void> {
   try {
-    const to = await notificationMailbox(role);
-    if (!to) return;
-    const { result } = await sendSystemEmail("payment-held-office", to, { ctaUrl: `${baseUrl()}/admin/notifications` });
-    if (!result.ok) console.error("[stripe] held payment notice not sent", result.reason);
+    const addresses = await Promise.all(roles.map((role) => notificationMailbox(role)));
+    const sent = new Set<string>();
+    for (const to of addresses) {
+      if (!to || sent.has(to.toLowerCase())) continue;
+      sent.add(to.toLowerCase());
+      try {
+        const { result } = await sendSystemEmail("payment-held-office", to, { ctaUrl: `${baseUrl()}/admin/notifications` });
+        if (!result.ok) console.error("[stripe] held payment notice not sent", result.reason);
+      } catch (e) {
+        console.error("[stripe] held payment notice not sent", e);
+      }
+    }
   } catch (e) {
     console.error("[stripe] held payment notice not sent", e);
   }
@@ -69,5 +77,5 @@ export async function fileHeldMembershipPayment(input: {
     await recordAuditIn(tx, { ...entry, detail: { ...entry.detail, heldPaymentKey: paymentKey, paidPennies: payment.pennies ?? null, paidCurrency: payment.currency ?? null, stripePaymentRef: payment.ref, ...(claim ? { heldPaymentNoticeKey: paymentKey } : {}) } });
     return claim;
   });
-  if (notify) await sendRoleAlert("membership");
+  if (notify) await sendRoleAlert("membership", "treasurer");
 }

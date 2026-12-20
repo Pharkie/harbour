@@ -59,16 +59,22 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     expect(items[0]).toMatchObject({ canRefer: true, canUpdate: false });
     expect(items[0]?.stripeRef).toBeUndefined();
     expect(items[0]?.amount).toBeUndefined();
-    expect((await svc.listNotifications(treasurer)).items).toEqual([]);
+    expect((await svc.listNotifications(treasurer)).items[0]).toMatchObject({
+      id: items[0]!.id, canUpdate: true, stripeRef: "pi_example", amount: "12.34 GBP",
+    });
     const { id, version } = items[0]!;
     await expect(svc.updateNotification(secretary, { id, version, action: "resolve", note: "Done" })).rejects.toMatchObject({ code: "forbidden" });
     await svc.updateNotification(secretary, { id, version, action: "refer" });
     expect(alert).toHaveBeenCalledOnce();
-    expect((await svc.listNotifications(secretary)).items).toEqual([]);
+    const redacted = (await svc.listNotifications(secretary)).items[0]!;
+    expect(redacted).toMatchObject({ id, referredTo: "treasurer", canUpdate: false, history: [] });
+    expect(redacted.stripeRef).toBeUndefined();
+    expect(redacted.amount).toBeUndefined();
     const referred = (await svc.listNotifications(treasurer)).items[0]!;
-    expect(referred).toMatchObject({ id, role: "treasurer", state: "attention", version: version + 1, stripeRef: "pi_example" });
+    expect(referred).toMatchObject({ id, role: "treasurer", referredTo: "treasurer", state: "attention", version: version + 1, stripeRef: "pi_example" });
     await svc.updateNotification(treasurer, { id, version: referred.version, action: "resolve", note: "Manually reconciled" });
     expect((await svc.listNotifications(treasurer)).items[0]).toMatchObject({ state: "resolved", history: [{ note: "Referred to the Treasurer." }, { note: "Manually reconciled" }] });
+    expect((await svc.listNotifications(secretary)).items[0]).toMatchObject({ id, state: "resolved", history: [] });
     await db.update(schema.committeeAppointments).set({ termEnd: "2000-01-01" }).where(eq(schema.committeeAppointments.memberId, treasurer.id));
     expect(await svc.listNotifications(treasurer)).toEqual({ enabled: false, items: [] });
   });
@@ -97,15 +103,24 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     await expect(svc.listNotifications({ ...admin, viaKey: { id: "key", name: "Key", grants: {} } })).rejects.toMatchObject({ code: "forbidden" });
   });
 
-  it("does not let two simultaneous actions consume one version", async () => {
+  it("does not let two officers' simultaneous actions consume one version", async () => {
     await held();
+    const secretary = await holder("registration_admin");
+    const treasurer = await holder("treasurer");
     const { id, version } = (await svc.listNotifications(admin)).items[0]!;
+    for (const actor of [secretary, treasurer]) {
+      expect((await svc.listNotifications(actor)).items[0]).toMatchObject({ id, version, canUpdate: true });
+    }
     const results = await Promise.allSettled([
-      svc.updateNotification(admin, { id, version, action: "resolve", note: "Resolved" }),
-      svc.updateNotification(admin, { id, version, action: "progress", note: "Investigating" }),
+      svc.updateNotification(secretary, { id, version, action: "resolve", note: "Resolved" }),
+      svc.updateNotification(treasurer, { id, version, action: "progress", note: "Investigating" }),
     ]);
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    expect((await svc.listNotifications(admin)).items[0]?.history).toHaveLength(1);
+    const [shared] = (await svc.listNotifications(admin)).items;
+    expect(shared?.history).toHaveLength(1);
+    for (const actor of [secretary, treasurer]) {
+      expect((await svc.listNotifications(actor)).items[0]).toMatchObject({ id, state: shared!.state, history: shared!.history });
+    }
     const [audit] = await db.select().from(schema.auditLog);
     expect(audit?.detail).toMatchObject({ heldPaymentNoticeKey: "pi_example" });
   });
@@ -118,6 +133,13 @@ describe.skipIf(!hasDb)("staff notifications", () => {
       { email: "d@example.com", firstName: "Joe", lastName: "Bloggs" },
     ]).returning();
     expect((await svc.listNotifications(admin)).items).toEqual([expect.objectContaining({ id: "duplicates", count: 2, state: "attention" })]);
+    const secretary = await holder("registration_admin");
+    const treasurer = await holder("treasurer");
+    const [duplicates] = (await svc.listNotifications(secretary)).items;
+    expect(duplicates).toMatchObject({ id: "duplicates", count: 2, canUpdate: true });
+    expect(duplicates?.canRefer).toBeFalsy();
+    expect((await svc.listNotifications(treasurer)).items).toEqual([]);
+    await expect(svc.updateNotification(treasurer, { id: "duplicates", version: duplicates!.version, action: "progress", note: "Checking" })).rejects.toMatchObject({ code: "forbidden" });
     await db.update(schema.members).set({ deletedAt: new Date() }).where(eq(schema.members.id, rows[1]!.id));
     expect((await svc.listNotifications(admin)).items[0]).toMatchObject({ count: 1, state: "underway" });
     await db.update(schema.members).set({ deletedAt: new Date() }).where(eq(schema.members.id, rows[3]!.id));
@@ -202,8 +224,9 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     expect(item).toMatchObject({ role: "membership", canRefund: true, amount: "£12.34", stripeRef: "in_only" });
     expect(item?.stripeUrl).toBeUndefined();
     const request = { id: item!.id, version: item!.version, action: "refund" };
-    expect((await svc.listNotifications(treasurer)).items).toEqual([]);
-    await expect(svc.updateNotification(treasurer, request)).rejects.toMatchObject({ code: "not_found" });
+    for (const actor of [treasurer, admin]) {
+      expect((await svc.listNotifications(actor)).items[0]).toMatchObject({ id: item!.id, version: item!.version, canRefund: true });
+    }
     await db.update(schema.committeeAppointments).set({ termEnd: "2000-01-01" }).where(eq(schema.committeeAppointments.memberId, secretary.id));
     await expect(svc.updateNotification(secretary, request)).rejects.toMatchObject({ code: "forbidden" });
     expect(create).not.toHaveBeenCalled();
@@ -217,6 +240,11 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     expect(requested).toMatchObject({ actorId: secretary.id, detail: { noticeId: item!.id.slice("payment:".length), invoice: "in_only" } });
     const [confirmed] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "payment.refunded"));
     expect(confirmed).toMatchObject({ actorId: secretary.id, detail: { contributionId: row.id, refundId: "re_example" } });
+    for (const actor of [treasurer, admin]) {
+      const [resolved] = (await svc.listNotifications(actor)).items;
+      expect(resolved).toMatchObject({ id: item!.id, state: "resolved", history: result.items[0]!.history });
+      expect(resolved?.canRefund).toBeFalsy();
+    }
   });
 
   it("allows the appointed Treasurer to refund after referral", async () => {
@@ -225,12 +253,14 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     const treasurer = await holder("treasurer");
     vi.spyOn(notices, "sendRoleAlert").mockResolvedValue(undefined);
     const [item] = (await svc.listNotifications(secretary)).items;
-    await svc.updateNotification(secretary, { id: item!.id, version: item!.version, action: "refer" });
+    const progressed = await svc.updateNotification(secretary, { id: item!.id, version: item!.version, action: "progress", note: "Checked membership" });
+    expect(progressed.items[0]).toMatchObject({ state: "underway", referTo: "treasurer" });
+    await svc.updateNotification(secretary, { id: item!.id, version: progressed.items[0]!.version, action: "refer" });
     const [referred] = (await svc.listNotifications(treasurer)).items;
-    expect(referred).toMatchObject({ id: item!.id, role: "treasurer", canRefund: true });
+    expect(referred).toMatchObject({ id: item!.id, role: "treasurer", referredTo: "treasurer", referTo: "membership", state: "underway", canRefund: true,
+      history: [{ note: "Checked membership", role: "membership" }, { note: "Referred to the Treasurer.", role: "membership" }] });
     const request = { id: referred!.id, version: referred!.version, action: "refund" };
-    expect((await svc.listNotifications(secretary)).items).toEqual([]);
-    await expect(svc.updateNotification(secretary, request)).rejects.toMatchObject({ code: "not_found" });
+    expect((await svc.listNotifications(secretary)).items[0]).toMatchObject({ id: item!.id, role: "treasurer", state: "underway", canRefund: true, history: referred!.history });
     await db.update(schema.committeeAppointments).set({ termEnd: "2000-01-01" }).where(eq(schema.committeeAppointments.memberId, treasurer.id));
     await expect(svc.updateNotification(treasurer, request)).rejects.toMatchObject({ code: "forbidden" });
     expect(create).not.toHaveBeenCalled();
@@ -243,6 +273,53 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     expect(requested?.actorId).toBe(treasurer.id);
     const [confirmed] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "payment.refunded"));
     expect(confirmed?.actorId).toBe(treasurer.id);
+  });
+
+  it("allows the Treasurer to refer a membership payment to the Secretary and share its resolution", async () => {
+    await held();
+    const secretary = await holder("registration_admin");
+    const treasurer = await holder("treasurer");
+    const alert = vi.spyOn(notices, "sendRoleAlert").mockResolvedValue(undefined);
+    const [initial] = (await svc.listNotifications(secretary)).items;
+    await svc.updateNotification(secretary, { id: initial!.id, version: initial!.version, action: "refer" });
+    const [item] = (await svc.listNotifications(treasurer)).items;
+    expect(item).toMatchObject({ role: "treasurer", canRefer: true, referTo: "membership" });
+    await svc.updateNotification(treasurer, { id: item!.id, version: item!.version, action: "refer" });
+    expect(alert.mock.calls).toEqual([["treasurer"], ["membership"]]);
+    const referrals = [
+      { role: "membership", actorName: "registration_admin Holder" },
+      { role: "treasurer", actorName: "treasurer Holder" },
+    ];
+    const [referred] = (await svc.listNotifications(secretary)).items;
+    expect(referred).toMatchObject({ id: item!.id, role: "membership", referredTo: "membership", canUpdate: true, history: referrals });
+    await svc.updateNotification(treasurer, { id: item!.id, version: referred!.version, action: "resolve", note: "Reconciled" });
+    for (const actor of [secretary, treasurer, admin]) {
+      expect((await svc.listNotifications(actor)).items[0]).toMatchObject({ id: item!.id, state: "resolved", canUpdate: false,
+        history: [...referrals, { role: "treasurer", actorName: "treasurer Holder", note: "Reconciled" }] });
+    }
+  });
+
+  it("refunds a shared membership payment only once when both officers act on the same version", async () => {
+    const { row, create } = await refundable("succeeded");
+    const secretary = await holder("registration_admin");
+    const treasurer = await holder("treasurer");
+    const [item] = (await svc.listNotifications(secretary)).items;
+    expect((await svc.listNotifications(treasurer)).items[0]).toMatchObject({ id: item!.id, version: item!.version, canRefund: true });
+    const request = { id: item!.id, version: item!.version, action: "refund" };
+    const results = await Promise.allSettled([svc.updateNotification(secretary, request), svc.updateNotification(treasurer, request)]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(create).toHaveBeenCalledExactlyOnceWith({ payment_intent: "pi_only", amount: 1234 }, { idempotencyKey: `harbour-refund-${row.id}` });
+    const [shared] = (await svc.listNotifications(admin)).items;
+    expect(shared).toMatchObject({ id: item!.id, state: "resolved", history: [{ note: "Refund requested." }, { note: "Refund confirmed." }] });
+    for (const actor of [secretary, treasurer]) {
+      const [resolved] = (await svc.listNotifications(actor)).items;
+      expect(resolved).toMatchObject({ id: shared!.id, version: shared!.version, state: "resolved", canUpdate: false, history: shared!.history });
+      expect(resolved?.canRefund).toBeFalsy();
+    }
+    const winner = results[0]?.status === "fulfilled" ? secretary : treasurer;
+    const requested = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "payment.held_refund_requested"));
+    expect(requested).toHaveLength(1);
+    expect(requested[0]?.actorId).toBe(winner.id);
   });
 
   it("refuses a non-membership notice even if its invoice matches a subscription", async () => {

@@ -1,10 +1,11 @@
 import { asc, eq, sql } from "drizzle-orm";
 
 import { db, type DbOrTx } from "../db/client.js";
-import { auditLog, staffNotifications } from "../db/schema/index.js";
+import { auditLog, members, staffNotifications } from "../db/schema/index.js";
 import { can, holdsRole } from "../lib/capabilities.js";
 import { env } from "../lib/env.js";
-import type { NotificationItem, NotificationsResponse, NotificationState, NotificationUpdate } from "../lib/notifications.js";
+import { nameOf } from "../lib/member-name.js";
+import type { NotificationItem, NotificationRole, NotificationsResponse, NotificationState, NotificationUpdate } from "../lib/notifications.js";
 import { classifyKeyMode } from "../lib/stripe-keys.js";
 import { ServiceError, type Actor } from "./authz.js";
 import { countDuplicateGroups } from "./member-merge.js";
@@ -43,7 +44,7 @@ async function workflow(tx: DbOrTx, id: string): Promise<Workflow | undefined> {
 }
 
 function historyOf(row: Workflow): NotificationItem["history"] {
-  return row.history.map(({ at, note, role }) => ({ at, note, role }));
+  return row.history.map(({ at, note, role, actorName }) => ({ at, note, role, actorName }));
 }
 
 async function syncDuplicates(tx: DbOrTx, actor: Actor): Promise<Workflow | undefined> {
@@ -75,10 +76,19 @@ function isMembershipNotice(notice: Notice): boolean {
     || ["activate_membership", "renew_membership"].includes(String(notice.detail?.effect));
 }
 
+// The workflow role records a referral, never an exclusive right to act.
+// Refund checks must use the role actually held by the person acting.
+function actingRole(access: Access): NotificationRole {
+  return access.roles.includes("membership") ? "membership" : "treasurer";
+}
+
 function paymentItem(notice: Notice, row: Workflow | undefined, actor: Actor, access: Access): NotificationItem | undefined {
   const role = row?.role ?? "membership";
-  if (!access.roles.includes(role)) return undefined;
+  if (!access.roles.length) return undefined;
+  const referredTo = role === "treasurer" || row?.history.some((entry) => entry.referredTo) ? role : undefined;
   const membership = isMembershipNotice(notice);
+  const referTo = access.roles.includes("membership") && referredTo !== "treasurer" ? "treasurer"
+    : membership && access.roles.includes("treasurer") && referredTo !== "membership" ? "membership" : undefined;
   const canReview = access.money || (membership && can(actor, "person.payments", "read"));
   const state = row?.state ?? "attention";
   const detail = notice.detail ?? {};
@@ -109,7 +119,8 @@ function paymentItem(notice: Notice, row: Workflow | undefined, actor: Actor, ac
     ...(canReview && amount ? { amount } : {}),
     ...(access.money && ref ? { stripeRef: ref, ...(mode !== "unknown" ? { stripeUrl: `https://dashboard.stripe.com${mode === "test" ? "/test" : ""}/${area}/${encodeURIComponent(ref)}` } : {}) } : {}),
     canUpdate: canReview && state !== "resolved" && (!row?.refundState || access.money) && (!executing || recovery),
-    canRefer: role === "membership" && state !== "resolved" && row?.refundState !== "executing",
+    referredTo, referTo,
+    canRefer: !!referTo && state !== "resolved" && !executing,
   };
 }
 
@@ -131,7 +142,7 @@ export async function listNotifications(actor: Actor): Promise<NotificationsResp
     if (!item) continue;
     const row = byId.get(item.id);
     if (item.canUpdate && !row?.refundState && isMembershipNotice(notice)) {
-      const refund = await notificationRefund(actor, notice.detail, item.role);
+      const refund = await notificationRefund(actor, notice.detail, actingRole(access));
       if (refund) {
         item.canRefund = true;
         item.amount = refund.amount;
@@ -163,7 +174,7 @@ export async function updateNotification(actor: Actor, input: unknown): Promise<
   if ((update.action === "progress" || update.action === "resolve") && !update.note) {
     throw new ServiceError("invalid", "Enter a note about the work or outcome.");
   }
-  const refundJob = await db.transaction(async (tx) => {
+  const { refundJob, referral } = await db.transaction(async (tx) => {
     await locked(tx, update.id);
     const access = await notificationAccess(actor, tx);
     if (!access.roles.length) throw new ServiceError("forbidden", "You don't have access to notifications.");
@@ -190,20 +201,26 @@ export async function updateNotification(actor: Actor, input: unknown): Promise<
       if (!notice || !isMembershipNotice(notice) || old?.refundState) {
         throw new ServiceError("forbidden", "This payment cannot be refunded here.");
       }
-      refund = await notificationRefund(actor, notice.detail, item.role, tx);
+      refund = await notificationRefund(actor, notice.detail, actingRole(access), tx);
       if (!refund) throw new ServiceError("forbidden", "This payment cannot be refunded here.");
       await recordAuditIn(tx, { actor, action: "payment.held_refund_requested",
         detail: { noticeId: notice.id, invoice: notice.detail?.stripePaymentRef, amount: refund.amount } });
     }
-    const role = update.action === "refer" ? "treasurer" : item.role;
-    const state = update.action === "resolve" ? "resolved" : update.action === "refer" ? "attention" : "underway";
+    const referral = update.action === "refer" ? item.referTo : undefined;
+    const role = referral ?? item.role;
+    const state = update.action === "resolve" ? "resolved" : referral ? item.state : "underway";
     const updatedAt = new Date();
+    const [person] = await tx.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName })
+      .from(members).where(eq(members.id, actor!.id!));
+    const actorName = (person && nameOf(person)) || (holdsRole(actor, "superadmin") ? "Superadmin" : undefined);
+    const note = refund ? "Refund requested." : referral === "treasurer" ? "Referred to the Treasurer."
+      : referral === "membership" ? "Referred to the Membership Secretary." : update.note!;
     const history: Workflow["history"] = [...(old?.history ?? []), {
-      at: updatedAt.toISOString(), note: refund ? "Refund requested." : update.action === "refer" ? "Referred to the Treasurer." : update.note!, role: item.role,
+      at: updatedAt.toISOString(), note, role: actingRole(access), actorName, referredTo: referral,
     }];
     const row: Workflow = { id: item.id, role, state, count: old?.count ?? null, version: item.version + 1, refundState: refund ? "executing" : old?.refundState === "executing" ? "pending" : old?.refundState ?? null, history, updatedAt };
     await tx.insert(staffNotifications).values(row).onConflictDoUpdate({ target: staffNotifications.id, set: row });
-    return refund;
+    return { refundJob: refund, referral };
   });
   if (refundJob) {
     // The claim is durable before contacting Stripe. A missing or ambiguous
@@ -226,10 +243,10 @@ export async function updateNotification(actor: Actor, input: unknown): Promise<
       const state = result === "confirmed" ? "resolved" : result === "pending" ? "underway" : "attention";
       await tx.update(staffNotifications).set({
         refundState: result === "not_attempted" ? "failed" : result, state, updatedAt, version: old.version + 1,
-        history: [...old.history, { at: updatedAt.toISOString(), note, role: old.role }],
+        history: [...old.history, { at: updatedAt.toISOString(), note, role: old.history.at(-1)?.role ?? old.role, actorName: old.history.at(-1)?.actorName }],
       }).where(eq(staffNotifications.id, update.id));
     });
   }
-  if (update.action === "refer") await sendRoleAlert("treasurer");
+  if (referral) await sendRoleAlert(referral);
   return listNotifications(actor);
 }
