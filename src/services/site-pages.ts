@@ -266,42 +266,45 @@ export async function saveDraft(
 ): Promise<PageDetail> {
   await assertPageAccess(actor, id, "write");
   if (!isUuid(id)) throw new ServiceError("not_found", "That page no longer exists");
-  const [existing] = await db.select().from(sitePages).where(eq(sitePages.id, id)).limit(1);
-  if (!existing) throw new ServiceError("not_found", "That page no longer exists");
+  const [row] = await db.transaction(async (tx) => {
+    // Hold the row lock through the token check and write so two editors
+    // cannot both save the same revision. Compare at the millisecond precision
+    // of the browser's ISO token, even when the database holds microseconds.
+    const [existing] = await tx.select().from(sitePages).where(eq(sitePages.id, id)).for("update");
+    if (!existing) throw new ServiceError("not_found", "That page no longer exists");
 
-  // Last write wins is fine for one editor and silent data loss for two, and
-  // this section exists so several people can edit the site. The client sends
-  // back the `updatedAt` it loaded; if the row has moved since, somebody else
-  // saved and this save is refused rather than quietly overwriting them.
-  if (input.expectedUpdatedAt && input.expectedUpdatedAt !== existing.updatedAt.toISOString()) {
-    throw new ServiceError(
-      "invalid",
-      "Somebody else has saved this page since you opened it. Copy anything you want to keep, then reload to see their version.",
-    );
-  }
+    if (input.expectedUpdatedAt && input.expectedUpdatedAt !== existing.updatedAt.toISOString()) {
+      throw new ServiceError(
+        "invalid",
+        "Somebody else has saved this page since you opened it. Copy anything you want to keep, then reload to see their version.",
+      );
+    }
 
-  // 🛑 THE ADDRESS IS NOT PART OF THE DRAFT, and saveDraft will not change it.
-  // "Save draft" is the "nothing is public yet" button, and an address saved
-  // with it would move the LIVE page and start forwarding the old one. There is
-  // only one live address, so a page cannot hold a draft one without serving
-  // two: moving is its own deliberate act, `movePage` below.
+    // 🛑 THE ADDRESS IS NOT PART OF THE DRAFT, and saveDraft will not change it.
+    // "Save draft" is the "nothing is public yet" button, and an address saved
+    // with it would move the LIVE page and start forwarding the old one. There is
+    // only one live address, so a page cannot hold a draft one without serving
+    // two: moving is its own deliberate act, `movePage` below.
 
-  const content = sanitizeContent(parsePageContent(input.content));
-  if (!content.heading.trim()) throw new ServiceError("invalid", "Give the page a heading");
+    const content = sanitizeContent(parsePageContent(input.content));
+    if (!content.heading.trim()) throw new ServiceError("invalid", "Give the page a heading");
+
+    // Advance the client-visible token on every save, even if the clock
+    // has not advanced since the stored timestamp.
+    return tx.update(sitePages)
+      .set({ draft: content, updatedAt: sql`greatest(clock_timestamp(), ${sitePages.updatedAt} + interval '1 millisecond')`, updatedBy: actor?.id ?? null })
+      .where(eq(sitePages.id, id))
+      .returning();
+  });
 
   // A person's draft save is NOT audited. A draft is private working state, and
   // an entry per auto-save would bury the two that matter (published, deleted).
   // 🛑 A KEY'S IS: everything an agent writes is audited,
   // by whichever route it came.
-  const [row] = await db
-    .update(sitePages)
-    .set({ draft: content, updatedAt: new Date(), updatedBy: actor?.id ?? null })
-    .where(eq(sitePages.id, id))
-    .returning();
   if (actor?.viaKey) await recordAudit({ actor, action: "website.page_draft_changed", subjectLabel: `/${row!.slug}`, detail: { pageId: id } });
   return {
     ...toSummary(row!),
-    draft: content,
+    draft: row!.draft,
     published: row!.published ? parsePageContent(row!.published) : null,
   };
 }
