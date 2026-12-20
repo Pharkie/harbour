@@ -528,7 +528,8 @@ describe.skipIf(!hasDb)("a first invoice that overtakes its Checkout Session", (
     expect(await res.json()).toMatchObject({ settlement: "activate_membership", changed: 0 });
     expect(await db.select().from(schema.memberships).where(eq(schema.memberships.stripeSubscriptionId, "sub_closed"))).toHaveLength(0);
     expect(await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.rejoined"))).toHaveLength(0);
-    expect(systemEmails).toHaveLength(0);
+    const { mailbox } = await import("../../src/lib/org.js");
+    expect(systemEmails).toEqual(state === "merged" ? [{ key: "payment-held-office", to: mailbox("membership") }] : []);
   });
 
   it("keeps the payment but refuses to adopt an erased member's first invoice through its customer", async () => {
