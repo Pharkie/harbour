@@ -36,12 +36,21 @@ type SessionParams = {
 const created: SessionParams[] = [];
 /** What Stripe would hand back from `checkout.sessions.retrieve`, by id. */
 const sessions = new Map<string, Record<string, unknown>>();
+let refundReadFails = false;
 
 vi.mock("stripe", () => {
   class FakeStripe {
     static errors = { StripeError: class extends Error {} };
-    // Settlement asks what is already refunded on the charge: nothing here.
-    paymentIntents = { retrieve: async () => ({ latest_charge: { amount_refunded: 0 } }) };
+    // The refund lookup can fail even after the Session says the buyer paid.
+    paymentIntents = {
+      retrieve: async () => {
+        if (refundReadFails) {
+          refundReadFails = false;
+          throw new Error("Stripe refund lookup unavailable");
+        }
+        return { latest_charge: { amount_refunded: 0 } };
+      },
+    };
     checkout = {
       sessions: {
         create: async (params: SessionParams) => {
@@ -95,6 +104,7 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
     await resetDb();
     created.length = 0;
     sessions.clear();
+    refundReadFails = false;
   });
 
   async function pending(type: "event_ticket" | "donation" | "article_purchase" | "registration_fee", amountPennies: number, memberId: string | null = null) {
@@ -330,6 +340,28 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
       expect(second).toEqual({ ok: true, contributionId: id, memberId: member!.id, alreadyClaimed: true, grantable: null });
       const third = await stripe.claimCheckoutSession("cs_claim_1");
       expect(third.ok && third.alreadyClaimed).toBe(true);
+    });
+
+    it("gives a paid buyer their first claim even when Stripe cannot read the charge's refunds", async () => {
+      const [member] = await db
+        .insert(schema.members)
+        .values({ email: "buyer@example.org", firstName: "A", lastName: "Buyer" })
+        .returning({ id: schema.members.id });
+      const id = await pending("article_purchase", 800, member!.id);
+      await paidSession("cs_refund_read_failed", id);
+      refundReadFails = true;
+
+      expect(await stripe.claimCheckoutSession("cs_refund_read_failed")).toEqual({
+        ok: true, contributionId: id, memberId: member!.id, alreadyClaimed: false, grantable: id,
+      });
+      const [row] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, id));
+      expect(row!.status).toBe("succeeded");
+      expect(row!.stripePaymentIntentId).toBe("pi_claimed");
+      expect(refundReadFails).toBe(false);
+
+      expect(await stripe.claimCheckoutSession("cs_refund_read_failed")).toEqual({
+        ok: true, contributionId: id, memberId: member!.id, alreadyClaimed: true, grantable: null,
+      });
     });
 
     it("🛑 a payment that did not match what was owed is not claimed: no grant, no 'purchased', the row stays pending", async () => {
