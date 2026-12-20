@@ -362,6 +362,7 @@ export async function sweepExpiredSeatHolds(now: Date = new Date()): Promise<{ s
         settled += (await applySettlement(verdict.settle)).changed;
       } catch (err) {
         if (!(err instanceof RefundReadFailed)) throw err;
+        settled += err.changed;
         console.error("[seat-hold] sweep:", err.message);
       }
     }
