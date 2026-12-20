@@ -48,13 +48,14 @@ export async function claimHeldPaymentNoticeIn(tx: DbOrTx, key: string): Promise
 }
 
 /** The audit row is also the once-only notice claim. Any concurrent delivery
- * will see it after the transaction commits. A failed notification must never
- * change the decision to refuse settlement. */
+ * will see it after the transaction commits. Each refusal action and effect
+ * has its own audit row. A filing failure must reach the caller so it can retry;
+ * a failed notification must never change the decision to refuse settlement. */
 export async function fileHeldMembershipPayment(input: {
   action: "membership.archived_payment" | "membership.superseded_mandate_payment";
   subjectId: string;
   subjectLabel: string | null;
-  detail: Record<string, unknown>;
+  detail: { effect: string } & Record<string, unknown>;
 }, payment: Payment | null, reason: string): Promise<void> {
   const entry = { ...input, actor: null };
   if (!payment) {
@@ -62,17 +63,17 @@ export async function fileHeldMembershipPayment(input: {
     return;
   }
   const paymentKey = payment.key;
-  try {
-    const filed = await db.transaction(async (tx) => {
-      const notify = await claimHeldPaymentNoticeIn(tx, paymentKey);
-      const [seen] = await tx.select({ id: auditLog.id }).from(auditLog)
-        .where(and(eq(auditLog.action, input.action), sql`${auditLog.detail}->>'heldPaymentKey' = ${paymentKey}`)).limit(1);
-      if (seen) return false;
-      await recordAuditIn(tx, { ...entry, detail: { ...entry.detail, heldPaymentKey: paymentKey, paidPennies: payment.pennies, paidCurrency: payment.currency, stripePaymentRef: payment.ref, ...(notify ? { heldPaymentNoticeKey: paymentKey } : {}) } });
-      return notify;
-    });
-    if (filed) await sendHeldPaymentNotice(reason, input.subjectLabel, "Membership", payment);
-  } catch (e) {
-    console.error("[stripe] could not file held membership payment notice", e);
-  }
+  const notify = await db.transaction(async (tx) => {
+    const claim = await claimHeldPaymentNoticeIn(tx, paymentKey);
+    const [seen] = await tx.select({ id: auditLog.id }).from(auditLog)
+      .where(and(
+        eq(auditLog.action, input.action),
+        sql`${auditLog.detail}->>'heldPaymentKey' = ${paymentKey}`,
+        sql`${auditLog.detail}->>'effect' = ${input.detail.effect}`,
+      )).limit(1);
+    if (seen) return false;
+    await recordAuditIn(tx, { ...entry, detail: { ...entry.detail, heldPaymentKey: paymentKey, paidPennies: payment.pennies, paidCurrency: payment.currency, stripePaymentRef: payment.ref, ...(claim ? { heldPaymentNoticeKey: paymentKey } : {}) } });
+    return claim;
+  });
+  if (notify) await sendHeldPaymentNotice(reason, input.subjectLabel, "Membership", payment);
 }

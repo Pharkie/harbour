@@ -199,6 +199,44 @@ describe.skipIf(!hasDb)("membership payments in the money ledger (integration)",
     expect(officeNotices()).toHaveLength(2);
   });
 
+  it("files both archived refusal effects for the first payment but emails the office once", async () => {
+    const id = await aMember({ subscriptionId: "sub_first_archived", filingState: "archived" });
+    const checkout = { kind: "activate_membership" as const, subscriptionId: "sub_first_archived", invoiceId: "in_first_archived", customerId: null, memberId: id, tierId, rejoinMemberId: null, rejoinMarketingOptIn: false, amountTotalPennies: 5000, currency: "gbp" };
+    const invoice = { ...renewal({ subscriptionId: "sub_first_archived", invoiceId: "in_first_archived", billingReason: "subscription_create" }), currency: "gbp" };
+    expect((await stripe.applySettlement(checkout)).changed).toBe(0);
+    expect((await stripe.applySettlement(invoice)).changed).toBe(0);
+    await stripe.applySettlement(checkout);
+    await stripe.applySettlement(invoice);
+
+    const audit = await db.select().from(schema.auditLog).where(and(eq(schema.auditLog.subjectId, id), eq(schema.auditLog.action, "membership.archived_payment")));
+    expect(audit.map((row) => row.detail?.effect).sort()).toEqual(["activate_membership", "renew_membership"]);
+    expect(officeNotices()).toHaveLength(1);
+  });
+
+  it("propagates a failed audit insert without consuming the payment's notice claim", async () => {
+    const { fileHeldMembershipPayment } = await import("../../src/services/stripe-held-payment-notice.js");
+    const id = await aMember({ subscriptionId: "sub_audit_failure", filingState: "archived" });
+    const entry = { action: "membership.archived_payment" as const, subjectId: id, subjectLabel: "Ruth Aldous", detail: { effect: "activate_membership" } };
+    const payment = { key: "sub_audit_failure", pennies: 5000, currency: "gbp", ref: "in_audit_failure" };
+    // A missing foreign-key subject makes the actual audit write fail.
+    await expect(fileHeldMembershipPayment({ ...entry, subjectId: "00000000-0000-4000-8000-000000000000" }, payment, "Archived")).rejects.toThrow();
+    expect(officeNotices()).toHaveLength(0);
+
+    await fileHeldMembershipPayment(entry, payment, "Archived");
+    expect(officeNotices()).toHaveLength(1);
+    const audit = await db.select().from(schema.auditLog).where(eq(schema.auditLog.subjectId, id));
+    expect(audit).toHaveLength(1);
+  });
+
+  it("keeps the refusal filed when the email service throws", async () => {
+    const id = await aMember({ subscriptionId: "sub_mail_failure", filingState: "archived" });
+    sendSystemEmail.mockRejectedValueOnce(new Error("Mail unavailable"));
+    const paid = { ...renewal({ subscriptionId: "sub_mail_failure", invoiceId: "in_mail_failure" }), currency: "gbp" };
+    expect((await stripe.applySettlement(paid)).changed).toBe(0);
+    const audit = await db.select().from(schema.auditLog).where(and(eq(schema.auditLog.subjectId, id), eq(schema.auditLog.action, "membership.archived_payment")));
+    expect(audit).toHaveLength(1);
+  });
+
   it("files both refusal reasons but emails once when the first payment is seen again", async () => {
     const id = await aMember({ subscriptionId: "sub_cross_reason", filingState: "archived" });
     await stripe.applySettlement({ ...renewal({ subscriptionId: "sub_cross_reason", invoiceId: "in_cross_reason", billingReason: "subscription_create" }), currency: "gbp" });
