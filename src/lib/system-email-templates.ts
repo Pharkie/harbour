@@ -59,6 +59,7 @@ export const SYSTEM_EMAIL_KEYS = [
   // To every superadmin when staff access changes or a full copy of the data is
   // downloaded (services/staff-change-notice.ts).
   "staff-change-notice",
+  "payment-held-office",
   "supervision-confirm",
   "website-unreachable",
   "member-welcome",
@@ -748,6 +749,23 @@ export const EDITABLE_EMAILS: Record<SystemEmailKey, EditableEmailBody> = {
       heading: "{headline}",
       body: "{what}\n\n{when}",
       ctaLabel: "Open the activity log",
+    },
+  },
+  "payment-held-office": {
+    fixedWording: true,
+    name: "Held Stripe payment",
+    when: "To the membership office when Harbour refuses to settle a Stripe payment that needs reconciliation.",
+    kind: "action",
+    unsigned: true,
+    category: "account",
+    placeholders: [],
+    sample: {},
+    details: [],
+    defaults: {
+      subject: "A payment needs review",
+      heading: "A payment needs review",
+      body: "Please sign in to Harbour to review a payment.",
+      ctaLabel: "Open notifications",
     },
   },
   "website-unreachable": {

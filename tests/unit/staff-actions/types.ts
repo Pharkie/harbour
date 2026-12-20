@@ -10,6 +10,7 @@ export type Need =
   | "record"
   | "superadmin"
   | "staff"
+  | "notification holder"
   | "self"
   | "none";
 /** `a + b`: both gates asked. `a or b`: either lets the caller through. */

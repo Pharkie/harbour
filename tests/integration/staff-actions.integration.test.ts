@@ -50,6 +50,9 @@ function verdict(who: Who, needs: Needs): Verdict {
 function verdictOf(who: Who, need: Need): Verdict {
   const yes = (b: boolean): Verdict => (b ? "allow" : "refuse");
   const role = who === "member" ? null : who;
+  // No committee appointments in this fixture. Only the superadmin fallback
+  // can act. Notifications tests cover appointments and changes of holder.
+  if (need === "notification holder") return yes(holdsRole(role, "superadmin"));
   if (need === "superadmin") return yes(holdsRole(role, "superadmin"));
   if (need === "staff") return yes(rolesOf(role).length > 0 && !figuresOnly(role));
   if (need === "record") return yes(opensRecord(role));
