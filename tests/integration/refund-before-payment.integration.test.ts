@@ -175,11 +175,14 @@ describe.skipIf(!hasDb)("a refund that beats its payment (integration)", () => {
   it("a Stripe that cannot be read fails the settlement for a retry, after the payment is recorded", async () => {
     const c = await aPending();
     readMode = "fault";
-    await expect(settle(c.id, "pi_dark")).rejects.toBeInstanceOf(stripe.RefundReadFailed);
+    const delivery = settle(c.id, "pi_dark");
+    await expect(delivery).rejects.toBeInstanceOf(stripe.RefundReadFailed);
+    await expect(delivery).rejects.toMatchObject({ changed: 1 });
     expect((await row(c.id)).status).toBe("succeeded");
+    await expect(settle(c.id, "pi_dark")).rejects.toMatchObject({ changed: 0 });
     readMode = "charge";
     refundedOnStripe.set("pi_dark", 5000);
-    await settle(c.id, "pi_dark"); // the retry
+    expect((await settle(c.id, "pi_dark")).changed).toBe(0); // the retry
     expect((await row(c.id)).status).toBe("refunded");
   });
 
