@@ -126,9 +126,9 @@ export async function cancelMandatesForArchivedMember(memberId: string): Promise
 export type StripeErasure = {
   subscriptions: { id: string; status: string }[];
   customers: string[];
-  /** Subscriptions that had a paid invoice for a period still running when
-   *  Harbour went to end them, found by asking Stripe, not Harbour's rows (which
-   *  change only when webhooks arrive): a retry succeeded, so money was taken. */
+  /** Subscriptions with a payment during erasure, or a paid renewal still
+   *  covering the current period when Harbour went to end them. Stripe tells
+   *  us this before the webhooks necessarily reach Harbour. */
   paidMidErase: string[];
   /** Ids Stripe said do not exist (`resource_missing`): nothing to end. That can
    *  mean the id is from the other Stripe mode (live against test), so the audit
@@ -170,7 +170,7 @@ const errText = (err: unknown): string => (err instanceof Error ? err.message : 
  * the customer again. Trying again is safe; a subscription or customer already
  * gone counts as done.
  */
-export async function endStripeForErasure(args: { memberIds: string[]; subscriptionIds: string[]; customerIds: string[] }): Promise<StripeErasure> {
+export async function endStripeForErasure(args: { memberIds: string[]; subscriptionIds: string[]; customerIds: string[]; startedAt: Date }): Promise<StripeErasure> {
   const out: StripeErasure = { subscriptions: [], customers: [], notFound: [], paidMidErase: [] };
   if (!isStripeConfigured()) {
     // Ids held with no Stripe to end them: erasing would lose the only way to
@@ -194,6 +194,9 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
       return { ...out, failed: { what: "search", id: memberId, error: errText(err) } };
     }
   }
+  // Stripe records timestamps in whole seconds. Include the second in which
+  // erasure began so a payment in that same second cannot slip through.
+  const cutoff = Math.floor(args.startedAt.getTime() / 1000);
   for (const id of subs) {
     // The status is read first to record it, and to see whether a retry has
     // just taken payment: the caller has already found no live membership, so a
@@ -205,9 +208,14 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
       // Only one that was live before our cancel: a `canceled` subscription can
       // keep a paid invoice for a future period (a refunded staff cancel), and
       // nothing was taken by this erase.
-      if (sub.status !== "canceled" && sub.status !== "incomplete_expired" && paymentCoversGraceCutoff(sub, new Date())) out.paidMidErase.push(id);
+      const latest = sub.latest_invoice;
+      if (sub.status !== "canceled" && sub.status !== "incomplete_expired" && typeof latest === "object" && latest && latest.amount_paid > 0 &&
+        paymentCoversGraceCutoff(sub, new Date())) out.paidMidErase.push(id);
     } catch (err) {
-      if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") out.notFound.push(id);
+      if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") {
+        out.notFound.push(id);
+        continue;
+      }
       // 🛑 FAIL CLOSED: a read that failed cannot say whether a retry took
       // payment, so this subscription is not cancelled and the erase is
       // refused; trying again is safe.
@@ -216,6 +224,21 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
     const outcome = await cancelOneMandate(id);
     if (outcome.kind === "failed") return { ...out, failed: { what: "subscription", id, error: outcome.detail } };
     if (outcome.kind === "cancelled") out.subscriptions.push({ id, status });
+    // Read AFTER cancellation: a retry may succeed in the gap between the
+    // subscription read and the cancel, and it may pay an older invoice while
+    // the latest one is still open. Stripe's list filters by invoice creation,
+    // not payment time, so walk every paid invoice and use its paid_at instead.
+    try {
+      for await (const invoice of stripe.invoices.list({ subscription: id, status: "paid", limit: 100 })) {
+        const paidAt = invoice.status_transitions.paid_at;
+        if (invoice.amount_paid > 0 && paidAt != null && paidAt >= cutoff) {
+          if (!out.paidMidErase.includes(id)) out.paidMidErase.push(id);
+          break;
+        }
+      }
+    } catch (err) {
+      return { ...out, failed: { what: "subscription", id, error: errText(err) } };
+    }
   }
   for (const id of customers) {
     try {
