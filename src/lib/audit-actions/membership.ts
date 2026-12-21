@@ -25,6 +25,9 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
    *  cancelled goes on charging somebody no longer entitled to be charged. The
    *  second verb says it could NOT be cancelled and names the subscription: the
    *  rare entry somebody has to act on. */
+  "membership.merge_mandate_queued",
+  "membership.merge_mandate_retrying",
+  "membership.merge_mandate_protected",
   "membership.old_mandate_cancelled",
   "membership.old_mandate_not_cancelled",
   /** Erasing a person ended their Stripe subscriptions and deleted their Stripe
@@ -159,6 +162,9 @@ export const MEMBERSHIP_AUDIT_LABELS: Record<MembershipAuditAction, string> = {
   // Names the SUBSCRIPTION, not the person: the two labels differ only in what
   // the reader must do. The second reads as an instruction because it needs a
   // human, and missing it leaves a member charged twice.
+  "membership.merge_mandate_queued": "Old subscription queued for cancellation after merge",
+  "membership.merge_mandate_retrying": "Old subscription cancellation failed — automatic retry pending",
+  "membership.merge_mandate_protected": "Old subscription still belongs to a current membership — left alone",
   "membership.old_mandate_cancelled": "Old subscription cancelled",
   "membership.old_mandate_not_cancelled": "Old subscription still live — cancel it in Stripe",
   "membership.erase_stripe": "Stripe subscriptions and customer ended for an erasure",
@@ -234,6 +240,9 @@ export const MEMBERSHIP_AUDIT_KIND: Record<MembershipAuditAction, AuditKind> = {
   // though one rejoin can write both: that one is about a filing state, these
   // about a billing mandate. "Why has this member been charged twice" is asked
   // in Payments.
+  "membership.merge_mandate_queued": "payments",
+  "membership.merge_mandate_retrying": "payments",
+  "membership.merge_mandate_protected": "payments",
   "membership.old_mandate_cancelled": "payments",
   "membership.old_mandate_not_cancelled": "payments",
   "membership.erase_stripe": "payments",

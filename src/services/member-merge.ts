@@ -208,9 +208,10 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
   const { closeEarlierMembershipCheckout } = await import("./stripe.js");
   const stripeDown = () => new ServiceError("invalid", "Stripe could not be reached to close an open payment page. Try again shortly.");
   if ((await closeEarlierMembershipCheckout(mergedId)) === "unknown") throw stripeDown();
-  const mergedLive = await holdsCurrent(mergedId);
+  const mergedLiveAtCheckoutClose = await holdsCurrent(mergedId);
+  let mergedLive = mergedLiveAtCheckoutClose;
   if (mergedLive && (await closeEarlierMembershipCheckout(survivorId)) === "unknown") throw stripeDown();
-  const survivorLive = await holdsCurrent(survivorId);
+  let survivorLive = await holdsCurrent(survivorId);
   if (survivorLive && mergedLive) throw new ServiceError("invalid", "Both records hold a current membership. Cancel one of them before merging.");
   // An archived record is no member whatever it holds (`hasCurrentMembership`).
   if (mergedLive && survivor.filingState === "archived") {
@@ -226,20 +227,26 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
   const filled: string[] = [];
   let homeCopied = false;
 
-  // The subscriptions the merged record's rows are about to stop naming: read
-  // before the rows go, ended after the merge stands (`cancelMandates`, as
-  // archive does). The survivor's own are never touched.
-  // Both directions: when the survivor is the live one, the merged record's
-  // rows are deleted; when the merged one is, the survivor's own (lapsed) rows
-  // may still name a spared subscription and are kept under it, never ended.
+  const { queueMergeMandate, attemptMergeMandate } = await import("./merge-mandates.js");
+  const { supersededMandateIds } = await import("./stripe-mandates.js");
   let mergedMandates: string[] = [];
-  {
-    const { supersededMandateIds } = await import("./stripe-mandates.js");
-    const [theirs, ours] = await Promise.all([supersededMandateIds(mergedId, null), supersededMandateIds(survivorId, null)]);
-    mergedMandates = survivorLive ? theirs.filter((id) => !ours.includes(id)) : mergedLive ? ours.filter((id) => !theirs.includes(id)) : [];
-  }
+  const mandateJobs: string[] = [];
 
   await db.transaction(async (tx) => {
+    // Read the billing rows inside the merge, after locking them, so a
+    // settlement that got there first changes what this merge may discard.
+    await tx.select({ id: memberships.id }).from(memberships)
+      .where(inArray(memberships.memberId, [survivorId, mergedId])).orderBy(memberships.id).for("update");
+    mergedLive = (await tx.select({ id: memberships.id }).from(memberships).where(and(eq(memberships.memberId, mergedId), liveMembership(now))).limit(1)).length > 0;
+    survivorLive = (await tx.select({ id: memberships.id }).from(memberships).where(and(eq(memberships.memberId, survivorId), liveMembership(now))).limit(1)).length > 0;
+    if (survivorLive && mergedLive) throw new ServiceError("invalid", "Both records hold a current membership. Cancel one of them before merging.");
+    if (mergedLive && !mergedLiveAtCheckoutClose) throw new ServiceError("invalid", "The membership changed during the merge. Try again shortly.");
+    if (mergedLive && survivor.filingState === "archived") throw new ServiceError("invalid", "Reinstate the archived record before merging a current membership into it.");
+    const theirs = await supersededMandateIds(mergedId, null, tx);
+    const ours = await supersededMandateIds(survivorId, null, tx);
+    mergedMandates = survivorLive ? theirs.filter((id) => !ours.includes(id)) : mergedLive ? ours.filter((id) => !theirs.includes(id)) : [];
+    for (const subscriptionId of mergedMandates) mandateJobs.push(await queueMergeMandate(tx, survivorId, subscriptionId));
+
     // 1. Copy the chosen profile fields from the merged record onto the survivor.
     for (const c of cols) {
       await tx.execute(sql`update members set ${sql.raw(`"${c}"`)} = (select ${sql.raw(`"${c}"`)} from members where id = ${mergedId}) where id = ${survivorId}`);
@@ -415,10 +422,14 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
     if (soft.length === 0) throw new ServiceError("not_found", "One of the records doesn’t exist (or is already merged).");
   });
 
-  // Never throws: a Stripe fault files an entry naming the subscription.
-  if (mergedMandates.length) {
-    const { cancelMandates } = await import("./stripe-mandates.js");
-    await cancelMandates(survivorId, mergedMandates, "merge");
+  // Durable before the merge committed. Try promptly, but a process exit or a
+  // Stripe failure leaves the scheduled sweep to finish the work.
+  for (const jobId of mandateJobs) {
+    try {
+      await attemptMergeMandate(jobId);
+    } catch (err) {
+      console.error("[merge] mandate cancellation will be retried", err);
+    }
   }
 
   // The copied home address is placed as any saved one is (never throws).
