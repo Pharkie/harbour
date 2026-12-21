@@ -1,6 +1,5 @@
 ---
-import { ORG_SHORT_NAME } from "../../../lib/org.js";
-import { MEMBER_FILM, MEMBER_FILM_POSTER, MEMBER_FILM_SECONDS } from "../../../services/member-film.js";
+import { ONBOARDING_FILM } from "../../../lib/org.js";
 import type { WizardMode } from "../../../lib/onboarding-steps.js";
 import type { WizardGap } from "../../../services/member-wizard.js";
 import { destinationName } from "../../../services/destination-name.js";
@@ -90,30 +89,13 @@ interface Props {
 const { completed, askEquality, gaps = [], error = null, mode = "welcome", returnTo = null } = Astro.props;
 const outstanding = completed ? [] : gaps;
 
-/** The heading names the film (its own title card says Welcome), and its words,
- *  in its order, exactly as the film sets them (docs/member-intro/copy.md), are
- *  its text alternative. */
-const FILM_TITLE = `A short tour of the new ${ORG_SHORT_NAME} website`;
-const FILM_SHOWS: readonly string[] = [
-  "Welcome",
-  "Browse the website",
-  "Book a ticket",
-  "Read the journal",
-  "Search for therapists, colleagues or supervisors",
-  "Edit your Find a therapist listing",
-  "Update your payment details",
-  "Keep your address up to date",
-  "Update your email preferences",
-  "Change your password",
-  "Download a CPD certificate",
-  "The Society, connected",
-];
-/** "1 minute 2 seconds", from the film's length. */
-const FILM_LENGTH = (() => {
-  const m = Math.floor(MEMBER_FILM_SECONDS / 60), s = MEMBER_FILM_SECONDS % 60;
+const film = ONBOARDING_FILM;
+/** "1 minute 2 seconds", from the configured film's length. */
+const filmLength = film ? (() => {
+  const m = Math.floor(film.seconds / 60), s = film.seconds % 60;
   const unit = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
   return [m ? unit(m, "minute") : "", s ? unit(s, "second") : ""].filter(Boolean).join(" ");
-})();
+})() : "";
 
 const returnPath = completed && !askEquality ? returnTo : null;
 const returnName = returnPath ? await destinationName(returnPath) : null;
@@ -209,31 +191,30 @@ const returnName = returnPath ? await destinationName(returnPath) : null;
         <a href="/" class="btn btn-primary no-underline">Explore the website</a>
       </div>
 
-      {/* 🛑 PROTOTYPE (draft PR, not to land before the maintainer's yes): the member film,
+      {/* The installation’s member film,
           after the Explore button, on the welcome only (a renewing member has seen
           the site). A video the member starts, never one that starts itself:
           no autoplay, so nothing moves or sounds unasked and reduced motion
           needs nothing more. preload="none": the poster is all that loads until
-          they press play. The film has no speech, only music and its own
-          on-screen words, so its text alternative is those words, in the
+          they press play. The film’s configured text alternative appears in the
           disclosure beneath it. Served signed in only (services/member-film.ts). */}
-      {mode === "welcome" && (
+      {mode === "welcome" && film && (
         <section class="mt-8" data-wizard-film>
-          <h2 class="font-serif text-subhead">{FILM_TITLE}</h2>
+          <h2 class="font-serif text-subhead">{film.title}</h2>
           <video
             class="mt-3 aspect-video w-full rounded border border-border bg-surface"
             controls
             playsinline
             preload="none"
-            poster={`/media/${MEMBER_FILM_POSTER}`}
-            aria-label={`${FILM_TITLE}, ${FILM_LENGTH}`}
+            poster={`/media/${film.poster}`}
+            aria-label={`${film.title}, ${filmLength}`}
           >
-            <source src={`/media/${MEMBER_FILM}`} type="video/mp4" />
+            <source src={`/media/${film.file}`} type="video/mp4" />
           </video>
           <details class="mt-2 text-small">
             <summary class="cursor-pointer text-foreground-muted">What the film shows</summary>
             <ol class="mt-2 flex list-decimal flex-col gap-1 pl-5 text-foreground-muted">
-              {FILM_SHOWS.map((line) => <li>{line}</li>)}
+              {film.transcript.map((line) => <li>{line}</li>)}
             </ol>
           </details>
         </section>

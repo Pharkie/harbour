@@ -1,6 +1,6 @@
 ---
 import { moduleOn } from "../../../lib/modules.js";
-import { JOURNAL_TITLE, ORG_CHARITY_NUMBER, ORG_FOUNDED_LINE } from "../../../lib/org.js";
+import { JOURNAL_TITLE, JOURNAL_ARCHIVE_START_YEAR, ORG_CHARITY_NUMBER, ORG_FOUNDED_LINE, ORG_MEMBER_REGION } from "../../../lib/org.js";
 import { activeMemberCount } from "../../../services/members.js";
 
 /**
@@ -11,10 +11,8 @@ import { activeMemberCount } from "../../../services/members.js";
  * "Members" means ACTIVE members, not everyone who has ever been one, and it is
  * COUNTED rather than typed — the canon forbids typing a figure.
  *
- * The register row says "members who choose to be listed publicly" because
- * the Society accredits TRAININGS: an individual's accreditation is
- * UKCP/BACP/other and awarded elsewhere, and many listings record none. A
- * listing shows its own; a summary must not award one to all of them.
+ * The register row describes participation without claiming that all listed
+ * members hold accreditation. A listing shows its own.
  *
  * The charity number is why this panel exists as an embed at all: it belongs on
  * the page a stranger reads to decide whether the Society is real.
@@ -27,9 +25,9 @@ const memberCount = await activeMemberCount();
 
 const FACTS: [string, string][] = [
   ...(ORG_FOUNDED_LINE ? ([["Founded", ORG_FOUNDED_LINE]] as [string, string][]) : []),
-  ["Members", `${memberCount.toLocaleString("en-GB")}, UK and abroad`],
+  ["Members", `${memberCount.toLocaleString("en-GB")}${ORG_MEMBER_REGION ? `, ${ORG_MEMBER_REGION}` : ""}`],
   ...(ORG_CHARITY_NUMBER ? ([["Registered charity", `No. ${ORG_CHARITY_NUMBER}`]] as [string, string][]) : []),
-  ...(moduleOn("journal") ? ([["Journal", `${JOURNAL_TITLE}, since 1990`]] as [string, string][]) : []),
+  ...(moduleOn("journal") ? ([["Journal", `${JOURNAL_TITLE}${JOURNAL_ARCHIVE_START_YEAR ? `, since ${JOURNAL_ARCHIVE_START_YEAR}` : ""}`]] as [string, string][]) : []),
   ["Register", "Members who choose to be listed publicly"],
 ];
 ---
