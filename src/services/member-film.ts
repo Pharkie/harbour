@@ -1,3 +1,4 @@
+import { ONBOARDING_FILM } from "../lib/org.js";
 import { getObject } from "./storage.js";
 
 /**
@@ -18,15 +19,10 @@ import { getObject } from "./storage.js";
  * a 404 for a path ending .mp4 or .jpg, and a signed-out 404 cached would be
  * served to the members after them.
  */
-export const MEMBER_FILM = "member-intro-r2.mp4";
-export const MEMBER_FILM_POSTER = "member-intro-r2-poster.jpg";
-/** Its length, for the player's accessible name. */
-export const MEMBER_FILM_SECONDS = 62;
-
-const FILES: ReadonlyMap<string, string> = new Map([
-  [MEMBER_FILM, "video/mp4"],
-  [MEMBER_FILM_POSTER, "image/jpeg"],
-]);
+const FILES: ReadonlyMap<string, string> = new Map(ONBOARDING_FILM ? [
+  [ONBOARDING_FILM.file, "video/mp4"],
+  [ONBOARDING_FILM.poster, "image/jpeg"],
+] : []);
 
 const held = new Map<string, Uint8Array<ArrayBuffer>>();
 

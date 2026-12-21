@@ -48,9 +48,11 @@ export interface SiteConfig {
     charityNumber: string | null;
     /** Year founded, or null to omit it. */
     foundedYear: number | null;
-    /** The founding as the Society's facts panel words it ("July 1988, London");
+    /** The founding as the organisation's facts panel words it;
      *  left out, the year alone, or no line where there is no year. */
     foundedLine?: string;
+    /** Optional geographic description beside the active member count. */
+    memberRegion?: string;
     /** Postal address, one line per entry. */
     postalAddress: string[];
   };
@@ -66,6 +68,8 @@ export interface SiteConfig {
     issnOnline: string;
     issnPrint: string;
     doiPrefix: string;
+    /** First year of the journal archive, if known and published in full. */
+    archiveStartYear?: number;
     /** The journal's own description, the paragraph under its title on the
      *  journal page. Left out, one plain sentence naming the title. */
     about?: string;
@@ -157,6 +161,20 @@ export interface SiteConfig {
    *  its own. Left out, Harbour's plain default. The body may use
    *  {first_name}, {article_count} and {issue_count}. */
   memberWelcomeEmail?: { subject: string; heading: string; body: string };
+  /** Organisation-specific welcome copy and optional onboarding film. */
+  onboarding?: {
+    welcomeIntro?: string;
+    website?: { heading: string; description: string };
+    /** The signed-in tour, stored under media/ in the uploads store. Omit it
+     *  when there is no film. The text alternative follows the film in order. */
+    film?: {
+      title: string;
+      file: string;
+      poster: string;
+      seconds: number;
+      transcript: readonly string[];
+    };
+  };
   /** The documents the organisation publishes (lib/site-documents.ts). Left
    *  out, none. */
   documents?: SiteDocument[];
