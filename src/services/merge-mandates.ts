@@ -16,7 +16,7 @@ const ATTEMPT_ACTIONS = ["membership.merge_mandate_retrying", "membership.merge_
 const RETRY_MS = [0, 60_000, 5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
 
 export async function queueMergeMandate(tx: DbOrTx, memberId: string, subscriptionId: string): Promise<string> {
-  const id = await recordAuditIn(tx, { actor: null, action: QUEUED, subjectId: memberId, detail: { subscriptionId } });
+  const id = await recordAuditIn(tx, { actor: null, action: "membership.merge_mandate_queued", subjectId: memberId, detail: { subscriptionId } });
   if (!id) throw new Error("Merge mandate cancellation was not recorded");
   return id;
 }
@@ -48,9 +48,12 @@ export async function attemptMergeMandate(jobId: string, now = new Date()): Prom
     }) : { kind: "failed" as const, detail: "Stripe is not configured" };
     const failed = outcome.kind === "failed";
     const terminal = !failed || attempts.length + 1 >= RETRY_MS.length;
-    const action = failed ? terminal ? "membership.old_mandate_not_cancelled" : "membership.merge_mandate_retrying" : outcome.kind === "protected" ? "membership.merge_mandate_protected" : "membership.old_mandate_cancelled";
     await recordAuditIn(tx, {
-      actor: null, action, subjectId: job.subjectId,
+      actor: null,
+      action: failed
+        ? terminal ? "membership.old_mandate_not_cancelled" : "membership.merge_mandate_retrying"
+        : outcome.kind === "protected" ? "membership.merge_mandate_protected" : "membership.old_mandate_cancelled",
+      subjectId: job.subjectId,
       detail: { subscriptionId, context: "merge", mergeMandateJobId: jobId, attempt: attempts.length + 1, terminal,
         ...(failed ? { error: outcome.detail } : {}), ...(failed && terminal ? { heldPaymentNoticeKey: `merge-mandate:${jobId}` } : {}) },
     });
