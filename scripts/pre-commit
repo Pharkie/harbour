@@ -109,6 +109,10 @@ echo ""
 # CHECK 4: ggshield Secret Scan (BLOCKS)
 # ==========================================
 echo -e "${BLUE}4. Running ggshield secret scan...${NC}"
+STAGED_COUNT=$(git diff --cached --name-only 2>/dev/null | wc -l | tr -d ' ')
+if command -v ggshield &>/dev/null && [[ "${STAGED_COUNT:-0}" -gt 500 ]]; then
+    echo "    $STAGED_COUNT staged paths: this takes a couple of minutes and prints nothing until it is done."
+fi
 if ! command -v ggshield &>/dev/null; then
     echo -e "    ${RED}WARNING${NC}: ggshield not installed (install: pipx install ggshield)"
 else
