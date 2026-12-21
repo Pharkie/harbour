@@ -74,6 +74,19 @@ const client = postgres(connectionString, { idle_timeout: 20, ...(max === undefi
 
 export const db = drizzle(client, { schema });
 
+/** Hold a session advisory lock around an external operation without occupying the
+ * application pool or leaving a transaction idle. The dedicated connection is
+ * closed on every exit, releasing the lock even when the operation throws. */
+export async function withDatabaseSessionLock<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const session = postgres(connectionString, { max: 1, max_lifetime: null });
+  try {
+    await session`select pg_advisory_lock(hashtext(${key}))`;
+    return await run();
+  } finally {
+    await session.end();
+  }
+}
+
 /**
  * The database, or a transaction on it.
  *

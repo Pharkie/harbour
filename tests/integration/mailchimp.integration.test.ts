@@ -229,12 +229,18 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     const AUDIENCE = "offline-archive";
     const addressUrl = (email: string) => `https://us17.api.mailchimp.com/3.0/lists/${AUDIENCE}/members/${subscriberHash(email)}`;
     let subscriberHash: typeof import("../../src/services/mailchimp.js").subscriberHash;
-    const provider = vi.fn(async (_url: string, _init: RequestInit) => new Response(null, { status: 204 }));
+    const provider = vi.fn(async (url: string, init: RequestInit) => providerResponse(url, init));
+    function providerResponse(url: string, init: RequestInit): Response {
+      if (!init.method && url.includes("/members?")) return Response.json({ members: [], total_items: 0 });
+      if (!init.method && url.includes("/lists?")) return Response.json({ lists: [{ stats: { member_count: 0, unsubscribe_count: 0 } }], total_items: 1 });
+      return new Response(null, { status: 204 });
+    }
     const requests = (method: string) => provider.mock.calls.filter(([, init]) => init.method === method).map(([url]) => url);
 
     beforeEach(async () => {
       ({ subscriberHash } = await import("../../src/services/mailchimp.js"));
       vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
+      provider.mockImplementation(async (url, init) => providerResponse(url, init));
       vi.stubGlobal("fetch", provider);
       await db.insert(schema.extensionSettings).values({ key: "mailchimp", enabled: true, settings: { audienceId: AUDIENCE }, updatedBy: admin.id });
     });
@@ -255,7 +261,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
           firstArchive.resolve(url);
           await resume.promise;
         }
-        return new Response(null, { status: 204 });
+        return providerResponse(url, init);
       });
 
       const syncing = sync.syncMailchimpAudience();
@@ -300,6 +306,88 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       expect(requests("DELETE")).toEqual([addressUrl("duplicate@example.com")]);
     });
 
+    it("pauses new additions at the account-wide peak, even with confirmation and later archives", async () => {
+      await aMember("existing@example.com");
+      await aMember("new@example.com");
+      await aMember("opted-out@example.com", false);
+      provider.mockImplementation(async (url, init) => {
+        if (!init.method && url.includes("/members?")) return Response.json({ members: [
+          { email_address: "existing@example.com", status: "unsubscribed" },
+          { email_address: "opted-out@example.com", status: "subscribed" },
+          { email_address: "ext-admin@example.com", status: "subscribed" },
+        ], total_items: 3 });
+        if (!init.method && url.includes("/lists?")) return Response.json({ lists: [
+          { stats: { member_count: 2, unsubscribe_count: 1 } },
+          { stats: { member_count: 1497, unsubscribe_count: 0 } },
+        ], total_items: 2 });
+        return providerResponse(url, init);
+      });
+      const notice = vi.spyOn(await import("../../src/services/staff-change-notice.js"), "sendStaffNotice").mockResolvedValue(undefined);
+      try {
+        const result = await sync.syncMailchimpAudience({ confirmedBulkAdd: true });
+        expect(result).toMatchObject({ synced: 2, failed: 1, archived: 1, skipped: false });
+        expect(requests("PUT")).toEqual([]);
+        expect(requests("PATCH")).toEqual(expect.arrayContaining([addressUrl("existing@example.com"), addressUrl("ext-admin@example.com")]));
+        expect(requests("DELETE")).toContain(addressUrl("opted-out@example.com"));
+        expect((await ext.extensionStatus("mailchimp"))?.lastError).toContain("additions paused");
+        expect(notice).toHaveBeenCalledTimes(1);
+      } finally {
+        notice.mockRestore();
+      }
+    });
+
+    it("fails closed for an individual addition and still archives an opt-out", async () => {
+      const person = await aMember("new@example.com");
+      const optedOut = await aMember("opted-out@example.com", false);
+      provider.mockImplementation(async (url, init) => {
+        if (!init.method && url.includes("/lists?")) return new Response(null, { status: 503 });
+        return providerResponse(url, init);
+      });
+      const notice = vi.spyOn(await import("../../src/services/staff-change-notice.js"), "sendStaffNotice").mockResolvedValue(undefined);
+      try {
+        await sync.syncMailchimpMember(person.id);
+        await sync.syncMailchimpMember(optedOut.id);
+        expect(requests("PUT")).toEqual([]);
+        expect(requests("DELETE")).toEqual([addressUrl(optedOut.email)]);
+        expect((await ext.extensionStatus("mailchimp"))?.lastError).toContain("additions paused");
+        expect(notice).toHaveBeenCalledTimes(1);
+      } finally {
+        notice.mockRestore();
+      }
+    });
+
+    it.each(["bulk", "individual"])("rechecks consent after reading the plan in the %s sync", async (kind) => {
+      const person = await aMember("changes-during-read@example.com");
+      provider.mockImplementation(async (url, init) => {
+        if (!init.method && url.includes("/lists?")) {
+          await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, person.id));
+        }
+        return providerResponse(url, init);
+      });
+      if (kind === "bulk") await sync.syncMailchimpAudience({ onlyEmails: [person.email] });
+      else await sync.syncMailchimpMember(person.id);
+      expect(requests("PUT")).not.toContain(addressUrl(person.email));
+      expect(requests("PATCH")).not.toContain(addressUrl(person.email));
+    });
+
+    it("uses only PATCH when the audience membership cannot be read", async () => {
+      const person = await aMember("unknown@example.com");
+      provider.mockImplementation(async (url, init) => {
+        if (!init.method && url.includes("/members?")) return new Response(null, { status: 503 });
+        return providerResponse(url, init);
+      });
+      const notice = vi.spyOn(await import("../../src/services/staff-change-notice.js"), "sendStaffNotice").mockResolvedValue(undefined);
+      try {
+        await sync.syncMailchimpMember(person.id);
+        expect(requests("PUT")).toEqual([]);
+        expect(requests("PATCH")).toEqual([addressUrl(person.email)]);
+        const patch = provider.mock.calls.find(([, init]) => init.method === "PATCH");
+        expect(JSON.parse(String(patch?.[1].body))).not.toHaveProperty("status_if_new");
+      } finally {
+        notice.mockRestore();
+      }
+    });
+
     it.each([
       { onlyEmails: ["selected@example.com"] },
       { limit: 1 },
@@ -336,6 +424,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
         setMemberTags: vi.fn(async () => ({ ok: true as const })),
         archiveMember: vi.fn(async () => ({ ok: true as const })),
         listAudienceEmails: vi.fn(async () => ({ ok: true as const, contacts: [], total: 0 })),
+        accountBillableContacts: vi.fn(async () => ({ ok: true as const, billable: 0, audiences: 1 })),
       }));
       const live = await import("../../src/services/mailchimp-sync.js");
       await db.insert(schema.extensionSettings).values({ key: "mailchimp", enabled: true, settings: { audienceId: LIVE }, updatedBy: admin.id });
