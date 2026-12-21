@@ -76,7 +76,7 @@ export type McMemberInput = {
 };
 
 /**
- * Create-or-update one contact.
+ * Create-or-update one contact, or PATCH an existing contact only when updateOnly is set.
  *
  * ⚠️ Uses `status_if_new`, NEVER `status`. Sending `status: "subscribed"` on a sync
  * silently RE-SUBSCRIBES anyone who unsubscribed inside Mailchimp — a
@@ -85,7 +85,7 @@ export type McMemberInput = {
  * Mailchimp's own opt-outs survive every sync. Harbour-side opt-outs are handled by
  * archiving (see `archiveMember`), not by pushing a status.
  */
-export async function upsertMember(audienceId: string, m: McMemberInput): Promise<McOk> {
+export async function upsertMember(audienceId: string, m: McMemberInput, updateOnly = false): Promise<McOk> {
   if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
   const merge_fields: Record<string, string> = {
     ...(m.firstName ? { FNAME: m.firstName.slice(0, 100) } : {}),
@@ -93,10 +93,10 @@ export async function upsertMember(audienceId: string, m: McMemberInput): Promis
     ...(m.merge ?? {}),
   };
   const res = await api(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(m.email)}`, {
-    method: "PUT",
+    method: updateOnly ? "PATCH" : "PUT",
     body: JSON.stringify({
       email_address: m.email.trim().toLowerCase(),
-      status_if_new: "subscribed",
+      ...(updateOnly ? {} : { status_if_new: "subscribed" }),
       ...(Object.keys(merge_fields).length ? { merge_fields } : {}),
     }),
   });
@@ -215,12 +215,18 @@ export async function listAudienceEmails(audienceId: string): Promise<McResult<{
       `/lists/${encodeURIComponent(audienceId)}/members?fields=members.email_address,members.status,total_items&count=${pageSize}&offset=${offset}`,
     );
     if (!res.ok) return { ok: false, reason: res.status === 404 ? "not_found" : "error", detail: res.detail };
-    total = res.data.total_items ?? total;
-    const page = (res.data.members ?? [])
-      .map((m) => ({ email: (m.email_address ?? "").toLowerCase(), status: m.status ?? "unknown" }))
+    if (!Array.isArray(res.data?.members) || !validCount(res.data.total_items) || (offset > 0 && res.data.total_items !== total)) {
+      return { ok: false, reason: "error", detail: "the audience contact list was incomplete" };
+    }
+    total = res.data.total_items;
+    const page = res.data.members
+      .map((m) => ({ email: typeof m?.email_address === "string" ? m.email_address.trim().toLowerCase() : "", status: m?.status ?? "unknown" }))
       .filter((c) => c.email);
     contacts.push(...page);
     if (page.length < pageSize) break;
+  }
+  if (contacts.length !== total || new Set(contacts.map((c) => c.email)).size !== total) {
+    return { ok: false, reason: "error", detail: "the audience contact list was incomplete" };
   }
   return { ok: true, contacts, total };
 }
@@ -242,6 +248,8 @@ export async function audienceStats(audienceId: string): Promise<McResult<{ name
 /** The Essentials plan's contact ceiling. */
 export const MAILCHIMP_PLAN_LIMIT = 1500;
 
+const validCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
 type ListStats = { stats?: { member_count?: number; unsubscribe_count?: number } };
 
 /** Billable contacts across a set of audiences: subscribed + unsubscribed of
@@ -260,9 +268,11 @@ export async function accountBillableContacts(): Promise<McResult<{ billable: nu
   type L = { lists?: ListStats[]; total_items?: number };
   const res = await api<L>(`/lists?fields=lists.stats,total_items&count=1000`);
   if (!res.ok) return { ok: false, reason: "error", detail: res.detail };
-  const lists = res.data.lists;
-  if (!Array.isArray(lists) || typeof res.data.total_items !== "number" || lists.length < res.data.total_items) {
+  const lists = res.data?.lists;
+  if (!Array.isArray(lists) || !validCount(res.data.total_items) || lists.length !== res.data.total_items || lists.some((list) => !validCount(list?.stats?.member_count) || !validCount(list?.stats?.unsubscribe_count))) {
     return { ok: false, reason: "error", detail: "the account's audience list was incomplete" };
   }
-  return { ok: true, billable: billableAcrossAudiences(lists), audiences: lists.length };
+  const billable = billableAcrossAudiences(lists);
+  if (!validCount(billable)) return { ok: false, reason: "error", detail: "the account contact count was invalid" };
+  return { ok: true, billable, audiences: lists.length };
 }
