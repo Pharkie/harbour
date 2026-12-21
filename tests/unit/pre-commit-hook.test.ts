@@ -196,6 +196,20 @@ describe("pre-commit hook, on a branch behind origin/main", () => {
   });
 });
 
+it("explains the silent scan only above 500 staged paths", () => {
+  const tmp = makeFixture(false);
+  dirs.push(tmp);
+  stageWith(tmp, "FOO_TOKEN=\n");
+  for (let i = 1; i <= 500; i++) writeFileSync(join(tmp, `path-${i}.txt`), "test");
+  git(tmp, "add", "*.txt");
+  git(tmp, "restore", "--staged", "path-500.txt");
+  expect(runHook(tmp).output).not.toContain("staged paths:");
+  git(tmp, "add", "path-500.txt");
+  const { status, output } = runHook(tmp);
+  expect(output).toContain("501 staged paths:");
+  expect(status).toBe(0);
+});
+
 describe("pre-commit hook, ggshield's exit codes", () => {
   let tmp: string;
   beforeAll(() => {
