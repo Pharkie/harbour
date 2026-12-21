@@ -12,7 +12,7 @@ import { countDuplicateGroups } from "./member-merge.js";
 import { notificationAccess } from "./notification-roles.js";
 import { recordAuditIn } from "./audit.js";
 import { notificationRefund, type NotificationRefundOutcome } from "./notification-refunds.js";
-import { sendRoleAlert } from "./stripe-held-payment-notice.js";
+import { sendMandateRoleAlert, sendRoleAlert } from "./stripe-held-payment-notice.js";
 
 type Access = Awaited<ReturnType<typeof notificationAccess>>;
 type Workflow = typeof staffNotifications.$inferSelect;
@@ -71,6 +71,10 @@ function duplicateItem(row: Workflow, actor: Actor): NotificationItem {
   };
 }
 
+function isMandateNotice(notice: Notice): boolean {
+  return notice.action === "membership.old_mandate_not_cancelled" && notice.detail?.context === "merge";
+}
+
 function isMembershipNotice(notice: Notice): boolean {
   return notice.action.startsWith("membership.")
     || ["activate_membership", "renew_membership"].includes(String(notice.detail?.effect));
@@ -98,6 +102,7 @@ function paymentItem(notice: Notice, row: Workflow | undefined, actor: Actor, ac
   const interrupted = executing && Date.now() - row.updatedAt.getTime() >= 15 * 60_000;
   const recovery = interrupted && holdsRole(actor, "superadmin");
   const reason = interrupted ? "Refund confirmation was interrupted. Ask a superadmin to check Stripe and report the outcome."
+    : isMandateNotice(notice) ? "An old subscription could not be cancelled automatically after a merge. Check the subscription in Stripe and cancel it if it is still live and no longer belongs to a current membership. Report the outcome here."
     : notice.action === "payment.amount_mismatch" ? "The payment amount or currency did not match what was owed."
     : notice.action === "membership.superseded_mandate_payment" ? "A payment was received on a superseded membership mandate."
     : notice.action === "membership.archived_payment" ? "A payment was received for an archived or merged member record."
@@ -112,7 +117,7 @@ function paymentItem(notice: Notice, row: Workflow | undefined, actor: Actor, ac
     && typeof detail.paidCurrency === "string" && /^[a-z]{3}$/i.test(detail.paidCurrency)
     ? `${(detail.paidPennies / 100).toFixed(2)} ${detail.paidCurrency.toUpperCase()}` : undefined;
   return {
-    id: paymentId(notice), kind: "payment", role, title: membership ? "Membership payment held" : "Payment held",
+    id: paymentId(notice), kind: "payment", role, title: isMandateNotice(notice) ? "Old subscription needs review" : membership ? "Membership payment held" : "Payment held",
     description: canReview ? reason : "A payment needs review by the Treasurer.",
     state, updatedAt: (row?.updatedAt ?? notice.createdAt).toISOString(), version: row?.version ?? 0,
     history: row && canReview ? historyOf(row) : [],
@@ -141,7 +146,7 @@ export async function listNotifications(actor: Actor): Promise<NotificationsResp
     const item = paymentItem(notice, byId.get(paymentId(notice)), actor, access);
     if (!item) continue;
     const row = byId.get(item.id);
-    if (item.canUpdate && !row?.refundState && isMembershipNotice(notice)) {
+    if (item.canUpdate && !row?.refundState && isMembershipNotice(notice) && !isMandateNotice(notice)) {
       const refund = await notificationRefund(actor, notice.detail, actingRole(access));
       if (refund) {
         item.canRefund = true;
@@ -174,7 +179,7 @@ export async function updateNotification(actor: Actor, input: unknown): Promise<
   if ((update.action === "progress" || update.action === "resolve") && !update.note) {
     throw new ServiceError("invalid", "Enter a note about the work or outcome.");
   }
-  const { refundJob, referral } = await db.transaction(async (tx) => {
+  const { refundJob, referral, mandateNotice } = await db.transaction(async (tx) => {
     await locked(tx, update.id);
     const access = await notificationAccess(actor, tx);
     if (!access.roles.length) throw new ServiceError("forbidden", "You don't have access to notifications.");
@@ -198,7 +203,7 @@ export async function updateNotification(actor: Actor, input: unknown): Promise<
     }
     let refund: Awaited<ReturnType<typeof notificationRefund>> = null;
     if (update.action === "refund") {
-      if (!notice || !isMembershipNotice(notice) || old?.refundState) {
+      if (!notice || !isMembershipNotice(notice) || isMandateNotice(notice) || old?.refundState) {
         throw new ServiceError("forbidden", "This payment cannot be refunded here.");
       }
       refund = await notificationRefund(actor, notice.detail, actingRole(access), tx);
@@ -220,7 +225,7 @@ export async function updateNotification(actor: Actor, input: unknown): Promise<
     }];
     const row: Workflow = { id: item.id, role, state, count: old?.count ?? null, version: item.version + 1, refundState: refund ? "executing" : old?.refundState === "executing" ? "pending" : old?.refundState ?? null, history, updatedAt };
     await tx.insert(staffNotifications).values(row).onConflictDoUpdate({ target: staffNotifications.id, set: row });
-    return { refundJob: refund, referral };
+    return { refundJob: refund, referral, mandateNotice: notice ? isMandateNotice(notice) : false };
   });
   if (refundJob) {
     // The claim is durable before contacting Stripe. A missing or ambiguous
@@ -247,6 +252,6 @@ export async function updateNotification(actor: Actor, input: unknown): Promise<
       }).where(eq(staffNotifications.id, update.id));
     });
   }
-  if (referral) await sendRoleAlert(referral);
+  if (referral) await (mandateNotice ? sendMandateRoleAlert(referral) : sendRoleAlert(referral));
   return listNotifications(actor);
 }

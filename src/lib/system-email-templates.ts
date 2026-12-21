@@ -60,6 +60,7 @@ export const SYSTEM_EMAIL_KEYS = [
   // downloaded (services/staff-change-notice.ts).
   "staff-change-notice",
   "payment-held-office",
+  "merge-mandate-office",
   "supervision-confirm",
   "website-unreachable",
   "member-welcome",
@@ -749,6 +750,23 @@ export const EDITABLE_EMAILS: Record<SystemEmailKey, EditableEmailBody> = {
       heading: "{headline}",
       body: "{what}\n\n{when}",
       ctaLabel: "Open the activity log",
+    },
+  },
+  "merge-mandate-office": {
+    fixedWording: true,
+    name: "Old Stripe subscription needs review",
+    when: "To the membership office when automatic cancellation of an old Stripe subscription after a merge has exhausted its retries.",
+    kind: "action",
+    unsigned: true,
+    category: "account",
+    placeholders: [],
+    sample: {},
+    details: [],
+    defaults: {
+      subject: "An old subscription needs review",
+      heading: "An old subscription needs review",
+      body: "Harbour could not cancel an old Stripe subscription after merging duplicate records. Please sign in to Harbour to review it and report the outcome.",
+      ctaLabel: "Open notifications",
     },
   },
   "payment-held-office": {

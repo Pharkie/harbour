@@ -106,6 +106,7 @@ const AUTO_ARCHIVE_QUEUE = "auto-archive";
 // and lapsing everyone whose date passed would say they left when the Society
 // simply cannot take their money yet. See services/lapse-memberships.ts.
 const LAPSE_QUEUE = "lapse-memberships";
+const MERGE_MANDATE_QUEUE = "merge-mandate-sweep";
 
 // Membership history. `memberships` says what somebody IS; this records what they
 // HAVE BEEN, so the membership-over-time report has anything to draw. It
@@ -519,6 +520,11 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
       await syncMailchimpAudience();
     }
   });
+  await boss.createQueue(MERGE_MANDATE_QUEUE);
+  await boss.work(MERGE_MANDATE_QUEUE, async () => {
+    const { sweepMergeMandates } = await import("./merge-mandates.js");
+    await sweepMergeMandates();
+  });
   await boss.createQueue(LAPSE_QUEUE);
   await boss.work(LAPSE_QUEUE, async (jobs): Promise<SendJobOutput> => {
     const { runLapseJob } = await import("./lapse-memberships.js");
@@ -588,6 +594,7 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
   // Daily at 04:00 UTC, AFTER the pending-expiry sweep and before the office is
   // awake: a membership should be lapsed by the time anyone looks at it, not
   // halfway through the working day.
+  await boss.schedule(MERGE_MANDATE_QUEUE, "* * * * *");
   await boss.schedule(LAPSE_QUEUE, "0 4 * * *");
   // Daily at 04:00 UTC — after the backups, before the office starts.
   await boss.schedule(MAILCHIMP_SYNC_QUEUE, "0 4 * * *");

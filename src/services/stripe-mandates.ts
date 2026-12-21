@@ -1,7 +1,7 @@
 import Stripe from "stripe";
 import { and, eq, isNotNull, ne, sql } from "drizzle-orm";
 
-import { db } from "../db/client.js";
+import { db, type DbOrTx } from "../db/client.js";
 import { contributions, members, memberships } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
 
@@ -45,11 +45,11 @@ import { asString, idOf, secondsToDate, subscriptionPeriodEnd, type Settlement }
  *                rule's to end: an activation that is a second payment
  *                supersedes nothing (`secondSubscriptionOf`).
  */
-export async function supersededMandateIds(memberId: string | null, keepSubscriptionId: string | null): Promise<string[]> {
+export async function supersededMandateIds(memberId: string | null, keepSubscriptionId: string | null, tx: DbOrTx = db): Promise<string[]> {
   // Dormant Stripe: there is no mandate to cancel because there is no Stripe, so
   // an entry telling the office to "cancel it in the dashboard" would be a lie.
   if (!memberId || !isStripeConfigured()) return [];
-  const rows = await db
+  const rows = await tx
     .selectDistinct({ subscriptionId: memberships.stripeSubscriptionId })
     .from(memberships)
     .where(
@@ -97,7 +97,7 @@ export async function cancelMandates(
     // Already gone is the common case and not news: a mandate usually dies of
     // failed payments first, and a re-delivered webhook re-runs this function.
     // `still_recovering` is silent too: Stripe is mid-dunning and may yet succeed.
-    if (outcome.kind === "already_gone" || outcome.kind === "still_recovering") continue;
+    if (outcome.kind === "already_gone" || outcome.kind === "still_recovering" || outcome.kind === "protected") continue;
     await recordAudit({
       // No actor even on the staff archive path: nobody decided to cancel this;
       // the rule did.
@@ -501,6 +501,7 @@ export async function refundSecondSubscription(memberId: string, keptSubscriptio
 
 type MandateCancelOutcome =
   | { kind: "cancelled" }
+  | { kind: "protected" }
   /** Already cancelled, or no such subscription in this Stripe account. */
   | { kind: "already_gone" }
   /** Stripe is still retrying it and may yet succeed. Left alone on purpose. */
@@ -526,7 +527,7 @@ type MandateCancelOutcome =
  * Stripe finishes its own retries; when they are exhausted Stripe itself
  * cancels (docs/stripe-go-live.md §4).
  */
-async function cancelOneMandate(subscriptionId: string, lapseGraceCutoff?: Date): Promise<MandateCancelOutcome> {
+export async function cancelOneMandate(subscriptionId: string, lapseGraceCutoff?: Date, mayCancel?: () => Promise<boolean>): Promise<MandateCancelOutcome> {
   try {
     const sub = await getStripe().subscriptions.retrieve(subscriptionId, lapseGraceCutoff ? { expand: ["latest_invoice"] } : undefined);
     if (lapseGraceCutoff && paymentCoversGraceCutoff(sub, lapseGraceCutoff)) return { kind: "paid_ahead" };
@@ -537,6 +538,7 @@ async function cancelOneMandate(subscriptionId: string, lapseGraceCutoff?: Date)
     // are mid-recovery, and `incomplete` / `incomplete_expired` / `paused` are
     // not collecting anyway, so ending them buys nothing and can only surprise.
     if (lapseGraceCutoff && sub.status !== "active" && sub.status !== "trialing") return { kind: "still_recovering" };
+    if (mayCancel && !(await mayCancel())) return { kind: "protected" };
     await getStripe().subscriptions.cancel(subscriptionId);
     return { kind: "cancelled" };
   } catch (err) {

@@ -13,6 +13,14 @@ type Payment = { key: string; pennies: number | null | undefined; currency: stri
 
 /** The alert contains only a link to Harbour; the payment details stay there. */
 export async function sendRoleAlert(...roles: NotificationRole[]): Promise<void> {
+  await sendNotificationAlert("payment-held-office", roles);
+}
+
+export async function sendMandateRoleAlert(...roles: NotificationRole[]): Promise<void> {
+  await sendNotificationAlert("merge-mandate-office", roles);
+}
+
+async function sendNotificationAlert(template: "payment-held-office" | "merge-mandate-office", roles: NotificationRole[]): Promise<void> {
   try {
     const addresses = await Promise.all(roles.map((role) => notificationMailbox(role)));
     const sent = new Set<string>();
@@ -20,14 +28,14 @@ export async function sendRoleAlert(...roles: NotificationRole[]): Promise<void>
       if (!to || sent.has(to.toLowerCase())) continue;
       sent.add(to.toLowerCase());
       try {
-        const { result } = await sendSystemEmail("payment-held-office", to, { ctaUrl: `${baseUrl()}/admin/notifications` });
-        if (!result.ok) console.error("[stripe] held payment notice not sent", result.reason);
+        const { result } = await sendSystemEmail(template, to, { ctaUrl: `${baseUrl()}/admin/notifications` });
+        if (!result.ok) console.error("[stripe] staff notification not sent", result.reason);
       } catch (e) {
-        console.error("[stripe] held payment notice not sent", e);
+        console.error("[stripe] staff notification not sent", e);
       }
     }
   } catch (e) {
-    console.error("[stripe] held payment notice not sent", e);
+    console.error("[stripe] staff notification not sent", e);
   }
 }
 

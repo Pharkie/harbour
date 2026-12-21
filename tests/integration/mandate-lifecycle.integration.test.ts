@@ -839,9 +839,101 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
 
       const notes = await db.select().from(schema.memberNotes).where(eq(schema.memberNotes.memberId, survivor));
       expect(notes.some((n) => n.body.includes("sub_stuck"))).toBe(true);
-      const entry = (await auditFor(survivor)).find((r) => r.action === "membership.old_mandate_not_cancelled");
+      const entry = (await auditFor(survivor)).find((r) => r.action === "membership.merge_mandate_retrying");
       expect((entry!.detail as { subscriptionId?: string; context?: string }).subscriptionId).toBe("sub_stuck");
       expect((entry!.detail as { context?: string }).context).toBe("merge");
+    });
+
+    it("retries after the merge has committed and does not cancel the survivor's subscription", async () => {
+      const survivor = await aMemberWith("retry-keep@example.org", { status: "active", subscriptionId: "sub_keep" });
+      const merged = await aMemberWith("retry-merge@example.org", { status: "lapsed", subscriptionId: "sub_retry" });
+      cancelRefusedWith.set("sub_retry", new Error("Stripe is down"));
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      const { sweepMergeMandates } = await import("../../src/services/merge-mandates.js");
+      await mergeMembers(staff, survivor, merged);
+      expect((await memberRow(merged))!.mergedIntoId).toBe(survivor);
+      expect(cancelled).toEqual([]);
+      cancelRefusedWith.clear();
+      await sweepMergeMandates();
+      expect(cancelled).toEqual([]); // Too soon to retry.
+      await Promise.all([sweepMergeMandates(new Date(Date.now() + DAY)), sweepMergeMandates(new Date(Date.now() + DAY))]);
+      expect(cancelled).toEqual(["sub_retry"]);
+      await sweepMergeMandates(new Date(Date.now() + 2 * DAY));
+      expect(cancelled).toEqual(["sub_retry"]);
+    });
+
+    it("recovers when the immediate attempt never ran after the merge committed", async () => {
+      const survivor = await aMemberWith("crash-keep@example.org", { status: "active" });
+      const merged = await aMemberWith("crash-merge@example.org", { status: "lapsed", subscriptionId: "sub_retry" });
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      const mandates = await import("../../src/services/merge-mandates.js");
+      const attempt = vi.spyOn(mandates, "attemptMergeMandate").mockRejectedValueOnce(new Error("Process interrupted"));
+      try {
+        await mergeMembers(staff, survivor, merged);
+      } finally {
+        attempt.mockRestore();
+      }
+      expect((await memberRow(merged))!.mergedIntoId).toBe(survivor);
+      expect(retrieved).not.toContain("sub_retry");
+      await mandates.sweepMergeMandates();
+      expect(cancelled).toEqual(["sub_retry"]);
+    });
+
+    it("a retry leaves a subscription that now belongs to a current membership alone", async () => {
+      const survivor = await aMemberWith("protect-keep@example.org", { status: "active", subscriptionId: "sub_keep" });
+      const merged = await aMemberWith("protect-merge@example.org", { status: "lapsed", subscriptionId: "sub_retry" });
+      cancelRefusedWith.set("sub_retry", new Error("Stripe is down"));
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      const { sweepMergeMandates } = await import("../../src/services/merge-mandates.js");
+      await mergeMembers(staff, survivor, merged);
+      cancelRefusedWith.clear();
+      beforeSubscriptionRead = async (id) => {
+        if (id === "sub_retry") await db.update(schema.memberships).set({ stripeSubscriptionId: id }).where(eq(schema.memberships.memberId, survivor));
+      };
+      await sweepMergeMandates(new Date(Date.now() + DAY));
+      expect(cancelled).toEqual([]);
+      expect((await auditFor(survivor)).some((r) => r.action === "membership.merge_mandate_protected")).toBe(true);
+    });
+
+    it("a subscription already cancelled since the first attempt is finished without another cancellation", async () => {
+      const survivor = await aMemberWith("already-keep@example.org", { status: "active" });
+      const merged = await aMemberWith("already-merge@example.org", { status: "lapsed", subscriptionId: "sub_retry" });
+      cancelRefusedWith.set("sub_retry", new Error("Stripe is down"));
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      const { sweepMergeMandates } = await import("../../src/services/merge-mandates.js");
+      await mergeMembers(staff, survivor, merged);
+      cancelRefusedWith.clear();
+      subs.set("sub_retry", { status: "canceled" });
+      await sweepMergeMandates(new Date(Date.now() + DAY));
+      await sweepMergeMandates(new Date(Date.now() + 2 * DAY));
+      expect(cancelled).toEqual([]);
+      expect(retrieved.filter((id) => id === "sub_retry")).toHaveLength(2);
+    });
+
+    it("stops after five attempts, with a staff notification that cannot issue a refund", async () => {
+      const survivor = await aMemberWith("exhaust-keep@example.org", { status: "active" });
+      const merged = await aMemberWith("exhaust-merge@example.org", { status: "lapsed", subscriptionId: "sub_retry" });
+      cancelRefusedWith.set("sub_retry", new Error("Stripe is down"));
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      const { sweepMergeMandates } = await import("../../src/services/merge-mandates.js");
+      const { listNotifications, updateNotification } = await import("../../src/services/notifications.js");
+      const alerts = await import("../../src/services/stripe-held-payment-notice.js");
+      const alert = vi.spyOn(alerts, "sendMandateRoleAlert").mockResolvedValue(undefined);
+      try {
+        await mergeMembers(staff, survivor, merged);
+        expect(alert).not.toHaveBeenCalled();
+        expect((await listNotifications(staff)).items.some((item) => item.title === "Old subscription needs review")).toBe(false);
+        for (let i = 1; i <= 6; i++) await sweepMergeMandates(new Date(Date.now() + i * DAY));
+        expect(alert).toHaveBeenCalledExactlyOnceWith("membership", "treasurer");
+      } finally {
+        alert.mockRestore();
+      }
+      expect(retrieved.filter((id) => id === "sub_retry")).toHaveLength(5);
+      const notices = (await listNotifications(staff)).items.filter((item) => item.title === "Old subscription needs review");
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({ state: "attention", stripeRef: "sub_retry" });
+      expect(notices[0]!.canRefund).toBeFalsy();
+      await expect(updateNotification(staff, { id: notices[0]!.id, version: notices[0]!.version, action: "refund" })).rejects.toThrow(/cannot be refunded/);
     });
 
     it("the mirror: the merged record holds the current membership, the survivor's spared subscription is ended", async () => {
