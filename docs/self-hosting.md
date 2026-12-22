@@ -129,6 +129,6 @@ nobody has restored is a hope.
 Pull the new image tag, run migrations, restart. Read the commit log between
 tags for anything that needs a new environment variable.
 
-To have Dependabot watch the dependencies of your own copy, copy
-`.github/dependabot.example.yml` to `.github/dependabot.yml` in your
-repository.
+`.github/dependabot.yml` has Dependabot propose dependency updates. In a
+fork, GitHub leaves it off until you switch it on (Insights, Dependency graph,
+Dependabot).
