@@ -42,14 +42,14 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
-    "@types/sanitize-html": "^2.16.1",
+    "@types/sanitize-html": "^2.16.2",
     "drizzle-kit": "^0.31.10",
     "eslint": "^10.9.0",
     "eslint-plugin-jsx-a11y": "^6.10.2",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.11.0",
     "happy-dom": "^21.0.4",
-    "mysql2": "^3.23.4",
+    "mysql2": "^3.27.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.67.0",
     "vitest": "^5.0.3"
@@ -89,6 +89,7 @@
     "unpdf": "^1.8.1"
   },
   "overrides": {
+    "css-select": "^7.0.0",
     "devalue": "^5.9.4",
     "esbuild": "^0.28.2",
     "undici": "^8.12.3",
