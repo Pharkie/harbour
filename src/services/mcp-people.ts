@@ -22,6 +22,8 @@ import type { SavedViewFilter } from "../db/schema/saved-views.js";
 import { assertCan, ServiceError } from "./authz.js";
 import { changesOf, contactOf, countPeople, day, EVENT_TITLE_NOTE, pick, READ_ONLY, screened, UNTRUSTED, untrusted, UNTRUSTED_NOTE, uuid, WRITE_ARGS, type McpCaller } from "./mcp-shared.js";
 import { ORG_SHORT_NAME } from "../lib/org.js";
+import { PHOTO_KINDS } from "./agent-uploads.js";
+import { MAX_PHOTO_BYTES } from "./members-photo.js";
 import { moduleOn } from "../lib/modules.js";
 
 // THE MCP ENDPOINT'S PEOPLE TOOLS (services/mcp.ts): finding a person, their
@@ -65,6 +67,9 @@ const FILTER_SHAPE = `each key a list of values: ${Object.entries(FILTER_VALUES)
 
 const PERSON_SECTIONS = ["payments", "staff_notes", "email_preferences", "listing"] as const;
 type PersonSection = (typeof PERSON_SECTIONS)[number];
+
+/** A 5 MB photo as base64. */
+const BASE64_PHOTO_MAX = Math.ceil((MAX_PHOTO_BYTES * 4) / 3) + 4;
 
 export function registerPeopleTools(server: McpServer, caller: McpCaller): void {
   const { actor } = caller;
@@ -720,6 +725,30 @@ export function registerPeopleTools(server: McpServer, caller: McpCaller): void 
         const { ukcpRegisterForKey } = await import("./agent-people-records.js");
         const done = await ukcpRegisterForKey(actor, args.person_id, args);
         return { changed: true, id: done.person.id, name: done.person.name, registered: done.registered, first_registered: done.first, round: done.round, harbour_link: `${baseUrl()}/admin/people/${done.person.id}` };
+      }),
+  );
+
+  server.registerTool(
+    "add_person_photo",
+    {
+      description: `Add a person's photo by id: kind profile (their record, Find a therapist and the committee page) or speaker (what an event they speak at or host shows). Only where they have none: replacing or removing one deletes the old file for good, so that is done in Harbour. The photo: upload_id, after upload_link with for person_photo or speaker_photo and record_id the person, or content_base64 with content_type. JPEG, PNG or WebP, 5 MB at most; it is resized.`,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      inputSchema: {
+        person_id: uuid,
+        kind: z.enum(PHOTO_KINDS),
+        upload_id: uuid.optional(),
+        content_base64: z.string().min(1).max(BASE64_PHOTO_MAX).optional(),
+        content_type: z.string().max(100).optional(),
+        ...WRITE_ARGS,
+      },
+    },
+    (args) =>
+      screened(caller, "add_person_photo", args, async () => {
+        const { addPersonPhoto } = await import("./agent-uploads.js");
+        return addPersonPhoto(actor, caller.key.id, args);
+      }, async () => {
+        const { personPhotoCheck } = await import("./agent-uploads.js");
+        return personPhotoCheck(actor, caller.key.id, args);
       }),
   );
 }

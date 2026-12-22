@@ -1,4 +1,5 @@
 
+import { bytesOf } from "./agent-links.js";
 import { FILES_LINK, fileLibrary, type FileLibrary } from "./agent-website.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 
@@ -50,21 +51,6 @@ export type UploadArgs = {
   replace_file_id?: string;
 };
 
-type Bytes = { bytes: Uint8Array; mime: string; done: () => Promise<void> };
-
-/** The bytes, from the upload link or inline; one way, not both. */
-async function bytesOf(keyId: string, a: UploadArgs): Promise<Bytes> {
-  if ((a.upload_id === undefined) === (a.content_base64 === undefined)) throw new ServiceError("invalid", "Give the file as upload_id (from upload_link) or as content_base64, one of the two.");
-  if (a.upload_id) {
-    const { takeUpload } = await import("./agent-links.js");
-    return takeUpload(keyId, a.upload_id);
-  }
-  if (!a.content_type) throw new ServiceError("invalid", "Give content_type with content_base64.");
-  const clean = a.content_base64!.replace(/\s+/g, "");
-  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) throw new ServiceError("invalid", "content_base64 is not base64.");
-  return { bytes: new Uint8Array(Buffer.from(clean, "base64")), mime: a.content_type, done: async () => {} };
-}
-
 /** What the call would do, refused where it would be refused. */
 async function uploadPlan(actor: Actor, a: UploadArgs): Promise<{ replacing: FileLibrary["files"][number] | null }> {
   const { assertLibraryUpload } = await import("./site-media.js");
@@ -83,7 +69,7 @@ async function uploadPlan(actor: Actor, a: UploadArgs): Promise<{ replacing: Fil
 /** The dry run: every check the upload makes, nothing stored, the bytes left waiting. */
 export async function uploadCheck(actor: Actor, keyId: string, a: UploadArgs): Promise<Record<string, unknown>> {
   const { replacing } = await uploadPlan(actor, a);
-  const got = await bytesOf(keyId, a);
+  const got = await bytesOf(keyId, a, { uploadFor: "website_file", recordId: null });
   const { checkUpload } = await import("./site-media.js");
   const checked = await checkUpload(actor, got);
   return replacing ? { would_replace: { id: replacing.id, name: replacing.title }, ...checked } : { would_add: { name: a.name ?? null, file_name: a.file_name, into: a.into ?? null }, ...checked };
@@ -93,7 +79,7 @@ export async function uploadCheck(actor: Actor, keyId: string, a: UploadArgs): P
  *  the Files screen's own services, every check theirs. */
 export async function uploadForKey(actor: Actor, keyId: string, a: UploadArgs): Promise<Record<string, unknown> & { id: string }> {
   const { replacing } = await uploadPlan(actor, a);
-  const got = await bytesOf(keyId, a);
+  const got = await bytesOf(keyId, a, { uploadFor: "website_file", recordId: null });
   const media = await import("./site-media.js");
   const { baseUrl } = await import("../lib/env.js");
   const { isPictureType } = await import("../lib/site-files.js");

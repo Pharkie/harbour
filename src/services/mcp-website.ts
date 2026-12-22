@@ -11,7 +11,8 @@ import { FOLDER_ACTS } from "./agent-website-files.js";
 import { pageInHarbour } from "./agent-changes.js";
 import { changesOf, DRAFT_NOTE, READ_ONLY, screened, UNTRUSTED, untrusted, uuid, WRITE_ARGS, type McpCaller } from "./mcp-shared.js";
 import { BIN_DAYS } from "./site-file-bin.js";
-import { PREVIEW_LINK_MINUTES, UPLOAD_LINK_MINUTES, UPLOAD_MAX_BYTES, UPLOAD_TYPES } from "./agent-links.js";
+import { DOWNLOAD_LINK_MINUTES, PDF_MAX_BYTES, PREVIEW_LINK_MINUTES, UPLOAD_KINDS, UPLOAD_LINK_MINUTES, UPLOAD_MAX_BYTES, UPLOAD_TYPES } from "./agent-links.js";
+import type { UploadFor } from "../db/schema/api-keys.js";
 import { DOCUMENT_MAX_BYTES, IMAGE_MAX_BYTES } from "../lib/site-blocks.js";
 
 // THE MCP ENDPOINT'S WEBSITE TOOLS (services/mcp.ts): draft pages
@@ -643,16 +644,33 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
   server.registerTool(
     "upload_link",
     {
-      description: `A link to send one file's bytes to, for upload_file: an HTTP POST of the file as the body with its Content-Type (${UPLOAD_TYPES.join(", ")}), for example curl --data-binary @report.pdf -H "Content-Type: application/pdf" <upload_url>. Single use, good for ${UPLOAD_LINK_MINUTES} minutes, at most ${UPLOAD_MAX_BYTES / 1024 / 1024} MB. Then call upload_file with its upload_id. Harbour never fetches a file from an address you give it.`,
+      description: `A link to send one file's bytes to: an HTTP POST of the file as the body with its Content-Type, for example curl --data-binary @report.pdf -H "Content-Type: application/pdf" <upload_url>. for says what the upload is, and record_id the record it goes on; the link takes only that, and only its tool can use it. website_file (the default, no record_id; upload_file): ${UPLOAD_TYPES.join(", ")}, at most ${UPLOAD_MAX_BYTES / 1024 / 1024} MB. person_photo and speaker_photo (record_id the person; add_person_photo): JPEG, PNG or WebP, 5 MB. event_picture (the event; upload_event_file): JPEG or PNG, ${IMAGE_MAX_BYTES / 1024 / 1024} MB. event_file (the event; upload_event_file): PDF, Word or an image, 15 MB. email_image (the campaign; add_campaign_image): JPEG, PNG, WebP or GIF, 8 MB. new_article_pdf (the issue), article_pdf (the article) and issue_pdf (no record_id), all upload_journal_pdf: PDF, ${PDF_MAX_BYTES / 1024 / 1024} MB. Single use, good for ${UPLOAD_LINK_MINUTES} minutes. Harbour never fetches a file from an address you give it.`,
+      annotations: READ_ONLY,
+      inputSchema: { for: z.enum(Object.keys(UPLOAD_KINDS) as [UploadFor, ...UploadFor[]]).optional(), record_id: uuid.optional() },
+    },
+    (args) =>
+      screened(caller, "upload_link", args, async () => {
+        const uploadFor = args.for ?? "website_file";
+        const recordId = args.record_id ?? null;
+        const { assertUploadTarget } = await import("./agent-uploads.js");
+        await assertUploadTarget(actor, uploadFor, recordId);
+        const { createUploadLink } = await import("./agent-links.js");
+        return createUploadLink(caller.key.id, { uploadFor, recordId });
+      }),
+  );
+
+  server.registerTool(
+    "export_website",
+    {
+      description: `The website as a zip, as Website, Pages downloads it: every page as HTML, every image and document as itself. Answers a link to fetch it from, for example curl -o website.zip <download_url>. Single use, good for ${DOWNLOAD_LINK_MINUTES} minutes; the download is recorded in Activity.`,
       annotations: READ_ONLY,
       inputSchema: {},
     },
     (args) =>
-      screened(caller, "upload_link", args, async () => {
-        const { assertLibraryUpload } = await import("./site-media.js");
-        assertLibraryUpload(actor);
-        const { createUploadLink } = await import("./agent-links.js");
-        return createUploadLink(caller.key.id);
+      screened(caller, "export_website", args, async () => {
+        assertSection(actor, "website", "read");
+        const { createDownloadLink } = await import("./agent-links.js");
+        return createDownloadLink(caller.key.id);
       }),
   );
 

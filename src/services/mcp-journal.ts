@@ -7,6 +7,7 @@ import { ARTICLE_LIVE_FLAG, ARTICLES_LIVE_FLAG, AUTHOR_ACTIONS, ISSUE_ACTIONS, I
 import { CALL_OFFSETS } from "../lib/scheduled-emails.js";
 import { issueName, issueRef } from "../lib/issue-name.js";
 import { importedNote } from "../lib/journal-stats.js";
+import { PDF_UPLOADS } from "./agent-uploads.js";
 import { assertSection, ServiceError } from "./authz.js";
 import { day, READ_ONLY, screened, UNTRUSTED, untrusted, uuid, WRITE_ARGS, type McpCaller } from "./mcp-shared.js";
 
@@ -25,6 +26,9 @@ async function issueByNumber(actor: McpCaller["actor"], volume: number, number: 
   if (!found) throw new ServiceError("not_found", `No issue ${volume}.${number} in Harbour.`);
   return found;
 }
+
+/** A small PDF inline; a larger one goes by upload_link. */
+const BASE64_PDF_MAX = 14_000_000;
 
 export function registerJournalTools(server: McpServer, caller: McpCaller): void {
   const { actor } = caller;
@@ -530,6 +534,33 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
           },
           harbour_link: `${baseUrl()}/admin/journal/settings`,
         };
+      }),
+  );
+
+  server.registerTool(
+    "upload_journal_pdf",
+    {
+      description: `Start what a journal screen starts from a PDF. as new_article: an article added to an issue (issue_id from journal_issues, section_id if wanted). as article: a new PDF for an article (article_id). as issue: a whole issue to publish. Harbour reads the PDF; a person then checks what was read and publishes it in Harbour (harbour_link; publishing deposits DOIs at Crossref), so pass the link on. One build runs at a time. The PDF: upload_id, after upload_link with for new_article_pdf, article_pdf or issue_pdf, or content_base64 with content_type application/pdf for a small one; with file_name.`,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      inputSchema: {
+        as: z.enum(PDF_UPLOADS),
+        issue_id: uuid.optional(),
+        article_id: uuid.optional(),
+        section_id: uuid.optional(),
+        upload_id: uuid.optional(),
+        content_base64: z.string().min(1).max(BASE64_PDF_MAX).optional(),
+        content_type: z.string().max(100).optional(),
+        file_name: z.string().min(1).max(200),
+        ...WRITE_ARGS,
+      },
+    },
+    (args) =>
+      screened(caller, "upload_journal_pdf", args, async () => {
+        const { uploadJournalPdf } = await import("./agent-uploads.js");
+        return uploadJournalPdf(actor, caller.key.id, args);
+      }, async () => {
+        const { journalPdfCheck } = await import("./agent-uploads.js");
+        return journalPdfCheck(actor, caller.key.id, args);
       }),
   );
 }

@@ -39,7 +39,7 @@ const billed = or(eq(eventPeople.isHost, true), eq(eventPeople.role, "speaker"),
  * only at an event they cannot touch, and any Events writer could put a photo
  * on anybody.
  */
-async function assertMayChangePhoto(actor: Actor, memberId: string): Promise<void> {
+export async function assertMayChangePhoto(actor: Actor, memberId: string): Promise<void> {
   assertEventsChange(actor);
   const rows = await db.select({ eventId: eventPeople.eventId }).from(eventPeople).where(and(eq(eventPeople.memberId, memberId), billed));
   for (const r of rows) {

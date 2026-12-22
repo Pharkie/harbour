@@ -86,6 +86,9 @@ export const PLAIN_KEYS: ReadonlySet<string> = new Set([
   "harbour_link",
   "upload_url",
   "upload_id",
+  "download_url",
+  "build_id",
+  "file_id",
   "preview_url",
   "expires_at",
   // Harbour's own fixed sentences

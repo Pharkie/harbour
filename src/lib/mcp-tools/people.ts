@@ -4,6 +4,8 @@
 import { aloneOf, person, peopleListed, type KeyHold, type KeyRouteEntry, type McpToolRoute } from "../api-key-rules.js";
 
 export const PEOPLE_TOOLS = {
+  // A photo, from an upload (services/agent-uploads.ts).
+  add_person_photo: { method: "POST", route: "/api/mcp/tools/add_person_photo/[id]", id: "person_id" },
   search_people: { method: "GET", route: "/api/mcp/tools/search_people" },
   get_person: { method: "GET", route: "/api/mcp/tools/get_person/[id]", id: "person_id" },
   person_bookings: { method: "GET", route: "/api/mcp/tools/person_bookings/[id]", id: "person_id" },
@@ -68,6 +70,8 @@ export function personUpdateOf(args: Record<string, unknown>): Record<string, un
 }
 
 export const PEOPLE_KEY_ROUTES: Record<string, KeyRouteEntry> = {
+  // Added only, never replaced: a replace deletes the old photo for good.
+  "/api/mcp/tools/add_person_photo/[id]": { POST: person("id") },
   "/api/mcp/tools/search_people": peopleListed,
   "/api/mcp/tools/get_person/[id]": person("id"),
   "/api/mcp/tools/person_bookings/[id]": person("id"),

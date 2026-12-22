@@ -46,6 +46,9 @@ function testRefusal(reason: string | undefined): string {
   return `It could not be sent (${reason ?? "unknown"}).`;
 }
 
+/** An 8 MB image as base64. */
+const BASE64_IMAGE_MAX = 11_200_000;
+
 export function registerEmailTools(server: McpServer, caller: McpCaller): void {
   const { actor } = caller;
 
@@ -671,5 +674,49 @@ export function registerEmailTools(server: McpServer, caller: McpCaller): void {
           harbour_link: `${baseUrl()}/admin/emails/settings`,
         };
       }),
+  );
+
+  server.registerTool(
+    "add_campaign_image",
+    {
+      description: `Put an image into a draft email campaign by campaign_id, as the composer's image block: at the end, or after the first after parts of it (0 puts it first). alt describes it; caption shows under it. The image: upload_id, after upload_link with for email_image and record_id the campaign, or content_base64 with content_type. JPEG, PNG, WebP or GIF, 8 MB at most. A draft with an image has its words changed in Harbour, so write them first. Moving or removing the image is done in Harbour. Nothing is sent.`,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      inputSchema: {
+        campaign_id: uuid,
+        upload_id: uuid.optional(),
+        content_base64: z.string().min(1).max(BASE64_IMAGE_MAX).optional(),
+        content_type: z.string().max(100).optional(),
+        alt: z.string().min(1).max(300),
+        caption: z.string().max(300).optional(),
+        after: z.number().int().min(0).optional(),
+        ...WRITE_ARGS,
+      },
+    },
+    (args) => {
+      const target = { uploadFor: "email_image" as const, recordId: args.campaign_id };
+      const plan = async () => {
+        const { assertSection } = await import("./authz.js");
+        assertSection(actor, "emails", "write");
+        const { input } = await draftChange({ campaign_id: args.campaign_id });
+        const { bytesOf } = await import("./agent-links.js");
+        return { input, got: await bytesOf(caller.key.id, args, target) };
+      };
+      return screened(caller, "add_campaign_image", args, async () => {
+        const { input, got } = await plan();
+        const { uploadCampaignImage, saveDraft } = await import("./campaigns.js");
+        const up = await uploadCampaignImage(actor, got.bytes, got.mime);
+        if ("error" in up) throw new ServiceError("invalid", up.error);
+        const at = Math.min(args.after ?? input.blocks.length, input.blocks.length);
+        const block: EmailBlock = { type: "image", url: up.url, alt: args.alt, ...(args.caption ? { caption: args.caption } : {}) };
+        await saveDraft(actor, { ...input, blocks: [...input.blocks.slice(0, at), block, ...input.blocks.slice(at)] });
+        await got.done();
+        const { recordAudit } = await import("./audit.js");
+        await recordAudit({ actor, action: "email.image_added", subjectLabel: input.subject, detail: { campaignId: input.id } });
+        return { added: true, id: input.id, harbour_link: `${baseUrl()}/admin/emails/${input.id}` };
+      }, async () => {
+        const { got } = await plan();
+        return { would_add: { campaign_id: args.campaign_id, bytes: got.bytes.byteLength } };
+      });
+    },
   );
 }

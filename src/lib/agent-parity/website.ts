@@ -5,6 +5,7 @@ import { type AreaParity } from "./types.js";
 
 export const WEBSITE_PARITY: AreaParity = {
   agentTools: {
+    "GET /api/website/export": ["export_website"],
     "GET /api/website/pages": ["find_pages"],
     "POST /api/website/pages": ["create_page_draft"],
     "GET /api/website/pages/[id]": ["get_page"],
@@ -48,7 +49,6 @@ export const WEBSITE_PARITY: AreaParity = {
   websiteOnly: {
     "DELETE /api/website/bin/[id]": "Risk 3: a file deleted from the bin for good can't be restored (14 Dec)",
     "DELETE /api/website/bin": "Risk 3: emptying the bin deletes every file in it for good, which can't be undone (14 Dec)",
-    "GET /api/website/export": "Not planned: the website as a zip (W25)",
   },
   knownGaps: {},
 };

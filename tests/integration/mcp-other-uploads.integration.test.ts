@@ -1,0 +1,278 @@
+import { mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import * as OTPAuth from "otpauth";
+import { Jimp } from "jimp";
+import { PDFDocument } from "pdf-lib";
+import { eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { KEY_CAPABILITIES } from "../../src/lib/api-key-grants.js";
+import { grantOf } from "../../src/lib/capabilities.js";
+import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+
+vi.mock("astro:middleware", () => ({ defineMiddleware: (fn: unknown) => fn }));
+
+// The stored bytes, in memory.
+const stored = new Map<string, Uint8Array>();
+vi.mock("../../src/services/storage.js", async (importActual) => {
+  const actual = await importActual<typeof import("../../src/services/storage.js")>();
+  return {
+    ...actual,
+    getObject: async (key: string) => stored.get(key) ?? null,
+    readObject: async (key: string) => (stored.has(key) ? { status: "ok" as const, bytes: stored.get(key)! } : { status: "absent" as const }),
+    putObject: async (key: string, body: Uint8Array) => {
+      stored.set(key, body);
+      return true;
+    },
+    deleteObject: async (key: string) => stored.delete(key),
+  };
+});
+
+// The pipeline is another container: its client stands in, the build rows real.
+const stages: string[] = [];
+const builds = join(tmpdir(), `hbr-agent-uploads-${process.pid}`);
+vi.mock("../../src/services/pipeline-client.js", async (importActual) => ({
+  ...(await importActual<typeof import("../../src/services/pipeline-client.js")>()),
+  isPipelineConfigured: () => true,
+  buildWorkDir: (id: string) => join(builds, id),
+  prepareBuild: async (id: string) => void (await mkdir(join(builds, id, "input"), { recursive: true })),
+  writeToc: async () => {},
+  startStage: async (_id: string, stage: string) => void stages.push(stage),
+}));
+
+const hasDb = await testDbAvailable();
+
+// THE SCREENS' OTHER UPLOADS AND THE WEBSITE ZIP, THROUGH A KEY (uploads are
+// parity, 14 Dec): through the real middleware and MCP endpoint, as an agent
+// reaches them.
+describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the website zip (integration)", () => {
+  type Handler = (context: unknown, next: () => Promise<Response>) => Promise<Response>;
+  let db: Awaited<ReturnType<typeof getTestDb>>;
+  let schema: typeof import("../../src/db/schema/index.js");
+  let keys: typeof import("../../src/services/api-keys.js");
+  let onRequest: Handler;
+  let POST: (context: unknown) => Promise<Response>;
+  let UPLOAD: (context: unknown) => Promise<Response>;
+  let DOWNLOAD: (context: unknown) => Promise<Response>;
+
+  const SECRET = "JBSWY3DPEHPK3PXP";
+  const code = async () => {
+    await db.update(schema.memberTwoFactor).set({ lastStepUp: null });
+    return new OTPAuth.TOTP({ algorithm: "SHA1", digits: 6, period: 30, secret: OTPAuth.Secret.fromBase32(SECRET) }).generate();
+  };
+  const boss = { id: "00000000-0000-0000-0000-0000000000b1", role: "superadmin" as const, roles: ["superadmin"] as const };
+  const web = { id: "00000000-0000-0000-0000-0000000000f1", role: "website_editor" as const, roles: ["website_editor"] as const };
+  const ed = { id: "00000000-0000-0000-0000-0000000000e1", role: "events_admin" as const, roles: ["events_admin"] as const };
+  type Staff = typeof boss | typeof web | typeof ed;
+
+  beforeAll(async () => {
+    db = await getTestDb();
+    schema = await import("../../src/db/schema/index.js");
+    keys = await import("../../src/services/api-keys.js");
+    onRequest = (await import("../../src/middleware.js")).onRequest as unknown as Handler;
+    POST = (await import("../../src/pages/api/mcp.js")).POST as unknown as typeof POST;
+    UPLOAD = (await import("../../src/pages/api/agent-upload/[token].js")).POST as unknown as typeof UPLOAD;
+    DOWNLOAD = (await import("../../src/pages/api/agent-download/[token].js")).GET as unknown as typeof DOWNLOAD;
+  });
+  afterAll(async () => resetDb());
+
+  const keyFor = async (who: Staff, grants?: Record<string, string>) => {
+    await keys.setAiAccess(boss, who.id, true);
+    const all = Object.fromEntries(
+      KEY_CAPABILITIES.flatMap((c) => {
+        const g = grantOf(who, c);
+        const l = typeof g === "string" ? g : g.level;
+        return l === "none" ? [] : [[c, l]];
+      }),
+    );
+    return keys.createApiKey(who, { name: "Claude", code: await code(), grants: grants ?? all });
+  };
+
+  const cookies = { get: () => undefined, has: () => false, set: () => {}, delete: () => {} };
+  type ToolAnswer = { isError: boolean; text: string; json: () => Record<string, unknown> };
+  async function call(secret: string, name: string, args: Record<string, unknown>): Promise<ToolAnswer> {
+    const url = new URL("http://localhost/api/mcp");
+    const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${secret}` };
+    const request = new Request(url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+    const context = { request, url, cookies, locals: {} };
+    const res = await onRequest(context, () => POST(context));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { result: { isError?: boolean; content: { text: string }[] } };
+    const text = body.result.content[0]!.text;
+    return { isError: body.result.isError === true, text, json: () => JSON.parse(text) as Record<string, unknown> };
+  }
+
+  /** The upload link, as an agent's shell sends to it: no session, no key. */
+  async function send(uploadUrl: string, bytes: Uint8Array, type: string): Promise<Response> {
+    const url = new URL(uploadUrl.replace(/^https?:\/\/[^/]+/, "http://localhost"));
+    const request = new Request(url, { method: "POST", headers: { "content-type": type, "content-length": String(bytes.byteLength) }, body: new Blob([bytes as Uint8Array<ArrayBuffer>]) });
+    const context = { request, url, cookies, locals: {}, params: { token: url.pathname.split("/").pop() } };
+    return onRequest(context, () => UPLOAD(context));
+  }
+
+  const rows = async (action: string) => db.select().from(schema.auditLog).where(eq(schema.auditLog.action, action));
+  const made = async (tool: string) => db.select().from(schema.agentChanges).where(eq(schema.agentChanges.tool, tool));
+  const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
+  const NOWHERE = "00000000-0000-0000-0000-000000000099";
+  let PNG: Uint8Array, PDF: Uint8Array, person: string, event: string, issue: string, campaign: string;
+
+  beforeAll(async () => {
+    PNG = new Uint8Array(await new Jimp({ width: 20, height: 20, color: 0x3366ccff }).getBuffer("image/png"));
+    const doc = await PDFDocument.create();
+    doc.addPage().drawText("An article about existential analysis");
+    PDF = await doc.save();
+  });
+
+  beforeEach(async () => {
+    await resetDb();
+    stored.clear();
+    stages.length = 0;
+    const staff = [boss, web, ed];
+    await db.insert(schema.members).values(staff.map((s, i) => ({ id: s.id, email: `staff${i}@example.com`, firstName: "Staff", lastName: s.role })));
+    await db.insert(schema.memberRoles).values(staff.map((s) => ({ memberId: s.id, role: s.role })));
+    await db.insert(schema.memberTwoFactor).values(staff.map((w) => ({ memberId: w.id, secret: SECRET, confirmedAt: new Date() })));
+    person = (await db.insert(schema.members).values({ email: "jo@example.com", firstName: "Jo", lastName: "Bell" }).returning({ id: schema.members.id }))[0]!.id;
+    const { createEvent } = await import("../../src/services/events.js");
+    event = (await createEvent(boss, { title: "Autumn conference" })).id;
+    issue = (await db.insert(schema.journalIssues).values({ volume: 37, number: 2, slug: "37-2" }).returning({ id: schema.journalIssues.id }))[0]!.id;
+    const { saveDraft } = await import("../../src/services/campaigns.js");
+    campaign = (await saveDraft(boss, { subject: "News", blocks: [{ type: "text", text: "Hello" }], category: "newsletter" })).id;
+  });
+
+  /** A link for one upload, its bytes sent, and its upload_id. */
+  async function sent(secret: string, args: Record<string, unknown>, bytes: Uint8Array, type: string): Promise<string> {
+    const link = (await call(secret, "upload_link", args)).json();
+    const res = await send(String(link.upload_url), bytes, type);
+    expect(res.status).toBe(200);
+    return String(link.upload_id);
+  }
+
+  it("refuses a link to a key that may not make the upload", async () => {
+    const { secret } = await keyFor(web);
+    for (const [what, record] of [["person_photo", person], ["speaker_photo", person], ["event_picture", event], ["email_image", campaign], ["new_article_pdf", issue], ["issue_pdf", undefined]] as const) {
+      const out = await call(secret, "upload_link", { for: what, ...(record ? { record_id: record } : {}) });
+      expect(out.isError, `${what}: ${out.text}`).toBe(true);
+    }
+    // And a superadmin's key narrowed to reading.
+    const narrow = await keyFor(boss, { website: "read" });
+    expect((await call(narrow.secret, "upload_link", { for: "person_photo", record_id: person })).isError).toBe(true);
+  });
+
+  it("binds a link to its kind, record and type, and takes it once", async () => {
+    const { secret } = await keyFor(boss);
+    const link = (await call(secret, "upload_link", { for: "person_photo", record_id: person })).json();
+    expect((await send(String(link.upload_url), PDF, "application/pdf")).status).toBe(415);
+    expect((await send(String(link.upload_url), new Uint8Array(5 * 1024 * 1024 + 1), "image/png")).status).toBe(413);
+    expect((await send(String(link.upload_url), PNG, "image/png")).status).toBe(200);
+    expect((await send(String(link.upload_url), PNG, "image/png")).status).toBe(409);
+    const upload_id = String(link.upload_id);
+    // Another kind, and another record.
+    expect((await call(secret, "add_person_photo", { person_id: person, kind: "speaker", upload_id })).isError).toBe(true);
+    expect((await call(secret, "add_person_photo", { person_id: web.id, kind: "profile", upload_id })).text).toContain("another upload");
+    expect((await call(secret, "upload_file", { upload_id, file_name: "a.png" })).text).toContain("another upload");
+
+    expect((await call(secret, "add_person_photo", { person_id: person, kind: "profile", upload_id, dry_run: true })).isError).toBe(false);
+    expect(await rows("member.photo_added")).toHaveLength(0);
+    const done = await call(secret, "add_person_photo", { person_id: person, kind: "profile", upload_id, request: "Add Jo's photo" });
+    expect(done.isError, done.text).toBe(false);
+    expect((await db.select().from(schema.members).where(eq(schema.members.id, person)))[0]!.avatarPath).toContain("avatar");
+    expect(await rows("member.photo_added")).toHaveLength(1);
+    expect((await made("add_person_photo"))[0]).toMatchObject({ subjectId: person, request: "Add Jo's photo" });
+    // Used up, and never replaced.
+    expect((await call(secret, "add_person_photo", { person_id: person, kind: "profile", upload_id })).isError).toBe(true);
+    expect((await call(secret, "add_person_photo", { person_id: person, kind: "profile", content_base64: b64(PNG), content_type: "image/png" })).text).toContain("already have");
+  });
+
+  it("refuses an expired upload, the wrong type and too large a file inline", async () => {
+    const { secret } = await keyFor(boss);
+    const upload_id = await sent(secret, { for: "person_photo", record_id: person }, PNG, "image/png");
+    await db.update(schema.agentLinks).set({ expiresAt: new Date(Date.now() - 1000) });
+    expect((await call(secret, "add_person_photo", { person_id: person, kind: "profile", upload_id })).text).toContain("expired");
+    const inline = (content_base64: string, content_type: string) => call(secret, "add_person_photo", { person_id: person, kind: "profile", content_base64, content_type });
+    expect((await inline(b64(PDF), "application/pdf")).isError).toBe(true);
+    expect((await inline(b64(PDF), "image/png")).isError).toBe(true);
+    expect((await db.select().from(schema.members).where(eq(schema.members.id, person)))[0]!.avatarPath).toBeNull();
+  });
+
+  it("puts a picture and a file on an event, and audits a change to a published one", async () => {
+    const { secret } = await keyFor(ed);
+    const eventRow = async () => (await db.select().from(schema.events).where(eq(schema.events.id, event)))[0]!;
+    const picture = await call(secret, "upload_event_file", { event_id: event, as: "picture", upload_id: await sent(secret, { for: "event_picture", record_id: event }, PNG, "image/png"), file_name: "hall.png", description: "The hall" });
+    expect(picture.isError, picture.text).toBe(false);
+    expect((await eventRow()).imageId).toBe(picture.json().file_id);
+    expect(await rows("event.draft_changed")).not.toHaveLength(0);
+
+    await db.update(schema.events).set({ published: true }).where(eq(schema.events.id, event));
+    const file = await call(secret, "upload_event_file", { event_id: event, as: "file", content_base64: b64(PDF), content_type: "application/pdf", file_name: "Programme.pdf" });
+    expect(file.isError, file.text).toBe(false);
+    expect((await eventRow()).attachments.map((a) => a.name)).toEqual(["Programme.pdf"]);
+    expect(await rows("event.changed")).toHaveLength(1);
+    expect(await made("upload_event_file")).toHaveLength(2);
+
+    const lying = await call(secret, "upload_event_file", { event_id: event, as: "file", content_base64: b64(PNG), content_type: "application/pdf", file_name: "x.pdf" });
+    expect(lying.isError).toBe(true);
+    expect((await call(secret, "upload_event_file", { event_id: event, as: "picture", file_id: NOWHERE })).isError).toBe(true);
+    expect((await eventRow()).imageId).not.toBeNull();
+    expect((await call((await keyFor(web)).secret, "upload_event_file", { event_id: event, as: "file", content_base64: b64(PDF), content_type: "application/pdf", file_name: "x.pdf" })).isError).toBe(true);
+  });
+
+  it("puts an image into a draft campaign", async () => {
+    const { secret } = await keyFor(boss);
+    const upload_id = await sent(secret, { for: "email_image", record_id: campaign }, PNG, "image/png");
+    const done = await call(secret, "add_campaign_image", { campaign_id: campaign, upload_id, alt: "A blue square", after: 0 });
+    expect(done.isError, done.text).toBe(false);
+    const [row] = await db.select().from(schema.emailCampaigns).where(eq(schema.emailCampaigns.id, campaign));
+    expect(row!.blocks!.map((b) => b.type)).toEqual(["image", "text"]);
+    expect(await rows("email.image_added")).toHaveLength(1);
+    expect((await call(secret, "add_campaign_image", { campaign_id: campaign, upload_id, alt: "Again" })).isError).toBe(true);
+    expect((await call((await keyFor(ed)).secret, "add_campaign_image", { campaign_id: campaign, content_base64: b64(PNG), content_type: "image/png", alt: "No" })).isError).toBe(true);
+    await db.update(schema.emailCampaigns).set({ status: "sent" });
+    expect((await call(secret, "add_campaign_image", { campaign_id: campaign, content_base64: b64(PNG), content_type: "image/png", alt: "No" })).isError).toBe(true);
+  });
+
+  it("starts the journal's builds from a PDF, and publishes nothing", async () => {
+    const { secret } = await keyFor(boss);
+    const upload_id = await sent(secret, { for: "issue_pdf" }, PDF, "application/pdf");
+    const done = await call(secret, "upload_journal_pdf", { as: "issue", upload_id, file_name: "../../37-3.pdf" });
+    expect(done.isError, done.text).toBe(false);
+    expect(stages).toEqual(["derive"]);
+    expect(await rows("journal.issue.build.start")).toHaveLength(1);
+    expect(await made("upload_journal_pdf")).toHaveLength(1);
+    expect((await db.select().from(schema.journalIssues))).toHaveLength(1);
+    expect((await call(secret, "upload_journal_pdf", { as: "issue", upload_id, file_name: "a.pdf" })).isError).toBe(true);
+    expect((await call(secret, "upload_journal_pdf", { as: "new_article", issue_id: issue, content_base64: b64(PNG), content_type: "image/png", file_name: "a.pdf" })).isError).toBe(true);
+    expect((await call((await keyFor(web)).secret, "upload_journal_pdf", { as: "issue", content_base64: b64(PDF), content_type: "application/pdf", file_name: "a.pdf" })).isError).toBe(true);
+    // One build at a time: with the issue's discarded, an article's starts.
+    await db.update(schema.journalIssueBuilds).set({ status: "discarded" });
+    const article = await call(secret, "upload_journal_pdf", { as: "new_article", issue_id: issue, content_base64: b64(PDF), content_type: "application/pdf", file_name: "Being.pdf" });
+    expect(article.isError, article.text).toBe(false);
+    expect(await db.select().from(schema.journalArticles)).toHaveLength(1);
+  });
+
+  it("gives the website as a zip by a single-use link, audited", async () => {
+    const { secret } = await keyFor(web);
+    const fetchIt = (address: string) => {
+      const url = new URL(address.replace(/^https?:\/\/[^/]+/, "http://localhost"));
+      const context = { request: new Request(url), url, cookies, locals: {}, params: { token: url.pathname.split("/").pop() } };
+      return onRequest(context, () => DOWNLOAD(context));
+    };
+    const first = String((await call(secret, "export_website", {})).json().download_url);
+    const res = await fetchIt(first);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/zip");
+    expect(await rows("export.website")).toHaveLength(1);
+    expect((await fetchIt(first)).status).toBe(404);
+
+    const late = String((await call(secret, "export_website", {})).json().download_url);
+    await db.update(schema.agentLinks).set({ expiresAt: new Date(Date.now() - 1000) });
+    expect((await fetchIt(late)).status).toBe(404);
+    // A revoked key's link is dead.
+    const { secret: other, key } = await keyFor(web);
+    const revoked = String((await call(other, "export_website", {})).json().download_url);
+    await db.update(schema.apiKeys).set({ revokedAt: new Date() }).where(eq(schema.apiKeys.id, key.id));
+    expect((await fetchIt(revoked)).status).toBe(404);
+    expect((await call((await keyFor(ed)).secret, "export_website", {})).isError).toBe(true);
+  });
+});

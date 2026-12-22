@@ -3,22 +3,30 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
+import type { UploadFor } from "../db/schema/api-keys.js";
 import { agentLinks } from "../db/schema/index.js";
 import { baseUrl } from "../lib/env.js";
 import { DOCUMENT_MAX_BYTES, DOCUMENT_TYPES, IMAGE_MAX_BYTES, IMAGE_TYPES, isUuid } from "../lib/site-blocks.js";
-import { ServiceError } from "./authz.js";
+import { errorStatus, ServiceError } from "./authz.js";
+import { CAMPAIGN_IMAGE_TYPES, MAX_CAMPAIGN_IMAGE_BYTES } from "./campaigns-drafts.js";
+import { EVENT_ATTACHMENT_TYPES, MAX_EVENT_ATTACHMENT_BYTES } from "./events-fields.js";
+import { MAX_PHOTO_BYTES, PHOTO_TYPES } from "./members-photo.js";
 import { deleteObject, getObject, putObject } from "./storage.js";
 
-// A KEY'S SHORT-LIVED LINKS (agent_links). Two kinds, each bound to the key
+// A KEY'S SHORT-LIVED LINKS (agent_links). Three kinds, each bound to the key
 // that asked for it and dead the moment that key is revoked, paused or expires:
 //
 // UPLOAD (`upload_link`, then `upload_file` with its upload_id). A file's
 // bytes can be 30 MB; through the model as base64 that is 40 MB of tokens, so
 // an agent with a shell sends them here instead (`curl --data-binary`), once,
 // within the hour. They wait in storage, unread and unserved, until
-// `upload_file` takes them and runs the Files screen's own upload over them
-// (services/site-media.ts `uploadFile`), every check unchanged. Harbour never
-// fetches a URL an agent names.
+// a tool takes them and runs the screen's own upload over them, every check
+// unchanged. A link is for one kind of upload and, but for the library and a
+// whole issue, one record (`UPLOAD_KINDS`): another tool or record refuses it.
+// Harbour never fetches a URL an agent names.
+//
+// DOWNLOAD (`export_website`). The website as a zip, once, within 15 minutes,
+// built when the link is fetched and only as its key may still read it.
 //
 // PREVIEW (`page_preview`). A read-only link to a page, its draft or what the
 // site shows, as a signed-out visitor sees it, for 15 minutes: so an agent can
@@ -27,8 +35,11 @@ import { deleteObject, getObject, putObject } from "./storage.js";
 
 export const UPLOAD_LINK_MINUTES = 60;
 export const PREVIEW_LINK_MINUTES = 15;
-/** The most one upload may send: the larger of the screen's two caps. */
+export const DOWNLOAD_LINK_MINUTES = 15;
+/** The most one upload to the library may send: the larger of the screen's two caps. */
 export const UPLOAD_MAX_BYTES = Math.max(IMAGE_MAX_BYTES, DOCUMENT_MAX_BYTES);
+/** A journal PDF, article or issue: the screens' one ceiling. */
+export const PDF_MAX_BYTES = 100 * 1024 * 1024;
 
 const hash = (token: string): string => createHash("sha256").update(token).digest("hex");
 const newToken = (): string => randomBytes(32).toString("base64url");
@@ -38,15 +49,37 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 /** The types an upload may say it is: the screen's (lib/site-blocks.ts). */
 export const UPLOAD_TYPES: readonly string[] = [...IMAGE_TYPES, ...Object.keys(DOCUMENT_TYPES)];
 
-export async function createUploadLink(keyId: string): Promise<{ upload_id: string; upload_url: string; expires_at: string; max_bytes: number }> {
+/** What each kind of link takes: its screen's types and size. */
+export const UPLOAD_KINDS: Record<UploadFor, { types: readonly string[]; maxBytes: number }> = {
+  website_file: { types: UPLOAD_TYPES, maxBytes: UPLOAD_MAX_BYTES },
+  person_photo: { types: PHOTO_TYPES, maxBytes: MAX_PHOTO_BYTES },
+  speaker_photo: { types: PHOTO_TYPES, maxBytes: MAX_PHOTO_BYTES },
+  event_picture: { types: IMAGE_TYPES, maxBytes: IMAGE_MAX_BYTES },
+  event_file: { types: EVENT_ATTACHMENT_TYPES, maxBytes: MAX_EVENT_ATTACHMENT_BYTES },
+  email_image: { types: CAMPAIGN_IMAGE_TYPES, maxBytes: MAX_CAMPAIGN_IMAGE_BYTES },
+  article_pdf: { types: ["application/pdf"], maxBytes: PDF_MAX_BYTES },
+  new_article_pdf: { types: ["application/pdf"], maxBytes: PDF_MAX_BYTES },
+  issue_pdf: { types: ["application/pdf"], maxBytes: PDF_MAX_BYTES },
+};
+
+/** One kind of upload, onto one record (`recordId` null for the library and a whole issue). */
+export type UploadTarget = { uploadFor: UploadFor; recordId: string | null };
+
+const tooLarge = (max: number): string => `That file is too large (${max / 1024 / 1024} MB maximum).`;
+
+/** The caller has checked that the key may make this upload (services/agent-uploads.ts `assertUploadTarget`). */
+export async function createUploadLink(keyId: string, target: UploadTarget = { uploadFor: "website_file", recordId: null }): Promise<{ upload_id: string; upload_url: string; expires_at: string; max_bytes: number }> {
   const token = newToken();
   const expiresAt = minutesOn(UPLOAD_LINK_MINUTES);
-  const [row] = await db.insert(agentLinks).values({ purpose: "upload", tokenHash: hash(token), keyId, expiresAt }).returning({ id: agentLinks.id });
-  return { upload_id: row!.id, upload_url: `${baseUrl()}/api/agent-upload/${token}`, expires_at: expiresAt.toISOString(), max_bytes: UPLOAD_MAX_BYTES };
+  const [row] = await db
+    .insert(agentLinks)
+    .values({ purpose: "upload", tokenHash: hash(token), keyId, uploadFor: target.uploadFor, recordId: target.recordId, expiresAt })
+    .returning({ id: agentLinks.id });
+  return { upload_id: row!.id, upload_url: `${baseUrl()}/api/agent-upload/${token}`, expires_at: expiresAt.toISOString(), max_bytes: UPLOAD_KINDS[target.uploadFor].maxBytes };
 }
 
 /** A live link of this kind by its token, with its key still good; null otherwise. */
-async function liveLink(token: string, purpose: "upload" | "preview"): Promise<typeof agentLinks.$inferSelect | null> {
+async function liveLink(token: string, purpose: "upload" | "preview" | "download"): Promise<typeof agentLinks.$inferSelect | null> {
   if (!TOKEN_RE.test(token)) return null;
   const [row] = await db.select().from(agentLinks).where(eq(agentLinks.tokenHash, hash(token))).limit(1);
   if (!row || row.purpose !== purpose || row.expiresAt.getTime() <= Date.now()) return null;
@@ -83,18 +116,19 @@ async function readCapped(body: ReadableStream<Uint8Array> | null, cap: number):
 /**
  * The upload link's route (src/pages/api/agent-upload/[token].ts): the bytes,
  * once, as the type the sender names. Nothing is checked here but the link,
- * the type's name and the size: `upload_file` runs the screen's checks.
+ * the type's name and the size: the tool that takes them runs the screen's checks.
  */
 export async function receiveUpload(token: string, request: Request): Promise<Response> {
   const link = await liveLink(token, "upload");
   if (!link) return Response.json({ error: "That upload link has expired or is not valid. Ask upload_link for a new one." }, { status: 404 });
   if (link.receivedAt) return Response.json({ error: "That upload link has been used. Ask upload_link for a new one." }, { status: 409 });
+  const { types, maxBytes } = UPLOAD_KINDS[link.uploadFor ?? "website_file"];
   const type = (request.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
-  if (!UPLOAD_TYPES.includes(type)) return Response.json({ error: `Send the file with its Content-Type: one of ${UPLOAD_TYPES.join(", ")}.` }, { status: 415 });
+  if (!types.includes(type)) return Response.json({ error: `Send the file with its Content-Type: one of ${types.join(", ")}.` }, { status: 415 });
   const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > UPLOAD_MAX_BYTES) return Response.json({ error: `That file is too large (${UPLOAD_MAX_BYTES / 1024 / 1024} MB maximum).` }, { status: 413 });
-  const bytes = await readCapped(request.body, UPLOAD_MAX_BYTES);
-  if (!bytes) return Response.json({ error: `That file is too large (${UPLOAD_MAX_BYTES / 1024 / 1024} MB maximum).` }, { status: 413 });
+  if (declared > maxBytes) return Response.json({ error: tooLarge(maxBytes) }, { status: 413 });
+  const bytes = await readCapped(request.body, maxBytes);
+  if (!bytes) return Response.json({ error: tooLarge(maxBytes) }, { status: 413 });
   if (bytes.byteLength === 0) return Response.json({ error: "No file came with that request." }, { status: 400 });
   const key = `agent-uploads/${link.id}`;
   // Claimed before the write, so two requests at once store one file.
@@ -108,13 +142,35 @@ export async function receiveUpload(token: string, request: Request): Promise<Re
     await db.update(agentLinks).set({ receivedAt: null, storageKey: null, contentType: null, sizeBytes: null }).where(eq(agentLinks.id, link.id));
     return Response.json({ error: "The file couldn't be saved. Try again." }, { status: 503 });
   }
-  return Response.json({ received: true, upload_id: link.id, bytes: bytes.byteLength, content_type: type, next: "Call upload_file with this upload_id." });
+  return Response.json({ received: true, upload_id: link.id, bytes: bytes.byteLength, content_type: type, next: "Call the upload's own tool with this upload_id." });
 }
 
-/** The bytes waiting under an upload_id this key was given, for `upload_file`. */
-export async function takeUpload(keyId: string, uploadId: string): Promise<{ bytes: Uint8Array; mime: string; done: () => Promise<void> }> {
+export type Bytes = { bytes: Uint8Array; mime: string; done: () => Promise<void> };
+export type UploadBytesArgs = { upload_id?: string; content_base64?: string; content_type?: string };
+
+/** An upload's bytes for `target`, from its link or inline; one way, not both. */
+export async function bytesOf(keyId: string, a: UploadBytesArgs, target: UploadTarget): Promise<Bytes> {
+  if ((a.upload_id === undefined) === (a.content_base64 === undefined)) throw new ServiceError("invalid", "Give the file as upload_id (from upload_link) or as content_base64, one of the two.");
+  if (a.upload_id) return takeUpload(keyId, a.upload_id, target);
+  if (!a.content_type) throw new ServiceError("invalid", "Give content_type with content_base64.");
+  const clean = a.content_base64!.replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) throw new ServiceError("invalid", "content_base64 is not base64.");
+  const { types, maxBytes } = UPLOAD_KINDS[target.uploadFor];
+  const mime = a.content_type.toLowerCase();
+  if (!types.includes(mime)) throw new ServiceError("invalid", `That type of file can't be used here: one of ${types.join(", ")}.`);
+  const bytes = new Uint8Array(Buffer.from(clean, "base64"));
+  if (bytes.byteLength > maxBytes) throw new ServiceError("invalid", tooLarge(maxBytes));
+  if (bytes.byteLength === 0) throw new ServiceError("invalid", "That file is empty.");
+  return { bytes, mime, done: async () => {} };
+}
+
+/** The bytes waiting under an upload_id this key was given for `target`. */
+export async function takeUpload(keyId: string, uploadId: string, target: UploadTarget = { uploadFor: "website_file", recordId: null }): Promise<Bytes> {
   const [row] = isUuid(uploadId) ? await db.select().from(agentLinks).where(eq(agentLinks.id, uploadId)).limit(1) : [];
   if (!row || row.purpose !== "upload" || row.keyId !== keyId) throw new ServiceError("not_found", "No upload has that upload_id. Ask upload_link for a link and send the file to it first.");
+  if ((row.uploadFor ?? "website_file") !== target.uploadFor || (row.recordId ?? null) !== (target.recordId?.toLowerCase() ?? null)) {
+    throw new ServiceError("invalid", `That upload link was made for another upload. Ask upload_link for one with for: ${target.uploadFor}${target.recordId ? " and this record_id" : ""}.`);
+  }
   if (!row.receivedAt || !row.storageKey) throw new ServiceError("invalid", "Nothing has been sent to that upload link yet: send the file to its upload_url first.");
   if (row.expiresAt.getTime() <= Date.now()) throw new ServiceError("invalid", "That upload has expired. Ask upload_link for a new link and send the file again.");
   const bytes = await getObject(row.storageKey);
@@ -141,6 +197,45 @@ export async function createPreviewLink(keyId: string, pageId: string, draft: bo
 export async function previewTarget(token: string): Promise<{ pageId: string; draft: boolean } | null> {
   const link = await liveLink(token, "preview");
   return link?.pageId ? { pageId: link.pageId, draft: link.draft === true } : null;
+}
+
+export async function createDownloadLink(keyId: string): Promise<{ download_url: string; expires_at: string }> {
+  const token = newToken();
+  const expiresAt = minutesOn(DOWNLOAD_LINK_MINUTES);
+  await db.insert(agentLinks).values({ purpose: "download", tokenHash: hash(token), keyId, expiresAt });
+  return { download_url: `${baseUrl()}/api/agent-download/${token}`, expires_at: expiresAt.toISOString() };
+}
+
+/**
+ * The download link's route (src/pages/api/agent-download/[token].ts): the
+ * website as a zip, once, built as the link's key reads it now (its owner's
+ * role, narrowed by its grants), through the screen's own export and audit.
+ */
+export async function sendDownload(token: string): Promise<Response> {
+  const dead = () => Response.json({ error: "That download link has been used, has expired or is not valid. Ask export_website for a new one." }, { status: 404 });
+  const link = await liveLink(token, "download");
+  if (!link) return dead();
+  const { checkKeyById } = await import("./api-keys.js");
+  const auth = await checkKeyById(link.keyId);
+  if (!auth.ok) return dead();
+  // Claimed before the build, so two requests at once get one file.
+  const [claimed] = await db
+    .update(agentLinks)
+    .set({ receivedAt: new Date() })
+    .where(and(eq(agentLinks.id, link.id), isNull(agentLinks.receivedAt)))
+    .returning({ id: agentLinks.id });
+  if (!claimed) return dead();
+  const { actorFor } = await import("./auth.js");
+  const { exportWebsite } = await import("./site-export.js");
+  const { contentDisposition } = await import("../lib/content-disposition.js");
+  const actor = { ...actorFor(auth.member)!, viaKey: { id: auth.key.id, name: auth.key.name, grants: auth.key.grants } };
+  try {
+    const { filename, bytes } = await exportWebsite(actor);
+    return new Response(bytes as unknown as BodyInit, { headers: { "content-type": "application/zip", "content-disposition": contentDisposition("attachment", filename) } });
+  } catch (err) {
+    if (err instanceof ServiceError) return Response.json({ error: err.message }, { status: errorStatus(err.code) });
+    throw err;
+  }
 }
 
 /** The nightly housekeeping: expired links go, and any bytes still waiting. */
