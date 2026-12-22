@@ -26,8 +26,9 @@ import { deleteObject, putObject, readObject } from "./storage.js";
 // to `website/bin/<its id>/` first, so no later replace or rename writes over
 // them (a rename onto a key a bin row holds is refused, site-media.ts).
 //
-// A file that was members only stays so: a restore into a folder that would
-// open it to everyone is refused to a key, and the screen asks for a folder.
+// A file that was members only is never opened to everyone unsaid: a restore
+// that would (its folder opened or gone since, or an earlier version going back
+// on a file that is public now) is refused to a key, and the screen asks first.
 //
 // Who reaches it: Website at Edit. A role that deletes in its own home folder
 // (lib/role-homes.ts) sends the file here too; Website puts it back.
@@ -51,6 +52,8 @@ export type BinnedFile = {
   earlierVersionOf: string | null;
   /** Members only, and its folder has gone: a restore needs a folder. */
   needsFolder: boolean;
+  /** Members only, and it would go back where anyone can open it: the screen asks first. */
+  opensToEveryone: boolean;
 };
 
 const snapshot = (row: FileRow): Record<string, unknown> => JSON.parse(JSON.stringify(row)) as Record<string, unknown>;
@@ -138,8 +141,16 @@ export async function listBin(actor: Actor): Promise<BinnedFile[]> {
   const fileIds = [...new Set(reach.map((r) => r.fileId).filter((v): v is string => !!v))];
   const files = fileIds.length ? new Map((await db.select({ id: siteFiles.id, title: siteFiles.title }).from(siteFiles).where(inArray(siteFiles.id, fileIds))).map((f) => [f.id, f.title])) : new Map<string, string>();
   const folderIds = new Set((await db.select({ id: siteFolders.id }).from(siteFolders)).map((f) => f.id));
+  const { membersOnlyFolderIds } = await import("./site-media.js");
+  const covered = await membersOnlyFolderIds();
+  const liveFolders = fileIds.length ? new Map((await db.select({ id: siteFiles.id, folderId: siteFiles.folderId }).from(siteFiles).where(inArray(siteFiles.id, fileIds))).map((f) => [f.id, f.folderId])) : new Map<string, string | null>();
   return reach.map((r) => {
     const folder = folderOf(r.row);
+    const needsFolder = !r.fileId && r.membersOnly && !(folder && folderIds.has(folder));
+    // Where it would go: an earlier version onto its file (none while that is in
+    // the bin too), a deleted file back into its folder.
+    const goesBack = !r.fileId || liveFolders.has(r.fileId);
+    const dest = r.fileId ? (liveFolders.get(r.fileId) ?? null) : folder;
     return {
       id: r.id,
       title: r.title,
@@ -150,7 +161,8 @@ export async function listBin(actor: Actor): Promise<BinnedFile[]> {
       deletedBy: r.deletedBy ? (names.get(r.deletedBy) ?? null) : null,
       goesAt: new Date(r.deletedAt.getTime() + BIN_DAYS * 86_400_000).toISOString(),
       earlierVersionOf: r.fileId ? (files.get(r.fileId) ?? r.title) : null,
-      needsFolder: !r.fileId && r.membersOnly && !(folder && folderIds.has(folder)),
+      needsFolder,
+      opensToEveryone: r.membersOnly && !needsFolder && goesBack && !(dest && covered.has(dest)),
     };
   });
 }
@@ -159,21 +171,28 @@ const dateOr = (v: unknown, fallback: Date): Date => (typeof v === "string" || v
 const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const numOrNull = (v: unknown): number | null => (typeof v === "number" ? v : null);
 
-/** Who may open it, said for a refusal. */
-const opensTo = (membersOnly: boolean): string => (membersOnly ? "members only" : "everyone");
+/** Refuse a restore that would open a members-only file to everyone, unless a
+ *  person at the screen has said it may. A key never may. */
+async function refuseUnsaidOpening(actor: Actor, said: boolean | undefined): Promise<void> {
+  if (actor?.viaKey) {
+    const { FILES_LINK } = await import("./agent-website.js");
+    throw new ServiceError("invalid", `Restored there it would be open to everyone, not members only as it was, so it is restored in Harbour: ${FILES_LINK()}`);
+  }
+  if (!said) throw new ServiceError("invalid", "It was members only and would now be open to everyone: restore it from the bin to confirm that");
+}
 
 /**
  * Put a binned file back in the library, with its id, name and details: into
  * its folder if the folder is still there, else at the top level, or into
  * `into` (the screen's choice, for a members-only file whose folder has gone).
  * An earlier version goes back on its file instead. Refused when the same
- * file has been added again since (one library holds a file once), and, to a
- * key, when it would change who may open the file.
+ * file has been added again since (one library holds a file once), and when it
+ * would open a members-only file to everyone without `openToEveryone`.
  */
-export async function restoreFile(actor: Actor, id: string, opts: { into?: string | null } = {}): Promise<{ id: string; title: string; folderId: string | null }> {
+export async function restoreFile(actor: Actor, id: string, opts: { into?: string | null; openToEveryone?: boolean } = {}): Promise<{ id: string; title: string; folderId: string | null }> {
   assertSection(actor, "website", "write");
   const binned = await binRowOrRefuse(id);
-  if (binned.fileId) return restoreVersion(actor, binned);
+  if (binned.fileId) return restoreVersion(actor, binned, opts.openToEveryone);
   const r = binned.row;
   const hash = strOrNull(r.contentHash);
   if (hash) {
@@ -185,10 +204,9 @@ export async function restoreFile(actor: Actor, id: string, opts: { into?: strin
   if (opts.into && !folder) throw new ServiceError("not_found", "That folder no longer exists");
   const { membersOnlyFolderIds } = await import("./site-media.js");
   const membersOnly = folder ? (await membersOnlyFolderIds()).has(folder.id) : false;
-  if (membersOnly !== binned.membersOnly) {
-    const { FILES_LINK } = await import("./agent-website.js");
-    if (actor?.viaKey) throw new ServiceError("invalid", `Restored there it would be open to ${opensTo(membersOnly)}, not ${opensTo(binned.membersOnly)} as it was, so it is restored in Harbour: ${FILES_LINK()}`);
-    if (binned.membersOnly && opts.into === undefined) throw new ServiceError("invalid", "Its members-only folder has gone: choose a folder for it");
+  if (binned.membersOnly && !membersOnly) {
+    if (!actor?.viaKey && !folder && opts.into === undefined) throw new ServiceError("invalid", "Its members-only folder has gone: choose a folder for it");
+    await refuseUnsaidOpening(actor, opts.openToEveryone);
   }
   const coverWant = strOrNull(r.coverFileId);
   const [cover] = coverWant ? await db.select({ id: siteFiles.id }).from(siteFiles).where(eq(siteFiles.id, coverWant)).limit(1) : [];
@@ -231,10 +249,14 @@ export async function restoreFile(actor: Actor, id: string, opts: { into?: strin
 }
 
 /** An earlier version back on its file; the bytes the file carries now take its place in the bin. */
-async function restoreVersion(actor: Actor, binned: typeof siteFilesBin.$inferSelect): Promise<{ id: string; title: string; folderId: string | null }> {
+async function restoreVersion(actor: Actor, binned: typeof siteFilesBin.$inferSelect, openToEveryone: boolean | undefined): Promise<{ id: string; title: string; folderId: string | null }> {
   const fileId = binned.fileId!;
   const [live] = await db.select().from(siteFiles).where(eq(siteFiles.id, fileId)).limit(1);
   if (!live) throw new ServiceError("not_found", "Its file is not in the library: restore that first");
+  if (binned.membersOnly) {
+    const { membersOnlyFolderIds } = await import("./site-media.js");
+    if (!(live.folderId && (await membersOnlyFolderIds()).has(live.folderId))) await refuseUnsaidOpening(actor, openToEveryone);
+  }
   const r = binned.row;
   const hash = strOrNull(r.contentHash);
   if (hash) {
