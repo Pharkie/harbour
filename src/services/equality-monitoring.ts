@@ -208,9 +208,15 @@ export async function recordEqualityPrompt(
  * `with d as (delete … returning *) insert … select * from d order by random()`
  * runs both halves under ONE snapshot, so the INSERT's uniqueness check can
  * still see the rows the DELETE is removing and fail on the primary key.
+ *
+ * 🛑 THE LOCK COMES FIRST. An answer committed between the copy and the delete
+ * would be deleted and never put back; with the lock it waits for the commit and
+ * is added afterwards. Reads are not blocked.
  */
 export async function shuffleEqualityResponses(): Promise<number> {
   return db.transaction(async (tx) => {
+    await tx.execute(sql`set local lock_timeout = '60s'`);
+    await tx.execute(sql`lock table equality_responses in exclusive mode`);
     await tx.execute(sql`create temporary table equality_shuffle on commit drop as select * from equality_responses order by random()`);
     await tx.execute(sql`delete from equality_responses`);
     const rows = await tx.execute<{ id: string }>(sql`insert into equality_responses select * from equality_shuffle returning id`);
