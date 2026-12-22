@@ -159,6 +159,11 @@ export async function sesSendRate(): Promise<number | null> {
   }
 }
 
+/** `detail` of a send refused because every recipient is on the do-not-email
+ *  list (services/email-suppression.ts). It is `rejected`: the same message
+ *  will be refused again, so a bulk send marks the row failed. */
+export const SUPPRESSED_DETAIL = "on the do-not-email list";
+
 /** Send one email via SES v2. Never throws — returns a result the caller folds in.
  *  Nothing leaves without the keys AND the kill switch. */
 export async function sendSes(msg: SesMessage): Promise<SesResult> {
@@ -179,6 +184,14 @@ export async function sendSes(msg: SesMessage): Promise<SesResult> {
     if (listed.length > 0) {
       to = to.filter((a) => listed.includes(a.trim().toLowerCase()));
       if (to.length === 0) return { ok: true, messageId: "", withheld: true };
+    }
+    // 🛑 THE DO-NOT-EMAIL LIST, FOR EVERY SEND. Inside the `try` like the staff
+    // lookup: a database that cannot answer is never a send to everyone.
+    const { blockedAmong } = await import("./email-suppression.js");
+    const blocked = await blockedAmong(to);
+    if (blocked.size > 0) {
+      to = to.filter((a) => !blocked.has(a.trim().toLowerCase()));
+      if (to.length === 0) return { ok: false, reason: "rejected", detail: SUPPRESSED_DETAIL };
     }
     // 🛑 THE REDIRECT, AND IT IS THE LAST THING BEFORE THE WIRE. Every field
     // below is read off `out`, never off `msg` — that is what makes the rewrite
