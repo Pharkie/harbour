@@ -8,7 +8,7 @@ import { isOnboardingStep, type OnboardingStepKey } from "../lib/onboarding-step
 import { isEmailConfigured } from "./email.js";
 import { serviceBlockFor } from "./email-suppression.js";
 import { renewalCycleEnd } from "./member-wizard.js";
-import { issueWelcomeToken } from "./password-reset.js";
+import { discardPasswordLink, issueWelcomeToken } from "./password-reset.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
 import { alreadySent, deliverReminder } from "./renewal-reminders.js";
 
@@ -156,7 +156,9 @@ async function explainMisses(emails: string[]): Promise<WelcomeWaveMiss[]> {
  *  the mode is cleared. */
 const alreadyWelcomed = (memberId: string): Promise<boolean> => alreadySent(memberId, WELCOME_KIND);
 
-export type WelcomeSendResult = { emailLive: boolean; due: number; sent: number; failed: number };
+/** `unconfirmed`: SES did not answer, so the email may have gone. Logged as
+ *  sent, so a re-run does not send a second one. */
+export type WelcomeSendResult = { emailLive: boolean; due: number; sent: number; unconfirmed: number; failed: number };
 
 /**
  * Send the welcome to one wave (`welcomeWave`): everyone still due it, unless
@@ -167,10 +169,11 @@ export type WelcomeSendResult = { emailLive: boolean; due: number; sent: number;
  */
 export async function runWelcomeSend(opts: WelcomeWaveOptions = {}): Promise<WelcomeSendResult> {
   const { wave: due } = await welcomeWave(opts);
-  if (!isEmailConfigured()) return { emailLive: false, due: due.length, sent: 0, failed: 0 };
+  if (!isEmailConfigured()) return { emailLive: false, due: due.length, sent: 0, unconfirmed: 0, failed: 0 };
 
   const vars = await welcomeVars(baseUrl());
   let sent = 0;
+  let unconfirmed = 0;
   let failed = 0;
   for (const c of due) {
     const path = await issueWelcomeToken(c.memberId);
@@ -181,18 +184,24 @@ export async function runWelcomeSend(opts: WelcomeWaveOptions = {}): Promise<Wel
     const outcome = await deliverReminder(
       { memberId: c.memberId, email: c.email, kind: WELCOME_KIND },
       { key: WELCOME_KIND, vars: { ...vars, first_name: c.firstName }, ctaUrl: `${baseUrl()}${path}`, keptCtaUrl: `${baseUrl()}/account`, needsTwoFactor: await mustSetUpTwoFactor(c.memberId) },
+      { logUnconfirmed: true },
     );
     if (outcome.ok) {
       await markInvited(c.memberId);
       sent += 1;
+    } else if (outcome.unconfirmed) {
+      await markInvited(c.memberId);
+      console.error(`[welcome] ${c.email}: sent, unconfirmed (${outcome.error})`);
+      unconfirmed += 1;
     } else {
+      await discardPasswordLink(path);
       // A human is watching this one run (scripts/ops/send-welcome.ts), so the
       // reason belongs on their terminal rather than in a per-kind summary.
       console.error(`[welcome] ${c.email}: ${outcome.error}`);
       failed += 1;
     }
   }
-  return { emailLive: true, due: due.length, sent, failed };
+  return { emailLive: true, due: due.length, sent, unconfirmed, failed };
 }
 
 /**

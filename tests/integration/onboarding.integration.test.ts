@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { eq as drizzleEq } from "drizzle-orm";
 
@@ -13,6 +13,17 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
  * at all — and nothing tells them, because they simply never hear from the
  * Society. Every test below is about who is in the list and who is not.
  */
+// Off (the suite's own state) unless a test needs an email to leave.
+let emailLeaves = false;
+vi.mock("../../src/services/email.js", async (importActual) => {
+  const actual = await importActual<typeof import("../../src/services/email.js")>();
+  return { ...actual, sendEmail: async (msg: Parameters<typeof actual.sendEmail>[0]) => (emailLeaves ? ({ ok: true, id: "ses_test" } as const) : actual.sendEmail(msg)) };
+});
+const emailLeavesForThisTest = () => {
+  emailLeaves = true;
+  onTestFinished(() => void (emailLeaves = false));
+};
+
 const hasDb = await testDbAvailable();
 
 describe.skipIf(!hasDb)("welcome send (integration)", () => {
@@ -331,6 +342,7 @@ describe.skipIf(!hasDb)("welcome send (integration)", () => {
    */
   describe("asking for a link without the email", () => {
     it("sends one to an active member", async () => {
+      emailLeavesForThisTest();
       const a = await member({ status: "active" });
       await tokens.requestWelcomeLink(a.email, { baseUrl: "https://example.test" });
       const [row] = await db.select().from(schema.passwordResetTokens);
@@ -339,6 +351,7 @@ describe.skipIf(!hasDb)("welcome send (integration)", () => {
     });
 
     it("works for somebody who has NEVER had a password", async () => {
+      emailLeavesForThisTest();
       // /forgot-password refuses an account with no credential, which is every
       // migrated member, so this is their self-service route.
       const a = await member({ status: "active" });
