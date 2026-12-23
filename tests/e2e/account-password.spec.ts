@@ -38,6 +38,8 @@ test("a signed-in person without a password can reach the emailed password link 
     await expect(page.locator("[data-password-dialog]")).toHaveCount(0);
     await page.getByRole("link", { name: "Set password…" }).click();
     await expect(page).toHaveURL(/\/forgot-password$/);
+    // The page carries their address, so no cache keeps it.
+    expect((await page.reload())!.headers()["cache-control"]).toBe("private, no-store");
     await expect(page.getByRole("heading", { name: "Set a password" })).toBeVisible();
     await expect(page.getByText(`We’ll email a link to ${email}.`)).toBeVisible();
     const form = page.locator('form[action="/api/auth/forgot-password"]');
@@ -45,6 +47,9 @@ test("a signed-in person without a password can reach the emailed password link 
     await expect(page.getByRole("link", { name: /Back to sign in/ })).toHaveCount(0);
     await form.getByRole("button", { name: "Send the link" }).click();
     await expect(page.getByText(`We’re emailing a link to ${email}.`)).toBeVisible();
+    await page.goto("/forgot-password?error=limit");
+    await expect(page.getByText("You’ve asked for a link several times. Please try again later.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Send the link" })).toHaveCount(0);
   } finally {
     await withDb((sql) => sql`delete from members where email = ${email}`);
   }

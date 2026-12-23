@@ -12,7 +12,7 @@ import { recordAudit } from "./audit.js";
 import { hashPassword } from "./auth.js";
 import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
 import { hasCurrentMembership } from "./membership-check.js";
-import { clearAccountLimits, clearLimit, consume } from "./rate-limit.js";
+import { clearAccountLimits, clearLimit, consume, isLimited } from "./rate-limit.js";
 import { sendSystemEmail } from "./system-emails.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
 
@@ -136,6 +136,14 @@ export async function emailWithoutPassword(memberId: string): Promise<string | n
   if (await hasPassword(memberId)) return null;
   const [m] = await db.select({ email: members.email }).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt))).limit(1);
   return m?.email ?? null;
+}
+
+/**
+ * Has this person had the day's links from the public form? Read only: the count
+ * itself is `requestPasswordReset`'s, on the queue.
+ */
+export async function linkRequestsSpent(memberId: string): Promise<boolean> {
+  return isLimited(`reset-to:${memberId}`, LINKS_PER_DAY, DAY_SECONDS);
 }
 
 /**

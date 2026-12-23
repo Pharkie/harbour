@@ -74,4 +74,27 @@ describe.skipIf(!hasDb)("asking for a password link while signed in (integration
     for (let i = 0; i < 6; i++) await ask({ id }, {});
     expect(queued).toHaveLength(5);
   });
+
+  const where = async (res: Response | Promise<Response>) => (await res).headers.get("location");
+
+  it("goes back to the form, sending nothing, when there is no address at all (the session ended)", async () => {
+    expect(await where(ask(null, {}))).toBe("/forgot-password");
+    expect(queued).toEqual([]);
+  });
+
+  it("says so to somebody signed in once this connection has asked too often", async () => {
+    for (let i = 0; i < 5; i++) expect(await where(ask({ id }, {}))).toBe("/forgot-password?sent=1");
+    expect(await where(ask({ id }, {}))).toBe("/forgot-password?error=limit");
+  });
+
+  it("says so once they have been sent the day's links", async () => {
+    await db.insert(schema.rateLimits).values({ key: `reset-to:${id}`, count: 3 });
+    expect(await where(ask({ id }, {}))).toBe("/forgot-password?error=limit");
+    expect(queued).toEqual([]);
+  });
+
+  it("answers somebody signed out the same past either limit", async () => {
+    await db.insert(schema.rateLimits).values({ key: `reset-to:${id}`, count: 3 });
+    for (let i = 0; i < 6; i++) expect(await where(ask(null, { email: OWN }))).toBe("/forgot-password?sent=1");
+  });
 });
