@@ -5,7 +5,7 @@ import type { Entry } from "./types.js";
 
 export const EVENTS_ACTIONS: Record<string, Record<string, Entry>> = {
   "agent-events-changes": { assertLiveEventChange: "event edit", changeLiveEventForKey: "event edit", assertBookingCancel: "event edit", cancelBookingForKey: "event edit",
-    assertAttendeeMessage: "event edit", messageAttendeesForKey: "event edit" },
+    assertAttendeeMessage: "event edit", messageAttendeesForKey: "event edit", planSpeakers: "event edit" },
   "agent-events-reminders": { assertReminderChange: "event edit", changeRemindersForKey: "event edit" },
   "agent-events-proposals": { assertProposalDecision: "event edit", decideProposalsForKey: "event edit", assertProposalSpeaker: "event edit", addProposalSpeakerForKey: "event edit",
     assertProposalRemoval: "event edit", removeProposalForKey: "event edit" },

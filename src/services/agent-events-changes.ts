@@ -273,6 +273,7 @@ function speakersOf(body: Record<string, unknown>): PersonOn[] | undefined {
  * speaker. Whoever is named counts toward the key's people for the hour.
  */
 export async function planSpeakers(actor: Actor, id: string, body: Record<string, unknown>): Promise<{ before: (PersonOn & Named)[]; after: PersonOn[]; added: string[]; changed: boolean } | undefined> {
+  await assertEventAccess(actor, id, "write");
   const wanted = speakersOf(body);
   if (!wanted) return undefined;
   const { MAX_EVENT_PEOPLE } = await import("./event-people.js");
