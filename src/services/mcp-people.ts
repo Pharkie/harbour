@@ -26,6 +26,7 @@ import { assertCan, ServiceError } from "./authz.js";
 import { changesOf, contactOf, countPeople, day, EVENT_TITLE_NOTE, pick, READ_ONLY, screened, UNTRUSTED, untrusted, UNTRUSTED_NOTE, uuid, WRITE_ARGS, type McpCaller, INLINE_BASE64_MAX, INLINE_NOTE } from "./mcp-shared.js";
 import { ORG_SHORT_NAME } from "../lib/org.js";
 import { PHOTO_KINDS } from "./agent-uploads.js";
+import { BIN_DAYS } from "./site-file-bin.js";
 import { MAX_PHOTO_BYTES } from "./members-photo.js";
 import { moduleOn } from "../lib/modules.js";
 
@@ -742,7 +743,7 @@ export function registerPeopleTools(server: McpServer, caller: McpCaller): void 
   server.registerTool(
     "add_person_photo",
     {
-      description: `Add a person's photo by id: kind profile (their record, Find a therapist and the committee page) or speaker (what an event they speak at or host shows). Only where they have none: replacing or removing one deletes the old file for good, so that is done in Harbour. The photo: upload_id, after upload_link with for person_photo or speaker_photo and record_id the person, or content_base64 with content_type. ${INLINE_NOTE} JPEG, PNG or WebP, 5 MB and 50 megapixels at most; it is resized. The key's owner can undo it in Harbour, which removes the photo as Remove does there.`,
+      description: `Add a person's photo by id: kind profile (their record, Find a therapist and the committee page) or speaker (what an event they speak at or host shows). Only where they have none: replace_person_photo changes one they have. The photo: upload_id, after upload_link with for person_photo or speaker_photo and record_id the person, or content_base64 with content_type. ${INLINE_NOTE} JPEG, PNG or WebP, 5 MB and 50 megapixels at most; it is resized. The key's owner can undo it in Harbour.`,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         person_id: uuid,
@@ -760,6 +761,47 @@ export function registerPeopleTools(server: McpServer, caller: McpCaller): void 
       }, async () => {
         const { personPhotoCheck } = await import("./agent-uploads.js");
         return personPhotoCheck(actor, caller.key.id, args);
+      }),
+  );
+
+  server.registerTool(
+    "replace_person_photo",
+    {
+      description: `Replace a person's photo by id: kind profile or speaker, as add_person_photo. The photo: upload_id, after upload_link with for person_photo or speaker_photo and record_id the person, or content_base64 with content_type. ${INLINE_NOTE} JPEG, PNG or WebP, 5 MB and 50 megapixels at most; it is resized. The old photo is kept in the bin for ${BIN_DAYS} days, and the key's owner can undo the change in Harbour. Copying a profile photo to the speaker photo is done in Harbour.`,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      inputSchema: {
+        person_id: uuid,
+        kind: z.enum(PHOTO_KINDS),
+        upload_id: uuid.optional(),
+        content_base64: z.string().min(1).max(INLINE_BASE64_MAX).optional(),
+        content_type: z.string().max(100).optional(),
+        ...WRITE_ARGS,
+      },
+    },
+    (args) =>
+      screened(caller, "replace_person_photo", args, async () => {
+        const { replacePersonPhoto } = await import("./agent-uploads.js");
+        return replacePersonPhoto(actor, caller.key.id, args);
+      }, async () => {
+        const { personPhotoCheck } = await import("./agent-uploads.js");
+        return personPhotoCheck(actor, caller.key.id, args, "one");
+      }),
+  );
+
+  server.registerTool(
+    "remove_person_photo",
+    {
+      description: `Remove a person's photo by id: kind profile or speaker. It goes from the site at once and is kept in the bin for ${BIN_DAYS} days; the key's owner can undo it in Harbour.`,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      inputSchema: { person_id: uuid, kind: z.enum(PHOTO_KINDS), ...WRITE_ARGS },
+    },
+    (args) =>
+      screened(caller, "remove_person_photo", args, async () => {
+        const { removePersonPhoto } = await import("./agent-uploads.js");
+        return removePersonPhoto(actor, args);
+      }, async () => {
+        const { removePhotoCheck } = await import("./agent-uploads.js");
+        return removePhotoCheck(actor, args);
       }),
   );
 }

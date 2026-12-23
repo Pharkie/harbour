@@ -22,7 +22,9 @@ import {
   memberRoles,
   members,
   memberships,
+  appSettings,
   supervisionArrangements,
+  siteFilesBin,
 } from "../db/schema/index.js";
 import { countOf } from "../lib/format.js";
 import { roleCan, type Section } from "../lib/capabilities.js";
@@ -32,6 +34,7 @@ import { recordAudit, recordAuditIn } from "./audit.js";
 import { isStripeConfigured } from "./stripe-client.js";
 import { deleteMemberProposals, memberProposalHoldings } from "./event-proposals.js";
 import { revokeTicketRegistration } from "./event-zoom.js";
+import { photosBinnedFor, sweepErasedPhotos } from "./photo-bin.js";
 import { deleteObject } from "./storage.js";
 import { headshotsOfPeople, removeHeadshotRows } from "./site-media.js";
 import { assertMayEndStaffLogin } from "./staff-logins.js";
@@ -100,7 +103,8 @@ async function storageKeysFor(memberId: string): Promise<string[]> {
   // form answers, which carry no member id at all — the one place a file of
   // theirs is not reachable from a member-keyed row.
   const { fileKeys: proposalFiles } = await memberProposalHoldings(memberId);
-  return [person?.avatarPath, person?.speakerPhotoPath, ...subs.flatMap((s) => [s.key, s.reflectionKey]), ...cpd.map((r) => r.key), ...sup.map((r) => r.key), ...officerFiles.map((r) => r.key), ...proposalFiles].filter((k): k is string => Boolean(k));
+  const binned = await db.select({ key: siteFilesBin.storageKey }).from(siteFilesBin).where(photosBinnedFor([memberId]));
+  return [person?.avatarPath, person?.speakerPhotoPath, ...binned.map((b) => b.key), ...subs.flatMap((s) => [s.key, s.reflectionKey]), ...cpd.map((r) => r.key), ...sup.map((r) => r.key), ...officerFiles.map((r) => r.key), ...proposalFiles].filter((k): k is string => Boolean(k));
 }
 
 /** What the reader's role may read, for words that name an email or an unpublished event. */
@@ -437,6 +441,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // behind with nobody to say so.
   const removed = await Promise.all(keys.map((k) => deleteObject(k, { everywhere: true })));
   if (removed.includes(false)) return { ok: false, reason: "storage" };
+  await db.delete(siteFilesBin).where(photosBinnedFor(recordIds));
 
   // 🛑 MAILCHIMP, WHILE THE ADDRESSES CAN STILL BE READ: once the rows go, no
   // sync can find them to archive, and archiving would keep name and email
@@ -475,6 +480,9 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
       .where(and(inArray(auditLog.subjectId, recordIds), inArray(auditLog.action, ["membership.erase_scan_started", "membership.erase_stripe"])));
     await tx.delete(members).where(inArray(members.id, records.map((r) => r.id)));
   });
+  // Again, now nothing can write one: a photo changed while this ran, and any
+  // file in their folder that no row names.
+  await sweepErasedPhotos(recordIds);
   if (heldStaffRoles.length > 0) {
     const { noticeStaffRecordEnded } = await import("./staff-change-notice.js");
     void noticeStaffRecordEnded({ actor, kind: "erased", name: nameOf(person), roles: heldStaffRoles, email: person.email });

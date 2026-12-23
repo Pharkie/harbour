@@ -223,16 +223,6 @@ export function WebsitePages({ me }: { me: Me }) {
     // A code route is on the site whenever the code serves it.
     return entry.slug !== null ? <StatusTag status="published" /> : null;
   };
-  /** Where a row is edited: the page's own editor, the section that owns it,
-   *  or why nobody can. */
-  const editOf = (entry: NavTreeEntry): EditPlace | null => {
-    if (entry.kind === "heading" || entry.slug === null) return null;
-    if (entry.pageId) {
-      const page = pageById.get(entry.pageId);
-      return page ? editWhere(page, me) : null;
-    }
-    return notEditable(entry.slug, me);
-  };
   const reloadPages = async () => setPages((await api<{ pages: PageRow[] }>("GET", "/api/website/pages")).pages);
 
   /** A page's own screen, which its row's name opens. */
@@ -349,14 +339,13 @@ export function WebsitePages({ me }: { me: Me }) {
             under their sections), then the pages no menu holds. Every write, every
             dialog and the loading line of the tree are the editor's own. */}
         <section className="mb-9" data-pages-list>
-          <Headings slim reorder={reordering} />
+          <Headings reorder={reordering} />
           {pages !== null && tree !== null && home.length > 0 && <PageRows rows={home} me={me} nameToOf={nameToPage} pageById={pageById} reorder={reordering} />}
 
           <WebsiteNavEditor
             visible={visible}
             statusOf={statusOf}
             nameToOf={nameToOf}
-            editOf={editOf}
             reordering={reordering}
             onTree={(next, nextFooter) => {
               // A move can change pages' ADDRESSES (lib/page-address.ts), and the list
@@ -567,8 +556,6 @@ function PageRows({
           fold="leaf"
           name={row.name}
           slug={row.slug}
-          openHref={null}
-          slim
           reorder={reorder}
           nameTo={nameToOf(row.kind === "editable" ? pageById.get(row.id) : undefined, row.slug)}
           status={
@@ -578,7 +565,6 @@ function PageRows({
               <StatusTag status={offSection?.(row.slug) ? "offline" : "published"} />
             )
           }
-          edit={row.kind === "editable" ? editWhere({ id: row.id, slug: row.slug }, me) : notEditable(row.slug, me)}
           attrs={{ "data-page-row": row.slug }}
         />
       ))}

@@ -1,5 +1,5 @@
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { dirname, join, normalize, sep } from "node:path";
+import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, normalize, relative, sep } from "node:path";
 
 import { AwsClient } from "aws4fetch";
 
@@ -98,6 +98,20 @@ export async function putObject(key: string, body: Uint8Array, contentType: stri
   await mkdir(dirname(p), { recursive: true });
   await writeFile(p, body);
   return true;
+}
+
+/**
+ * Every key under a folder (`members/<id>/`), in R2 and in the files on disk:
+ * what an erasure sweeps, for a file no row names. Throws when it cannot look.
+ */
+export async function listKeys(folder: string): Promise<string[]> {
+  const keys = new Set(isR2Configured() ? (await listObjects(folder)).map((o) => o.key) : []);
+  const onDisk = await readdir(localPath(folder), { recursive: true, withFileTypes: true }).catch((e: unknown) => {
+    if ((e as { code?: string }).code === "ENOENT") return [];
+    throw e;
+  });
+  for (const f of onDisk) if (f.isFile()) keys.add(relative(normalize(LOCAL_DIR), join(f.parentPath, f.name)).split(sep).join("/"));
+  return [...keys];
 }
 
 /**

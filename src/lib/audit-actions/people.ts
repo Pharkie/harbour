@@ -12,6 +12,8 @@ export const PEOPLE_AUDIT_ACTIONS = [
   "member.profile_updated",
   /** A key added a profile or speaker photo (services/agent-uploads.ts). */
   "member.photo_added",
+  "member.photo_replaced",
+  "member.photo_removed",
   /** People → Add person made the record (`createMember`). */
   "member.created",
   /** A staff note added to a record (`addNote`). The detail never carries
@@ -84,6 +86,8 @@ export const PEOPLE_AUDIT_LABELS: Record<PeopleAuditAction, string> = {
   "member.role_changed": "Staff role changed",
   "member.profile_updated": "Profile edited",
   "member.photo_added": "Added a photo",
+  "member.photo_replaced": "Replaced a photo",
+  "member.photo_removed": "Removed a photo",
   "member.created": "Person added",
   "member.note_added": "Staff note added",
   "member.note_deleted": "Staff note deleted",
@@ -125,6 +129,8 @@ export const PEOPLE_AUDIT_KIND: Record<PeopleAuditAction, AuditKind> = {
   "member.tier_move_dropped": "member_records",
   "member.profile_updated": "member_records",
   "member.photo_added": "member_records",
+  "member.photo_replaced": "member_records",
+  "member.photo_removed": "member_records",
   "member.created": "member_records",
   "member.note_added": "member_records",
   "member.note_deleted": "member_records",
