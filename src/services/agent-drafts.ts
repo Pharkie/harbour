@@ -128,6 +128,7 @@ export async function updateDraftEvent(
   const people = speakers ? { people: speakers.after.map(({ memberId }) => ({ memberId, role: "speaker" as const })), ...(billing?.length ? { personCards: billing } : {}) } : {};
   const saved = await updateEvent(actor, id, { ...fields, ...people }, { draftOnly: notADraftEvent(id) });
   if (!saved) throw new ServiceError("not_found", NO_EVENT);
+  if (speakers?.added.length) await (await import("./event-people.js")).fillFromPastGuest(actor, speakers.added);
   return { id, title: saved.title };
 }
 

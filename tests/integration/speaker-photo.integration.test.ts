@@ -69,6 +69,30 @@ describe.skipIf(!hasDb)("speaker photo (integration)", () => {
     await events.updateEvent(admin, workshopId, { people: [{ memberId: onWorkshop, role: "speaker" }] });
   });
 
+  it("starts a past guest speaker from their old billing, replacing nothing of theirs", async () => {
+    const storageSvc = await import("../../src/services/storage.js");
+    const people = await import("../../src/services/event-people.js");
+    await storageSvc.putObject("site/ada.png", new Uint8Array(PNG), JPG_MIME);
+    const [file] = await db.insert(schema.siteFiles).values({ title: "Ada", storageKey: "site/ada.png", filename: "ada.png", contentType: JPG_MIME, sizeBytes: PNG.length }).returning({ id: schema.siteFiles.id });
+    const past = (await events.createEvent(admin, { title: "Last year", category: "conference" } as never)).id;
+    await db.update(schema.events).set({ startsAt: new Date("2025-01-10T10:00:00Z"), endsAt: null, published: true }).where(eq(schema.events.id, past));
+    await db.insert(schema.eventPeople).values([
+      { eventId: past, memberId: nowhere, name: "Dr Cy Speaker", bio: "Cy, last year.", imageId: file!.id },
+      { eventId: past, memberId: onWorkshop, name: "Bea Speaker", bio: "Bea, last year.", imageId: file!.id },
+    ]);
+    await db.update(schema.members).set({ speakerBio: "Bea's own." }).where(eq(schema.members.id, onWorkshop));
+
+    expect(await people.personCardFor(nowhere)).toMatchObject({ bio: "Cy, last year.", guestPhotoUrl: `/api/website/image/${file!.id}` });
+    expect((await people.personCardFor(onWorkshop))!.bio).toBe("Bea's own.");
+
+    await events.updateEvent(admin, confId, { people: [{ memberId: nowhere, role: "speaker" }, { memberId: onWorkshop, role: "speaker" }] });
+    await people.fillFromPastGuest(admin, [nowhere, onWorkshop]);
+    const bios = await Promise.all([nowhere, onWorkshop].map(async (id) => (await db.select({ bio: schema.members.speakerBio }).from(schema.members).where(eq(schema.members.id, id)))[0]!.bio));
+    expect(bios).toEqual(["Cy, last year.", "Bea's own."]);
+    expect(await path(nowhere)).toMatch(/speaker\./);
+    expect((await people.personCardFor(nowhere))!.guestPhotoUrl).toBeUndefined();
+  });
+
   it("lets an Events admin set and remove the photo of somebody billed on an event", async () => {
     expect(await up(admin as never, onWorkshop)).toEqual({ ok: true });
     expect(await path(onWorkshop)).toMatch(/speaker\./);
