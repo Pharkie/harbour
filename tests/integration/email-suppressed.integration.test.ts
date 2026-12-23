@@ -168,7 +168,7 @@ describe.skipIf(!hasDb)("the do-not-email list (integration)", () => {
   it("lets Harbour's own permanent bounce replace the Mailchimp row, and keeps it", async () => {
     await aMailchimpBounce();
     const { applySesEvent } = await import("../../src/services/email-events.js");
-    await applySesEvent({ eventType: "Bounce", bounceType: "Permanent", messageId: "a-reset", recipients: [OLD] });
+    await applySesEvent({ eventType: "Bounce", bounceType: "Permanent", messageId: "a-reset", destination: [OLD], recipients: [OLD] });
     expect(await rowsOfOld()).toEqual([{ reason: "bounce", detail: null }]);
     await mailchimpCleans();
     expect(await rowsOfOld()).toEqual([{ reason: "bounce", detail: null }]);
@@ -179,14 +179,31 @@ describe.skipIf(!hasDb)("the do-not-email list (integration)", () => {
   it("keeps a row added by hand, and a complaint, over a later Mailchimp event", async () => {
     await aMailchimpBounce();
     const { applySesEvent } = await import("../../src/services/email-events.js");
-    await applySesEvent({ eventType: "Complaint", messageId: "a-receipt", recipients: [OLD] });
+    await applySesEvent({ eventType: "Complaint", messageId: "a-receipt", destination: [OLD], recipients: [OLD] });
     await mailchimpCleans();
     expect(await rowsOfOld()).toEqual([{ reason: "complaint", detail: null }]);
     const { eq } = await import("drizzle-orm");
     await db.update(schema.emailSuppressions).set({ reason: "manual", detail: null }).where(eq(schema.emailSuppressions.email, OLD));
-    await applySesEvent({ eventType: "Bounce", bounceType: "Permanent", messageId: "another", recipients: [OLD] });
+    await applySesEvent({ eventType: "Bounce", bounceType: "Permanent", messageId: "another", destination: [OLD], recipients: [OLD] });
     expect(await rowsOfOld()).toEqual([{ reason: "manual", detail: null }]);
     expect(await serviceSend()).toMatchObject({ ok: false });
+  });
+
+  it("lists only an address the message was sent to, and takes a complaint only from a lone recipient", async () => {
+    const { applySesEvent } = await import("../../src/services/email-events.js");
+    const listed = async () => (await db.select({ email: schema.emailSuppressions.email }).from(schema.emailSuppressions)).map((r) => r.email).sort();
+    const at = await listed();
+    const two = ["one@example.org", "two@example.org"];
+    // Bounces: SES can name where mail was forwarded on to.
+    await applySesEvent({ eventType: "Bounce", bounceType: "Permanent", messageId: "fwd", destination: ["one@example.org"], recipients: ["elsewhere@example.net"] });
+    // Complaints: SES can name everyone at that provider.
+    await applySesEvent({ eventType: "Complaint", messageId: "both", destination: two, recipients: two });
+    await applySesEvent({ eventType: "Complaint", messageId: "ham", complaintType: "not-spam", destination: ["one@example.org"], recipients: ["one@example.org"] });
+    expect(await listed()).toEqual(at);
+
+    await applySesEvent({ eventType: "Bounce", bounceType: "Permanent", messageId: "one-of-two", destination: two, recipients: ["TWO@example.org"] });
+    await applySesEvent({ eventType: "Complaint", messageId: "alone", complaintType: "abuse", destination: ["One@Example.org"], recipients: ["one@example.org"] });
+    expect(await listed()).toEqual([...at, ...two].sort());
   });
 
   // ── the other routes ──────────────────────────────────────────────────────
@@ -209,6 +226,12 @@ describe.skipIf(!hasDb)("the do-not-email list (integration)", () => {
     const rows = await db.select({ email: schema.emailRecipients.email, status: schema.emailRecipients.status }).from(schema.emailRecipients).where(eq(schema.emailRecipients.campaignId, id));
     expect(rows.find((r) => r.email === "kit@folk.test")?.status).toBe("failed");
     expect(rows.find((r) => r.email === "lou@folk.test")?.status).toBe("sent");
+
+    // A campaign's complaint lists its recipient row's address.
+    const { applySesEvent } = await import("../../src/services/email-events.js");
+    await applySesEvent({ eventType: "Complaint", messageId: "m-1", destination: ["lou@folk.test"], recipients: ["lou@folk.test"] });
+    const [lou] = await db.select({ reason: schema.emailSuppressions.reason }).from(schema.emailSuppressions).where(eq(schema.emailSuppressions.email, "lou@folk.test"));
+    expect(lou?.reason).toBe("complaint");
   });
 
   it("finishes a proposal's receipt and decision jobs without a retry", async () => {
