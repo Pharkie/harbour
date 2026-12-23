@@ -27,8 +27,8 @@ import { createPage, publishPage, saveDraft } from "./site-pages.js";
 // as these tools are, though a person's own drafts are not.
 
 /** The event fields a key may set: the event's own details. Tickets and
- *  prices, pictures, files, speakers, people, organisers, the join link and
- *  publishing are a person's, signed in. */
+ *  prices, pictures, files, guest speakers, organisers, the join link and
+ *  publishing are a person's, signed in (speakers on file: `updateDraftEvent`). */
 export type EventDraftFields = Pick<
   EventUpdate,
   | "title"
@@ -110,13 +110,16 @@ export async function createDraftEvent(actor: Actor, input: Record<string, unkno
   return createEvent(actor, draftFieldsOf(input));
 }
 
-/** Change a draft event's own details: refused once it is published. */
+/** Change a draft event's own details and its speakers (the whole list,
+ *  checked as `change_live_event` checks it): refused once it is published. */
 export async function updateDraftEvent(actor: Actor, id: string, input: Record<string, unknown>): Promise<{ id: string; title: string }> {
   await assertDraftEvent(actor, id);
   const fields = draftFieldsOf(input);
-  if (Object.keys(fields).length === 0) throw new ServiceError("invalid", "Name at least one field to change.");
+  const { planSpeakers } = await import("./agent-events-changes.js");
+  const speakers = await planSpeakers(actor, id, input);
+  if (Object.keys(fields).length === 0 && !speakers) throw new ServiceError("invalid", "Name at least one field to change.");
   // `updateEvent` files "Changed a draft event" for a key.
-  const saved = await updateEvent(actor, id, fields);
+  const saved = await updateEvent(actor, id, speakers ? { ...fields, people: speakers.after.map(({ memberId }) => ({ memberId, role: "speaker" as const })) } : fields);
   if (!saved) throw new ServiceError("not_found", NO_EVENT);
   return { id, title: saved.title };
 }

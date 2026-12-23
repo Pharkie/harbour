@@ -202,7 +202,7 @@ async function organisersOf(eventId: string): Promise<Named[]> {
   return rows.map((r) => ({ id: r.id, name: nameOf(r), email: r.email }));
 }
 
-async function peopleOn(eventId: string): Promise<(PersonOn & Named)[]> {
+export async function peopleOn(eventId: string): Promise<(PersonOn & Named)[]> {
   const rows = await db
     .select({ id: members.id, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, email: members.email, role: eventPeople.role })
     .from(eventPeople)
@@ -264,6 +264,34 @@ function speakersOf(body: Record<string, unknown>): PersonOn[] | undefined {
     out.push({ memberId: s.person_id, role: "speaker" });
   }
   return out;
+}
+
+/**
+ * The speakers a call asks for, checked against the event as it is, or
+ * undefined when it names none: `change_live_event` and, on a draft,
+ * `update_event_draft`. People on file only, each once, no host and no guest
+ * speaker. Whoever is named counts toward the key's people for the hour.
+ */
+export async function planSpeakers(actor: Actor, id: string, body: Record<string, unknown>): Promise<{ before: (PersonOn & Named)[]; after: PersonOn[]; added: string[]; changed: boolean } | undefined> {
+  const wanted = speakersOf(body);
+  if (!wanted) return undefined;
+  const { MAX_EVENT_PEOPLE } = await import("./event-people.js");
+  if (wanted.length > MAX_EVENT_PEOPLE) throw new ServiceError("invalid", `An event names at most ${MAX_EVENT_PEOPLE} speakers and hosts.`);
+  if (wanted.some((s) => !UUID_RE.test(s.memberId))) throw new ServiceError("not_found", "No such person.");
+  const known = await namedPeople(wanted.map((s) => s.memberId));
+  if (wanted.some((s) => !known.has(s.memberId))) throw new ServiceError("not_found", "One of the speakers isn't on file in Harbour: find them with search_people.");
+  if ((await guestsAmong(id, wanted.map((s) => s.memberId))).size > 0) {
+    throw new ServiceError("invalid", `One of them is on this event as a guest speaker. Guest speakers are changed on the event's page in Harbour: ${eventInHarbour(id)}`);
+  }
+  const before = await peopleOn(id);
+  const had = new Set(before.map((p) => p.memberId));
+  const added = wanted.map((s) => s.memberId).filter((m) => !had.has(m));
+  const changed = !sameList(before.map((p) => ({ memberId: p.memberId, role: p.role })), wanted);
+  // Who they are is read: they count toward the key's people for the hour.
+  const { countPeopleRead } = await import("./api-key-guard.js");
+  const read = await countPeopleRead(actor, wanted.map((s) => s.memberId));
+  if (!read.ok) throw new ServiceError("rate_limited", read.error);
+  return { before, after: wanted, added, changed };
 }
 
 /** Whether the call takes the event off the site. */
@@ -377,29 +405,9 @@ export async function assertLiveEventChange(actor: Actor, id: string, body: Reco
     if (!sameList(before.map((o) => o.id), wantedOrganisers)) organisers = { before, after: wantedOrganisers };
   }
 
-  // Speakers: people on file, each once.
-  let speakers: LiveEventPlan["speakers"] = null;
-  let added: string[] = [];
-  const wantedSpeakers = speakersOf(body);
-  if (wantedSpeakers) {
-    const { MAX_EVENT_PEOPLE } = await import("./event-people.js");
-    if (wantedSpeakers.length > MAX_EVENT_PEOPLE) throw new ServiceError("invalid", `An event names at most ${MAX_EVENT_PEOPLE} speakers and hosts.`);
-    if (wantedSpeakers.some((s) => !UUID_RE.test(s.memberId))) throw new ServiceError("not_found", "No such person.");
-    const known = await namedPeople(wantedSpeakers.map((s) => s.memberId));
-    if (wantedSpeakers.some((s) => !known.has(s.memberId))) throw new ServiceError("not_found", "One of the speakers isn't on file in Harbour: find them with search_people.");
-    if ((await guestsAmong(id, wantedSpeakers.map((s) => s.memberId))).size > 0) {
-      throw new ServiceError("invalid", `One of them is on this event as a guest speaker. Guest speakers are changed on the event's page in Harbour: ${eventInHarbour(id)}`);
-    }
-    const before = await peopleOn(id);
-    const had = new Set(before.map((p) => p.memberId));
-    added = wantedSpeakers.map((s) => s.memberId).filter((m) => !had.has(m));
-    const now = before.map((p) => ({ memberId: p.memberId, role: p.role }));
-    if (!sameList(now, wantedSpeakers)) speakers = { before, after: wantedSpeakers };
-    // Who they are is read: they count toward the key's people for the hour.
-    const { countPeopleRead } = await import("./api-key-guard.js");
-    const read = await countPeopleRead(actor, wantedSpeakers.map((s) => s.memberId));
-    if (!read.ok) throw new ServiceError("rate_limited", read.error);
-  }
+  const programme = await planSpeakers(actor, id, body);
+  const speakers: LiveEventPlan["speakers"] = programme?.changed ? { before: programme.before, after: programme.after } : null;
+  const added = programme?.added ?? [];
 
   // 🛑 A SAVE THAT CARRIES THE PROGRAMME SENDS THE BRIEFINGS of anyone on the
   // event who has not had theirs (an addition, or somebody a failed send

@@ -150,6 +150,39 @@ describe.skipIf(!hasDb)("MCP draft tools (integration)", () => {
       expect(queued).toHaveLength(0);
     });
 
+    it("set a draft's speakers from people on file, say so in the record, and Undo takes them off", async () => {
+      const made = await keyFor(ed);
+      const record = await import("../../src/services/agent-record.js");
+      const id = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;
+      const [ada] = await db.insert(schema.members).values({ email: "ada@example.com", firstName: "Ada", lastName: "Nkemelu" }).returning();
+      const speakers = [{ person_id: ada!.id, role: "speaker" }];
+      const linked = async () => (await db.select({ id: schema.eventPeople.memberId }).from(schema.eventPeople).where(eq(schema.eventPeople.eventId, id))).map((r) => r.id);
+
+      // A dry run names nobody and writes nothing.
+      const dry = await call(made.secret, "update_event_draft", { event_id: id, speakers, dry_run: true });
+      expect(dry.text).toContain(ada!.id);
+      expect(dry.text).not.toContain("Nkemelu");
+      expect(await linked()).toEqual([]);
+
+      const changed = await call(made.secret, "update_event_draft", { event_id: id, speakers });
+      expect(changed.isError).toBe(false);
+      expect(changed.json().still_to_do_in_harbour).not.toContain("Speakers");
+      expect(await linked()).toEqual([ada!.id]);
+      expect((await audits("event.draft_changed"))[0]!.actorLabel).toContain("via key Claude");
+      expect(queued).toHaveLength(0);
+
+      // A host is refused, as on a live event.
+      expect((await call(made.secret, "update_event_draft", { event_id: id, speakers: [{ person_id: ada!.id, role: "host" }] })).text).toContain("can't add a host");
+      // So is somebody not on file.
+      expect((await call(made.secret, "update_event_draft", { event_id: id, speakers: [{ person_id: "00000000-0000-0000-0000-00000000dead", role: "speaker" }] })).isError).toBe(true);
+      expect(await linked()).toEqual([ada!.id]);
+
+      const [change] = (await record.agentRuns(ed)).runs[0]!.changes.filter((c) => c.tool === "update_event_draft" && c.undoable);
+      expect(JSON.stringify(change)).toContain("Ada Nkemelu");
+      await record.undoAgentChange(ed, change!.id);
+      expect(await linked()).toEqual([]);
+    });
+
     it("refuse the editor's own route, saying where in Harbour to publish", async () => {
       const made = await keyFor(ed);
       const id = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;

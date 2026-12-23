@@ -192,8 +192,8 @@ left as it is.
 | `waiting_list` | One full event's waiting list, oldest first, each entry's id, person and when they were told of a place. Everyone on it counts toward the key's cap. | Events: View, on that event; names and emails need Name and email | |
 | `event_attendees` | One event's places booked in Harbour, each with its id, and only the fields named, a CPD certificate's state (issued or due) among them; the places sold on the old WordPress site are counted apart (`wordpress_places`), not listed. | Events: View; names and emails need Name and email, access needs Private details, member Membership | |
 | `export_attendees_csv` | One event's attendee list as CSV, columns chosen. `dry_run` says what it would run with and reads nothing. Logged in the activity log. | Events: Edit | |
-| `create_event_draft` | Make an event as a draft, off the site: title, start, and any of end, category, description, setting (online, in person or both), venue, online platform, capacity, recording, catering and dietary question, CPD hours, contact form. Answers with the draft's Harbour link and what is still to do there (ticket types and prices, pictures, files, speakers, organisers), which the agent passes on. | Events: Edit | |
-| `update_event_draft` | Change those details on a draft event, only the fields given. **Refused for an event on the site, cancelled, or with bookings or proposals.** | Events: Edit | |
+| `create_event_draft` | Make an event as a draft, off the site: title, start, and any of end, category, description, setting (online, in person or both), venue, online platform, capacity, recording, catering and dietary question, CPD hours, contact form. Answers with the draft's Harbour link and what is still to do there (ticket types and prices, pictures, files, speakers, organisers), which the agent passes on; speakers on file are then set with `update_event_draft`. | Events: Edit | |
+| `update_event_draft` | Change those details on a draft event, only the fields given, and its speakers: the whole list, as `change_live_event` takes it (people on file, never a host or a guest speaker; someone new is `create_person` first). Undo puts them back. **Refused for an event on the site, cancelled, or with bookings or proposals.** | Events: Edit | |
 | `publish_event` | Publish a draft event, which schedules its reminders and any call for proposals held while it was off the site. Taking it off the site before a reminder's time stops it. Publishing also sends the event's speakers and hosts their details at once. **Harbour's alone** when one of those emails would go within 24 hours, which includes that briefing to anyone who has not had it. | Events: Edit | 2 |
 | `find_venues` | Venues by part of a name or town: id, name, address, town, postcode, all marked untrusted. | Events: View | |
 | `create_venue` | Add a new venue: name, address, town, postcode. Audited "via key". Changing an existing venue stays in Harbour: events on the site share it. | Events: Edit | |
@@ -340,7 +340,7 @@ changed it could sign in as the member. The map names the contact fields only
 draft events and draft website pages only. An event on the site, cancelled, or
 with any bookings or proposals is refused, and so is a page that is on the site
 or ever has been. A key's new page may not take an address that forwards to
-another page. Tickets and prices, pictures and files, speakers, people,
+another page. Tickets and prices, pictures and files, guest speakers,
 organisers, reminders, calls, recordings, the join link, the menu and the
 footer are not in the tools, and their REST routes are refused to a key. A
 key's draft, and each change to it, leaves an Activity entry "via key"; a
