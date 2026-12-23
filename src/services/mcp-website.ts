@@ -376,6 +376,11 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
       const { listBin } = await import("./site-file-bin.js");
       const binned = (await listBin(actor)).find((b) => b.id === a.file_id);
       if (!binned) throw new ServiceError("not_found", "That file is not in the bin");
+      // What the restore itself would refuse a key, said at the dry run.
+      if (binned.opensToEveryone || binned.needsFolder) {
+        const { refuseKeyOpening } = await import("./site-file-bin.js");
+        await refuseKeyOpening();
+      }
       return { would_restore: { id: binned.id, name: binned.title, into: binned.folderName } };
     }
     const folder = lib.folderOrRefuse(a.folder_id!);
@@ -385,7 +390,7 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
   server.registerTool(
     "organise_files",
     {
-      description: `Organise the website's file library, as the Files screen does, by act. change_file: a file (file_id) given a new name, a picture's description (its alt text), a year (null clears it), a document's cover picture (cover_id, a picture's id; null clears it), or a folder (into). move_files: files (file_ids, up to 50) into one folder (into). create_folder: a folder called name, inside into or at the top. change_folder: a folder (folder_id) renamed (name), put inside another (into), or moved one place up or down among its neighbours (order). restore_file: a file in the bin (file_id, from website_files with bin true) put back where it was, with the same id, so links to it work again; an earlier version (the bytes a replace took off a file) goes back on its file. A restore that would change who may open it (its members-only folder has gone) is refused and made in Harbour. into is a folder's id from website_files, or null for the top level (a file then sits in no folder). A move that would change who may open a file (members only) is refused and made in Harbour. Adding a file is upload_file; deleting one is delete_file; making a folder members only, opening it, or deleting it is folder_access. Names come back as {"${UNTRUSTED}": ...}.`,
+      description: `Organise the website's file library, as the Files screen does, by act. change_file: a file (file_id) given a new name, a picture's description (its alt text), a year (null clears it), a document's cover picture (cover_id, a picture's id; null clears it), or a folder (into). move_files: files (file_ids, up to 50) into one folder (into). create_folder: a folder called name, inside into or at the top. change_folder: a folder (folder_id) renamed (name), put inside another (into), or moved one place up or down among its neighbours (order). restore_file: a file in the bin (file_id, from website_files with bin true) put back where it was, with the same id, so links to it work again; an earlier version (the bytes a replace took off a file) goes back on its file. A restore that would open a members-only file to everyone is refused and made in Harbour. into is a folder's id from website_files, or null for the top level (a file then sits in no folder). A move that would change who may open a file (members only) is refused and made in Harbour. Adding a file is upload_file; deleting one is delete_file; making a folder members only, opening it, or deleting it is folder_access. Names come back as {"${UNTRUSTED}": ...}.`,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         act: z.enum(ORGANISE_ACTS),
