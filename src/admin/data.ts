@@ -441,6 +441,9 @@ export type EventPersonCard = {
    *  Details save has put the person on the event (EventDetail's saveDetails).
    *  Never sent in the event PATCH. */
   pendingPhoto?: PendingPhoto;
+  /** Their headshot from a past event as a guest speaker, offered as the
+   *  pending upload when they are picked (services/event-people.ts). */
+  guestPhotoUrl?: string;
   /** Client-only: this card was read from the person's record after they were
    *  picked, so its `bio` is theirs and safe to send back. */
   loaded?: true;

@@ -470,6 +470,11 @@ export async function changeLiveEventForKey(actor: Actor, id: string, body: Reco
   const { updateEvent } = await import("./events.js");
   const saved = await updateEvent(actor, id, input);
   if (!saved) throw new ServiceError("not_found", NO_EVENT);
+  if (plan.speakers) {
+    const had = new Set(plan.speakers.before.map((p) => p.memberId));
+    const { fillFromPastGuest } = await import("./event-people.js");
+    await fillFromPastGuest(actor, plan.speakers.after.map((p) => p.memberId).filter((m) => !had.has(m)));
+  }
   const changed = [...plan.changes.map((c) => c.arg as string), ...(plan.organisers ? ["organiser_ids"] : []), ...(plan.speakers ? ["speakers"] : [])];
   if (changed.length > 0) {
     const { recordAudit } = await import("./audit.js");
