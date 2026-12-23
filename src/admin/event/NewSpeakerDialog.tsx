@@ -11,12 +11,14 @@ import { inputCls, lbl } from "../field-styles";
  * (services/event-new-speaker.ts).
  */
 export function NewSpeakerDialog({
+  eventId,
   typed,
   isSpeaker,
   onClose,
   onPerson,
   onGuest,
 }: {
+  eventId: string;
   /** What was typed in the search: the name, or the address. */
   typed: string;
   /** Already on this event's Speakers. */
@@ -52,7 +54,7 @@ export function NewSpeakerDialog({
     setBusy(true);
     setError(null);
     try {
-      const r = await fetch("/api/events/speakers", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, email }) });
+      const r = await fetch("/api/events/speakers", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, email, eventId }) });
       const d = (await r.json()) as { person?: PersonHit | null; made?: boolean; error?: string };
       if (!open.current) return;
       if (!r.ok) throw new Error(d.error ?? `HTTP ${r.status}`);

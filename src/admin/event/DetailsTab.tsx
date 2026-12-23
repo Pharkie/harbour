@@ -850,6 +850,7 @@ export function DetailsFields({
           </div>
           {newSpeaker !== null && (
             <NewSpeakerDialog
+              eventId={draft.id}
               typed={newSpeaker}
               isSpeaker={(m) => speaks(m.id)}
               onClose={() => setNewSpeaker(null)}

@@ -6,7 +6,7 @@ import { type EventPersonRole } from "../lib/event-people.js";
 import { UUID_RE } from "../lib/ids.js";
 import { ServiceError } from "./authz.js";
 import { listedInDirectory } from "./directory.js";
-import { speakerPhotoUrl, uploadSpeakerPhoto } from "./speaker-photo.js";
+import { removeSpeakerPhoto, speakerPhotoUrl, uploadSpeakerPhoto } from "./speaker-photo.js";
 import { imageUrl } from "./site-media.js";
 import { getObject } from "./storage.js";
 import type { Actor } from "./authz.js";
@@ -401,6 +401,30 @@ export async function fillFromPastGuest(actor: Actor, memberIds: readonly string
     const bytes = file ? await getObject(file.key) : null;
     if (file && bytes) await uploadSpeakerPhoto(actor, id, bytes, file.mime, { onlyIfNone: true });
   }
+}
+
+/** What a `fillFromPastGuest` wrote on a person, as an agent's Undo keeps it:
+ *  the paragraph, and the moment before a photo was given. */
+export type PastGuestFill = { memberId: string; bio?: string; photoSince?: string };
+
+/** Who among these has no speaker paragraph or no speaker photo: all a
+ *  `fillFromPastGuest` can write. Asked before it runs. */
+export async function speakerGaps(memberIds: readonly string[]): Promise<{ memberId: string; noBio: boolean; noPhoto: boolean }[]> {
+  if (memberIds.length === 0) return [];
+  const rows = await db.select({ id: members.id, bio: members.speakerBio, photo: members.speakerPhotoPath }).from(members).where(inArray(members.id, [...memberIds]));
+  return rows.flatMap((r) => (r.bio === null || r.photo === null ? [{ memberId: r.id, noBio: r.bio === null, noPhoto: r.photo === null }] : []));
+}
+
+/** Take back what a fill wrote, leaving whatever has been changed since. The
+ *  person must still be billed on an event the actor can edit, so this runs
+ *  before they are taken off it. */
+export async function takeBackPastGuestFill(actor: Actor, fill: PastGuestFill): Promise<void> {
+  assertEventsChange(actor);
+  // The photo first: it alone can fail, and then nothing has been written.
+  if (fill.photoSince && (await removeSpeakerPhoto(actor, fill.memberId, { unchangedSince: fill.photoSince })) === "storage") {
+    throw new ServiceError("invalid", "The photo couldn't be removed. Try again.");
+  }
+  if (fill.bio !== undefined) await db.update(members).set({ speakerBio: null }).where(and(eq(members.id, fill.memberId), eq(members.speakerBio, fill.bio)));
 }
 
 const cardColumns = {

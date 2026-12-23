@@ -7,7 +7,7 @@ import { addNewSpeaker } from "../../../services/event-new-speaker.js";
 export const prerender = false;
 
 export const POST: APIRoute = jsonRoute(async ({ request, locals }) => {
-  let body: { name?: unknown; email?: unknown };
+  let body: { name?: unknown; email?: unknown; eventId?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch {
