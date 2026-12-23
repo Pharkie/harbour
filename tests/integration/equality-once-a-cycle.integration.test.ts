@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
@@ -6,7 +7,7 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
  * FINDING A8 — THE SURVEY ROUTE ACCEPTED EVERY POST.
  *
  * 🛑 `equality_responses` HAS NO KEY TO CONFLICT ON, BY DESIGN. The answers carry
- * no member id (§79), so `submitEqualityResponse` is a plain INSERT and there is
+ * no member id (§79), so the answer row is a plain INSERT and there is
  * nothing an upsert could match — which means the only thing standing between a
  * stale tab and a second row is the route refusing to write one. It did not ask.
  * `StepDone` drew the survey only while `shouldAskEquality` was true and the
@@ -131,4 +132,30 @@ describe.skipIf(!hasDb)("the equality survey is answered once a cycle (integrati
     expect(await promptState()).toBe("responded");
     expect(await rows()).toHaveLength(1);
   });
+
+  it("🛑 two presses while the shuffle holds the table store one answer", async () => {
+    let presses: Promise<Response[]> | undefined;
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`lock table equality_responses in exclusive mode`);
+      presses = Promise.all([post(answered({ ageBand: "35-44" })), post(answered({ ageBand: "35-44" }))]);
+      await new Promise((done) => setTimeout(done, 500));
+    });
+    await presses;
+    expect(await rows()).toHaveLength(1);
+    expect(await promptState()).toBe("responded");
+  });
+
+  it("gives up the shuffle after 5 seconds when the table stays locked, and keeps every answer", async () => {
+    await post(answered({ ageBand: "35-44" }));
+    let shuffle: Promise<unknown> | undefined;
+    const began = Date.now();
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`lock table equality_responses in exclusive mode`);
+      shuffle = service.shuffleEqualityResponses().catch((e: unknown) => e);
+      await shuffle;
+    });
+    expect(String((await shuffle as { cause?: unknown }).cause ?? await shuffle)).toMatch(/lock timeout/);
+    expect(Date.now() - began).toBeLessThan(20_000);
+    expect(await rows()).toHaveLength(1);
+  }, 30_000);
 });
