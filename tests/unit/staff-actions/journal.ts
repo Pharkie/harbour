@@ -9,7 +9,7 @@ export const JOURNAL_ACTIONS: Record<string, Record<string, Entry>> = {
   "agent-journal-issues": { assertIssueChange: "journal edit", changeIssueForKey: "journal edit", assertIssueCallChange: "journal edit", changeIssueCallsForKey: "journal edit" },
   "agent-journal-authors": { assertAuthorMerge: "journal edit", mergeAuthorsForKey: "journal edit" },
   "archive-checker": { canUseChecker: "none", listForChecker: "self", getCheckerArticle: "self", submitReview: ["journal edit", NOTHING, "recheck", null], problemQueue: "journal read" },
-  "article-rebuild": { rebuildTarget: "journal edit", activeRebuildFor: "journal read", liveRebuildFor: "journal read", startArticleRebuild: "journal edit", addArticleFromPdf: "journal edit",
+  "article-rebuild": { rebuildTarget: "journal edit", liveRebuildFor: "journal read", startArticleRebuild: "journal edit", addArticleFromPdf: "journal edit",
     articleRebuildPlan: "journal edit", commitArticleRebuild: "journal edit" },
   "article-revisions": { supersedeArticle: "journal edit", listArticleRevisions: "journal read", getRevisionGalley: "journal read" },
   "doi": { assignDoi: "journal edit", submitDoi: "journal edit", checkDoiStatus: "journal edit", markImportedDoisStale: "journal edit", countDoisNeedingDeposit: "journal read",

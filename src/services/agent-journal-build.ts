@@ -34,7 +34,7 @@ function shownContents(value: unknown, key?: string): unknown {
 
 /** One article's build, read and left as it is. */
 async function articleBuild(actor: Actor, articleId: string): Promise<Record<string, unknown>> {
-  const { activeRebuildFor, articleRebuildPlan, liveRebuildFor } = await import("./article-rebuild.js");
+  const { articleRebuildPlan, liveRebuildFor } = await import("./article-rebuild.js");
   const answer = { article_id: articleId, harbour_link: buildLink(articleId) };
   const live = await liveRebuildFor(actor, articleId);
   if (!live) {
@@ -43,7 +43,7 @@ async function articleBuild(actor: Actor, articleId: string): Promise<Record<str
     if (last?.status !== "failed") throw new ServiceError("not_found", "There is no build in progress for this article.");
     return { ready: false, failed: true, error: noPaths(last.error), still_to_do: "A person discards the build on that page, or uploads the PDF again.", ...answer };
   }
-  const plan = await articleRebuildPlan(actor, articleId, { build: live });
+  const plan = await articleRebuildPlan(actor, articleId, { startStages: false });
   if (!plan) return { ready: false, still_to_do: "A stage is still to run, or running: opening that page carries it on.", ...answer };
   return {
     ready: true,

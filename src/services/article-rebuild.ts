@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 
-import { and, asc, countDistinct, eq, inArray } from "drizzle-orm";
+import { and, asc, countDistinct, desc, eq, inArray } from "drizzle-orm";
 import { PDFDocument } from "pdf-lib";
 
 import { db } from "../db/client.js";
@@ -150,29 +150,14 @@ export async function rebuildTarget(actor: Actor, articleId: string): Promise<Re
   };
 }
 
-/** The build in progress for this article, if there is one. */
-export async function activeRebuildFor(actor: Actor, articleId: string) {
-  assertSection(actor, "journal", "read");
-  const [row] = await db
-    .select()
-    .from(journalIssueBuilds)
-    .where(eq(journalIssueBuilds.articleId, articleId))
-    .limit(1);
-  return row ?? null;
-}
-
-
 /**
  * The build for this article that is still occupying the pipeline, if any.
  *
- * 🛑 STATUS-FILTERED, and `activeRebuildFor` above deliberately is not. That one
- * answers "which build row belongs to this article" and is what the plan and the
- * commit work through, mid-build, by design. This one answers "is there
- * something running right now", which is a different question: the row SURVIVES
- * a commit as `discarded`, so an unfiltered check would tell a screen opening
- * this article a week later that its build was still in progress — and, because
- * the artefacts are kept for fourteen days, would hand it a finished plan and
- * offer to add the article a second time.
+ * 🛑 STATUS-FILTERED. The row SURVIVES a commit as `discarded`, so an
+ * unfiltered check would tell a screen opening this article a week later that
+ * its build was still in progress and, because the artefacts are kept for
+ * fourteen days, would hand it a finished plan and offer to add the article a
+ * second time.
  */
 export async function liveRebuildFor(actor: Actor, articleId: string) {
   assertSection(actor, "journal", "read");
@@ -182,6 +167,20 @@ export async function liveRebuildFor(actor: Actor, articleId: string) {
     .where(and(eq(journalIssueBuilds.articleId, articleId), inArray(journalIssueBuilds.status, ACTIVE_STATUSES)))
     .limit(1);
   return row ?? null;
+}
+
+/**
+ * The build the plan and the commit work on: the article's newest, live or
+ * failed (so the failure is said). A discarded or published one is finished,
+ * and an older one is never read: its files are the previous upload's.
+ */
+async function rebuildInHand(actor: Actor, articleId: string) {
+  assertSection(actor, "journal", "read");
+  const [build] = await db.select().from(journalIssueBuilds).where(eq(journalIssueBuilds.articleId, articleId)).orderBy(desc(journalIssueBuilds.createdAt)).limit(1);
+  if (!build || (build.status !== "failed" && !(ACTIVE_STATUSES as string[]).includes(build.status))) {
+    throw new ServiceError("not_found", "There is no rebuild in progress for this article.");
+  }
+  return build;
 }
 
 /** Slug the way split2_split_pdf.py slugs, so the filename matches its convention. */
@@ -537,12 +536,11 @@ async function nextRebuildStage(paths: { post: string; jats: string; galley: str
 export async function articleRebuildPlan(
   actor: Actor,
   articleId: string,
-  /** A key's read: this build, and no stage of it is started. */
-  readOnly?: { build: NonNullable<Awaited<ReturnType<typeof liveRebuildFor>>> },
+  /** False for a key's read: no stage is started. */
+  { startStages = true } = {},
 ): Promise<RebuildPlan | null> {
   assertSection(actor, "journal", "write");
-  const build = readOnly?.build ?? (await activeRebuildFor(actor, articleId));
-  if (!build) throw new ServiceError("not_found", "There is no rebuild in progress for this article.");
+  const build = await rebuildInHand(actor, articleId);
   const target = await rebuildTarget(actor, articleId);
   const paths = await artefactPaths(build, target);
 
@@ -566,7 +564,7 @@ export async function articleRebuildPlan(
   // runs gets a 409), so each poll of this route advances the chain by one.
   const stage = await nextRebuildStage(paths);
   if (stage) {
-    if (!readOnly && (build.status !== "building" || build.stage !== stage)) {
+    if (startStages && (build.status !== "building" || build.stage !== stage)) {
       await markBuilding(build.id, stage);
       await startStage(build.id, stage).catch(() => {});
     }
@@ -664,11 +662,17 @@ export async function articleRebuildPlan(
 export async function commitArticleRebuild(
   actor: Actor,
   articleId: string,
-  opts: { reason: string; metadata?: ApprovedMetadata; keepUploaded?: ("pdf" | "jats" | "html")[] },
+  /** `buildId` is the plan's: the build the person checked. */
+  opts: { buildId: string; reason: string; metadata?: ApprovedMetadata; keepUploaded?: ("pdf" | "jats" | "html")[] },
 ): Promise<{ revisionId: string | null }> {
   assertSection(actor, "journal", "write");
+  // 🛑 ONLY THE BUILD THE PERSON WAS SHOWN. Asked first, so a later upload is
+  // neither published nor carried on by this press.
+  const replaced = () => new ServiceError("invalid", "This article's PDF was replaced while you were checking it: check it again.");
+  if ((await rebuildInHand(actor, articleId)).id !== opts.buildId) throw replaced();
   const plan = await articleRebuildPlan(actor, articleId);
   if (!plan) throw new ServiceError("invalid", "The rebuild has not finished yet.");
+  if (plan.buildId !== opts.buildId) throw replaced();
   if (plan.refusals.length) {
     throw new ServiceError("invalid", plan.refusals.map((r) => r.message).join(" "));
   }
@@ -682,8 +686,7 @@ export async function commitArticleRebuild(
     if (refused) throw new ServiceError("invalid", refused);
   }
 
-  const build = await activeRebuildFor(actor, articleId);
-  if (!build) throw new ServiceError("not_found", "There is no rebuild in progress for this article.");
+  const build = { id: plan.buildId };
   const target = await rebuildTarget(actor, articleId);
   const paths = await artefactPaths(build, target);
 
