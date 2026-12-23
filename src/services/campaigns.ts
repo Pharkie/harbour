@@ -48,6 +48,7 @@ export {
   type CampaignDraft,
   type CallCampaign,
   callCampaignOf,
+  changeDraftBlocks,
   saveDraft,
   getCampaignForEdit,
 } from "./campaigns-drafts.js";

@@ -459,6 +459,8 @@ export const memberships = pgTable(
     renewalType: renewalType("renewal_type").notNull().default("auto"),
     /** null for manual/honorary memberships (no Stripe subscription). */
     stripeSubscriptionId: text("stripe_subscription_id"),
+    /** Invoice matching only. An exhausted mandate can no longer collect. */
+    failedRenewalSubscriptionId: text("failed_renewal_subscription_id"),
     startedAt: timestamp("started_at", { withTimezone: true }),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
     cancelAt: timestamp("cancel_at", { withTimezone: true }),
@@ -750,4 +752,18 @@ export const memberWebsiteChecks = pgTable(
     index("member_website_checks_member_idx").on(t.memberId),
     index("member_website_checks_stale_idx").on(t.lastCheckedAt),
   ],
+);
+
+/** Signed-out retries are proposals until payment. Only the opaque attempt
+ * id goes to Stripe. Activation or expiry removes the proposed names. */
+export const pendingJoinNames = pgTable(
+  "pending_join_names",
+  {
+    attemptId: uuid("attempt_id").primaryKey(),
+    membershipId: uuid("membership_id").notNull().references(() => memberships.id, { onDelete: "cascade" }),
+    firstName: text("first_name").notNull(),
+    lastName: text("last_name").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("pending_join_names_membership_idx").on(t.membershipId)],
 );

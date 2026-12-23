@@ -74,6 +74,7 @@ export async function setMonitorLogin(email: string, password: string): Promise<
   // reset.ts `resetPassword`), but recorded as what it is: the box one-off
   // setting the monitor's password, never "set by email link" by the account.
   let replaced = false;
+  let auditId: string | undefined;
   await db.transaction(async (tx) => {
     const [existing] = await tx
       .select({ id: authCredentials.id })
@@ -86,15 +87,19 @@ export async function setMonitorLogin(email: string, password: string): Promise<
     // A new password ends every earlier session and any live link.
     await tx.delete(sessions).where(eq(sessions.memberId, id));
     await tx.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, id));
-    await tx.insert(auditLog).values({
+    const [entry] = await tx.insert(auditLog).values({
       actorId: null,
       actorLabel: MONITOR_LOGIN_ACTOR,
       action: "auth.password_set",
       subjectId: id,
       subjectLabel: replaced ? "the monitor's password, replaced" : "the monitor's first password",
       detail: { via: "monitor-login", firstPassword: !replaced },
-    });
+    }).returning({ id: auditLog.id });
+    auditId = entry?.id;
   });
+  // Every superadmin is told. Awaited: the script exits as soon as this returns.
+  const { notifyStaffChange } = await import("./staff-change-notice.js");
+  if (auditId) await notifyStaffChange(auditId);
   await clearAccountLimits(email);
   return { ok: true, memberId: id, created };
 }

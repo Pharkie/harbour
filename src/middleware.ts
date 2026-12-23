@@ -1,6 +1,7 @@
 import { defineMiddleware } from "astro:middleware";
 
 import { resolveMove, resolveRedirect } from "./lib/redirects.js";
+import { mayBeCounted } from "./lib/analytics-address.js";
 import { parseOjsArticleAddress } from "./lib/ojs-article-urls.js";
 import { holdingPage, offlinePage, withSecurityHeaders } from "./lib/middleware-responses.js";
 import { apiRefusesSignedOut, bodyOverCap, publicFormBodyCap } from "./lib/public-api.js";
@@ -124,6 +125,30 @@ async function screenedRequest(context: Context, secret: string, flight: KeyFlig
   return jsonError(403, { error: REFUSED });
 }
 
+/** Resolve a configured old single-event address. The destination still goes
+ * through the normal visibility gates; do not reveal publication by changing
+ * that destination while a visitor cannot see the event section. */
+async function legacyEventRedirect(context: Context, to: string, slug: string): Promise<Response> {
+  const temporary = (location: string) => new Response(null, { status: 302, headers: { Location: location + context.url.search, "cache-control": "no-store" } });
+  const { offlineSections, siteMode } = await import("./services/settings.js");
+  const mode = await siteMode();
+  if (mode === "offline" || (await offlineSections()).includes("events")) return temporary(to);
+  if (mode === "signed_in_only") {
+    const token = context.cookies.get(SESSION_COOKIE)?.value;
+    if (!token || !(await validateSessionToken(token))) return temporary(to);
+  }
+  try {
+    const { publishedEventExists } = await import("./services/events-read.js");
+    if (!(await publishedEventExists(decodeURIComponent(slug)))) return temporary("/events");
+  } catch (err) {
+    if (err instanceof URIError) return temporary(to);
+    console.error("[event-redirect] could not look up the event", err);
+    return new Response("Service unavailable", { status: 503, headers: { "cache-control": "no-store", "retry-after": "300" } });
+  }
+  if (mode === "signed_in_only") return temporary(to);
+  return new Response(null, { status: 301, headers: { Location: to + context.url.search } });
+}
+
 // Resolves the session cookie to locals.member / locals.actor on every request,
 // so pages and API routes authorise off real identity. Authorisation lives in
 // the services and routes; the gates here are the ones every path must pass:
@@ -154,6 +179,10 @@ export const onRequest = defineMiddleware(async (context, next) => {
       return withSecurityHeaders(new Response("Service unavailable", { status: 503, headers: { "cache-control": "no-store", "retry-after": "300" } }));
     }
     const to = ojsRedirect?.kind === "offline" ? null : resolveRedirect(context.url.pathname);
+    const eventAlias = context.url.pathname.match(/^\/event\/([^/]+)\/*$/);
+    if (eventAlias && to === `/events/${eventAlias[1]}`) {
+      return withSecurityHeaders(await legacyEventRedirect(context, to, eventAlias[1]!));
+    }
     // Wrapped like every other response — the security headers apply "regardless",
     // including to redirects.
     if (to) return withSecurityHeaders(new Response(null, { status: 301, headers: { Location: to + context.url.search } }));
@@ -395,5 +424,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
     }
   }
 
-  return withSecurityHeaders(await next());
+  // A page whose address holds a secret link sends only the origin onwards
+  // (lib/analytics-address.ts).
+  return withSecurityHeaders(await next(), mayBeCounted(context.routePattern, context.url) ? undefined : "strict-origin");
 });

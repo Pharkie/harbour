@@ -36,7 +36,13 @@ type SessionParams = {
   custom_text?: { submit?: { message?: string } };
   success_url?: string;
   cancel_url?: string;
+  line_items?: { price_data: { currency: string; unit_amount: number } }[];
 };
+/** What Stripe reports a Session charged: its lines' sum, as `amount_total`. */
+const chargedBy = (p: SessionParams) => ({
+  amount_total: (p.line_items ?? []).reduce((n, l) => n + l.price_data.unit_amount, 0),
+  currency: p.line_items?.[0]?.price_data.currency ?? "gbp",
+});
 const created: SessionParams[] = [];
 /** What `retrieve` answers, by Session id: a status, or an error to throw.
  *  `complete` is a Session whose payment is still processing; `paid` is a
@@ -46,10 +52,21 @@ const retrieved: string[] = [];
 /** Sessions `expire` was asked to close, and the ones it refuses. */
 const expired: string[] = [];
 const expireRefuses = new Set<string>();
+let nextRefundReadFails = false;
 
 vi.mock("stripe", () => {
   class FakeStripe {
     static errors = { StripeError: FakeStripeError };
+    // A single failed refund lookup must not stop the rest of a sweep.
+    paymentIntents = {
+      retrieve: async () => {
+        if (nextRefundReadFails) {
+          nextRefundReadFails = false;
+          throw new Error("Stripe refund lookup unavailable");
+        }
+        return { latest_charge: { amount_refunded: 0 } };
+      },
+    };
     checkout = {
       sessions: {
         create: async (params: SessionParams) => {
@@ -72,6 +89,7 @@ vi.mock("stripe", () => {
             payment_intent: paid ? `pi_${id}` : null,
             client_reference_id: params.client_reference_id,
             metadata: params.metadata,
+            ...chargedBy(params),
           };
         },
         expire: async (id: string) => {
@@ -127,6 +145,7 @@ describe.skipIf(!hasDb)("the 30-minute hold on a paid event place (integration)"
     stripeSays.clear();
     expired.length = 0;
     expireRefuses.clear();
+    nextRefundReadFails = false;
   });
 
   afterEach(() => {
@@ -180,7 +199,7 @@ describe.skipIf(!hasDb)("the 30-minute hold on a paid event place (integration)"
     return {
       type: "checkout.session.completed",
       data: {
-        object: { id: `cs_test_${sessionIndex + 1}`, mode: p.mode, status: "complete", payment_status: "paid", payment_intent: `pi_${sessionIndex + 1}`, client_reference_id: p.client_reference_id, metadata: p.metadata },
+        object: { id: `cs_test_${sessionIndex + 1}`, mode: p.mode, status: "complete", payment_status: "paid", payment_intent: `pi_${sessionIndex + 1}`, client_reference_id: p.client_reference_id, metadata: p.metadata, ...chargedBy(p) },
       },
     } as unknown as Stripe.Event;
   }
@@ -366,6 +385,28 @@ describe.skipIf(!hasDb)("the 30-minute hold on a paid event place (integration)"
 
       expect((await deliver(completedEvent(0))).changed).toBe(0);
       expect((await seatHold.sweepExpiredSeatHolds()).checked, "settled, so no longer a candidate").toBe(0);
+    });
+
+    it("continues settling other paid bookings after a refund lookup fails", async () => {
+      const ev = await paidEvent();
+      const first = await book(ev.id);
+      const second = await book(ev.id);
+      await age(first.contributionId!, 26 * HOUR);
+      await age(second.contributionId!, 26 * HOUR);
+      stripeSays.set("cs_test_1", "paid");
+      stripeSays.set("cs_test_2", "paid");
+      // Fail whichever refund lookup the sweep reaches first, regardless of row order.
+      nextRefundReadFails = true;
+
+      expect(await seatHold.sweepExpiredSeatHolds()).toMatchObject({ stripeLive: true, checked: 2, released: 0, settled: 2 });
+      expect(nextRefundReadFails).toBe(false);
+      expect(retrieved).toHaveLength(2);
+      expect(await tickets()).toHaveLength(2);
+      const rows = await money();
+      expect(rows.map((r) => r.status)).toEqual(["succeeded", "succeeded"]);
+      expect(rows.find((r) => r.id === first.contributionId)!.stripePaymentIntentId).toBe("pi_cs_test_1");
+      expect(rows.find((r) => r.id === second.contributionId)!.stripePaymentIntentId).toBe("pi_cs_test_2");
+      expect(await seatHold.sweepExpiredSeatHolds()).toMatchObject({ checked: 0, settled: 0 });
     });
 
     it("leaves a Session Stripe says is still open (one from before the hold) for another day", async () => {
@@ -559,6 +600,33 @@ describe.skipIf(!hasDb)("the 30-minute hold on a paid event place (integration)"
 
       // And they can book the member rate again.
       expect((await bookAs(actor, ev.id, "Member")).ok).toBe(true);
+    });
+
+    it("a second member-rate press while the first is unpaid closes its Session and books afresh", async () => {
+      const { ev, actor } = await memberRateEvent();
+      expect((await bookAs(actor, ev.id, "Member")).ok).toBe(true);
+      stripeSays.set("cs_test_1", "open");
+
+      expect((await bookAs(actor, ev.id, "Member")).ok).toBe(true);
+      expect(expired).toContain("cs_test_1");
+      expect((await tickets()).filter((t) => t.ticketType === "Member")).toHaveLength(1);
+    });
+
+    it("a second member-rate press is told they already have the place when the first was paid", async () => {
+      const { ev, actor } = await memberRateEvent();
+      expect((await bookAs(actor, ev.id, "Member")).ok).toBe(true);
+      stripeSays.set("cs_test_1", "paid");
+
+      expect(await bookAs(actor, ev.id, "Member")).toMatchObject({ ok: false, reason: "already_booked" });
+    });
+
+    it("a second member-rate press is refused payment_unavailable when Stripe cannot say", async () => {
+      const { ev, actor } = await memberRateEvent();
+      expect((await bookAs(actor, ev.id, "Member")).ok).toBe(true);
+      stripeSays.set("cs_test_1", new Error("Stripe is down"));
+
+      expect(await bookAs(actor, ev.id, "Member")).toMatchObject({ ok: false, reason: "payment_unavailable" });
+      expect(await tickets()).toHaveLength(1);
     });
 
     it("keeps the hold when Stripe will not close the Session", async () => {

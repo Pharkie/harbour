@@ -274,7 +274,7 @@ export function EventDetail({ basemap, me }: { basemap?: BasemapStyles; me: Me }
    * with it.
    */
   const savePatch = useCallback(
-    async (patch: Partial<AdminEventFull>, after?: (saved: AdminEventFull) => void | Promise<void>) => {
+    async (patch: Partial<AdminEventFull> & { attachmentsAdd?: EventAttachment[]; attachmentsRemove?: string[] }, after?: (saved: AdminEventFull) => void | Promise<void>) => {
       setSaving(true);
       setSaveError(null);
       try {
@@ -543,7 +543,7 @@ export function EventDetail({ basemap, me }: { basemap?: BasemapStyles; me: Me }
       if (!r.ok || !d.attachment) throw new Error(d.error ?? `HTTP ${r.status}`);
       const next = [...e.attachments, d.attachment];
       if (detailsDraft) setDetailsDraft((prev) => (prev ? { ...prev, attachments: next } : prev));
-      await savePatch({ attachments: next });
+      await savePatch({ attachmentsAdd: [d.attachment] });
     } catch (err) {
       setAttachError(err instanceof Error ? err.message : "Upload failed.");
     } finally {
@@ -554,7 +554,7 @@ export function EventDetail({ basemap, me }: { basemap?: BasemapStyles; me: Me }
   const removeAttachment = (key: string) => {
     const next = e.attachments.filter((a) => a.key !== key);
     if (detailsDraft) setDetailsDraft((prev) => (prev ? { ...prev, attachments: next } : prev));
-    void savePatch({ attachments: next });
+    void savePatch({ attachmentsRemove: [key] });
   };
 
   const cancelThisEvent = async () => {

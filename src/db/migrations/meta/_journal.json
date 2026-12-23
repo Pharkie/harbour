@@ -64,6 +64,69 @@
       "when": 1797506688441,
       "tag": "20261217T112448_proposal_reassigned_address",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797514806363,
+      "tag": "20261217T134006_contribution_settled_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797514806364,
+      "tag": "20261217T134006_gift_aid_schedules",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797538382408,
+      "tag": "20261217T201302_failed_renewal_subscription",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797538905355,
+      "tag": "20261217T202145_pending_join_names",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797539790211,
+      "tag": "20261217T203630_payment_disputes",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797765321082,
+      "tag": "20261220T111521_staff_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797767982045,
+      "tag": "20261220T115942_held_payment_notice_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797979847586,
+      "tag": "20261222T225047_agent_link_upload_for",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797988765861,
+      "tag": "20261223T011925_agent_link_as_member",
+      "breakpoints": true
     }
   ]
 }

@@ -28,7 +28,7 @@ database and the base URL.
 | `PUBLIC_BASE_URL` | Absolute base URL for links in emails |
 | `HARBOUR_ENV` | `production` on a live deployment; `preview` for a trial (draws a banner, refuses seeding, ignores live Stripe keys) |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Payments |
-| `EMAIL_SENDING_ENABLED`, `EMAIL_FROM`, `EMAIL_REPLY_TO`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `SES_CONFIGURATION_SET`, `SES_SNS_TOPIC_ARN`, `UNSUBSCRIBE_SECRET` | Email through SES. `EMAIL_SENDING_ENABLED` must be `true` to send anything |
+| `EMAIL_SENDING_ENABLED`, `EMAIL_FROM`, `EMAIL_REPLY_TO`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `SES_CONFIGURATION_SET`, `SES_SNS_TOPIC_ARN`, `UNSUBSCRIBE_SECRET` | Email through SES. `EMAIL_SENDING_ENABLED` must be `true` to send anything. Bounce and complaint events are refused unless `SES_SNS_TOPIC_ARN` names their topic |
 | `EMAIL_REDIRECT_TO`, `EMAIL_ONLY_TO` | Trial modes: redirect all mail to given addresses, or send only to staff. Never in production |
 | `TWO_FACTOR_KEY`, `EXTENSION_SECRETS_KEY` | Encryption keys (`openssl rand -hex 32`). Back them up away from the server; losing one forces re-enrolment |
 | `STAFF_2FA_REQUIRED` | `true` makes staff enrol two-factor |
@@ -129,6 +129,6 @@ nobody has restored is a hope.
 Pull the new image tag, run migrations, restart. Read the commit log between
 tags for anything that needs a new environment variable.
 
-To have Dependabot watch the dependencies of your own copy, copy
-`.github/dependabot.example.yml` to `.github/dependabot.yml` in your
-repository.
+`.github/dependabot.yml` has Dependabot propose dependency updates. In a
+fork, GitHub leaves it off until you switch it on (Insights, Dependency graph,
+Dependabot).

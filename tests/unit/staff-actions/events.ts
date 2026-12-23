@@ -5,7 +5,7 @@ import type { Entry } from "./types.js";
 
 export const EVENTS_ACTIONS: Record<string, Record<string, Entry>> = {
   "agent-events-changes": { assertLiveEventChange: "event edit", changeLiveEventForKey: "event edit", assertBookingCancel: "event edit", cancelBookingForKey: "event edit",
-    assertAttendeeMessage: "event edit", messageAttendeesForKey: "event edit" },
+    assertAttendeeMessage: "event edit", messageAttendeesForKey: "event edit", planSpeakers: "event edit" },
   "agent-events-reminders": { assertReminderChange: "event edit", changeRemindersForKey: "event edit" },
   "agent-events-proposals": { assertProposalDecision: "event edit", decideProposalsForKey: "event edit", assertProposalSpeaker: "event edit", addProposalSpeakerForKey: "event edit",
     assertProposalRemoval: "event edit", removeProposalForKey: "event edit" },
@@ -35,7 +35,7 @@ export const EVENTS_ACTIONS: Record<string, Record<string, Entry>> = {
   "event-waiting-list": { joinWaitingList: "self", listWaitingList: "event read", removeFromWaitingList: "event edit" },
   "events": { eventFormDefaults: "events part", createEvent: "events part", duplicateEvent: "event edit", updateEvent: "event edit",
     getEventForAdmin: "event read" },
-  "speaker-photo": { uploadSpeakerPhoto: "events part", copyProfileToSpeakerPhoto: "events part", removeSpeakerPhoto: "events part", getSpeakerPhoto: "none" },
+  "speaker-photo": { uploadSpeakerPhoto: "events part", copyProfileToSpeakerPhoto: "events part", removeSpeakerPhoto: "events part", getSpeakerPhoto: "none", assertMayChangePhoto: "none" },
   "events-booking": { bookEvent: "self", releaseUnpaidBooking: "self" },
   "events-cancel": { cancelTicket: "event edit", cancelOwnTicket: "self", deleteEvent: "event edit", cancelEvent: "event edit" },
   "events-fields": { uploadEventAttachment: "event edit" },

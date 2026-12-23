@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm";
 
 import { db } from "../db/client.js";
@@ -9,6 +11,7 @@ import { baseUrl } from "../lib/env.js";
 import { eventWhen, joinAnd, longDate, pounds } from "../lib/format.js";
 import { giftAidPennies } from "../lib/gift-aid.js";
 import { UUID_RE } from "../lib/ids.js";
+import { nameOf } from "../lib/member-name.js";
 import { ORG_RECEIPT_LINE } from "../lib/org.js";
 import { ukcpFeeItem } from "../lib/reaccreditation.js";
 import { asRefundPolicy, type RefundPolicy } from "../lib/event-refund.js";
@@ -16,7 +19,10 @@ import { stripeCanRefund } from "./events-cancel.js";
 import { bookingTerms, type SystemEmailKey } from "../lib/system-email-templates.js";
 import { loadEventForEmail } from "./event-reminders.js";
 import { canSignIn } from "./member-archive.js";
+import { consume } from "./rate-limit.js";
 import { resolveSystemEmail, sendSystemEmail } from "./system-emails.js";
+import type { SendResult } from "./email.js";
+import { SUPPRESSED_DETAIL } from "./ses.js";
 
 // The three emails that follow money: a booking confirmation, a receipt for a
 // gift or a one-off purchase, and a notice when the office refunds something in
@@ -75,25 +81,64 @@ export type PaymentEmailRetry =
  * the webhook over a mail fault risks Stripe disabling the endpoint during the
  * very outage the retries exist for.
  *
- * 🛑 ONLY A TRANSIENT FAULT. `not_configured` is the beta's ordinary state
- * (email dormant until the SES keys are set), and queueing it would fill the
- * queue with sends that cannot happen; the claim is released and the next real
- * delivery tries again.
+ * 🛑 NEVER FOR A LISTED ADDRESS. The do-not-email list will refuse it again, so
+ * staff are told instead. Every other failure is retried, an SES refusal
+ * included: a bad key or paused sending is put right within minutes. `not_configured` is the beta's ordinary state (email
+ * dormant until the SES keys are set), and queueing it would fill the queue with
+ * sends that cannot happen; the claim is released and the next real delivery
+ * tries again.
+ *
+ * 🛑 THE JOB NEVER QUEUES ANOTHER JOB. A send that fails inside one throws, so
+ * pg-boss retries that job and its `retryLimit` is the end of it.
  */
-async function queueRetry(retry: PaymentEmailRetry | undefined, reason: string): Promise<void> {
-  if (!retry || reason !== "error") return;
+type Attempt = { lastAttempt: boolean };
+const inRetryJob = new AsyncLocalStorage<Attempt>();
+
+async function afterFailedSend(args: { memberId: string; kind: string; retry?: PaymentEmailRetry }, subject: string, result: Extract<SendResult, { ok: false }>): Promise<void> {
+  if (result.reason !== "error") return;
+  const listed = result.detail === SUPPRESSED_DETAIL;
+  const job = inRetryJob.getStore();
+  if (!listed) {
+    if (job && !job.lastAttempt) throw new Error(`payment email ${args.kind}: ${result.detail ?? "send failed"}`);
+    if (!job) {
+      if (!args.retry) return;
+      try {
+        const { enqueuePaymentEmailRetry } = await import("./jobs.js");
+        await enqueuePaymentEmailRetry(args.retry);
+      } catch {
+        // The queue being unreachable must not fail a settlement either. The claim
+        // is released whatever happens here, so a later delivery still re-sends.
+      }
+      return;
+    }
+  }
+  await tellStaffUnsent(args.memberId, args.kind, subject, listed ? "their address is on the do-not-email list" : "every attempt to send it failed");
+  // The job's last attempt fails too, so monitoring counts it: the notice above
+  // goes by the same email service and may not arrive.
+  if (job && !listed) throw new Error(`payment email ${args.kind}: ${result.detail ?? "send failed"}`);
+}
+
+/** Once per email: the success page and Stripe's redelivery both ask. */
+async function tellStaffUnsent(memberId: string, kind: string, subject: string, why: string): Promise<void> {
   try {
-    const { enqueuePaymentEmailRetry } = await import("./jobs.js");
-    await enqueuePaymentEmailRetry(retry);
-  } catch {
-    // The queue being unreachable must not fail a settlement either. The claim
-    // is released whatever happens here, so a later delivery still re-sends.
+    if (!(await consume(`payment-email-unsent:${memberId}:${kind}`, 1, 2 * 24 * 60 * 60))) return;
+    const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, memberId)).limit(1);
+    const { noticeText, sendStaffNotice } = await import("./staff-change-notice.js");
+    const name = noticeText(m ? nameOf(m) : "") || "a member";
+    await sendStaffNotice({ headline: "A payment email couldn’t be sent", what: `“${subject}” couldn’t be emailed to ${name}: ${why}.`, at: new Date() });
+  } catch (e) {
+    console.error(`[payment-emails] staff not told of an unsent email (${e instanceof Error ? e.message : String(e)})`);
   }
 }
 
 /** The job body: re-run the send that failed. Exported for the runner and for
- *  the tests — the queue itself is a no-op under vitest (services/jobs.ts). */
-export async function runPaymentEmailRetry(retry: PaymentEmailRetry): Promise<Outcome> {
+ *  the tests — the queue itself is a no-op under vitest (services/jobs.ts).
+ *  Throws while the send still fails, the last attempt included. */
+export async function runPaymentEmailRetry(retry: PaymentEmailRetry, attempt: Attempt = { lastAttempt: false }): Promise<Outcome> {
+  return inRetryJob.run(attempt, () => resend(retry));
+}
+
+async function resend(retry: PaymentEmailRetry): Promise<Outcome> {
   switch (retry.fn) {
     case "booking":
       return sendBookingConfirmation(retry.ticketContributionId, retry.donationContributionId);
@@ -121,7 +166,7 @@ export async function runPaymentEmailRetry(retry: PaymentEmailRetry): Promise<Ou
  * between claim and send; `sendSystemEmail` resolves them again, which is one
  * extra read of the override table.
  *
- * `retry` is what a TRANSIENT failure is re-tried with (see `queueRetry`).
+ * `retry` is what a failure is re-tried with (see `afterFailedSend`).
  */
 async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKey; kind: string; vars: Record<string, string>; ctaUrl?: string | null; retry?: PaymentEmailRetry }): Promise<Outcome> {
   const { subject, email } = await resolveSystemEmail(args.key, { vars: args.vars, ctaUrl: args.ctaUrl });
@@ -140,7 +185,7 @@ async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKe
   // the whole of it: the job re-enters here and would find its own claim if the
   // row were still standing.
   await db.delete(memberCommunications).where(eq(memberCommunications.id, claimed[0].id));
-  await queueRetry(args.retry, result.reason);
+  await afterFailedSend(args, subject, result);
   return "not_sent";
 }
 

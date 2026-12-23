@@ -11,6 +11,7 @@ import { depositArticle } from "../../../../../services/doi.js";
 export const prerender = false;
 
 type Body = {
+  buildId?: unknown;
   reason?: string;
   keepUploaded?: unknown;
   metadata?: {
@@ -67,6 +68,7 @@ function readKeepUploaded(raw: unknown): ("pdf" | "jats" | "html")[] {
 export const POST: APIRoute = jsonRoute(async ({ params, request, locals }) => {
   const body = (await request.json().catch(() => ({}))) as Body;
   const result = await commitArticleRebuild(locals.actor, params.id!, {
+    buildId: str(body.buildId) ?? "",
     reason: body.reason ?? "",
     metadata: readMetadata(body.metadata),
     keepUploaded: readKeepUploaded(body.keepUploaded),

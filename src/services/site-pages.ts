@@ -21,7 +21,7 @@ import { pageIdsUnderPage, pageIdsUnderSection, pageMenuName } from "../lib/site
 import { planAddresses, type AddressChange } from "../lib/page-address.js";
 import { parseOfflineSections, serialiseOfflineSections, type AppSectionKey } from "../lib/site-sections.js";
 import { recordAudit } from "./audit.js";
-import { assertAddressFree, assertAddressesFree, assertKeyKeepsForward, auditAddresses, auditDroppedForwards, invalidateLivePathsCache, livePagePaths, writeAddresses, type DroppedForward } from "./site-addresses.js";
+import { assertAddressFree, assertMayActOnJournalPage, assertAddressesFree, assertKeyKeepsForward, auditAddresses, auditDroppedForwards, invalidateLivePathsCache, livePagePaths, writeAddresses, type DroppedForward } from "./site-addresses.js";
 import { placePageInNav } from "./site-nav-edit.js";
 import { invalidateFooterCache } from "./site-nav-read.js";
 import { assertFitsTopMenu, assertNotInNav, invalidateNavCache, invalidateRailCache, menuAddressNodes, navSubtree, pageInNav, releasePageFromNav } from "./site-nav.js";
@@ -81,7 +81,7 @@ const toSummary = (row: typeof sitePages.$inferSelect): PageSummary => {
  * a superadmin holds both). A page keyed for a role's home (lib/role-homes.ts:
  * the Circular's) is that role's too, to read and to change. Every other page
  * is Website's. Moving, deleting and creating stay Website's (`assertSection`
- * below).
+ * below), and moving or deleting a journal page needs Journal as well.
  *
  * An id that names no page answers as a Website page would, so a refusal
  * never says whether the page exists.
@@ -105,9 +105,11 @@ const isHomePage = (actor: Actor, row: { systemKey: string | null }): boolean =>
  * 🛑 A JOURNAL ADMIN'S UNPUBLISH OR PUBLISH TAKES ONLY JOURNAL PAGES WITH IT.
  * A page filed under a journal page in the menu goes off and comes back with
  * it; one that is not the journal's is Website's to take off, so a caller
- * without Website is refused rather than carrying it.
+ * without Website is refused rather than carrying it. Nor does a caller without
+ * Journal carry a journal page, whatever else they may change.
  */
-function assertCarriesOnlyWhatItMay(actor: Actor, carried: { slug: string; systemKey: string | null }[]): void {
+export async function assertCarriesOnlyWhatItMay(actor: Actor, carried: { id: string; slug: string; systemKey: string | null }[], act: string): Promise<void> {
+  for (const p of carried) await assertMayActOnJournalPage(actor, p, act);
   if (roleCan(actor, "website", "write")) return;
   if (carried.some((p) => !isJournalPage(p.slug) && !isHomePage(actor, p))) {
     throw new ServiceError("forbidden", "Pages that are not yours to change are filed under this one in the menu, so a Website editor takes it off the site or puts it back.");
@@ -266,42 +268,45 @@ export async function saveDraft(
 ): Promise<PageDetail> {
   await assertPageAccess(actor, id, "write");
   if (!isUuid(id)) throw new ServiceError("not_found", "That page no longer exists");
-  const [existing] = await db.select().from(sitePages).where(eq(sitePages.id, id)).limit(1);
-  if (!existing) throw new ServiceError("not_found", "That page no longer exists");
+  const [row] = await db.transaction(async (tx) => {
+    // Hold the row lock through the token check and write so two editors
+    // cannot both save the same revision. Compare at the millisecond precision
+    // of the browser's ISO token, even when the database holds microseconds.
+    const [existing] = await tx.select().from(sitePages).where(eq(sitePages.id, id)).for("update");
+    if (!existing) throw new ServiceError("not_found", "That page no longer exists");
 
-  // Last write wins is fine for one editor and silent data loss for two, and
-  // this section exists so several people can edit the site. The client sends
-  // back the `updatedAt` it loaded; if the row has moved since, somebody else
-  // saved and this save is refused rather than quietly overwriting them.
-  if (input.expectedUpdatedAt && input.expectedUpdatedAt !== existing.updatedAt.toISOString()) {
-    throw new ServiceError(
-      "invalid",
-      "Somebody else has saved this page since you opened it. Copy anything you want to keep, then reload to see their version.",
-    );
-  }
+    if (input.expectedUpdatedAt && input.expectedUpdatedAt !== existing.updatedAt.toISOString()) {
+      throw new ServiceError(
+        "invalid",
+        "Somebody else has saved this page since you opened it. Copy anything you want to keep, then reload to see their version.",
+      );
+    }
 
-  // 🛑 THE ADDRESS IS NOT PART OF THE DRAFT, and saveDraft will not change it.
-  // "Save draft" is the "nothing is public yet" button, and an address saved
-  // with it would move the LIVE page and start forwarding the old one. There is
-  // only one live address, so a page cannot hold a draft one without serving
-  // two: moving is its own deliberate act, `movePage` below.
+    // 🛑 THE ADDRESS IS NOT PART OF THE DRAFT, and saveDraft will not change it.
+    // "Save draft" is the "nothing is public yet" button, and an address saved
+    // with it would move the LIVE page and start forwarding the old one. There is
+    // only one live address, so a page cannot hold a draft one without serving
+    // two: moving is its own deliberate act, `movePage` below.
 
-  const content = sanitizeContent(parsePageContent(input.content));
-  if (!content.heading.trim()) throw new ServiceError("invalid", "Give the page a heading");
+    const content = sanitizeContent(parsePageContent(input.content));
+    if (!content.heading.trim()) throw new ServiceError("invalid", "Give the page a heading");
+
+    // Advance the client-visible token on every save, even if the clock
+    // has not advanced since the stored timestamp.
+    return tx.update(sitePages)
+      .set({ draft: content, updatedAt: sql`greatest(clock_timestamp(), ${sitePages.updatedAt} + interval '1 millisecond')`, updatedBy: actor?.id ?? null })
+      .where(eq(sitePages.id, id))
+      .returning();
+  });
 
   // A person's draft save is NOT audited. A draft is private working state, and
   // an entry per auto-save would bury the two that matter (published, deleted).
   // 🛑 A KEY'S IS: everything an agent writes is audited,
   // by whichever route it came.
-  const [row] = await db
-    .update(sitePages)
-    .set({ draft: content, updatedAt: new Date(), updatedBy: actor?.id ?? null })
-    .where(eq(sitePages.id, id))
-    .returning();
   if (actor?.viaKey) await recordAudit({ actor, action: "website.page_draft_changed", subjectLabel: `/${row!.slug}`, detail: { pageId: id } });
   return {
     ...toSummary(row!),
-    draft: content,
+    draft: row!.draft,
     published: row!.published ? parsePageContent(row!.published) : null,
   };
 }
@@ -471,7 +476,7 @@ export async function publishPage(actor: Actor, id: string, from: PublishFrom = 
   // The header draws a top-menu page under the name these words give it.
   if (await pageInNav(id)) assertFitsTopMenu(pageMenuName(words.title, words.heading, existing.slug));
   const now = new Date();
-  assertCarriesOnlyWhatItMay(actor, await db.select({ slug: sitePages.slug, systemKey: sitePages.systemKey }).from(sitePages).where(eq(sitePages.unpublishedWithPageId, id)));
+  await assertCarriesOnlyWhatItMay(actor, await db.select({ id: sitePages.id, slug: sitePages.slug, systemKey: sitePages.systemKey }).from(sitePages).where(eq(sitePages.unpublishedWithPageId, id)), "Putting it back on the site");
 
   // 🛑 AND THE PAGES THAT CAME OFF WITH IT GO BACK, AND ONLY THOSE. A page the
   // office had already unpublished before the section went is not in this list,
@@ -553,7 +558,7 @@ export async function unpublishPage(actor: Actor, id: string): Promise<PageDetai
   // listed by name before the press.
   const carried = await pagesUnderPage(id);
   const alsoOff = carried.filter((p) => p.published);
-  assertCarriesOnlyWhatItMay(actor, alsoOff);
+  await assertCarriesOnlyWhatItMay(actor, alsoOff, "Taking it off the site");
   const [row] = await db
     .update(sitePages)
     .set({ lastPublished: keepWhatWasLive(), published: null, unpublishedWithPageId: null, unpublishedWithSection: null, updatedAt: new Date(), updatedBy: actor?.id ?? null })
@@ -665,6 +670,7 @@ export async function deletePage(actor: Actor, id: string): Promise<void> {
   assertSection(actor, "website", "write");
   const [existing] = await db.select({ slug: sitePages.slug, systemKey: sitePages.systemKey }).from(sitePages).where(eq(sitePages.id, id)).limit(1);
   if (!existing) throw new ServiceError("not_found", "That page no longer exists");
+  await assertMayActOnJournalPage(actor, { id, slug: existing.slug }, "Deleting it");
   // 🛑 A PAGE WITH A SYSTEM KEY IS WHAT A ROLE'S HOME DEPENDS ON (lib/role-homes.ts):
   // deleting it and making another would not carry the key. Folders' rule
   // (`assertNotSystem`); nothing here ever sets or clears the key.

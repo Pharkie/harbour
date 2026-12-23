@@ -9,10 +9,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 process.env.STORAGE_DIR = mkdtempSync(join(tmpdir(), "harbour-member-photo-"));
 
 // A delete that can be made to fail, over the real storage for everything else.
-const storage = vi.hoisted(() => ({ failKey: null as string | null }));
+const storage = vi.hoisted(() => ({ failKeys: [] as string[] }));
 vi.mock("../../src/services/storage.js", async (orig) => {
   const real = await orig<typeof import("../../src/services/storage.js")>();
-  return { ...real, deleteObject: async (...a: Parameters<typeof real.deleteObject>) => (a[0] === storage.failKey ? false : real.deleteObject(...a)) };
+  return { ...real, deleteObject: async (...a: Parameters<typeof real.deleteObject>) => (storage.failKeys.includes(a[0]) ? false : real.deleteObject(...a)) };
 });
 
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
@@ -40,7 +40,7 @@ describe.skipIf(!hasDb)("member profile photo: a failed storage delete (integrat
 
   beforeEach(async () => {
     await resetDb();
-    storage.failKey = null;
+    storage.failKeys = [];
     await db.insert(schema.members).values({ id, email: "ph@example.org", firstName: "Pat", lastName: "Hoto" });
   });
 
@@ -48,10 +48,10 @@ describe.skipIf(!hasDb)("member profile photo: a failed storage delete (integrat
     const oldKey = `members/${id}/avatar.jpg`;
     expect(await store.putObject(oldKey, new Uint8Array(PNG), "image/jpeg")).toBe(true);
     await db.update(schema.members).set({ avatarPath: oldKey }).where(eq(schema.members.id, id));
-    storage.failKey = oldKey;
+    storage.failKeys = [oldKey];
     expect(await photo.uploadMemberPhoto(self as never, id, new Uint8Array(PNG), "image/png")).toEqual({ ok: false, reason: "storage" });
     expect(await path()).toBe(oldKey);
-    storage.failKey = null;
+    storage.failKeys = [];
     expect(await store.getObject(oldKey)).not.toBeNull();
     expect(await store.getObject(`members/${id}/avatar.png`), "the new object was left behind").toBeNull();
     expect(await photo.uploadMemberPhoto(self as never, id, new Uint8Array(PNG), "image/png")).toEqual({ ok: true });
@@ -59,13 +59,33 @@ describe.skipIf(!hasDb)("member profile photo: a failed storage delete (integrat
     expect(await store.getObject(oldKey)).toBeNull();
   });
 
+  it("reports the stranded key when rollback of the new photo also fails", async () => {
+    const oldKey = `members/${id}/avatar.jpg`;
+    const newKey = `members/${id}/avatar.png`;
+    expect(await store.putObject(oldKey, new Uint8Array(PNG), "image/jpeg")).toBe(true);
+    await db.update(schema.members).set({ avatarPath: oldKey }).where(eq(schema.members.id, id));
+    storage.failKeys = [oldKey, newKey];
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await photo.uploadMemberPhoto(self as never, id, new Uint8Array(PNG), "image/png")).toEqual({ ok: false, reason: "storage" });
+      expect(await path()).toBe(oldKey);
+      expect(await store.getObject(newKey)).not.toBeNull();
+      expect(error).toHaveBeenCalledWith(`[member-photo] Rollback failed; stranded storage key: ${newKey}`);
+    } finally {
+      error.mockRestore();
+      storage.failKeys = [];
+      await store.deleteObject(newKey, { everywhere: true });
+      await store.deleteObject(oldKey, { everywhere: true });
+    }
+  });
+
   it("🛑 remove: reports storage and keeps the column when the delete fails", async () => {
     expect(await photo.uploadMemberPhoto(self as never, id, new Uint8Array(PNG), "image/png")).toEqual({ ok: true });
     const key = await path();
-    storage.failKey = key;
+    storage.failKeys = [key!];
     expect(await photo.removeMemberPhoto(self as never, id)).toBe("storage");
     expect(await path()).toBe(key);
-    storage.failKey = null;
+    storage.failKeys = [];
     expect(await photo.removeMemberPhoto(self as never, id)).toBe("removed");
     expect(await path()).toBeNull();
   });

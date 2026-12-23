@@ -207,7 +207,7 @@ async function notifyStaffOfApplication(application: FreeYearApplication): Promi
     .where(eq(members.id, application.memberId))
     .limit(1);
   if (!applicant) return;
-  await sendSystemEmail(
+  const { result } = await sendSystemEmail(
     "membership-application-review",
     to.map((s) => s.email),
     {
@@ -223,6 +223,9 @@ async function notifyStaffOfApplication(application: FreeYearApplication): Promi
       ctaUrl: `${baseUrl()}/admin/people/${application.memberId}/approve`,
     },
   );
+  // Counted, never named: the log holds no addresses.
+  if (!result.ok) console.error(`[free-year] staff not told of an application (${result.reason})`);
+  else if (result.dropped?.length) console.error(`[free-year] ${result.dropped.length} of ${to.length} staff not told of an application (do-not-email list)`);
 }
 
 /**
@@ -506,7 +509,7 @@ export async function approveFreeYear(actor: Actor, memberId: string, now: Date 
 
   const freeUntil = introductoryEnd(now, row.freeMonths!);
 
-  await db
+  const [approved] = await db
     .update(memberships)
     .set({
       status: "active",
@@ -524,7 +527,15 @@ export async function approveFreeYear(actor: Actor, memberId: string, now: Date 
       introductoryDeclinedReason: null,
       updatedAt: now,
     })
-    .where(eq(memberships.id, row.membershipId));
+    .where(and(
+      eq(memberships.id, row.membershipId),
+      eq(memberships.memberId, memberId),
+      eq(memberships.tierId, row.tierId),
+      eq(memberships.status, "pending"),
+      isNull(memberships.stripeSubscriptionId),
+    ))
+    .returning({ id: memberships.id });
+  if (!approved) throw new ServiceError("invalid", "This membership has changed. Reload it before approving a free year.");
 
   await recordAudit({
     actor,

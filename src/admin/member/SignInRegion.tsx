@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 
 import { rolesLabel, type StaffRole } from "../../lib/capabilities";
 import { asFullRecord, type AdminMemberRecord } from "../../lib/member-admin";
+import { listedBecause } from "../../lib/suppression";
 import { linkLifetime } from "../../lib/reset-links";
 import { CopyButton } from "../CopyButton";
 import type { AdminMemberFull, Me } from "../data";
@@ -58,12 +59,13 @@ export function useSignIn(id: string | undefined, setFull: SetFull, confirm: Con
     setPwMsg(null);
     try {
       const r = await fetch(`/api/members/${id}/password`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ route }) });
-      const d: { ok?: boolean; error?: string; emailed?: boolean; withheld?: boolean; email?: string; purpose?: "reset" | "set-password" } = await r.json();
+      const d: { ok?: boolean; error?: string; emailed?: boolean; withheld?: boolean; suppressed?: "bounce" | "complaint" | "manual" | null; email?: string; purpose?: "reset" | "set-password" } = await r.json();
       if (!r.ok || !d.ok) throw new Error(d.error ?? `HTTP ${r.status}`);
       // A failed send must not read as sent: staff would leave the member on
       // the phone waiting for mail that never comes. The link was still
       // issued, so the copy control beside it is the way through.
-      setPwMsg(d.withheld ? "Email is limited to staff here, so nothing was sent. Use Copy password reset link instead." : d.emailed ? `✓ Reset link emailed to ${d.email}. Expires in ${linkLifetime(d.purpose ?? "reset")}.` : "Couldn’t send the link. Use Copy password reset link instead.");
+      const refused = d.suppressed ? `${d.email} ${listedBecause(d.suppressed)}, so nothing was sent to it.` : null;
+      setPwMsg(refused ? `${refused} Use Copy password reset link instead.` : d.withheld ? "Email is limited to staff here, so nothing was sent. Use Copy password reset link instead." : d.emailed ? `✓ Reset link emailed to ${d.email}. Expires in ${linkLifetime(d.purpose ?? "reset")}.` : "Couldn’t send the link. Use Copy password reset link instead.");
     } catch (e) {
       setPwMsg(e instanceof Error ? e.message : "Couldn’t create a reset link.");
     } finally {

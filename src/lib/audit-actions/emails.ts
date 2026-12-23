@@ -32,6 +32,8 @@ export const EMAILS_AUDIT_ACTIONS = [
   "campaign.unscheduled",
   "campaign.template_saved",
   "email.test_sent",
+  /** A key put an image into a draft (services/mcp-emails.ts). */
+  "email.image_added",
   // A draft or a saved template deleted for good, in Harbour or by a key once
   // its owner allowed it.
   "campaign.draft_deleted",
@@ -70,6 +72,7 @@ export const EMAILS_AUDIT_LABELS: Record<EmailsAuditAction, string> = {
   "campaign.draft_deleted": "Deleted a draft email",
   "campaign.template_deleted": "Deleted an email template",
   "email.test_sent": "Sent a test email",
+  "email.image_added": "Added an image to a draft email",
   "campaign.sent": "Sent an email",
   "campaign.scheduled": "Scheduled an email",
   "campaign.call_withdrawn": "Took a call's email off its schedule",
@@ -95,6 +98,7 @@ export const EMAILS_AUDIT_KIND: Record<EmailsAuditAction, AuditKind> = {
   "campaign.draft_deleted": "emails",
   "campaign.template_deleted": "emails",
   "email.test_sent": "emails",
+  "email.image_added": "emails",
   "campaign.sent": "emails",
   "campaign.scheduled": "emails",
   "campaign.call_withdrawn": "emails",

@@ -6,10 +6,10 @@ import { nameOf } from "../lib/member-name.js";
 import { recordAudit } from "./audit.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 import { currentMembershipFirst } from "./membership-check.js";
-import { recordTierChange } from "./membership-tier-history.js";
+import { recordTierChange, type TierHistoryTx } from "./membership-tier-history.js";
 import { MEMBERSHIP_GRACE_DAYS } from "./lapse-memberships.js";
 import { NO_PENDING_MOVE } from "./pending-tier-columns.js";
-import { isStripeConfigured, updateSubscriptionTier } from "./stripe.js";
+import { closeEarlierMembershipCheckout, isStripeConfigured, updateSubscriptionTier } from "./stripe.js";
 
 // A staff move OFF a student tier waits for the renewal date
 // (`changeMembershipTier` schedules it). The membership keeps `pending_tier_id`
@@ -44,9 +44,20 @@ export type AppliedMove = { memberId: string; fromName: string; toName: string }
  * a destination withdrawn meanwhile drops the move.
  */
 export async function applyPendingTierMove(membershipId: string, opts: { actor?: Actor; now?: Date } = {}): Promise<AppliedMove | null> {
+  const result = await db.transaction((tx) => applyPendingTierMoveInTransaction(tx, membershipId, opts));
+  return completePendingTierMove(result);
+}
+
+type MoveResult =
+  | { kind: "dropped"; memberId: string; toName: string }
+  | (AppliedMove & { kind: "moved"; actor: Actor; subscriptionId: string | null; stripePriceId: string | null });
+
+/** The tier and its history commit together, including when a paid Checkout
+ *  first attaches the subscription. Stripe and audit follow the commit. */
+export async function applyPendingTierMoveInTransaction(tx: TierHistoryTx, membershipId: string, opts: { actor?: Actor; now?: Date; expectedPendingId?: string } = {}): Promise<MoveResult | null> {
   const now = opts.now ?? new Date();
   const to = membershipTiers;
-  const [row] = await db
+  const [row] = await tx
     .select({
       memberId: memberships.memberId,
       subscriptionId: memberships.stripeSubscriptionId,
@@ -54,58 +65,63 @@ export async function applyPendingTierMove(membershipId: string, opts: { actor?:
       fromTierId: memberships.tierId,
     })
     .from(memberships)
-    .where(and(eq(memberships.id, membershipId), isNotNull(memberships.pendingTierId)))
+    .where(and(eq(memberships.id, membershipId), isNotNull(memberships.pendingTierId), opts.expectedPendingId ? eq(memberships.pendingTierId, opts.expectedPendingId) : undefined))
+    .for("update")
     .limit(1);
   if (!row?.pendingId) return null;
   // Already on it (a path that wrote the tier itself): nothing left to move.
   if (row.pendingId === row.fromTierId) {
-    await db.update(memberships).set(NO_PENDING_MOVE).where(and(eq(memberships.id, membershipId), eq(memberships.pendingTierId, row.pendingId)));
+    await tx.update(memberships).set(NO_PENDING_MOVE).where(and(eq(memberships.id, membershipId), eq(memberships.pendingTierId, row.pendingId)));
     return null;
   }
   const [[from], [dest]] = await Promise.all([
-    db.select({ name: membershipTiers.name }).from(membershipTiers).where(eq(membershipTiers.id, row.fromTierId)).limit(1),
-    db.select({ name: to.name, stripePriceId: to.stripePriceId, active: to.active, archivedAt: to.archivedAt }).from(to).where(eq(to.id, row.pendingId)).limit(1),
+    tx.select({ name: membershipTiers.name }).from(membershipTiers).where(eq(membershipTiers.id, row.fromTierId)).limit(1),
+    tx.select({ name: to.name, stripePriceId: to.stripePriceId, active: to.active, archivedAt: to.archivedAt }).from(to).where(eq(to.id, row.pendingId)).limit(1),
   ]);
   if (!from || !dest) return null;
   // A tier withdrawn since the move was made receives nobody: the move is
   // dropped and they stay where they are, for the office to see.
   if (!dest.active || dest.archivedAt != null) {
-    const cleared = await db
+    const cleared = await tx
       .update(memberships)
       .set(NO_PENDING_MOVE)
       .where(and(eq(memberships.id, membershipId), eq(memberships.pendingTierId, row.pendingId)))
       .returning({ id: memberships.id });
-    if (cleared.length) await recordAudit({ actor: null, action: "member.tier_move_dropped", subjectId: row.memberId, detail: { to: dest.name, why: "the tier is no longer offered" } });
-    return null;
+    return cleared.length ? { kind: "dropped", memberId: row.memberId, toName: dest.name } : null;
   }
 
   const actor = opts.actor ?? SYSTEM;
   const context = opts.actor ? `${from.name} → ${dest.name}, moved ahead of the renewal date.` : `${from.name} → ${dest.name}, as scheduled, at their renewal.`;
-  const moved = await db.transaction(async (tx) => {
-    // Guarded on the pending id, so two deliveries cannot both move them.
-    const rows = await tx
-      .update(memberships)
-      .set({ tierId: row.pendingId!, ...NO_PENDING_MOVE, updatedAt: now })
-      .where(and(eq(memberships.id, membershipId), eq(memberships.pendingTierId, row.pendingId!)))
-      .returning({ id: memberships.id });
-    if (!rows.length) return false;
-    await recordTierChange(tx, actor, { memberId: row.memberId, membershipId, fromTierId: row.fromTierId, toTierId: row.pendingId!, reason: "change", context, changedAt: now });
-    return true;
-  });
-  if (!moved) return null;
+  // Guarded on the pending id, so two deliveries cannot both move them.
+  const rows = await tx
+    .update(memberships)
+    .set({ tierId: row.pendingId, ...NO_PENDING_MOVE, updatedAt: now })
+    .where(and(eq(memberships.id, membershipId), eq(memberships.pendingTierId, row.pendingId)))
+    .returning({ id: memberships.id });
+  if (!rows.length) return null;
+  await recordTierChange(tx, actor, { memberId: row.memberId, membershipId, fromTierId: row.fromTierId, toTierId: row.pendingId, reason: "change", context, changedAt: now });
+  return { kind: "moved", memberId: row.memberId, fromName: from.name, toName: dest.name, actor, subscriptionId: row.subscriptionId, stripePriceId: dest.stripePriceId };
+}
 
-  const detail: Record<string, string> = { from: from.name, to: dest.name, scheduled: "applied" };
+/** Record the consequences of a committed move, outside its transaction. */
+export async function completePendingTierMove(result: MoveResult | null): Promise<AppliedMove | null> {
+  if (!result) return null;
+  if (result.kind === "dropped") {
+    await recordAudit({ actor: null, action: "member.tier_move_dropped", subjectId: result.memberId, detail: { to: result.toName, why: "the tier is no longer offered" } });
+    return null;
+  }
+  const detail: Record<string, string> = { from: result.fromName, to: result.toName, scheduled: "applied" };
   // Re-sent at the renewal too: a swap Stripe refused at scheduling is mended
   // for the year after, and one it took is unchanged (no proration).
-  if (row.subscriptionId && dest.stripePriceId && isStripeConfigured()) {
+  if (result.subscriptionId && result.stripePriceId && isStripeConfigured()) {
     try {
-      await updateSubscriptionTier(row.subscriptionId, dest.stripePriceId);
+      await updateSubscriptionTier(result.subscriptionId, result.stripePriceId);
     } catch (e) {
       detail.stripe = e instanceof Error ? e.message : "refused";
     }
   }
-  await recordAudit({ actor, action: "member.tier_changed", subjectId: row.memberId, detail });
-  return { memberId: row.memberId, fromName: from.name, toName: dest.name };
+  await recordAudit({ actor: result.actor, action: "member.tier_changed", subjectId: result.memberId, detail });
+  return { memberId: result.memberId, fromName: result.fromName, toName: result.toName };
 }
 
 /** Every waiting move whose renewal has been paid. One membership when
@@ -202,11 +218,26 @@ export async function takeBackMove(membershipId: string, pendingId: string): Pro
   return cleared.length > 0;
 }
 
+/**
+ * 🛑 THE MEMBER'S OPEN MEMBERSHIP CHECKOUT IS CLOSED BEFORE STAFF MOVE, OR TAKE
+ * BACK A MOVE OF, THEIR TIER, as `startJoin` closes one before opening another.
+ * Left open (Renew now, say), paying it would write its tier over the change
+ * with no tier-change row. One paid meanwhile has just been settled, so what
+ * the caller read is stale: refuse, and the next try reads the settled record.
+ * Stripe unreachable says nothing about the page.
+ */
+export async function closeOpenCheckoutOrRefuse(memberId: string): Promise<void> {
+  const earlier = await closeEarlierMembershipCheckout(memberId);
+  if (earlier === "paid") throw new ServiceError("invalid", "They had just paid for their membership, so their record has changed. Open it again and check the tier before changing it.");
+  if (earlier === "unknown") throw new ServiceError("invalid", "Stripe could not be reached to close their open payment page. Try again shortly.");
+}
+
 /** Take back a waiting move: they stay on their tier, and the subscription goes
  *  back to the Price it was on (no proration), so the renewal bills what it
  *  always did. */
 export async function cancelPendingTierMove(actor: Actor, memberId: string, opts: { now?: Date } = {}): Promise<{ fromTier: string; toTier: string; summary: string }> {
   assertSection(actor, "people", "write");
+  await closeOpenCheckoutOrRefuse(memberId);
   const w = await waitingMove(memberId, opts.now ?? new Date());
   if (!(await takeBackMove(w.membershipId, w.pendingId))) throw new ServiceError("invalid", "That change has already been made.");
   const backTo = w.priorPriceId ?? w.fromPriceId;

@@ -17,7 +17,7 @@ describe("stripe — configuration", () => {
 describe("planSettlement — one-off contributions (checkout.session.completed, payment mode)", () => {
   it("settles the contribution named in metadata, capturing the payment intent", () => {
     const s = planSettlement(event("checkout.session.completed", { mode: "payment", payment_status: "paid", metadata: { contributionId: "c1" }, payment_intent: "pi_123", amount_total: 5500 }));
-    expect(s).toEqual({ kind: "settle_contribution", contributionId: "c1", paymentIntentId: "pi_123", invoiceId: null, customerEmail: null, customerName: null, amountTotalPennies: 5500 });
+    expect(s).toEqual({ kind: "settle_contribution", contributionId: "c1", paymentIntentId: "pi_123", invoiceId: null, customerEmail: null, customerName: null, amountTotalPennies: 5500, currency: null });
   });
 
   it("carries the checkout email/name so a guest purchase can attach to an account", () => {
@@ -59,9 +59,17 @@ describe("planSettlement — one-off contributions (checkout.session.completed, 
     expect(s).toMatchObject({ alsoContributionIds: ["gift1"] });
   });
 
-  it("falls back to client_reference_id when metadata has no contributionId", () => {
+  it("takes the id from metadata only: client_reference_id, which anyone can set on a Payment Link, names nothing", () => {
     const s = planSettlement(event("checkout.session.completed", { mode: "payment", payment_status: "paid", client_reference_id: "c2", payment_intent: "pi_9" }));
-    expect(s).toMatchObject({ kind: "settle_contribution", contributionId: "c2" });
+    expect(s.kind).toBe("ignore");
+    const sub = planSettlement(event("checkout.session.completed", { mode: "subscription", subscription: "sub_1", client_reference_id: "m2" }));
+    expect(sub).toMatchObject({ kind: "activate_membership", memberId: null });
+  });
+
+  it("carries what the Session charged, null when Stripe sent none, for the applier to compare", () => {
+    expect(planSettlement(event("checkout.session.completed", { mode: "payment", payment_status: "paid", metadata: { contributionId: "c1" }, amount_total: 4500, currency: "gbp" }))).toMatchObject({ amountTotalPennies: 4500, currency: "gbp" });
+    expect(planSettlement(event("checkout.session.completed", { mode: "payment", payment_status: "paid", metadata: { contributionId: "c1" } }))).toMatchObject({ amountTotalPennies: null, currency: null });
+    expect(planSettlement(event("checkout.session.completed", { mode: "subscription", subscription: "sub_1", metadata: { memberId: "m1", tierId: "t1" }, amount_total: 6000, currency: "gbp" }))).toMatchObject({ amountTotalPennies: 6000, currency: "gbp" });
   });
 
   it("reads the id out of an expanded payment_intent object", () => {
@@ -92,6 +100,10 @@ describe("planSettlement — subscriptions", () => {
       rejoinMemberId: null,
       rejoinMarketingOptIn: false,
       occurredAt: new Date(1_756_000_000_000),
+      amountTotalPennies: null,
+      currency: null,
+      owedPennies: null,
+      owedCurrency: null,
     });
   });
 
@@ -194,7 +206,7 @@ describe("planSettlement — subscriptions", () => {
   it("flags a failed renewal payment", () => {
     const s = planSettlement(event("invoice.payment_failed", { id: "in_3", subscription: "sub_1" }));
     expect(s.kind).toBe("payment_failed");
-    if (s.kind === "payment_failed") expect(s.subscriptionId).toBe("sub_1");
+    expect(s).toMatchObject({ subscriptionId: "sub_1", invoiceId: "in_3" });
   });
 
   it("ignores a failed invoice with no subscription", () => {
@@ -258,6 +270,20 @@ describe("planSettlement — a renewal waiting on the member's bank (3D Secure)"
     // Only a subscription invoice is a membership renewal. A one-off invoice
     // needing authentication is not a state Harbour can produce.
     expect(planSettlement(event("invoice.payment_action_required", { id: "in_5" })).kind).toBe("ignore");
+  });
+});
+
+describe("payment disputes", () => {
+  const fields = { id: "du_1", payment_intent: "pi_1", amount: 5000, currency: "gbp" };
+  it("distinguishes an opening, a win and a loss", () => {
+    expect(planSettlement(event("charge.dispute.created", fields))).toEqual({
+      kind: "record_dispute", disputeId: "du_1", paymentIntentId: "pi_1", amountPennies: 5000, outcome: "open",
+    });
+    for (const status of ["won", "lost"]) {
+      expect(planSettlement(event("charge.dispute.closed", { ...fields, status }))).toMatchObject({ kind: "record_dispute", outcome: status });
+    }
+    expect(planSettlement(event("charge.dispute.closed", { ...fields, status: "unknown" })).kind).toBe("ignore");
+    expect(planSettlement(event("charge.dispute.created", { ...fields, payment_intent: null })).kind).toBe("ignore");
   });
 });
 

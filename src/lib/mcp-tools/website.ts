@@ -5,6 +5,8 @@
 import { aloneOf, type KeyRouteEntry, type McpToolRoute } from "../api-key-rules.js";
 
 export const WEBSITE_TOOLS = {
+  // The website as a zip, by a single-use link (services/agent-links.ts).
+  export_website: { method: "GET", route: "/api/mcp/tools/export_website" },
   // Drafts (services/agent-drafts.ts). A create names no record yet: its
   // request is logged against the new one once made (`noteKeyCreated`).
   create_page_draft: { method: "POST", route: "/api/mcp/tools/create_page_draft" },
@@ -54,6 +56,7 @@ export const WEBSITE_TOOLS = {
 } as const satisfies Record<string, McpToolRoute>;
 
 export const WEBSITE_KEY_ROUTES: Record<string, KeyRouteEntry> = {
+  "/api/mcp/tools/export_website": "ordinary",
   // Drafts: one record each, under the write limits; publishing runs at once.
   "/api/mcp/tools/create_page_draft": { POST: "ordinary" },
   "/api/mcp/tools/update_page_draft/[id]": { POST: "ordinary" },

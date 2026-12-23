@@ -19,6 +19,8 @@ import { peopleHome, refusalHomeFor, peopleHomeFor, recordHome, type Me, type Me
 import { PaymentDetail } from "./PaymentDetail";
 import { PaymentsList } from "./PaymentsList";
 import { Duplicates } from "./Duplicates";
+import { Notifications } from "./Notifications";
+import { NotificationsProvider } from "./notifications-context";
 import { EmailSettings } from "./EmailSettings";
 import { EmailsList } from "./EmailsList";
 import { EventSettings } from "./EventSettings";
@@ -71,7 +73,7 @@ function sectionForPath(pathname: string): Section | null {
   if (pathname.startsWith("/donations")) return "donations";
   if (pathname.startsWith("/settings")) return "settings";
   if (pathname.startsWith("/website")) return "website";
-  if (pathname.startsWith("/profile")) return null;
+  if (pathname.startsWith("/profile") || /^\/notifications\/?$/.test(pathname)) return null;
   // A specific report is guarded by what IT shows (`canOpenReport`, in Layout
   // below), not by the blanket people-mapping. The blanket locked journal_admin
   // (people: none) out of the readership report — the exact role it serves — with
@@ -258,9 +260,11 @@ function Layout({ me }: { me: Me }) {
           : SECTION_LABELS.people;
   return (
     <MeContext.Provider value={me}>
-      <Shell active={active} me={me}>
-        <Outlet />
-      </Shell>
+      <NotificationsProvider>
+        <Shell active={active} me={me}>
+          <Outlet />
+        </Shell>
+      </NotificationsProvider>
     </MeContext.Provider>
   );
 }
@@ -343,6 +347,7 @@ export default function AdminApp({ me, basemap }: { me: Me; basemap?: BasemapSty
           <Route path="people" element={<Navigate to="/" replace />} />
           <Route path="renewals" element={<RenewalsQueue opensPeople={reaches(me.roles, "people.list")} />} />
           <Route path="duplicates" element={<Duplicates me={me} />} />
+          <Route path="notifications" element={<Notifications />} />
           {/* PEOPLE, not members. The section holds people — members, former
               members, event attendees, contacts (docs/people-model.md) — and is
               called People in the nav and the breadcrumb, so `members/:id` was

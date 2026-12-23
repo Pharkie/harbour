@@ -262,6 +262,32 @@ describe.skipIf(!hasDb)("a renewal waiting on the member's bank (3D Secure), thr
     expect(row.status).toBe("active");
   });
 
+  it("ignores a delayed failure for a paid invoice without disturbing the next renewal", async () => {
+    const { membershipId } = await anAutoRenewingMember();
+    const periodEnd = Math.floor(Date.now() / 1000) + 365 * 24 * 3600;
+    const paid = await signed(JSON.stringify({
+      id: "evt_paid_first",
+      type: "invoice.payment_succeeded",
+      data: { object: { id: INVOICE, subscription: SUB, billing_reason: "subscription_cycle", amount_paid: 5000, lines: { data: [{ period: { end: periodEnd } }] } } },
+    }));
+    expect(paid.status).toBe(200);
+    await signed(actionRequired({ id: "in_next", hostedInvoiceUrl: "https://invoice.stripe.com/i/acct_1/next" }));
+    const sends = systemEmails.length;
+    const fail = (id: string) => signed(JSON.stringify({
+      id: "evt_failed_" + id, type: "invoice.payment_failed", data: { object: { id, subscription: SUB } },
+    }));
+    const stale = await fail(INVOICE);
+    expect(stale.status).toBe(200);
+    expect((await stale.json()).changed).toBe(0);
+    const row = await membershipRow(membershipId);
+    expect(row.paymentActionInvoiceId).toBe("in_next");
+    expect(row.paymentFailedAt).toBeNull();
+    expect(systemEmails).toHaveLength(sends);
+
+    expect((await (await fail("in_next")).json()).changed).toBe(1);
+    expect((await membershipRow(membershipId)).paymentFailedAt).toBeTruthy();
+  });
+
   it("clears the ask when a failure supersedes it, and flags the card instead", async () => {
     const { membershipId } = await anAutoRenewingMember();
     await signed(actionRequired());

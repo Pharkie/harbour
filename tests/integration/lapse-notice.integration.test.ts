@@ -1,7 +1,15 @@
+import type Stripe from "stripe";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ORG_SHORT_NAME } from "../../src/lib/org.js";
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+
+// No live subscription lookup, including the sweep's paid-invoice check.
+vi.mock("../../src/services/stripe-client.js", async (importActual) => ({
+  ...await importActual<typeof import("../../src/services/stripe-client.js")>(),
+  isStripeConfigured: () => true,
+  getStripe: () => ({ subscriptions: { retrieve: async (id: string) => ({ id, status: "canceled", latest_invoice: null }) } }),
+}));
 
 const hasDb = await testDbAvailable();
 
@@ -88,6 +96,45 @@ describe.skipIf(!hasDb)("telling a member their membership has ended (integratio
       .where(eq(schema.memberCommunications.memberId, memberId));
 
   const run = () => svc.runLapseMemberships({ now, graceDaysOverride: 30, force: true });
+
+  it("gives an exhausted renewal grace from the paid-through date and sends one notice", async () => {
+    const stripe = await import("../../src/services/stripe.js");
+    const paidTo = new Date(now.getTime() - 15 * DAY);
+    const id = await member("retry@example.org", paidTo);
+    await db.update(schema.memberships).set({
+      stripeSubscriptionId: "sub_exhausted",
+      paymentFailedAt: paidTo,
+      cardLast4: "4242",
+    }).where(eq(schema.memberships.memberId, id));
+    const deleted = stripe.planSettlement({
+      type: "customer.subscription.deleted",
+      created: now.getTime() / 1000,
+      data: { object: {
+        id: "sub_exhausted",
+        status: "canceled",
+        canceled_at: now.getTime() / 1000,
+        cancellation_details: { reason: "payment_failed" },
+        items: { data: [{ current_period_end: (paidTo.getTime() + 365 * DAY) / 1000 }] },
+      } },
+    } as unknown as Stripe.Event);
+    expect((await stripe.applySettlement(deleted)).changed).toBe(1);
+    expect((await stripe.applySettlement(deleted)).changed).toBe(0);
+    const [row] = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, id));
+    expect(row).toMatchObject({
+      status: "active", currentPeriodEnd: paidTo, cancelAt: null, renewalType: "manual",
+      stripeSubscriptionId: null, paymentFailedAt: null, cardLast4: null,
+    });
+    const sweep = (days: number) => svc.runLapseMemberships({ now: new Date(paidTo.getTime() + days * DAY), graceDaysOverride: 30, force: true });
+    expect((await sweep(29)).lapsed).toBe(0);
+    expect(sent).toHaveLength(0);
+    expect((await sweep(30)).notice.sent).toBe(1);
+    expect(await statusOf(id)).toBe("lapsed");
+    expect((await stripe.applySettlement(deleted)).changed).toBe(0);
+    expect((await sweep(31)).notice.sent).toBe(0);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.to).toBe("retry@example.org");
+    expect(await commsFor(id)).toHaveLength(1);
+  });
 
   it("emails a member when the job ends their membership, and logs it", async () => {
     const id = await member("jane@example.org");

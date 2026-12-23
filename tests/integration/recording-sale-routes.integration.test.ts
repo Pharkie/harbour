@@ -42,6 +42,7 @@ const asStripe = (id: string, s: FakeSession) => ({
   metadata: { contributionId: s.contributionId, contributionType: s.type },
   payment_intent: s.status === "complete" ? `pi_${id}` : null,
   amount_total: s.amount,
+  currency: "gbp",
   customer_details: { email: null, name: null },
 });
 
@@ -51,6 +52,8 @@ vi.mock("stripe", async (importActual) => {
   class FakeStripe {
     static errors = actual.default.errors;
     webhooks = actual.default.webhooks;
+    // Settlement asks what is already refunded on the charge: nothing here.
+    paymentIntents = { retrieve: async () => ({ latest_charge: { amount_refunded: 0 } }) };
     checkout = {
       sessions: {
         create: async (params: { metadata: { contributionId: string; contributionType: string }; line_items: { price_data: { unit_amount: number } }[] }) => {

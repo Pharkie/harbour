@@ -27,12 +27,13 @@ import { auditLedger, type JournalEntry } from "../../src/db/migration-ledger.js
 // So the default database name is derived from the checkout path: every
 // worktree gets its own, created on first use, and concurrent sessions cannot
 // collide. Set TEST_DATABASE_URL to override — CI does, pinning the plain
-// `harbour_test` name it creates itself.
+// `harbour_test` name it creates itself. HARBOUR_PG_SERVER (`postgres://user@host:port`,
+// the password in PGPASSWORD) moves the server without naming the database.
 
 const workspaceId = createHash("sha1").update(process.cwd()).digest("hex").slice(0, 8);
 
 export const TEST_DATABASE_URL =
-  process.env.TEST_DATABASE_URL ?? `postgres://harbour:harbour@localhost:5432/harbour_test_${workspaceId}`;
+  process.env.TEST_DATABASE_URL ?? `${process.env.HARBOUR_PG_SERVER ?? "postgres://harbour:harbour@localhost:5432"}/harbour_test_${workspaceId}`;
 
 let dbPromise: Promise<typeof import("../../src/db/client.js")["db"]> | null = null;
 let available: boolean | null = null;
@@ -329,4 +330,18 @@ export async function resetDb() {
   const { DEFAULT_SETTINGS } = await import("../../src/services/settings.js");
   const { appSettings } = await import("../../src/db/schema/index.js");
   await db.insert(appSettings).values(DEFAULT_SETTINGS).onConflictDoNothing();
+}
+
+/**
+ * What a Checkout Session for these contribution rows reports: their summed
+ * amount and currency, as `amount_total` and `currency`. Settlement refuses a
+ * payment that charged anything else (`stripe-settlement-amount.ts`).
+ */
+export async function paidFor(ids: string[]): Promise<{ amount_total: number; currency: string }> {
+  const db = await getTestDb();
+  const { inArray } = await import("drizzle-orm");
+  const { contributions } = await import("../../src/db/schema/index.js");
+  const uuids = ids.filter((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id));
+  const rows = uuids.length ? await db.select({ amountPennies: contributions.amountPennies, currency: contributions.currency }).from(contributions).where(inArray(contributions.id, uuids)) : [];
+  return { amount_total: rows.reduce((n, r) => n + r.amountPennies, 0), currency: rows[0]?.currency ?? "gbp" };
 }

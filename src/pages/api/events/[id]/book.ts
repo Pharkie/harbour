@@ -31,6 +31,7 @@ const REASON_STATUS: Record<string, number> = {
   student_members_only: 403,
   needs_declaration: 422,
   bad_ticket: 400,
+  already_booked: 409,
   need_contact: 422,
   bad_email: 422,
   bad_name: 422,

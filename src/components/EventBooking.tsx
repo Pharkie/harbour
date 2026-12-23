@@ -52,6 +52,7 @@ const REASONS: Record<string, string> = {
   bad_email: "Check your email address.",
   past: "Booking for this event has closed.",
   bad_ticket: "Choose a ticket type first.",
+  already_booked: "You already have a place at this event.",
   not_found: "Sorry, this event is no longer available.",
   full: "Sorry, this event is fully booked.",
   type_full: "Sorry, that ticket type has no places left.",

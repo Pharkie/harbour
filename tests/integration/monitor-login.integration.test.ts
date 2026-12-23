@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
@@ -7,6 +7,20 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 // is invisible to the Society: no member count, no Find a Therapist, no
 // consenting audience, no report. And the one-off never sets a password on
 // somebody else's record. Needs a real Postgres.
+
+// Read rather than sent.
+const { sendSystemEmail } = vi.hoisted(() => ({
+  sendSystemEmail: vi.fn(async (_key: string, _to: string | string[], _opts: { vars?: Record<string, string> }) => ({
+    result: { ok: true as const },
+    subject: "s",
+    text: "t",
+    html: "<p>t</p>",
+  })),
+}));
+vi.mock("../../src/services/system-emails.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/services/system-emails.js")>()),
+  sendSystemEmail,
+}));
 
 const hasDb = await testDbAvailable();
 const PASSWORD = "a long monitor password 1";
@@ -24,7 +38,10 @@ describe.skipIf(!hasDb)("the monitor's sign-in (integration)", () => {
     schema = await import("../../src/db/schema/index.js");
   });
   afterAll(async () => resetDb());
-  beforeEach(async () => resetDb());
+  beforeEach(async () => {
+    await resetDb();
+    sendSystemEmail.mockClear();
+  });
 
   it("creates a contact that signs in with the password, and sets a new one on a second run", async () => {
     const made = await svc.setMonitorLogin(svc.MONITOR_LOGIN_EMAIL, PASSWORD);
@@ -39,6 +56,20 @@ describe.skipIf(!hasDb)("the monitor's sign-in (integration)", () => {
     expect(again).toMatchObject({ ok: true, created: false });
     expect(await auth.findLoginMember(svc.MONITOR_LOGIN_EMAIL, PASSWORD)).toBeNull();
     expect(await auth.findLoginMember(svc.MONITOR_LOGIN_EMAIL, `${PASSWORD} rotated`)).not.toBeNull();
+  });
+
+  it("tells every superadmin its password was set, by the script or any other way", async () => {
+    const [boss] = await db.insert(schema.members).values({ email: "boss@example.org", firstName: "B", lastName: "Oss" }).returning({ id: schema.members.id });
+    await db.insert(schema.memberRoles).values({ memberId: boss!.id, role: "superadmin" });
+    const made = await svc.setMonitorLogin(svc.MONITOR_LOGIN_EMAIL, PASSWORD);
+    const id = made.ok ? made.memberId : "";
+    // Sent before it returns: the script exits straight after.
+    expect(sendSystemEmail.mock.calls.map((c) => [c[1], c[2].vars!.what])).toEqual([["boss@example.org", "The password of the monitor’s sign-in was set by the command-line script."]]);
+
+    const { staffChangeWording } = await import("../../src/services/staff-change-notice.js");
+    const row = { action: "auth.password_set", actorLabel: svc.MONITOR_LOGIN_NAME, subjectId: id, subjectLabel: null };
+    expect((await staffChangeWording({ ...row, detail: { via: "account" } }))?.what).toBe("The password of the monitor’s sign-in was set from its own account.");
+    expect((await staffChangeWording({ ...row, detail: { via: "reset-link" } }))?.what).toBe("The password of the monitor’s sign-in was set through a password link.");
   });
 
   it("is in no member count, no Find a Therapist, no consenting audience and no report", async () => {

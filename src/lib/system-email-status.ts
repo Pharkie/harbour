@@ -126,6 +126,8 @@ const SENT_BY: Record<string, SentBy> = {
   // Harbour's own checks.
   "website-unreachable": "problem",
   "api-key-alert": "problem",
+  "payment-held-office": "problem",
+  "merge-mandate-office": "problem",
   "member-welcome": "once",
 };
 

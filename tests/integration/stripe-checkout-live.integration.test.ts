@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+import { getTestDb, paidFor, resetDb, testDbAvailable } from "./helpers.js";
 import { ORG_SHORT_NAME } from "../../src/lib/org.js";
 
 // 🛑 EVERY ONE-OFF CHECKOUT WAS TESTED ONLY AS A REFUSAL.
@@ -36,10 +36,21 @@ type SessionParams = {
 const created: SessionParams[] = [];
 /** What Stripe would hand back from `checkout.sessions.retrieve`, by id. */
 const sessions = new Map<string, Record<string, unknown>>();
+let refundReadFails = false;
 
 vi.mock("stripe", () => {
   class FakeStripe {
     static errors = { StripeError: class extends Error {} };
+    // The refund lookup can fail even after the Session says the buyer paid.
+    paymentIntents = {
+      retrieve: async () => {
+        if (refundReadFails) {
+          refundReadFails = false;
+          throw new Error("Stripe refund lookup unavailable");
+        }
+        return { latest_charge: { amount_refunded: 0 } };
+      },
+    };
     checkout = {
       sessions: {
         create: async (params: SessionParams) => {
@@ -93,6 +104,7 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
     await resetDb();
     created.length = 0;
     sessions.clear();
+    refundReadFails = false;
   });
 
   async function pending(type: "event_ticket" | "donation" | "article_purchase" | "registration_fee", amountPennies: number, memberId: string | null = null) {
@@ -114,8 +126,8 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
       const p = created[0]!;
       expect(p.mode).toBe("payment");
       // 🛑 THREE COPIES OF THE ID, AND THAT IS DELIBERATE, not redundancy.
-      // `planSettlement` reads `metadata.contributionId` and falls back to
-      // `client_reference_id`; the payment-intent copy is what makes a refund or a
+      // `planSettlement` reads `metadata.contributionId` alone (never
+      // `client_reference_id`); the payment-intent copy is what makes a refund or a
       // Dashboard dispute traceable back to a row when no session is to hand. Each
       // has a different reader, so each is asserted.
       expect(p.metadata).toMatchObject({ contributionId: id, contributionType: "event_ticket" });
@@ -161,6 +173,42 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
   });
 
   // ── createCombinedCheckout ─────────────────────────────────────────────────
+
+  // 🛑 THE LINES MUST ADD UP TO WHAT SETTLEMENT EXPECTS. Settlement refuses a
+  // payment that charged anything else, and its fixtures derive `amount_total`
+  // from the rows, so only a builder test can catch a builder that drifts.
+  describe("what each builder charges is what settlement expects", () => {
+    const charged = (p: SessionParams) => (p.line_items ?? []).reduce((n, l) => n + (l.price_data?.unit_amount ?? 0) * (l.quantity ?? 1), 0);
+
+    it("a single contribution: one line, the row's amount and currency", async () => {
+      const id = await pending("donation", 1337);
+      await stripe.createContributionCheckout(id, { ...URLS });
+      const { contributionsOwed } = await import("../../src/services/stripe-settlement-amount.js");
+      const { owed } = await contributionsOwed([id]);
+      expect(charged(created[0]!)).toBe(owed!.pennies);
+      expect(created[0]!.line_items![0]!.price_data!.currency).toBe(owed!.currency);
+    });
+
+    it("a combined booking: the lines sum to the rows' sum", async () => {
+      const a = await pending("event_ticket", 4500);
+      const b = await pending("donation", 700);
+      await stripe.createCombinedCheckout([a, b], { ...URLS });
+      const { contributionsOwed } = await import("../../src/services/stripe-settlement-amount.js");
+      const { owed } = await contributionsOwed([a, b]);
+      expect(charged(created[0]!)).toBe(owed!.pennies);
+      expect(created[0]!.line_items!.every((l) => l.price_data!.currency === owed!.currency)).toBe(true);
+    });
+
+    it("a membership: the Price is the tier's, and the amount owed is stamped from the same tier", async () => {
+      const [tier] = await db.insert(schema.membershipTiers).values({ slug: "uk-member", name: "UK member", pricePennies: 5000, billingInterval: "year", stripePriceId: "price_uk" }).returning();
+      const [m] = await db.insert(schema.members).values({ email: "joiner@example.org", firstName: "Jo", lastName: "Iner" }).returning();
+      await stripe.createMembershipCheckout({ memberId: m!.id, tierId: tier!.id, stripePriceId: "price_uk", successUrl: URLS.successUrl, cancelUrl: URLS.cancelUrl });
+      const { tierOwed } = await import("../../src/services/stripe-settlement-amount.js");
+      const owed = await tierOwed(tier!.id);
+      expect(created[0]!.line_items).toEqual([{ price: "price_uk", quantity: 1 }]);
+      expect(created[0]!.metadata).toMatchObject({ owedPennies: String(owed!.pennies), owedCurrency: owed!.currency });
+    });
+  });
 
   describe("createCombinedCheckout", () => {
     it("carries the companions in metadata, comma-joined, with the primary out of the list", async () => {
@@ -229,9 +277,35 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
 
   // ── claimCheckoutSession ───────────────────────────────────────────────────
 
+  describe("closing the earlier page: a refused payment is not a paid one", () => {
+    it("payment mode: a Session that charged the wrong amount answers unknown, and the row stays pending", async () => {
+      const id = await pending("registration_fee", 5500);
+      await db.update(schema.contributions).set({ metadata: { checkoutSessionId: "cs_old" } }).where(eq(schema.contributions.id, id));
+      const held = { id: "cs_old", mode: "payment", status: "complete", payment_status: "paid", metadata: { contributionId: id }, payment_intent: "pi_old" };
+      sessions.set("cs_old", { ...held, amount_total: 100, currency: "gbp" });
+      expect(await stripe.closeEarlierCheckout(id)).toBe("unknown");
+      const [row] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, id));
+      expect(row!.status).toBe("pending");
+      // The same Session at the right amount is paid.
+      sessions.set("cs_old", { ...held, ...(await paidFor([id])) });
+      expect(await stripe.closeEarlierCheckout(id)).toBe("paid");
+    });
+
+    it("subscription mode: a membership Session below the tier's price answers unknown, and nothing activates", async () => {
+      const [tier] = await db.insert(schema.membershipTiers).values({ slug: "uk-member", name: "UK member", pricePennies: 5000, billingInterval: "year", stripePriceId: "price_uk" }).returning();
+      const [m] = await db.insert(schema.members).values({ email: "closer@example.org", firstName: "Clo", lastName: "Ser", membershipCheckoutSessionId: "cs_sub" }).returning();
+      const session = { id: "cs_sub", status: "complete", mode: "subscription", payment_status: "paid", subscription: "sub_x", customer: "cus_x", metadata: { memberId: m!.id, tierId: tier!.id }, amount_total: 100, currency: "gbp", created: Math.floor(Date.now() / 1000) };
+      sessions.set("cs_sub", session);
+      expect(await stripe.closeEarlierMembershipCheckout(m!.id)).toBe("unknown");
+      expect(await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, m!.id))).toHaveLength(0);
+      sessions.set("cs_sub", { ...session, amount_total: 5000 });
+      expect(await stripe.closeEarlierMembershipCheckout(m!.id)).toBe("paid");
+    });
+  });
+
   describe("claimCheckoutSession — the success redirect", () => {
     /** A paid Checkout Session as Stripe would return it on the success redirect. */
-    const paidSession = (id: string, contributionId: string, extra: Record<string, unknown> = {}) =>
+    const paidSession = async (id: string, contributionId: string, extra: Record<string, unknown> = {}) =>
       sessions.set(id, {
         id,
         mode: "payment",
@@ -239,6 +313,7 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
         metadata: { contributionId },
         payment_intent: "pi_claimed",
         customer_details: { email: "buyer@example.org", name: "A Buyer" },
+        ...(await paidFor([contributionId])),
         ...extra,
       });
 
@@ -252,7 +327,7 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
         .values({ email: `buyer-${n++}@example.org`, firstName: "A", lastName: "Buyer" })
         .returning({ id: schema.members.id });
       const id = await pending("article_purchase", 800, member!.id);
-      paidSession("cs_claim_1", id);
+      await paidSession("cs_claim_1", id);
 
       const first = await stripe.claimCheckoutSession("cs_claim_1");
       // Nobody is signed in from here; the first claim may grant the purchase.
@@ -265,6 +340,37 @@ describe.skipIf(!hasDb)("one-off Checkout with Stripe live (integration)", () =>
       expect(second).toEqual({ ok: true, contributionId: id, memberId: member!.id, alreadyClaimed: true, grantable: null });
       const third = await stripe.claimCheckoutSession("cs_claim_1");
       expect(third.ok && third.alreadyClaimed).toBe(true);
+    });
+
+    it("gives a paid buyer their first claim even when Stripe cannot read the charge's refunds", async () => {
+      const [member] = await db
+        .insert(schema.members)
+        .values({ email: "buyer@example.org", firstName: "A", lastName: "Buyer" })
+        .returning({ id: schema.members.id });
+      const id = await pending("article_purchase", 800, member!.id);
+      await paidSession("cs_refund_read_failed", id);
+      refundReadFails = true;
+
+      expect(await stripe.claimCheckoutSession("cs_refund_read_failed")).toEqual({
+        ok: true, contributionId: id, memberId: member!.id, alreadyClaimed: false, grantable: id,
+      });
+      const [row] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, id));
+      expect(row!.status).toBe("succeeded");
+      expect(row!.stripePaymentIntentId).toBe("pi_claimed");
+      expect(refundReadFails).toBe(false);
+
+      expect(await stripe.claimCheckoutSession("cs_refund_read_failed")).toEqual({
+        ok: true, contributionId: id, memberId: member!.id, alreadyClaimed: true, grantable: null,
+      });
+    });
+
+    it("🛑 a payment that did not match what was owed is not claimed: no grant, no 'purchased', the row stays pending", async () => {
+      const id = await pending("article_purchase", 800);
+      await paidSession("cs_short", id, { amount_total: 100 });
+      expect(await stripe.claimCheckoutSession("cs_short")).toEqual({ ok: false, refused: true });
+      const [row] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, id));
+      expect(row!.status).toBe("pending");
+      expect(row!.metadata?.claimedAt).toBeUndefined();
     });
 
     it("refuses anything that is not a paid one-off session", async () => {

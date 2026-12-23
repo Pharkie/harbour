@@ -271,4 +271,80 @@ describe.skipIf(!hasDb)("applySettlement (integration)", () => {
       expect(ms!.cardExpYear).toBe(2027);
     });
   });
+
+  describe("🛑 the payment must match what was owed", () => {
+    const paid = (c: { id: string }, pennies: number | null, currency: string | null = "gbp") =>
+      ({ kind: "settle_contribution", contributionId: c.id, paymentIntentId: "pi_x", invoiceId: null, customerEmail: null, customerName: null, amountTotalPennies: pennies, currency }) as const;
+    const mismatches = () => db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "payment.amount_mismatch"));
+
+    it("settles a row paid in full, whatever amount the payer typed for a donation", async () => {
+      const m = await aMember();
+      const c = await aContribution({ memberId: m.id, type: "donation", amountPennies: 1337 });
+      expect((await applySettlement(paid(c, 1337))).changed).toBe(1);
+      expect(await mismatches()).toHaveLength(0);
+    });
+
+    it("refuses a smaller payment: the row stays pending and the office is told", async () => {
+      const m = await aMember();
+      const c = await aContribution({ memberId: m.id, type: "event_ticket", amountPennies: 9000 });
+      expect((await applySettlement(paid(c, 100))).changed).toBe(0);
+      const [after] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, c.id));
+      expect(after!.status).toBe("pending");
+      expect(after!.stripePaymentIntentId).toBeNull();
+      const [entry] = await mismatches();
+      expect(entry!.subjectId).toBe(m.id);
+      expect(entry!.detail).toMatchObject({ effect: "settle_contribution", expectedPennies: 9000, paidPennies: 100, contributionId: c.id });
+    });
+
+    it("refuses another currency, and a Session that reported no amount", async () => {
+      const c = await aContribution({ type: "donation", amountPennies: 5000 });
+      expect((await applySettlement(paid(c, 5000, "usd"))).changed).toBe(0);
+      expect((await applySettlement({ ...paid(c, null, null), paymentIntentId: "pi_none" })).changed).toBe(0);
+      expect(await mismatches()).toHaveLength(2);
+    });
+
+    it("files the refusal ONCE per payment, however many times it is seen", async () => {
+      const c = await aContribution({ type: "event_ticket", amountPennies: 9000 });
+      for (let i = 0; i < 3; i++) await applySettlement(paid(c, 100));
+      expect(await mismatches()).toHaveLength(1);
+      // Another payment for the same row is another entry.
+      await applySettlement({ ...paid(c, 100), paymentIntentId: "pi_other" });
+      expect(await mismatches()).toHaveLength(2);
+    });
+
+    it("files ONCE when the webhook and the return page refuse the same payment at the same moment", async () => {
+      const c = await aContribution({ type: "event_ticket", amountPennies: 9000 });
+      await Promise.all([applySettlement(paid(c, 100)), applySettlement(paid(c, 100)), applySettlement(paid(c, 100))]);
+      expect(await mismatches()).toHaveLength(1);
+    });
+
+    it("a paid combined booking whose companion row was released before settlement is refused, and nothing settles", async () => {
+      const ticket = await aContribution({ type: "event_ticket", amountPennies: 4000 });
+      const gift = await aContribution({ type: "donation", amountPennies: 1000 });
+      await db.delete(schema.contributions).where(eq(schema.contributions.id, gift.id));
+      expect((await applySettlement({ ...paid(ticket, 5000), alsoContributionIds: [gift.id] })).refused).toBe("amount_mismatch");
+      const [row] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, ticket.id));
+      expect(row!.status).toBe("pending");
+    });
+
+    it("compares a combined booking with the SUM of its rows, and settles none on a mismatch", async () => {
+      const ticket = await aContribution({ type: "event_ticket", amountPennies: 4000 });
+      const gift = await aContribution({ type: "donation", amountPennies: 1000 });
+      const both = { ...paid(ticket, 4000), alsoContributionIds: [gift.id] };
+      expect((await applySettlement(both)).changed).toBe(0);
+      expect((await applySettlement({ ...both, amountTotalPennies: 5000 })).changed).toBe(1);
+      const rows = await db.select().from(schema.contributions);
+      expect(rows.every((r) => r.status === "succeeded")).toBe(true);
+    });
+
+    it("refuses a membership Session that charged less than the tier, and leaves the member without one", async () => {
+      const m = await aMember("cheap@example.org");
+      const [tier] = await db.insert(schema.membershipTiers).values({ slug: "uk-member", name: "UK member", pricePennies: 5000, billingInterval: "year" }).returning();
+      const s = { kind: "activate_membership", subscriptionId: "sub_cheap", customerId: "cus_c", memberId: m.id, tierId: tier!.id, rejoinMemberId: null, rejoinMarketingOptIn: false, amountTotalPennies: 100, currency: "gbp" } as const;
+      expect((await applySettlement(s)).changed).toBe(0);
+      expect(await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, m.id))).toHaveLength(0);
+      expect((await mismatches())[0]!.detail).toMatchObject({ effect: "activate_membership", expectedPennies: 5000, paidPennies: 100, tierId: tier!.id });
+      expect((await applySettlement({ ...s, amountTotalPennies: 5000 })).changed).toBe(1);
+    });
+  });
 });

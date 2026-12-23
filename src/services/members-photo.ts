@@ -11,8 +11,8 @@ import { deleteObject, putObject } from "./storage.js";
 
 // ── Member photos (headshots for the public directory + admin) ───────────
 //
-// Bytes live in object storage at members/<id>/avatar.<ext>; the storage key
-// is members.avatarPath. Upload/remove are staff actions (the admin record);
+// Staff uploads use members/<id>/avatar.<ext> in object storage. The active
+// storage key is members.avatarPath. Upload/remove are staff actions (the admin record);
 // serving is gated like the rest of the profile: public only when the member
 // has opted into the directory, else staff or the member themself.
 
@@ -25,6 +25,7 @@ const PHOTO_REFUSALS: Record<string, string> = {
   bad_type: `Use one of: ${PHOTO_TYPES.join(", ")}`,
   too_big: `Photo is over ${Math.round(MAX_PHOTO_BYTES / 1024 / 1024)}MB`,
   storage: "Storage write failed",
+  storage_remove: "The photo could not be removed",
   no_file: "Choose a photo first",
   no_photo: "No photo to remove",
 };
@@ -58,22 +59,19 @@ function assertPhotoManager(actor: Actor, memberId: string): void {
   assertSection(actor, "people", "write");
 }
 
-export type PhotoUploadResult = { ok: true } | { ok: false; reason: "not_found" | "bad_type" | "too_big" | "storage" };
+export type PhotoUploadResult = { ok: true } | { ok: false; reason: "not_found" | "bad_type" | "too_big" | "storage" | "has_photo" };
 
 /** Set or replace a member's headshot. Staff, or the member themself. The upload
  *  is downscaled to a directory-sized headshot (≤512px) and re-encoded (JPEG→JPEG,
  *  PNG/WebP→PNG) before storage, so we never serve a multi-megabyte phone photo. */
-export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: Uint8Array, mime: string): Promise<PhotoUploadResult> {
+export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: Uint8Array, mime: string, opts: { onlyIfNone?: boolean } = {}): Promise<PhotoUploadResult> {
   assertPhotoManager(actor, memberId);
   if (!PHOTO_EXT[mime]) return { ok: false, reason: "bad_type" };
   if (bytes.length === 0 || bytes.length > MAX_PHOTO_BYTES) return { ok: false, reason: "too_big" };
   if (!UUID_RE.test(memberId)) return { ok: false, reason: "not_found" };
-  const [m] = await db
-    .select({ id: members.id, avatarPath: members.avatarPath })
-    .from(members)
-    .where(and(eq(members.id, memberId), isNull(members.deletedAt)))
-    .limit(1);
-  if (!m) return { ok: false, reason: "not_found" };
+  const person = and(eq(members.id, memberId), isNull(members.deletedAt));
+  const [existing] = await db.select({ id: members.id }).from(members).where(person).limit(1);
+  if (!existing) return { ok: false, reason: "not_found" };
 
   let down: Downscaled;
   try {
@@ -82,28 +80,39 @@ export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: U
     return { ok: false, reason: "bad_type" }; // unreadable / not a real image
   }
   const key = `members/${memberId}/avatar.${down.ext}`;
-  if (!(await putObject(key, down.bytes, down.contentType))) return { ok: false, reason: "storage" };
-  // 🛑 Extension changed: the old object must go. One that will not delete is one
-  // no row names any more, which an erasure cannot find: the column stays on it,
-  // the new object goes, and the request fails.
-  if (m.avatarPath && m.avatarPath !== key && !(await deleteObject(m.avatarPath, { everywhere: true }))) {
-    await deleteObject(key, { everywhere: true });
-    return { ok: false, reason: "storage" };
-  }
-  await db.update(members).set({ avatarPath: key }).where(eq(members.id, memberId));
-  return { ok: true };
+  return db.transaction<PhotoUploadResult>(async (tx) => {
+    // The import can attach a portrait during decoding. Hold the row from the
+    // current pointer read through replacement so the import cannot attach in between.
+    const [current] = await tx.select({ avatarPath: members.avatarPath }).from(members).where(person).for("update");
+    if (!current) return { ok: false, reason: "not_found" };
+    // Asked under the lock: a photo saved since the caller looked is not replaced.
+    if (opts.onlyIfNone && current.avatarPath) return { ok: false, reason: "has_photo" };
+    if (!(await putObject(key, down.bytes, down.contentType))) return { ok: false, reason: "storage" };
+    // If the superseded object cannot be deleted, keep its pointer so erasure can find it.
+    if (current.avatarPath && current.avatarPath !== key && !(await deleteObject(current.avatarPath, { everywhere: true }))) {
+      if (!(await deleteObject(key, { everywhere: true }))) {
+        console.error(`[member-photo] Rollback failed; stranded storage key: ${key}`);
+      }
+      return { ok: false, reason: "storage" };
+    }
+    await tx.update(members).set({ avatarPath: key }).where(eq(members.id, memberId));
+    return { ok: true };
+  });
 }
 
 /** Remove a member's headshot (storage object + pointer). Staff, or the member themself. */
 export async function removeMemberPhoto(actor: Actor, memberId: string): Promise<"removed" | "none" | "storage"> {
   assertPhotoManager(actor, memberId);
   if (!UUID_RE.test(memberId)) return "none";
-  const [m] = await db.select({ avatarPath: members.avatarPath }).from(members).where(eq(members.id, memberId)).limit(1);
-  if (!m?.avatarPath) return "none";
-  // A delete that fails leaves the column on the object, so erasure still finds it.
-  if (!(await deleteObject(m.avatarPath, { everywhere: true }))) return "storage";
-  await db.update(members).set({ avatarPath: null }).where(eq(members.id, memberId));
-  return "removed";
+  return db.transaction(async (tx) => {
+    // The upload's lock, so a photo saved meanwhile is not left unnamed.
+    const [m] = await tx.select({ avatarPath: members.avatarPath }).from(members).where(eq(members.id, memberId)).for("update");
+    if (!m?.avatarPath) return "none" as const;
+    // A delete that fails leaves the column on the object, so erasure still finds it.
+    if (!(await deleteObject(m.avatarPath, { everywhere: true }))) return "storage" as const;
+    await tx.update(members).set({ avatarPath: null }).where(eq(members.id, memberId));
+    return "removed" as const;
+  });
 }
 
 /** Photo metadata for the serving endpoint, or null when there is no photo or

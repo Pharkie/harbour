@@ -12,10 +12,11 @@ import { seedEnvironmentRefusal } from "./seed-guard.js";
 import { seedNewsSection, seedWebsiteNav } from "./seed-website-nav.js";
 import { seedWpNews } from "./seed-wp-news.js";
 import { seedGeocodeCache } from "./seed-geocode-cache.js";
+import { committeeBadgeHolderIds, unlinkedCommitteeAppointments } from "./seed-committee.js";
 import { seedJournal } from "./seed-journal.js";
 import { ensureJournalFolder, importSiteDocuments, importSiteImages, indexNewsletterArchive } from "./seed-site-media.js";
 import { ensureFolder, uploadFile } from "../services/site-media.js";
-import { memberWorkLocations, appSettings, authCredentials, committeeAppointments, committeePositions, contributions, giftAidDeclarations, emailCampaigns, emailCampaignTemplates, emailRecipients, equalityPrompts, equalityResponses, eventOrganisers, eventPeople, eventRecordings, eventTickets, eventTicketTypes, events, memberCommunications, memberRoles, members, membershipPeriods, membershipTiers, memberships, memberWebsiteChecks, savedViews } from "./schema/index.js";
+import { memberWorkLocations, appSettings, authCredentials, committeeAppointments, contributions, giftAidDeclarations, emailCampaigns, emailCampaignTemplates, emailRecipients, equalityPrompts, equalityResponses, eventOrganisers, eventPeople, eventRecordings, eventTickets, eventTicketTypes, events, memberCommunications, memberRoles, members, membershipPeriods, membershipTiers, memberships, memberWebsiteChecks, savedViews } from "./schema/index.js";
 import { equalityStampsFor } from "../services/equality-monitoring.js";
 import { EQUALITY_QUESTIONS, equalityCycle } from "../lib/equality-monitoring.js";
 import { hashPassword } from "../services/auth.js";
@@ -2579,32 +2580,13 @@ async function main(): Promise<void> {
   }
 
   // ── The committee ──────────────────────────────────────────────────────────
-  // The committee itself is not seeded here — migration 0069 ships the real
-  // positions and holders, so every database already has them. What it cannot
-  // ship is a LINK to a member record: it stores the real names, and dev's
-  // members are synthetic fixtures with none of the officers in them. So on a dev
-  // database every appointment is display-name-only.
-  //
-  // That matters because the ExCo badge is derived from a LINKED appointment
-  // (services/committee.ts `isOnExco`), so unlinked ones make the badge
-  // impossible to see in dev and impossible for an e2e to assert — the facet
-  // trap in CLAUDE.md, where a feature with no data correctly renders nothing
-  // and takes its own spec down with it.
-  //
-  // So: point the appointments at fixture members, and leave `displayName`
-  // alone. The schema treats it as an override of the linked member's name, so
-  // /committee still reads as the real committee while the badge becomes real
-  // on a handful of records. Fills nulls only, so it is idempotent and never
-  // disturbs a database where the links are genuine, as prod's are.
-  //
-  // BOTH groups, not just exec, so dev can show a subcommittee holder on their
-  // own record — which is precisely the case the member record's Committee row
-  // exists to cover.
-  const unlinked = await db
-    .select({ id: committeeAppointments.id })
-    .from(committeeAppointments)
-    .innerJoin(committeePositions, eq(committeePositions.id, committeeAppointments.positionId))
-    .where(isNull(committeeAppointments.memberId));
+  // Positions and appointments come from the organisation's content seed.
+  // The ExCo badge derives from linked appointments, so display-name-only
+  // appointments need fixture members to demonstrate the badge and the member
+  // record's Committee row. Fill both groups, and only unlinked appointments,
+  // so a re-seed preserves existing links. Clear the original display name so
+  // a fixture record always shows its own name.
+  const unlinked = await unlinkedCommitteeAppointments(db);
   // Skip the life members, so a record demonstrating one thing isn't also
   // demonstrating the other — and skip anyone already appointed, or an
   // incremental run starts counting from zero again and hands one person two
@@ -2614,18 +2596,12 @@ async function main(): Promise<void> {
       .map((r) => r.memberId)
       .filter((id): id is string => id != null),
   );
-  const badgeHolders = inserted.filter((m) => !lifeEmails.has(m.email) && !alreadyLinked.has(m.id));
+  const badgeHolders = committeeBadgeHolderIds(FIXTURE, memberIdByEmail, lifeEmails, alreadyLinked);
   let committeeCount = 0;
   for (const [i, appt] of unlinked.entries()) {
-    const holder = badgeHolders[i];
-    if (!holder) break;
-    // Clear the shipped name as well as linking. Migration 0069 stores the REAL
-    // committee's names, and leaving one on a fixture member would show a real
-    // name over a fabricated record — the display-name override doing exactly
-    // what it is for, on data where it makes no sense. Dev gets fixture people
-    // holding the real positions: one name per role, and no real person's name
-    // attached to a fabricated profile.
-    await db.update(committeeAppointments).set({ memberId: holder.id, displayName: null }).where(eq(committeeAppointments.id, appt.id));
+    const memberId = badgeHolders[i];
+    if (!memberId) break;
+    await db.update(committeeAppointments).set({ memberId, displayName: null }).where(eq(committeeAppointments.id, appt.id));
     committeeCount += 1;
   }
 

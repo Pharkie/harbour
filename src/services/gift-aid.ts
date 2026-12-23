@@ -1,7 +1,9 @@
-import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
+
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { appSettings, contributions, giftAidClaims, giftAidDeclarations, members } from "../db/schema/index.js";
+import { appSettings, contributions, paymentDisputes, giftAidClaims, giftAidDeclarations, giftAidScheduleItems, giftAidSchedules, members } from "../db/schema/index.js";
 import { UK_CANONICAL } from "../lib/countries.js";
 import { toCsv } from "../lib/csv.js";
 import { londonDayKey, londonDayRange, pounds, shiftDayKey, shortDayKey } from "../lib/format.js";
@@ -15,7 +17,7 @@ import {
   type DeclarantDetails,
   type GiftAidAsk,
 } from "../lib/gift-aid.js";
-import { HMRC_SCHEDULE_COLUMNS, scheduleRow, type GiftAidClaim, type GiftAidClaimsView } from "../lib/gift-aid-claims.js";
+import { HMRC_SCHEDULE_COLUMNS, scheduleRow, type GiftAidClaim, type GiftAidClaimsView, type GiftAidScheduleDownloaded } from "../lib/gift-aid-claims.js";
 import { UUID_RE } from "../lib/ids.js";
 import { POSTCODE_RE } from "../lib/work-locations.js";
 import { recordAudit } from "./audit.js";
@@ -245,7 +247,7 @@ export type GiftAidTotals = {
 const netPennies = sql<number>`greatest(${contributions.amountPennies} - coalesce(${contributions.refundAmountPennies}, 0), 0)`;
 
 /** The London day a gift was made, "2026-10-07": the schedule's donation date. */
-const donatedOn = sql<string>`to_char(${contributions.createdAt} at time zone 'Europe/London', 'YYYY-MM-DD')`;
+const donatedOn = sql<string>`to_char(coalesce(${contributions.settledAt}, ${contributions.createdAt}) at time zone 'Europe/London', 'YYYY-MM-DD')`;
 
 /**
  * Declared, filed and still to claim, side by side and never added together.
@@ -317,13 +319,18 @@ export function latestClaimableDay(now: Date = new Date()): string {
   return shiftDayKey(londonDayKey(now), -1);
 }
 
-/** Declared, settled, worth something, in no claim, and given on or before `upTo`. */
+/** When the gift settled: `settled_at`, or `created_at` on a row from before it existed.
+ *  A donation Session lives 24 hours, so the two can be a day apart. */
+const settledAt = sql`coalesce(${contributions.settledAt}, ${contributions.createdAt})`;
+
+/** Declared, settled, worth something, in no claim, and settled on or before `upTo`. */
 function claimable(upTo: string) {
   const { endExclusive } = londonDayRange(upTo, upTo);
   return and(
     isNull(giftAidDeclarations.claimId),
+    sql`not exists (select 1 from ${paymentDisputes} where ${paymentDisputes.paymentIntentId} = ${contributions.stripePaymentIntentId} and ${paymentDisputes.outcome} in ('open', 'awaiting_payment'))`,
     eq(contributions.status, "succeeded"),
-    lt(contributions.createdAt, endExclusive),
+    sql`${settledAt} < ${endExclusive.toISOString()}::timestamptz`,
     sql`${netPennies} > 0`,
   );
 }
@@ -334,6 +341,15 @@ function upToOrRefuse(upTo: unknown): string {
   return upTo;
 }
 
+const toSchedule = (r: typeof giftAidSchedules.$inferSelect): GiftAidScheduleDownloaded => ({
+  code: r.code,
+  coversUpTo: r.coversUpTo,
+  donationCount: r.donationCount,
+  amountPennies: r.amountPennies,
+  reclaimPennies: giftAidPennies(r.amountPennies),
+  downloadedAt: r.createdAt.toISOString(),
+});
+
 const toClaim = (r: typeof giftAidClaims.$inferSelect): GiftAidClaim => ({
   id: r.id,
   filedOn: r.filedOn,
@@ -343,6 +359,22 @@ const toClaim = (r: typeof giftAidClaims.$inferSelect): GiftAidClaim => ({
   amountPennies: r.amountPennies,
   reclaimPennies: giftAidPennies(r.amountPennies),
 });
+
+/**
+ * What a schedule covers: how many gifts, their total, and a short code over the
+ * day it covers up to and each declaration with the amount it carries. The code
+ * names the schedule stored at download (`giftAidSchedules`).
+ */
+export type ScheduleCoverage = { count: number; amountPennies: number; code: string };
+
+function coverageOf(upTo: string, rows: { id: string; pennies: number | string }[]): ScheduleCoverage {
+  const lines = rows.map((r) => `${r.id}:${Number(r.pennies)}`).sort();
+  return {
+    count: rows.length,
+    amountPennies: rows.reduce((a, r) => a + Number(r.pennies), 0),
+    code: createHash("sha256").update(`${upTo}\n${lines.join("\n")}`).digest("hex").slice(0, 8),
+  };
+}
 
 /**
  * The claims panel on the Gift Aid report: what a claim up to `upTo` would
@@ -357,12 +389,35 @@ export async function giftAidClaimsView(actor: Actor, upTo?: string | null): Pro
     .select({
       count: sql<number>`count(*)::int`,
       pennies: sql<number>`coalesce(sum(${netPennies}), 0)::int`,
-      earliest: sql<string | null>`to_char(min(${contributions.createdAt}) at time zone 'Europe/London', 'YYYY-MM-DD')`,
+      earliest: sql<string | null>`to_char(min(${settledAt}) at time zone 'Europe/London', 'YYYY-MM-DD')`,
     })
     .from(giftAidDeclarations)
     .innerJoin(contributions, eq(contributions.id, giftAidDeclarations.contributionId))
     .where(claimable(day));
   const claims = await db.select().from(giftAidClaims).orderBy(desc(giftAidClaims.filedOn), desc(giftAidClaims.createdAt));
+  // A refund after filing is never written back into the claim (it is what HMRC
+  // was sent); what a claim carried for a gift, less what the gift is worth now,
+  // is listed here so the next claim can be adjusted. Part and full refunds alike.
+  const [refunded] = await db
+    .select({
+      count: sql<number>`count(*)::int`,
+      pennies: sql<number>`coalesce(sum(${giftAidDeclarations.claimedPennies} - ${netPennies}), 0)::int`,
+    })
+    .from(giftAidDeclarations)
+    .innerJoin(contributions, eq(contributions.id, giftAidDeclarations.contributionId))
+    .where(and(isNotNull(giftAidDeclarations.claimId), sql`${giftAidDeclarations.claimedPennies} > ${netPennies}`));
+  const refundedPennies = Number(refunded?.pennies ?? 0);
+  const schedulesRows = await db
+    .select()
+    .from(giftAidSchedules)
+    .where(
+      and(
+        isNull(giftAidSchedules.claimId),
+        // One with a gift already in a claim can't be recorded: left out.
+        sql`not exists (select 1 from ${giftAidScheduleItems} i join ${giftAidDeclarations} d on d.id = i.declaration_id where i.schedule_id = ${giftAidSchedules.id} and d.claim_id is not null)`,
+      ),
+    )
+    .orderBy(desc(giftAidSchedules.createdAt));
   const pennies = Number(next?.pennies ?? 0);
   return {
     next: {
@@ -374,6 +429,8 @@ export async function giftAidClaimsView(actor: Actor, upTo?: string | null): Pro
       earliestOn: next?.earliest ?? null,
     },
     claims: claims.map(toClaim),
+    schedules: schedulesRows.map(toSchedule),
+    refundedAfterClaiming: { count: Number(refunded?.count ?? 0), refundedPennies, reclaimPennies: giftAidPennies(refundedPennies) },
   };
 }
 
@@ -385,11 +442,12 @@ export async function giftAidClaimsView(actor: Actor, upTo?: string | null): Pro
  * Money-read, as the report is. It carries every declarant's name and home
  * address out of Harbour, so the file and its Activity line are one operation.
  */
-export async function giftAidSchedule(actor: Actor, upTo: string): Promise<{ filename: string; csv: string; count: number }> {
+export async function giftAidSchedule(actor: Actor, upTo: string): Promise<{ filename: string; csv: string; count: number; amountPennies: number; code: string }> {
   assertCan(actor, "money", "read");
   const day = upToOrRefuse(upTo);
   const rows = await db
     .select({
+      id: giftAidDeclarations.id,
       declarantName: giftAidDeclarations.declarantName,
       address: giftAidDeclarations.declarantAddress,
       postcode: giftAidDeclarations.declarantPostcode,
@@ -402,8 +460,20 @@ export async function giftAidSchedule(actor: Actor, upTo: string): Promise<{ fil
     .innerJoin(contributions, eq(contributions.id, giftAidDeclarations.contributionId))
     .leftJoin(members, eq(members.id, giftAidDeclarations.memberId))
     .where(claimable(day))
-    .orderBy(asc(contributions.createdAt), asc(giftAidDeclarations.id));
+    .orderBy(asc(settledAt), asc(giftAidDeclarations.id));
   if (rows.length === 0) throw new ServiceError("invalid", "No donations to claim up to that day.");
+  const cover = coverageOf(day, rows.map((r) => ({ id: r.id, pennies: r.amountPennies })));
+  // Kept as downloaded: the claim is recorded against this, not against whatever
+  // is claimable on the day it is recorded. The same gifts at the same amounts
+  // are the same schedule.
+  await db.transaction(async (tx) => {
+    const [made] = await tx
+      .insert(giftAidSchedules)
+      .values({ code: cover.code, coversUpTo: day, donationCount: cover.count, amountPennies: cover.amountPennies })
+      .onConflictDoNothing()
+      .returning({ id: giftAidSchedules.id });
+    if (made) await tx.insert(giftAidScheduleItems).values(rows.map((r) => ({ scheduleId: made.id, declarationId: r.id, pennies: Number(r.amountPennies) })));
+  });
 
   const csv = toCsv(
     HMRC_SCHEDULE_COLUMNS,
@@ -418,58 +488,110 @@ export async function giftAidSchedule(actor: Actor, upTo: string): Promise<{ fil
       }),
     ),
   );
-  await recordAudit({ actor, action: "export.gift_aid_schedule", detail: { donationsUpTo: day, rows: rows.length } });
-  return { filename: `gift-aid-schedule-to-${day}.csv`, csv, count: rows.length };
+  await recordAudit({ actor, action: "export.gift_aid_schedule", detail: { donationsUpTo: day, rows: rows.length, scheduleCode: cover.code } });
+  return { filename: `gift-aid-schedule-to-${day}-${cover.code}.csv`, csv, count: cover.count, amountPennies: cover.amountPennies, code: cover.code };
 }
 
-export type FileClaimInput = { filedOn?: unknown; upTo?: unknown; hmrcReference?: unknown };
+/** `scheduleCode`: the code of the schedule that was filed, from its file name.
+ *  `upTo`, when given, must be the day that schedule covers. */
+export type FileClaimInput = { filedOn?: unknown; upTo?: unknown; hmrcReference?: unknown; scheduleCode?: unknown };
+
+type Q = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** `filedOn` as a day that can be recorded (the real call and the dry run share this). */
+function filedOnOrRefuse(filedOn: unknown): string {
+  if (!isDayKey(filedOn)) throw new ServiceError("invalid", "Choose the day the claim was filed.");
+  if (filedOn > londonDayKey(new Date())) throw new ServiceError("invalid", "The day it was filed can’t be in the future.");
+  return filedOn;
+}
 
 /**
- * Record a claim as filed with HMRC: every declaration a schedule up to `upTo`
- * carries is marked as covered by it, and stops counting as still to claim.
+ * The stored schedule a code names and what it carried (from its stored gifts,
+ * not the header), or the plain refusal for why it can't be recorded: no code,
+ * unknown, recorded already, another last day, filed before it, or a gift on it
+ * already in another claim.
+ */
+async function scheduleToRecord(q: Q, code: unknown, upTo: unknown, filedOn: unknown) {
+  const filed = filedOnOrRefuse(filedOn);
+  if (typeof code !== "string" || !code.trim()) throw new ServiceError("invalid", "Say which schedule was filed: its code is at the end of the file’s name.");
+  const [sch] = await q.select().from(giftAidSchedules).where(eq(giftAidSchedules.code, code.trim().toLowerCase())).limit(1);
+  if (!sch) throw new ServiceError("invalid", "No downloaded schedule has that code. Download the HMRC schedule in Harbour first.");
+  if (sch.claimId) throw new ServiceError("invalid", "That schedule has already been recorded as filed.");
+  if (upTo != null && upTo !== "" && upTo !== sch.coversUpTo) throw new ServiceError("invalid", "That schedule covers a different last day.");
+  if (filed < sch.coversUpTo) throw new ServiceError("invalid", "A claim can’t be filed before the last day it covers.");
+  const items = await q.select().from(giftAidScheduleItems).where(eq(giftAidScheduleItems.scheduleId, sch.id));
+  const taken = items.length
+    ? await q
+        .select({ id: giftAidDeclarations.id })
+        .from(giftAidDeclarations)
+        .where(and(inArray(giftAidDeclarations.id, items.map((i) => i.declarationId)), isNotNull(giftAidDeclarations.claimId)))
+        .limit(1)
+    : [];
+  if (taken.length) throw new ServiceError("invalid", "Some gifts on that schedule are already in another claim. Download the schedule again.");
+  if (items.length === 0) throw new ServiceError("invalid", "Nothing is left on that schedule to record. Download it again.");
+  return { sch, filedOn: filed, items, count: items.length, amountPennies: items.reduce((a, i) => a + i.pennies, 0) };
+}
+
+/** What recording this schedule would carry, or why it can't be (the dry run). */
+export async function giftAidScheduleToRecord(actor: Actor, code: unknown, upTo: unknown, filedOn: unknown): Promise<GiftAidScheduleDownloaded> {
+  assertCan(actor, "money", "edit");
+  const r = await scheduleToRecord(db, code, upTo, filedOn);
+  return { ...toSchedule(r.sch), donationCount: r.count, amountPennies: r.amountPennies, reclaimPennies: giftAidPennies(r.amountPennies) };
+}
+
+/**
+ * Record a claim as filed with HMRC: every declaration on the schedule that was
+ * filed is marked as covered by it, and stops counting as still to claim.
  *
- * Money-edit: the Treasurer's. The declarations are locked while they are
- * counted and marked, so two filings cannot both take one gift.
+ * RECORDED AS THE SCHEDULE WAS FILED. The schedule is stored when it is
+ * downloaded (`giftAidSchedule`), and the claim names it by its code: its gifts
+ * are marked at the amounts it carried, so the record equals what HMRC was sent
+ * even if a gift was refunded since. (What that over-claimed shows on the report
+ * as refunded after claiming.) A schedule is recorded once.
+ *
+ * Money-edit: the Treasurer's. The declarations and their payments are locked
+ * while they are marked, so two filings cannot both take one gift.
  */
 export async function fileGiftAidClaim(actor: Actor, input: FileClaimInput): Promise<GiftAidClaim> {
   assertCan(actor, "money", "edit");
-  const upTo = upToOrRefuse(input.upTo);
-  const filedOn = input.filedOn;
-  if (!isDayKey(filedOn)) throw new ServiceError("invalid", "Choose the day the claim was filed.");
-  if (filedOn > londonDayKey(new Date())) throw new ServiceError("invalid", "The day it was filed can’t be in the future.");
-  if (filedOn < upTo) throw new ServiceError("invalid", "A claim can’t be filed before the last day it covers.");
   const reference = typeof input.hmrcReference === "string" ? input.hmrcReference.trim().slice(0, 100) || null : null;
 
   const claim = await db.transaction(async (tx) => {
-    const covered = await tx
-      .select({ id: giftAidDeclarations.id, pennies: netPennies })
+    const { sch, filedOn, items, count, amountPennies } = await scheduleToRecord(tx, input.scheduleCode, input.upTo, input.filedOn);
+    const ids = items.map((i) => i.declarationId);
+    const locked = await tx
+      .select({ id: giftAidDeclarations.id, claimId: giftAidDeclarations.claimId })
       .from(giftAidDeclarations)
       .innerJoin(contributions, eq(contributions.id, giftAidDeclarations.contributionId))
-      .where(claimable(upTo))
-      .for("update", { of: giftAidDeclarations });
-    if (covered.length === 0) throw new ServiceError("invalid", "No donations to claim up to that day.");
+      .where(inArray(giftAidDeclarations.id, ids))
+      .for("update", { of: [giftAidDeclarations, contributions] });
+    if (locked.length !== ids.length || locked.some((l) => l.claimId)) {
+      throw new ServiceError("invalid", "Some gifts on that schedule are already in another claim. Download the schedule again.");
+    }
     const [row] = await tx
       .insert(giftAidClaims)
       .values({
         filedOn,
-        coversUpTo: upTo,
+        coversUpTo: sch.coversUpTo,
         hmrcReference: reference,
-        donationCount: covered.length,
-        amountPennies: covered.reduce((a, c) => a + Number(c.pennies), 0),
+        donationCount: count,
+        amountPennies,
+        scheduleCode: sch.code,
       })
       .returning();
-    await tx
-      .update(giftAidDeclarations)
-      .set({ claimId: row!.id })
-      .where(inArray(giftAidDeclarations.id, covered.map((c) => c.id)));
+    await tx.execute(sql`
+      update ${giftAidDeclarations} d set claim_id = ${row!.id}, claimed_pennies = i.pennies
+      from ${giftAidScheduleItems} i
+      where i.schedule_id = ${sch.id} and i.declaration_id = d.id`);
+    await tx.update(giftAidSchedules).set({ claimId: row!.id }).where(eq(giftAidSchedules.id, sch.id));
     return row!;
   });
 
   await recordAudit({
     actor,
     action: "gift_aid.claim_filed",
-    subjectLabel: `Donations up to ${shortDayKey(upTo)}`,
-    detail: { filedOn, hmrcReference: reference, donations: claim.donationCount, value: pounds(claim.amountPennies) },
+    subjectLabel: `Donations up to ${shortDayKey(claim.coversUpTo)}`,
+    detail: { filedOn: claim.filedOn, scheduleCode: claim.scheduleCode, hmrcReference: reference, donations: claim.donationCount, value: pounds(claim.amountPennies) },
   });
   return toClaim(claim);
 }
@@ -482,7 +604,12 @@ export async function fileGiftAidClaim(actor: Actor, input: FileClaimInput): Pro
 export async function removeGiftAidClaim(actor: Actor, id: string): Promise<void> {
   assertCan(actor, "money", "edit");
   if (!UUID_RE.test(id)) throw new ServiceError("not_found", "No such claim.");
-  const [gone] = await db.delete(giftAidClaims).where(eq(giftAidClaims.id, id)).returning();
+  const gone = await db.transaction(async (tx) => {
+    // The foreign keys free its gifts and its schedule; what it carried goes with it.
+    await tx.update(giftAidDeclarations).set({ claimedPennies: null }).where(eq(giftAidDeclarations.claimId, id));
+    const [g] = await tx.delete(giftAidClaims).where(eq(giftAidClaims.id, id)).returning();
+    return g;
+  });
   if (!gone) throw new ServiceError("not_found", "No such claim.");
   await recordAudit({
     actor,

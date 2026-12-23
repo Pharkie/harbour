@@ -22,9 +22,15 @@ export type Settlement =
       /** What the Session charged, in pence (`amount_total`): what goes back
        *  when a UKCP fee already paid is paid a second time. */
       amountTotalPennies?: number | null;
+      /** The Session's `currency`. `planSettlement` always sets both, null when
+       *  Stripe sent none, and the applier refuses a null; a settlement built by
+       *  hand may leave them out (`undefined`), which skips the comparison. */
+      currency?: string | null;
     }
   | {
       kind: "activate_membership";
+      invoiceId?: string | null;
+      joinAttemptId?: string;
       subscriptionId: string;
       customerId: string | null;
       memberId: string | null;
@@ -44,6 +50,17 @@ export type Settlement =
        * staleness guard in `applySettlement`.
        */
       occurredAt?: Date | null;
+      /** What the Session charged and in which currency, compared with the
+       *  tier's price before anything is activated (see `settle_contribution`). */
+      amountTotalPennies?: number | null;
+      currency?: string | null;
+      /** What the Session was opened to charge, written into its metadata by this
+       *  server (`createMembershipCheckout`). Compared with the charge in place of
+       *  the tier's CURRENT price, so a price change while somebody was paying
+       *  does not refuse them. Null on a Session without it (the tier's price is
+       *  then what is owed). */
+      owedPennies?: number | null;
+      owedCurrency?: string | null;
     }
   | {
       /**
@@ -67,6 +84,12 @@ export type Settlement =
       invoiceId: string | null;
       billingReason: string | null;
       amountPaidPennies: number | null;
+      /** The invoice's currency, and what the subscription's metadata says it was
+       *  opened to charge: both are handed to an adopted activation, which is
+       *  checked like the Session's. */
+      currency?: string | null;
+      subscriptionOwedPennies?: number | null;
+      subscriptionOwedCurrency?: string | null;
       /**
        * The Stripe customer the invoice was billed to — a second way to find
        * whose membership this is when the row does not yet carry the
@@ -85,6 +108,7 @@ export type Settlement =
        */
       subscriptionMemberId?: string | null;
       subscriptionTierId?: string | null;
+      joinAttemptId?: string;
       /** The invoice's `created` — the staleness floor the adoption path hands to
        *  `activate_membership`, the same guard a Checkout Session gets. */
       occurredAt?: Date | null;
@@ -105,7 +129,7 @@ export type Settlement =
    * subscription events (`staleSubscriptionEvent`). Absent on a hand-built
    * settlement, which is applied as it comes.
    */
-  | { kind: "cancel_membership"; subscriptionId: string; cancelAt: Date | null; unpaid?: boolean; ended?: boolean; occurredAt?: Date | null }
+  | { kind: "cancel_membership"; subscriptionId: string; cancelAt: Date | null; unpaid?: boolean; ended?: boolean; retriesExhausted?: boolean; occurredAt?: Date | null }
   /**
    * Auto-renewal turned back on before the period ends: clear the pending cancel.
    *
@@ -129,7 +153,7 @@ export type Settlement =
    */
   | { kind: "invoice_no_longer_open"; subscriptionId: string; invoiceId: string | null; reason: "voided" | "uncollectible" }
   /** A renewal charge failed (Stripe is retrying) — flag it + remind the member. */
-  | { kind: "payment_failed"; subscriptionId: string }
+  | { kind: "payment_failed"; subscriptionId: string; invoiceId?: string | null }
   /**
    * A renewal Stripe could not take on its own because the card's ISSUER wants
    * the member to authenticate it — 3D Secure, off-session.
@@ -154,6 +178,7 @@ export type Settlement =
    * the Sales report's "needs attention in Stripe" note sends staff). Without it
    * the contribution stays `succeeded` with no refund amount, overstating Net.
    */
+  | { kind: "record_dispute"; disputeId: string; paymentIntentId: string; amountPennies: number; outcome: "open" | "won" | "lost" }
   | { kind: "record_refund"; paymentIntentId: string; refundedPennies: number; refundId: string | null }
   /**
    * The card on file changed: the member replaced it in the Billing Portal, or
@@ -283,6 +308,12 @@ const cardExpYear = (v: unknown): number | null => {
   return typeof v === "number" && Number.isInteger(v) && v >= thisYear - 25 && v <= thisYear + 25 ? v : null;
 };
 
+/** `owedPennies` off metadata this server wrote: whole pence, else null. */
+const owedPenniesOf = (meta: unknown): number | null => {
+  const raw = asString((meta as { owedPennies?: unknown } | null | undefined)?.owedPennies);
+  return raw != null && /^\d{1,9}$/.test(raw) ? Number(raw) : null;
+};
+
 /**
  * Map a Stripe event to the single DB change it implies. PURE — no I/O — so the
  * branch logic is unit-tested against hand-built events. Unhandled events are an
@@ -299,7 +330,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
         const setupIntentId = idOf(s.setup_intent);
         const customerId = idOf(s.customer);
         if (!setupIntentId || !customerId) return { kind: "ignore", reason: "setup session without a setup intent or a customer" };
-        return { kind: "start_autorenewal", setupIntentId, customerId, memberId: asString(s.metadata?.memberId) ?? asString(s.client_reference_id) };
+        return { kind: "start_autorenewal", setupIntentId, customerId, memberId: asString(s.metadata?.memberId) };
       }
       if (s.payment_status === "no_payment_required" && s.mode !== "subscription") {
         return { kind: "ignore", reason: "no payment required" };
@@ -307,11 +338,16 @@ export function planSettlement(event: Stripe.Event): Settlement {
       if (s.mode === "subscription") {
         const subscriptionId = idOf(s.subscription);
         if (!subscriptionId) return { kind: "ignore", reason: "subscription session without subscription id" };
+        const joinAttemptId = asString(s.metadata?.joinAttemptId);
+        // With delayed payment the paid invoice will settle this attempt.
+        if (joinAttemptId && s.payment_status === "unpaid") return { kind: "ignore", reason: "join attempt awaits payment" };
         return {
           kind: "activate_membership",
+          ...(joinAttemptId ? { joinAttemptId } : {}),
           subscriptionId,
+          ...(idOf(s.invoice) ? { invoiceId: idOf(s.invoice) } : {}),
           customerId: idOf(s.customer),
-          memberId: asString(s.metadata?.memberId) ?? asString(s.client_reference_id),
+          memberId: asString(s.metadata?.memberId),
           tierId: asString(s.metadata?.tierId),
           // Only a session the join flow marked as a rejoin carries these, and
           // only `checkout.session.completed` can — an invoice on an old
@@ -321,9 +357,13 @@ export function planSettlement(event: Stripe.Event): Settlement {
           // Seconds since the epoch on every Checkout Session (Stripe's
           // `Checkout.Session.created`, non-optional in the SDK's own types).
           occurredAt: secondsToDate(s.created),
+          amountTotalPennies: typeof s.amount_total === "number" ? s.amount_total : null,
+          currency: asString(s.currency),
+          owedPennies: owedPenniesOf(s.metadata),
+          owedCurrency: asString(s.metadata?.owedCurrency),
         };
       }
-      const contributionId = asString(s.metadata?.contributionId) ?? asString(s.client_reference_id);
+      const contributionId = asString(s.metadata?.contributionId);
       if (!contributionId) return { kind: "ignore", reason: "payment session without contributionId" };
       // Comma-separated because Stripe metadata values are strings.
       const also = (asString(s.metadata?.alsoContributionIds) ?? "").split(",").map((x) => x.trim()).filter(Boolean);
@@ -336,6 +376,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
         customerEmail: asString(s.customer_details?.email),
         customerName: asString(s.customer_details?.name),
         amountTotalPennies: typeof s.amount_total === "number" ? s.amount_total : null,
+        currency: asString(s.currency),
       };
     }
     // 🛑 HOW AN ABANDONED EVENT CHECKOUT GIVES ITS PLACES BACK (the daily sweep
@@ -363,7 +404,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
       const type = asString(s.metadata?.contributionType);
       const bookingGift = type === "donation" && asString(s.metadata?.eventId) != null;
       if (type !== "event_ticket" && !bookingGift) return { kind: "ignore", reason: "expired session holds no event booking" };
-      const contributionId = asString(s.metadata?.contributionId) ?? asString(s.client_reference_id);
+      const contributionId = asString(s.metadata?.contributionId);
       if (!contributionId) return { kind: "ignore", reason: "expired session without contributionId" };
       const also = (asString(s.metadata?.alsoContributionIds) ?? "").split(",").map((x) => x.trim()).filter(Boolean);
       return { kind: "release_expired_booking", contributionIds: [contributionId, ...also], sessionId: asString(s.id) };
@@ -379,6 +420,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
       const ends = (inv.lines?.data ?? []).map((l) => secondsToDate(l?.period?.end)).filter((d): d is Date => d != null);
       const periodEnd = ends.length ? new Date(Math.max(...ends.map((d) => d.getTime()))) : null;
       const meta = invoiceSubscriptionMetadata(inv);
+      const joinAttemptId = asString(meta.joinAttemptId);
       // billing_reason distinguishes the first invoice ("subscription_create",
       // which the activate_membership welcome covers) from a true renewal
       // ("subscription_cycle") — only the latter gets a renewal receipt.
@@ -389,7 +431,11 @@ export function planSettlement(event: Stripe.Event): Settlement {
         invoiceId: asString(inv.id),
         billingReason: asString((inv as unknown as { billing_reason?: unknown }).billing_reason),
         amountPaidPennies: typeof inv.amount_paid === "number" ? inv.amount_paid : null,
+        currency: asString(inv.currency),
+        subscriptionOwedPennies: owedPenniesOf(meta),
+        subscriptionOwedCurrency: asString(meta.owedCurrency),
         customerId: idOf(inv.customer),
+        ...(joinAttemptId ? { joinAttemptId } : {}),
         subscriptionMemberId: asString(meta.memberId),
         subscriptionTierId: asString(meta.tierId),
         occurredAt: secondsToDate((inv as unknown as { created?: unknown }).created),
@@ -400,7 +446,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
       const inv = event.data.object as Stripe.Invoice;
       const subscriptionId = invoiceSubscriptionId(inv);
       if (!subscriptionId) return { kind: "ignore", reason: "failed invoice without subscription" };
-      return { kind: "payment_failed", subscriptionId };
+      return { kind: "payment_failed", subscriptionId, invoiceId: asString(inv.id) };
     }
     // 🛑 THE TWO WAYS A STALLED INVOICE ENDS WITHOUT BEING PAID; neither is a
     // subscription event (see `invoice_no_longer_open`). Both exist to clear the
@@ -440,6 +486,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
         subscriptionId: sub.id,
         cancelAt: secondsToDate((sub as unknown as { canceled_at?: unknown }).canceled_at) ?? subscriptionPeriodEnd(sub),
         ended: true,
+        ...(sub.cancellation_details?.reason === "payment_failed" ? { retriesExhausted: true } : {}),
         occurredAt: secondsToDate(event.created),
       };
     }
@@ -472,6 +519,19 @@ export function planSettlement(event: Stripe.Event): Settlement {
         latestInvoiceId: idOf((sub as unknown as { latest_invoice?: unknown }).latest_invoice),
         occurredAt: secondsToDate(event.created),
       };
+    }
+    case "charge.dispute.created":
+    case "charge.dispute.closed": {
+      const dispute = event.data.object as Stripe.Dispute;
+      const paymentIntentId = idOf(dispute.payment_intent);
+      if (!paymentIntentId || !dispute.id || !Number.isSafeInteger(dispute.amount) || dispute.amount <= 0 || dispute.currency !== "gbp") {
+        return { kind: "ignore", reason: "dispute without a GBP payment and amount" };
+      }
+      const outcome = event.type === "charge.dispute.created" ? "open"
+        : dispute.status === "lost" ? "lost"
+        : dispute.status === "won" || dispute.status === "warning_closed" ? "won" : null;
+      if (!outcome) return { kind: "ignore", reason: "unrecognised dispute outcome" };
+      return { kind: "record_dispute", disputeId: dispute.id, paymentIntentId, amountPennies: dispute.amount, outcome };
     }
     // `charge.refunded` fires for full AND partial refunds, and carries the running
     // TOTAL refunded on the charge — which is what we want to store, since a second

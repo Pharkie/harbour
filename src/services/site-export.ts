@@ -69,8 +69,6 @@ export async function exportWebsite(actor: Actor, now: Date = new Date()): Promi
   ]);
   // One library in the database, two folders in the zip: somebody opening it
   // wants the pictures apart from the policies, whatever the table looks like.
-  const images = files.filter((f) => isPictureType(f.contentType));
-
   /**
    * 🛑 MEMBERS-ONLY FILES ARE NOT IN THE ZIP, for size before privacy.
    *
@@ -83,12 +81,15 @@ export async function exportWebsite(actor: Actor, now: Date = new Date()): Promi
    * the rest of the uploads directory, which is the real off-ramp. This zip is a
    * copy of the PUBLISHED pages and the documents on them, and the README says
    * so. And a members-only file should not arrive in a Downloads folder as a
-   * side effect of exporting the website.
+   * side effect of exporting the website. Pictures in a members-only folder are
+   * left out the same way.
    */
   const membersOnly = await membersOnlyFolderIds();
   const isMembersOnly = (f: (typeof files)[number]): boolean => Boolean(f.folderId && membersOnly.has(f.folderId));
-  const documents = files.filter((f) => !isPictureType(f.contentType) && !isMembersOnly(f));
-  const withheld = files.filter((f) => !isPictureType(f.contentType) && isMembersOnly(f)).length;
+  const published = files.filter((f) => !isMembersOnly(f));
+  const images = published.filter((f) => isPictureType(f.contentType));
+  const documents = published.filter((f) => !isPictureType(f.contentType));
+  const withheld = files.length - published.length;
 
   /**
    * 🛑 A FIELD PAGE IS NOT A PAGE, and exporting it as one produces a lie.
@@ -286,7 +287,7 @@ Nothing here needs Harbour: open a page in any browser.
 - \`pages/\` — ${pageCount} page${pageCount === 1 ? "" : "s"} as HTML. A page's address is in its
   filename, with \`__\` where the address has a \`/\`, and again at the foot of the page.
 - \`images/\` — ${images.length} image${images.length === 1 ? "" : "s"}, named as the library names them.
-- \`files/\` — ${documents.length} published document${documents.length === 1 ? "" : "s"}: policies, member forms, accounts.${withheld ? `\n- Not included: ${withheld} members-only file${withheld === 1 ? "" : "s"} (the ${NEWSLETTER.name} archive). They are on the site for signed-in members, and in the nightly backup.` : ""}
+- \`files/\` — ${documents.length} published document${documents.length === 1 ? "" : "s"}: policies, member forms, accounts.${withheld ? `\n- Not included: ${withheld} members-only item${withheld === 1 ? "" : "s"}, files or pictures (the ${NEWSLETTER.name} archive among them). They are on the site for signed-in members, and in the nightly backup.` : ""}
 - \`menu.md\` — the site's top menu, in order.${fieldPages.length ? "\n- `fields.md` — the words on the homepage, whose layout is code." : ""}
 
 What is NOT here: the pages built in code rather than in the editor — the

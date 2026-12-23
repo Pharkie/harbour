@@ -65,6 +65,9 @@ export const ORG_FOUNDED_LINE: string | null = siteConfig.org.foundedLine ?? (OR
  *  print a charity number the footer under it disagrees with. */
 export const ORG_RECEIPT_LINE: string = ORG_CHARITY_NUMBER ? `${ORG_NAME}, registered charity ${ORG_CHARITY_NUMBER}` : ORG_NAME;
 
+/** Optional geographic description beside the active member count. */
+export const ORG_MEMBER_REGION = siteConfig.org.memberRegion ?? null;
+
 /** Postal address, as it appears on the contact page and in email footers. */
 export const ORG_POSTAL_ADDRESS = siteConfig.org.postalAddress;
 
@@ -80,6 +83,7 @@ export const ORG_PUBLIC_HOSTS = siteConfig.hosts.publicSubdomains.map(onDomain);
 // ── Journal ──────────────────────────────────────────────────────────────────
 
 export const JOURNAL_TITLE = siteConfig.journal.title;
+export const JOURNAL_ARCHIVE_START_YEAR = siteConfig.journal.archiveStartYear ?? null;
 /** The paragraph under the journal's title on its page. */
 export const JOURNAL_ABOUT: string = siteConfig.journal.about ?? `${JOURNAL_TITLE} is the journal of the ${siteConfig.org.name}.`;
 export const JOURNAL_ISSN_ONLINE = env("CROSSREF_JOURNAL_ISSN") ?? siteConfig.journal.issnOnline;
@@ -110,6 +114,15 @@ export const DIRECTORY_EXPLAINER = siteConfig.pages.directoryExplainer ?? null;
 /** The organisation's own wording of the member-welcome email, or null for
  *  Harbour's plain default (lib/system-email-templates.ts). */
 export const MEMBER_WELCOME_EMAIL = siteConfig.memberWelcomeEmail ?? null;
+
+/** The introduction and website card on the welcome step. */
+export const ONBOARDING_WELCOME_INTRO = siteConfig.onboarding?.welcomeIntro ?? null;
+export const ONBOARDING_WEBSITE = siteConfig.onboarding?.website ?? {
+  heading: "The website",
+  description: "Find information about the Society and its activities.",
+};
+/** The signed-in onboarding tour, or null when the installation has none. */
+export const ONBOARDING_FILM = siteConfig.onboarding?.film ?? null;
 
 // ── Admin, middleware, redirects and analytics (phase 2b, batch 3) ──────────
 

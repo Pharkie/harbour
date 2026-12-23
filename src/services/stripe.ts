@@ -11,7 +11,7 @@ import { seatHeldLine, seatHoldExpiresAt } from "../lib/event-seat-hold.js";
 import { getStripe, isStripeConfigured } from "./stripe-client.js";
 import { ONE_PAYMENT } from "./stripe-refunds.js";
 import { asString, idOf, planSettlement } from "./stripe-settlement-plan.js";
-import { applySettlement } from "./stripe-settlement.js";
+import { applySettlement, RefundReadFailed } from "./stripe-settlement.js";
 import { ORG_SHORT_NAME } from "../lib/org.js";
 
 // The Stripe layer, the one door to Stripe: callers import from here, and the
@@ -37,7 +37,7 @@ export { getStripe, isStripeConfigured } from "./stripe-client.js";
 export { refundContribution, type RefundOutcome } from "./stripe-refunds.js";
 export { planSettlement, type Settlement } from "./stripe-settlement-plan.js";
 export { cancelMandateForLapsedMembership, cancelMandatesForArchivedMember } from "./stripe-mandates.js";
-export { applySettlement } from "./stripe-settlement.js";
+export { applySettlement, RefundReadFailed } from "./stripe-settlement.js";
 
 const WEBHOOK_SECRET = env("STRIPE_WEBHOOK_SECRET");
 
@@ -101,7 +101,13 @@ export async function closeEarlierCheckout(contributionId: string): Promise<"cle
 export async function closeEarlierMembershipCheckout(memberId: string): Promise<"clear" | "paid" | "unknown"> {
   if (!UUID_RE.test(memberId) || !isStripeConfigured()) return "clear";
   const [m] = await db.select({ sessionId: members.membershipCheckoutSessionId }).from(members).where(eq(members.id, memberId)).limit(1);
-  return m?.sessionId ? closeCheckoutSession(m.sessionId) : "clear";
+  if (!m?.sessionId) return "clear";
+  const answer = await closeCheckoutSession(m.sessionId);
+  // 🛑 A Session closed (or long gone) is forgotten, so a pointer left behind
+  // never makes a later Stripe outage refuse someone with no page open. Only
+  // that Session's id is cleared: a newer one opened meanwhile stays.
+  if (answer === "clear") await db.update(members).set({ membershipCheckoutSessionId: null }).where(and(eq(members.id, memberId), eq(members.membershipCheckoutSessionId, m.sessionId)));
+  return answer;
 }
 
 /** Remember the membership Session just opened for this person (see above).
@@ -130,13 +136,14 @@ async function closeCheckoutSession(sessionId: string): Promise<"clear" | "paid"
   if (session.status === "expired") return "clear";
   if (session.status === "complete") {
     if (session.mode !== "subscription") {
-      await claimCheckoutSession(sessionId);
-      return "paid";
+      // Refused (it did not match what was owed) is not paid: a second page may open.
+      const claimed = await claimCheckoutSession(sessionId);
+      return !claimed.ok && claimed.refused ? "unknown" : "paid";
     }
     // Settled as its webhook would settle it, from the same Session object.
     try {
-      await applySettlement(planSettlement({ type: "checkout.session.completed", data: { object: session } } as unknown as Stripe.Event));
-      return "paid";
+      const applied = await applySettlement(planSettlement({ type: "checkout.session.completed", data: { object: session } } as unknown as Stripe.Event));
+      return applied.refused ? "unknown" : "paid";
     } catch (err) {
       console.error(`[stripe] could not settle paid membership Checkout Session ${sessionId} —`, err instanceof Error ? err.message : err);
       return "unknown";
@@ -401,6 +408,7 @@ export async function createCombinedCheckout(
  * never stops a member paying; the payment's own customer replaces it.
  */
 export async function createMembershipCheckout(args: {
+  joinAttemptId?: string;
   memberId: string;
   tierId: string;
   stripePriceId: string;
@@ -420,7 +428,7 @@ export async function createMembershipCheckout(args: {
   // refuses first; this is the guard at the till, because only the tier can say
   // what the amount should be.
   const [tier] = await db
-    .select({ pricePennies: membershipTiers.pricePennies, billingInterval: membershipTiers.billingInterval })
+    .select({ pricePennies: membershipTiers.pricePennies, billingInterval: membershipTiers.billingInterval, currency: membershipTiers.currency })
     .from(membershipTiers)
     .where(eq(membershipTiers.id, args.tierId))
     .limit(1);
@@ -438,6 +446,12 @@ export async function createMembershipCheckout(args: {
   const metadata = {
     memberId: args.memberId,
     tierId: args.tierId,
+    // What this Session is opened to charge, minted here like the ids: settlement
+    // compares the charge with it, so a tier price changed while somebody is
+    // paying does not refuse them (`applyActivateMembership`).
+    owedPennies: String(tier.pricePennies),
+    owedCurrency: tier.currency,
+    ...(args.joinAttemptId ? { joinAttemptId: args.joinAttemptId } : {}),
     ...(args.rejoin ? { rejoinMemberId: args.memberId, rejoinMarketingOptIn: args.rejoin.marketingOptIn ? "1" : "0" } : {}),
   };
   const open = (customer: string | null) =>
@@ -562,7 +576,7 @@ export async function claimCardSetupSession(sessionId: string, memberId: string)
  */
 export async function claimCheckoutSession(
   sessionId: string,
-): Promise<{ ok: true; contributionId: string; memberId: string | null; alreadyClaimed: boolean; grantable: string | null } | { ok: false }> {
+): Promise<{ ok: true; contributionId: string; memberId: string | null; alreadyClaimed: boolean; grantable: string | null } | { ok: false; refused?: true }> {
   if (!isStripeConfigured() || !sessionId.startsWith("cs_")) return { ok: false };
   let session: Stripe.Checkout.Session;
   try {
@@ -571,18 +585,19 @@ export async function claimCheckoutSession(
     return { ok: false };
   }
   if (session.mode !== "payment" || session.payment_status !== "paid") return { ok: false };
-  const contributionId = asString(session.metadata?.contributionId) ?? asString(session.client_reference_id);
-  if (!contributionId) return { ok: false };
-
-  await applySettlement({
-    kind: "settle_contribution",
-    contributionId,
-    paymentIntentId: idOf(session.payment_intent),
-    invoiceId: idOf(session.invoice),
-    customerEmail: asString(session.customer_details?.email),
-    customerName: asString(session.customer_details?.name),
-    amountTotalPennies: typeof session.amount_total === "number" ? session.amount_total : null,
-  });
+  // The same plan the webhook makes, so the id comes from metadata alone and the
+  // amount check sees every row the Session paid for.
+  const plan = planSettlement({ type: "checkout.session.completed", data: { object: session } } as unknown as Stripe.Event);
+  if (plan.kind !== "settle_contribution") return { ok: false };
+  const contributionId = plan.contributionId;
+  // 🛑 A REFUSED PAYMENT IS NOT A PAID ONE: no claim, no grant, no "purchased".
+  try {
+    if ((await applySettlement(plan)).refused) return { ok: false, refused: true };
+  } catch (err) {
+    // The money is recorded and the buyer has paid; the webhook reconciles a refund.
+    if (!(err instanceof RefundReadFailed)) throw err;
+    console.error("[stripe] return page:", err.message);
+  }
 
   const [c] = await db
     .select({ memberId: contributions.memberId, type: contributions.type, status: contributions.status })

@@ -2,7 +2,7 @@ import type { APIRoute } from "astro";
 
 import { jsonRoute, ServiceError } from "../../../../services/authz.js";
 import { archiveMember, reinstateMember } from "../../../../services/member-archive.js";
-import { eraseInventory, eraseMember } from "../../../../services/member-erase.js";
+import { eraseInventory, eraseMember, paidMidEraseMessage } from "../../../../services/member-erase.js";
 
 // The record's FILING state: archive, reinstate, and the single-record erase.
 //
@@ -68,12 +68,16 @@ export const POST: APIRoute = jsonRoute(async ({ params, request, locals }) => {
         if (r.reason === "storage") {
           return Response.json({ error: "Their uploaded files couldn't be deleted, so the record hasn't been erased. Try again." }, { status: 503 });
         }
+        if (r.reason === "paid_mid_erase") throw new ServiceError("invalid", paidMidEraseMessage(r));
+        if (r.reason === "stripe_off") {
+          return Response.json({ error: "Stripe isn't connected, so their payments can't be ended and the record hasn't been erased." }, { status: 503 });
+        }
         if (r.reason === "stripe") {
           return Response.json({ error: "Stripe wouldn't end their payments, so the record hasn't been erased. Try again." }, { status: 503 });
         }
         throw new ServiceError("not_found", "No such person.");
       }
-      return Response.json({ ok: true, ...(r.mailchimpByHand ? { mailchimpByHand: r.mailchimpByHand } : {}) });
+      return Response.json({ ok: true, ...(r.mailchimpByHand ? { mailchimpByHand: r.mailchimpByHand } : {}), ...(r.keptFiles ? { keptFiles: r.keptFiles } : {}) });
     }
     default:
       throw new ServiceError("invalid", 'Say what to do: "archive", "reinstate" or "erase".');

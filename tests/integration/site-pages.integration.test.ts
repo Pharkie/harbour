@@ -1,5 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { eq, like } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { eq, like, sql } from "drizzle-orm";
 
 import { parsePageContent } from "../../src/lib/site-blocks.js";
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
@@ -64,7 +64,6 @@ describe.skipIf(!hasDb)("website pages (integration)", () => {
     await pages.publishPage(editor, page.id);
     const keySave = await pages.saveDraft(editor, page.id, { content: content({ heading: "The key's heading" }) });
     // An editor saves in between: their draft must not go live as the key's.
-    await new Promise((r) => setTimeout(r, 5));
     await pages.saveDraft(editor, page.id, { content: content({ heading: "The editor's heading" }) });
     await expect(pages.publishPage(editor, page.id, "draft", keySave.updatedAt)).rejects.toThrow("Somebody saved this page while the change ran, so it was not published");
     expect((await pages.getPublishedPage("supervision-guidance"))?.heading).toBe("Supervision guidance");
@@ -196,6 +195,41 @@ describe.skipIf(!hasDb)("website pages (integration)", () => {
       pages.saveDraft(editor, page.id, { content: content({ heading: "Mine" }), expectedUpdatedAt: opened!.updatedAt }),
     ).rejects.toThrow(/Somebody else has saved/);
     expect((await pages.getPage(editor, page.id))?.draft.heading).toBe("Theirs");
+  });
+
+  it("accepts a millisecond token for a microsecond timestamp and advances it despite a later stored time", async () => {
+    const page = await aPage();
+    await db.update(schema.sitePages)
+      .set({ updatedAt: sql`date_trunc('second', clock_timestamp()) + interval '1 hour 123456 microseconds'` })
+      .where(eq(schema.sitePages.id, page.id));
+    const opened = (await pages.getPage(editor, page.id))!;
+    const saved = await pages.saveDraft(editor, page.id, { content: content({ heading: "Revised" }), expectedUpdatedAt: opened.updatedAt });
+    expect(Date.parse(saved.updatedAt)).toBe(Date.parse(opened.updatedAt) + 1);
+    const unguarded = await pages.saveDraft(editor, page.id, { content: content({ heading: "Revised again" }) });
+    expect(Date.parse(unguarded.updatedAt)).toBe(Date.parse(saved.updatedAt) + 1);
+    expect(await pages.getPage(editor, page.id)).toEqual(unguarded);
+  });
+
+  it("allows exactly one of two simultaneous saves with the same token", async () => {
+    const page = await aPage();
+    const opened = (await pages.getPage(editor, page.id))!;
+    // Freeze only the application clock to the original token so a save that
+    // reused the current millisecond could not pass this test by accident.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(opened.updatedAt) });
+    try {
+      const results = await Promise.allSettled(["First editor", "Second editor"].map((heading) =>
+        pages.saveDraft(editor, page.id, { content: content({ heading }), expectedUpdatedAt: opened.updatedAt }),
+      ));
+      const successful = results.filter((result) => result.status === "fulfilled");
+      const refused = results.filter((result) => result.status === "rejected");
+      expect(successful).toHaveLength(1);
+      expect(refused).toHaveLength(1);
+      expect(refused[0]!.reason).toMatchObject({ message: expect.stringContaining("Somebody else has saved") });
+      expect(Date.parse(successful[0]!.value.updatedAt)).toBeGreaterThan(Date.parse(opened.updatedAt));
+      expect(await pages.getPage(editor, page.id)).toEqual(successful[0]!.value);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a new page takes an address off an old redirect rather than leaving a lie behind", async () => {

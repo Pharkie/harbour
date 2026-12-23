@@ -1,0 +1,63 @@
+# Routine version updates. Dependabot only PROPOSES them: nothing is merged on
+# the public repo. A maintainer makes the same bump as an ordinary change,
+# publishes it, and closes Dependabot's pull request.
+#
+# Grouped and capped, so that one maintainer can keep up: one grouped pull
+# request a week gets read, fifty do not.
+version: 2
+updates:
+  # `bun`, not `npm`: it is the npm packages, with bun.lock kept in step.
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    ignore:
+      # Pinned exactly at 1.9.21: 1.9.22 drops the markercluster namespace
+      # augmentation the directory map's types rely on. Lift this when
+      # @types/leaflet.markercluster ships a compatible release.
+      - dependency-name: "@types/leaflet"
+        versions: ["1.9.22"]
+    groups:
+      # Patch and minor together, reviewed by reading the CI result. A major
+      # gets its own pull request so it is read properly.
+      routine:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: deps
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+
+  # The production image's base is pinned to one exact Bun. Every workflow's
+  # `bun-version` must move with it in the same change.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: docker
+
+  # The images docker-compose.yml runs.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    ignore:
+      # A major Postgres upgrade moves the data too: planned work, never a
+      # routine proposal.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: docker

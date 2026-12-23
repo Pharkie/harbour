@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 
 const uploadOwnCpdEvidence = vi.fn();
 const uploadMemberPhoto = vi.fn();
+const removeMemberPhoto = vi.fn();
 vi.mock("../../src/services/accreditation.js", async (importActual) => ({
   ...(await importActual<typeof import("../../src/services/accreditation.js")>()),
   uploadOwnCpdEvidence,
@@ -17,6 +18,7 @@ vi.mock("../../src/services/accreditation.js", async (importActual) => ({
 vi.mock("../../src/services/members.js", async (importActual) => ({
   ...(await importActual<typeof import("../../src/services/members.js")>()),
   uploadMemberPhoto,
+  removeMemberPhoto,
 }));
 
 const { photoRefusal } = await import("../../src/services/members.js");
@@ -72,6 +74,30 @@ describe("the redirect carries a code, never a sentence", () => {
     const admin = (await POST(ctx({ photo: aFile() }))) as Response;
     expect(admin.status).toBe(413);
     expect(await admin.json()).toEqual({ error: "Photo is over 5MB" });
+  });
+
+  it("photo: failed storage removal has its own code and a 502 for either JSON route", async () => {
+    removeMemberPhoto.mockResolvedValue("storage");
+    const { POST, DELETE } = await import("../../src/pages/api/members/[id]/photo.js");
+    const ctx = (fields: Record<string, string | File>) =>
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- as above.
+      ({ params: { id: MEMBER.id }, request: formPost("https://harbour.example/x", fields), locals: { actor: MEMBER }, redirect }) as any;
+    const page = (await POST(ctx({ next: "/account/details", action: "remove" }))) as Response;
+    expect(page.status).toBe(303);
+    expect(page.headers.get("location")).toBe("/account/details?photo=storage_remove");
+    const message = photoRefusal("storage_remove");
+    expect(message).toBe("The photo could not be removed");
+    for (const response of [await POST(ctx({ action: "remove" })), await DELETE(ctx({}))]) {
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({ error: message });
+    }
+
+    uploadMemberPhoto.mockResolvedValue({ ok: false, reason: "storage" });
+    const upload = (await POST(ctx({ photo: aFile() }))) as Response;
+    expect(upload.status).toBe(502);
+    expect(await upload.json()).toEqual({ error: "Storage write failed" });
+    const uploadPage = (await POST(ctx({ next: "/account/details", photo: aFile() }))) as Response;
+    expect(uploadPage.headers.get("location")).toBe("/account/details?photo=storage");
   });
 
   it("CPD evidence: a refused upload comes back as error=evidence&reason=<code>", async () => {

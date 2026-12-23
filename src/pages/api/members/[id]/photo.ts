@@ -61,7 +61,7 @@ export const POST: APIRoute = async ({ params, request, locals, redirect }) => {
 
     if (form?.get("action") === "remove") {
       const removed = await removeMemberPhoto(locals.actor, params.id ?? "");
-      if (removed !== "removed") return removed === "storage" ? fail(next, "storage", 502) : fail(next, "no_photo", 404);
+      if (removed !== "removed") return removed === "storage" ? fail(next, "storage_remove", 502) : fail(next, "no_photo", 404);
       return next ? redirect(`${next}?photo=ok`, 303) : Response.json({ ok: true });
     }
 
@@ -80,7 +80,7 @@ export const POST: APIRoute = async ({ params, request, locals, redirect }) => {
 export const DELETE: APIRoute = async ({ params, locals }) => {
   try {
     const removed = await removeMemberPhoto(locals.actor, params.id ?? "");
-    if (removed === "storage") return Response.json({ error: photoRefusal("storage") }, { status: 502 });
+    if (removed === "storage") return Response.json({ error: photoRefusal("storage_remove") }, { status: 502 });
     if (removed === "none") return Response.json({ error: "No photo to remove" }, { status: 404 });
     return Response.json({ ok: true });
   } catch (err) {

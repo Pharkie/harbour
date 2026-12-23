@@ -1,18 +1,19 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 
-import { db } from "../db/client.js";
+import { db, withDatabaseSessionLock } from "../db/client.js";
 import { emailSuppressions, mailchimpCampaigns, memberCommunications, memberNotes, members } from "../db/schema/index.js";
 import { consentingPeople, mailableSharedViews } from "./campaigns.js";
+import { audienceForMembers } from "./campaigns-audience.js";
+import { MAILCHIMP_CLEANED } from "../lib/suppression.js";
 import { extensionConfig, extensionLive, recordExtensionSync } from "./extensions.js";
-import { accountBillableContacts, archiveMember, audienceStats, campaignRecipients, deleteMemberPermanently, isMailchimpConfigured, listAudienceEmails, listSentCampaigns, planHeadroom, setMemberTags, upsertMember, verifyAudience } from "./mailchimp.js";
+import { accountBillableContacts, archiveMember, audienceStats, campaignRecipients, deleteMemberPermanently, isMailchimpConfigured, listAudienceEmails, listSentCampaigns, MAILCHIMP_PLAN_LIMIT, planHeadroom, setMemberTags, upsertMember, verifyAudience } from "./mailchimp.js";
 
 // Harbour → Mailchimp projection (docs/extensions.md). services/mailchimp.ts is the
 // dumb API client; this decides WHO to sync and WHICH tags they get.
 //
 // Harbour is the source of truth. Mailchimp holds a copy so the office can build
-// newsletters in a tool it knows. Existing Mailchimp audience state is ignored
-// by design: we project our own database, so there is no list state to
-// reconcile.
+// newsletters in a tool it knows. The existing audience is read before adding
+// contacts to keep the account inside its billing plan.
 
 const KEY = "mailchimp";
 
@@ -48,6 +49,85 @@ function refusesLiveWrite(audienceId: string, confirmed: boolean | undefined): b
  * 100 is comfortably above normal drift and far below "something has gone wrong".
  */
 const MAX_UNCONFIRMED_NEW_CONTACTS = 100;
+const normalEmail = (email: string): string => email.trim().toLowerCase();
+
+/** A single account-wide lock serialises Harbour's additions across nightly and
+ * individual syncs. Opt-outs do not need the lock or the provider's contact counts. */
+let pendingAdditions = Promise.resolve();
+async function withAdditionLock<T>(run: () => Promise<T>): Promise<T> {
+  // Queue locally first so a burst of profile updates needs only one dedicated
+  // database connection waiting on the account-wide lock.
+  const previous = pendingAdditions;
+  const next = Promise.withResolvers<void>();
+  pendingAdditions = next.promise;
+  await previous;
+  try {
+    return await withDatabaseSessionLock("mailchimp-contact-additions", run);
+  } finally {
+    next.resolve();
+  }
+}
+
+async function additionPlan(audienceId: string, emails: string[]): Promise<{ present: Set<string> | null; newCount: number; warning: string | null }> {
+  const existing = await listAudienceEmails(audienceId);
+  if (!existing.ok) return { present: null, newCount: 0, warning: "Could not count contacts in the target audience." };
+  const present = new Set(existing.contacts.map((contact) => normalEmail(contact.email)));
+  const newCount = new Set(emails.map(normalEmail).filter((email) => !present.has(email))).size;
+  if (!newCount) return { present, newCount, warning: null };
+  const account = await accountBillableContacts();
+  if (!account.ok) return { present, newCount, warning: "Could not read the account-wide Mailchimp contact count." };
+  // The peak matters for billing, so planned archives cannot pay for additions.
+  const peak = account.billable + newCount;
+  return { present, newCount, warning: peak > MAILCHIMP_PLAN_LIMIT ? `Adding ${newCount} contact(s) to ${account.billable} across all audiences would exceed the ${MAILCHIMP_PLAN_LIMIT} contact plan limit.` : null };
+}
+
+async function reportAdditionPause(warning: string, unsent = ""): Promise<void> {
+  const error = `Mailchimp additions paused. ${warning} ${unsent || "Existing contacts can still be updated and opt-outs continue."}`;
+  await recordExtensionSync(KEY, { ok: false, error });
+  // The per-person path can run frequently. A continuing fault needs one notice,
+  // rather than a separate email for every attempted addition.
+  const { refreshBlock } = await import("./rate-limit.js");
+  if (await refreshBlock("mailchimp-additions-paused", 3600)) {
+    const { sendStaffNotice } = await import("./staff-change-notice.js");
+    await sendStaffNotice({ headline: "Mailchimp additions paused", what: `${error} Review the audience and plan in Mailchimp before the next sync.`, at: new Date() });
+  }
+}
+
+/** Queue a check that archives this address if Harbour says it may not be
+ *  mailed (`retryMailchimpArchive`). Never throws. */
+async function queueArchiveCheck(email: string): Promise<void> {
+  try {
+    const { enqueueMailchimpArchiveCheck } = await import("./jobs.js");
+    await enqueueMailchimpArchiveCheck(normalEmail(email));
+  } catch (e) {
+    console.error("[mailchimp] could not queue an archive check", e);
+  }
+}
+
+/** Archive, queueing another try if Mailchimp does not take it. */
+async function archiveOrRetry(audienceId: string, email: string): Promise<boolean> {
+  const { ok } = await archiveMember(audienceId, email);
+  if (!ok) await queueArchiveCheck(email);
+  return ok;
+}
+
+/**
+ * The queued half of an opt-out: archive the address if it may not be mailed
+ * now, and do nothing if it may. Throws when Mailchimp refuses, so the queue
+ * tries again; the last refusal is logged and shown on the add-on.
+ */
+export async function retryMailchimpArchive(email: string, lastAttempt: boolean): Promise<void> {
+  const state = await ready();
+  if (!state.ok || refusesLiveWrite(state.audienceId, undefined)) return;
+  if (!(await shouldArchiveAddress(normalEmail(email)))) return;
+  if ((await archiveMember(state.audienceId, email)).ok) return;
+  if (lastAttempt) {
+    const error = "An opt-out has not reached Mailchimp after several tries. Check the audience in Mailchimp.";
+    console.error(`[mailchimp] ${error}`);
+    await recordExtensionSync(KEY, { ok: false, error });
+  }
+  throw new Error("Mailchimp did not archive the contact");
+}
 
 /** Live = the extension is switched on AND the API key is present. */
 async function ready(): Promise<{ ok: true; audienceId: string } | { ok: false }> {
@@ -136,60 +216,72 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
       }
     }
 
-    // Circuit breaker: how many of these would be NEW? Checked before writing
-    // anything, so an accidental bulk push is refused rather than half-done.
-    if (!opts.confirmedBulkAdd && people.length > MAX_UNCONFIRMED_NEW_CONTACTS) {
-      const existing = await listAudienceEmails(audienceId);
-      // A breaker that guards billing must fail CLOSED: if we can't count what's
-      // already there (rate limit, outage), we can't know how many contacts we'd
-      // create, so we refuse.
-      if (!existing.ok) {
-        const msg = `Refused: couldn't count existing Mailchimp contacts (${existing.detail ?? existing.reason}), so the bulk-add limit can't be checked. Nothing was written.`;
-        await recordExtensionSync(KEY, { ok: false, error: msg });
-        return { synced: 0, archived: 0, failed: 0, skipped: true };
+    const writes = await withAdditionLock(async () => {
+      if (!people.length) return { synced: 0, failed: 0, warning: null, refused: null };
+      const plan = await additionPlan(audienceId, people.map((person) => person.email));
+      // The existing separate circuit breaker only permits large additions with
+      // explicit confirmation; confirmation never overrides the plan ceiling.
+      if (!plan.warning && !opts.confirmedBulkAdd && plan.newCount > MAX_UNCONFIRMED_NEW_CONTACTS) {
+        return { synced: 0, failed: 0, warning: null, refused: `Refused: would create ${plan.newCount} new Mailchimp contacts (limit ${MAX_UNCONFIRMED_NEW_CONTACTS} without confirmation). Contacts are billed.` };
       }
-      const present = new Set(existing.contacts.map((c) => c.email));
-      const newCount = people.filter((p) => !present.has(p.email.toLowerCase())).length;
-      if (newCount > MAX_UNCONFIRMED_NEW_CONTACTS) {
-        const msg = `Refused: would create ${newCount} new Mailchimp contacts (limit ${MAX_UNCONFIRMED_NEW_CONTACTS} without confirmation). Contacts are billed.`;
-        await recordExtensionSync(KEY, { ok: false, error: msg });
-        return { synced: 0, archived: 0, failed: 0, skipped: true };
+      let synced = 0;
+      let failed = 0;
+      for (const p of people) {
+        const present = plan.present?.has(normalEmail(p.email)) ?? false;
+        if (!present && plan.present && plan.warning) {
+          failed += 1;
+          continue;
+        }
+        // PATCH cannot accidentally recreate a contact archived since the read.
+        // If membership is unknown we can still attempt updates, but never add.
+        // Consent or the address may have changed while the run waited or while
+        // earlier contacts were being processed. Use the same live audience gate.
+        const [current] = await audienceForMembers([p.id], true);
+        if (!current || normalEmail(current.email) !== normalEmail(p.email)) continue;
+        const member = { email: current.email, firstName: current.first, lastName: current.last };
+        const res = present || plan.warning ? await upsertMember(audienceId, member, true) : await upsertMember(audienceId, member);
+        // An opt-out can arrive while the PUT is in flight. Undo a new addition
+        // if Harbour's current address consent requires archiving it, even when
+        // the PUT reports failure: Mailchimp may have applied it.
+        if (!present && !plan.warning && await shouldArchiveAddress(normalEmail(p.email))) {
+          if (!(await archiveOrRetry(audienceId, p.email))) failed += 1;
+          continue;
+        }
+        if (!res.ok) {
+          failed += 1;
+          continue;
+        }
+        // Send each managed tag with an explicit active/inactive state.
+        const mine = tagsByPerson.get(p.id) ?? new Set<string>();
+        if (allTags.length) await setMemberTags(audienceId, p.email, allTags.map((t) => ({ name: t, active: mine.has(t) })));
+        synced += 1;
       }
-    }
-
-    let synced = 0;
-    let failed = 0;
-    for (const p of people) {
-      const res = await upsertMember(audienceId, { email: p.email, firstName: p.first, lastName: p.last });
-      if (!res.ok) {
-        failed += 1;
-        continue;
-      }
-      // Send every managed tag with an explicit active/inactive, so LOSING a
-      // view removes the tag rather than leaving it stuck on for ever. Tags the
-      // office created by hand in Mailchimp aren't in this list and are untouched.
-      const mine = tagsByPerson.get(p.id) ?? new Set<string>();
-      if (allTags.length) await setMemberTags(audienceId, p.email, allTags.map((t) => ({ name: t, active: mine.has(t) })));
-      synced += 1;
-    }
+      return { synced, failed, warning: plan.warning, refused: null };
+    });
+    const { synced, failed } = writes;
 
     // Anyone Mailchimp holds who is no longer reachable in Harbour gets archived.
     // We only archive people we know about (previously synced or suppressed) — we
     // never enumerate and prune the whole Mailchimp audience, because that would
     // delete contacts the office added by other means.
     //
-    // SKIPPED on a bounded run: `people` is a subset there, so the archive set would
-    // wrongly include everyone left out of it. A partial sync must never archive.
+    // A bounded run only writes the contacts the caller chose to sync.
     const bounded = Boolean(opts.onlyEmails?.length || opts.limit != null);
-    const archived = bounded ? 0 : await archiveNoLongerConsenting(audienceId, new Set(people.map((p) => p.email.toLowerCase())));
+    // A refused run adds nobody, and archives only those who have said no.
+    const sweep = bounded ? { archived: 0, failed: 0 } : await archiveNoLongerConsenting(audienceId, Boolean(writes.refused));
+    const { archived } = sweep;
+    const unsent = sweep.failed ? `${sweep.failed} opt-out${sweep.failed === 1 ? "" : "s"} did not reach Mailchimp and will be retried.` : "";
+    if (writes.refused) {
+      await recordExtensionSync(KEY, { ok: false, error: [writes.refused, unsent].filter(Boolean).join(" ") });
+      return { synced: 0, archived, failed: sweep.failed, skipped: true };
+    }
 
     // A run where contacts failed is not a clean run: recording ok regardless
     // would show a fresh green lastSyncAt on a night every upsert failed.
-    await recordExtensionSync(
-      KEY,
-      failed > 0 ? { ok: false, error: `${failed} of ${people.length} contacts failed to sync — they'll be retried on the next run.` } : { ok: true },
-    );
-    return { synced, archived, failed, skipped: false };
+    const errors = [failed > 0 ? `${failed} of ${people.length} contacts failed to sync — they'll be retried on the next run.` : "", unsent].filter(Boolean).join(" ");
+    if (writes.warning) await reportAdditionPause(writes.warning, unsent);
+    else await recordExtensionSync(KEY, errors ? { ok: false, error: errors } : { ok: true });
+    return { synced, archived, failed: failed + sweep.failed, skipped: false };
   } catch (e) {
     const error = e instanceof Error ? e.message : "Mailchimp sync failed";
     await recordExtensionSync(KEY, { ok: false, error });
@@ -197,29 +289,48 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
   }
 }
 
-/** Archive people Harbour can no longer mail: opted out, or on the suppression
- *  list. Bounded to those two sets rather than diffing the whole audience. */
-async function archiveNoLongerConsenting(audienceId: string, reachable: Set<string>): Promise<number> {
-  const optedOut = await db
+/** May this address stay in the audience? Only while somebody who consents
+ *  holds it and it is not suppressed. An address nobody holds any more (changed,
+ *  or erased) goes too. */
+async function shouldArchiveAddress(email: string): Promise<boolean> {
+  // The member email key is case-sensitive. Consider any historical spelling
+  // that Mailchimp maps to this same subscriber, in a single database snapshot.
+  const holders = db
+    .select({ optedIn: members.marketingOptIn, suppressed: sql<boolean>`false` })
+    .from(members)
+    .where(and(isNull(members.deletedAt), sql`lower(trim(${members.email})) = ${email}`));
+  const suppression = db
+    .select({ optedIn: sql<boolean>`false`, suppressed: sql<boolean>`true` })
+    .from(emailSuppressions)
+    .where(sql`lower(trim(${emailSuppressions.email})) = ${email}`);
+  const states = await holders.unionAll(suppression);
+  return states.some((state) => state.suppressed) || !states.some((state) => state.optedIn);
+}
+
+async function archiveNoLongerConsenting(audienceId: string, refusalsOnly: boolean): Promise<{ archived: number; failed: number }> {
+  // `refusalsOnly` leaves alone somebody never asked, and an address that only
+  // bounced: a recorded unsubscribe, a complaint or a staff suppression.
+  const optedOut = db
     .select({ email: members.email })
     .from(members)
-    .where(and(eq(members.marketingOptIn, false), isNull(members.deletedAt)));
-  const suppressed = await db.select({ email: emailSuppressions.email }).from(emailSuppressions);
-
-  const toArchive = new Set<string>();
-  for (const r of [...optedOut, ...suppressed]) {
-    const e = r.email.toLowerCase();
-    // Guard: never archive someone who IS currently reachable (e.g. a suppression
-    // row for an address that a different, consenting person now uses).
-    if (!reachable.has(e)) toArchive.add(e);
-  }
+    .where(and(eq(members.marketingOptIn, false), isNull(members.deletedAt), refusalsOnly ? isNotNull(members.unsubscribedAt) : undefined));
+  const suppressed = db
+    .select({ email: emailSuppressions.email })
+    .from(emailSuppressions)
+    .where(refusalsOnly ? inArray(emailSuppressions.reason, ["complaint", "manual"]) : undefined);
+  const candidates = await optedOut.unionAll(suppressed);
+  const addresses = new Set(candidates.map(({ email }) => email.trim().toLowerCase()));
 
   let archived = 0;
-  for (const email of toArchive) {
-    const res = await archiveMember(audienceId, email);
-    if (res.ok) archived += 1;
+  let failed = 0;
+  for (const email of addresses) {
+    // Earlier requests may have taken long enough for this address to change
+    // hands or for its consent or suppression to change. Check at each write.
+    if (!(await shouldArchiveAddress(email))) continue;
+    if (await archiveOrRetry(audienceId, email)) archived += 1;
+    else failed += 1;
   }
-  return archived;
+  return { archived, failed };
 }
 
 /** Whether erasing a person reaches Mailchimp (live extension, key, audience, and
@@ -255,8 +366,13 @@ export async function deleteFromMailchimpForErasure(emails: string[]): Promise<{
 }
 
 /** Sync one person immediately — for the moment their consent changes, so an
- *  opt-out reaches Mailchimp without waiting for the nightly run. */
-export async function syncMailchimpMember(memberId: string, opts: { confirmedLiveWrite?: boolean } = {}): Promise<void> {
+ *  opt-out reaches Mailchimp without waiting for the nightly run.
+ *
+ *  An archive takes no lock. Adding or updating a reachable person waits for the
+ *  addition lock, which a nightly run holds throughout: a caller saving
+ *  somebody's preferences passes `deferAdditions` to return without that wait.
+ *  The write still happens afterwards, and rereads consent first. */
+export async function syncMailchimpMember(memberId: string, opts: { confirmedLiveWrite?: boolean; deferAdditions?: boolean } = {}): Promise<void> {
   const state = await ready();
   if (!state.ok) return;
   // This fires from ordinary consent changes, so it's the path most likely to reach
@@ -271,8 +387,29 @@ export async function syncMailchimpMember(memberId: string, opts: { confirmedLiv
     if (!m) return;
     const [suppressed] = await db.select({ email: emailSuppressions.email }).from(emailSuppressions).where(eq(emailSuppressions.email, m.email)).limit(1);
     const reachable = m.optIn && !m.deletedAt && !suppressed;
-    if (reachable) await upsertMember(state.audienceId, { email: m.email, firstName: m.first, lastName: m.last });
-    else await archiveMember(state.audienceId, m.email);
+    if (!reachable) {
+      await archiveOrRetry(state.audienceId, m.email);
+      return;
+    }
+    const add = async (): Promise<void> => {
+      const warning = await withAdditionLock(async () => {
+        const plan = await additionPlan(state.audienceId, [m.email]);
+        const [current] = await audienceForMembers([m.id], true);
+        if (!current || normalEmail(current.email) !== normalEmail(m.email)) return null;
+        const member = { email: current.email, firstName: current.first, lastName: current.last };
+        if (!plan.warning && !plan.present?.has(normalEmail(m.email))) {
+          // Queued first, so the recheck below survives a restart.
+          await queueArchiveCheck(m.email);
+          await upsertMember(state.audienceId, member);
+          // Whatever the PUT reports: Mailchimp may have applied it.
+          if (await shouldArchiveAddress(normalEmail(m.email))) await archiveOrRetry(state.audienceId, m.email);
+        } else if (!plan.present || plan.present.has(normalEmail(m.email))) await upsertMember(state.audienceId, member, true);
+        return plan.warning;
+      });
+      if (warning) await reportAdditionPause(warning);
+    };
+    if (opts.deferAdditions) void add().catch(() => {});
+    else await add();
   } catch {
     // Best-effort: a Mailchimp problem must never break the Harbour action that
     // triggered it (saving a profile, clicking unsubscribe).
@@ -318,7 +455,7 @@ export async function applyMailchimpEvent(e: MailchimpWebhookEvent): Promise<{ a
       // anyone's preferences.
       await db
         .insert(emailSuppressions)
-        .values({ email, reason: "bounce", detail: `Mailchimp cleaned${e.data?.reason ? `: ${e.data.reason}` : ""}` })
+        .values({ email, reason: "bounce", detail: `${MAILCHIMP_CLEANED}${e.data?.reason ? `: ${e.data.reason}` : ""}` })
         .onConflictDoNothing();
       return { applied: "suppressed" };
     }
@@ -556,7 +693,9 @@ export type SyncPreview = {
   accountAudiences: number;
   /** Account-wide billable contacts after this sync. */
   projectedAccountContacts: number;
-  /** Plan limit minus projectedAccountContacts; negative means over. */
+  /** Account-wide billable contacts at the peak, before any archives. */
+  peakAccountContacts: number;
+  /** Plan limit minus peakAccountContacts; negative means additions are paused. */
   headroom: number;
 };
 
@@ -589,7 +728,7 @@ export async function previewMailchimpSync(audienceIdOverride?: string): Promise
   const present = new Set(statusOf.keys());
 
   const people = await consentingPeople();
-  const reachable = new Set(people.map((p) => p.email.toLowerCase()));
+  const reachable = new Set(people.map((p) => normalEmail(p.email)));
   let alreadyPresent = 0;
   // The compliance check: someone Harbour thinks consents, who has actually opted
   // out (or hard-bounced) inside Mailchimp. Harbour would email them.
@@ -612,7 +751,7 @@ export async function previewMailchimpSync(audienceIdOverride?: string): Promise
     if (!reachable.has(e) && present.has(e)) archiveSet.add(e); // only ones actually there
   }
 
-  const wouldAdd = people.length - alreadyPresent;
+  const wouldAdd = [...reachable].filter((email) => !present.has(email)).length;
   const wouldArchive = archiveSet.size;
   return {
     ok: true,
@@ -633,7 +772,8 @@ export async function previewMailchimpSync(audienceIdOverride?: string): Promise
       accountContacts: account.billable,
       accountAudiences: account.audiences,
       projectedAccountContacts: account.billable + wouldAdd - wouldArchive,
-      headroom: planHeadroom(account.billable, wouldAdd, wouldArchive),
+      peakAccountContacts: account.billable + wouldAdd,
+      headroom: planHeadroom(account.billable, wouldAdd, 0),
     },
   };
 }
@@ -683,7 +823,7 @@ export async function reconcileMailchimpOptOuts(audienceId: string, opts: { comm
       if (r.action === "suppress") {
         await db
           .insert(emailSuppressions)
-          .values({ email: r.email, reason: "bounce", detail: "Mailchimp cleaned (historical, imported at reconciliation)" })
+          .values({ email: r.email, reason: "bounce", detail: `${MAILCHIMP_CLEANED} (historical, imported at reconciliation)` })
           .onConflictDoNothing();
       } else {
         await optOutCategory(person.id, "newsletter");

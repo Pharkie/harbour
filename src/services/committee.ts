@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { committeeAppointments, committeePositions, members } from "../db/schema/index.js";
@@ -58,6 +58,7 @@ const selectCommittee = {
   mAvatar: members.avatarPath,
   mShowPhoto: members.showCommitteePhoto,
   mDeleted: members.deletedAt,
+  mFiling: members.filingState,
 };
 
 /** The public committee — active positions grouped exec / subcommittee, each with
@@ -79,6 +80,11 @@ export async function getCommittee(): Promise<CommitteeView> {
       byPos.set(r.posId, entry);
     }
     if (!r.appId) continue; // position with no appointment yet (mailbox only)
+    // 🛑 AN ARCHIVED PERSON IS OFF THE PUBLIC PAGE, name override and all: archiving
+    // takes them out of everything the public sees, and the appointment stays as
+    // the Society's record (the admin list still shows it). Reinstating brings
+    // them back with it.
+    if (r.memberId != null && r.mFiling === "archived") continue;
     // A soft-deleted linked member falls back to the stored display name.
     const linked = r.memberId != null && r.mDeleted == null;
     // displayName is an override: when set it wins even for a linked member (an
@@ -325,7 +331,7 @@ export async function hasCommitteeAppointment(memberId: string): Promise<boolean
   return row != null;
 }
 
-/** Their photo is on /committee, so public: they hold an active appointment AND
+/** Their photo is on /committee, so public: they are not archived, hold an active appointment AND
  *  have switched "Show my photo on the committee page" on. */
 export async function showsCommitteePhoto(memberId: string): Promise<boolean> {
   const [row] = await db
@@ -333,7 +339,7 @@ export async function showsCommitteePhoto(memberId: string): Promise<boolean> {
     .from(committeeAppointments)
     .innerJoin(committeePositions, eq(committeePositions.id, committeeAppointments.positionId))
     .innerJoin(members, eq(members.id, committeeAppointments.memberId))
-    .where(and(eq(committeeAppointments.memberId, memberId), eq(committeePositions.active, true), eq(members.showCommitteePhoto, true)))
+    .where(and(eq(committeeAppointments.memberId, memberId), eq(committeePositions.active, true), eq(members.showCommitteePhoto, true), ne(members.filingState, "archived")))
     .limit(1);
   return row != null;
 }
