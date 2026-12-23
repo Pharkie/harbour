@@ -29,8 +29,6 @@ const initialsOfRecord = (r: { fullName: string | null; firstName: string | null
 // listing, and their membership has to be live. Deciding it in the page instead
 // would be a second copy of that rule, pointing at a 404 the day it drifted.
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-
 /** A linked member as a public page renders one: a name, and a profile path when
  *  the directory would actually show them. */
 export type EventPersonView = {
