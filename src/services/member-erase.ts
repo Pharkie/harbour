@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { and, count, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import {
@@ -449,6 +449,11 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // below and told to the office, who remove the contact by hand.
   const { byHand: mailchimpByHand } = await (await import("./mailchimp-sync.js")).deleteFromMailchimpForErasure(records.map((r) => r.email));
 
+  // Rows with nobody attached are found by address, so the addresses are read
+  // now, while the rows that hold the earlier ones are still there.
+  const theirs = await addressesAndNames(records);
+  const leftAlone = await underTheirAddressInAnotherName(theirs, recordIds);
+
   // Audit before any row changes, and deliberately: `audit_log.subject_id` is
   // `on delete set null`, so the row survives the person and keeps
   // `subject_label`. Writing it afterwards would work too, but writing it first
@@ -459,9 +464,10 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     action: "member.deleted",
     subjectId: memberId,
     subjectLabel: nameOf(person),
-    detail: { erased: true, restorable: false, files: keys.length, ...(headshots.free.length || headshots.kept.length ? { headshots: { deleted: headshots.free.map((h) => h.id), kept: headshots.kept.map((h) => h.id) } } : {}), ...(stripeEnded.subscriptions.length || stripeEnded.customers.length ? { stripe: { subscriptions: stripeEnded.subscriptions, customers: stripeEnded.customers } } : {}), ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}) },
+    detail: { erased: true, restorable: false, files: keys.length, ...(headshots.free.length || headshots.kept.length ? { headshots: { deleted: headshots.free.map((h) => h.id), kept: headshots.kept.map((h) => h.id) } } : {}), ...(stripeEnded.subscriptions.length || stripeEnded.customers.length ? { stripe: { subscriptions: stripeEnded.subscriptions, customers: stripeEnded.customers } } : {}), ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}), ...(leftAlone.eventPlaces.length || leftAlone.payments.length ? { leftUnderTheirAddress: leftAlone } : {}) },
   });
 
+  await scrubUnattached(theirs);
   for (const record of records) await eraseRecord(record, record === person);
   // Their proposals' answers: deleting the submission takes the answers and the
   // proposal with it (event_proposals.submission_id is CASCADE).
@@ -484,11 +490,17 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // file in their folder that no row names.
   const leftIn = await sweepErasedPhotos(recordIds);
   if (leftIn.length > 0) {
-    // The record is gone, so nobody can find these from it: the superadmins are
-    // told where they are. Never awaited: an erasure that has happened is not
-    // reported as failed.
+    // The record is gone, so nobody can find these from it: Activity keeps where
+    // they are, and the superadmins are told. Neither may fail an erasure that
+    // has happened.
+    const folders = leftIn.map((id) => `members/${id}/`);
+    try {
+      await recordAudit({ actor, action: "member.erase_files_left", subjectLabel: nameOf(person), detail: { folders } });
+    } catch (e) {
+      console.error(`[member-erase] could not record files left under ${folders.join(", ")}`, e);
+    }
     const { sendStaffNotice } = await import("./staff-change-notice.js");
-    void sendStaffNotice({ headline: "Erased files left in storage", what: `An erasure finished, but some files could not be removed. Delete what is left under ${leftIn.map((id) => `members/${id}/`).join(", ")} in file storage.`, at: new Date() });
+    void sendStaffNotice({ headline: "Erased files left in storage", what: `An erasure finished, but some files could not be removed. Delete what is left under ${folders.join(", ")} in file storage.`, at: new Date() });
   }
   if (heldStaffRoles.length > 0) {
     const { noticeStaffRecordEnded } = await import("./staff-change-notice.js");
@@ -542,10 +554,78 @@ export async function clearLeftRefundNotes(opts: { commit: boolean }): Promise<s
   return rows.map((r) => r.id);
 }
 
+/** Lower-cased, one space between words. `inSql` is the same rule in the database. */
+const plain = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
+const inSql = (column: unknown) => sql`lower(btrim(regexp_replace(coalesce(${column}, ''), '\\s+', ' ', 'g')))`;
+
+/** What a row with nobody attached is matched on. `names` includes "" so that a
+ *  row naming nobody matches. */
+type Theirs = { addresses: string[]; names: string[] };
+
+/**
+ * Every address Harbour still holds for these records: the one on each, what
+ * campaigns were sent to, and a merged duplicate's own, which the merge
+ * replaced and wrote into its note (services/member-merge.ts, the only writer
+ * of that line, never edited). An address the person changed themselves is
+ * held nowhere else.
+ */
+async function addressesAndNames(records: ErasedRecord[]): Promise<Theirs> {
+  const ids = records.map((r) => r.id);
+  const [sent, notes] = await Promise.all([
+    db.selectDistinct({ email: emailRecipients.email }).from(emailRecipients).where(inArray(emailRecipients.memberId, ids)),
+    db.select({ body: memberNotes.body }).from(memberNotes).where(and(inArray(memberNotes.memberId, ids), eq(memberNotes.author, "Merge"))),
+  ]);
+  const merged = notes.flatMap((n) => {
+    const line = /^Merged in duplicate record: .*<([^<>\s]+@[^<>\s]+)> \(was id ([0-9a-f-]{36})\)\./.exec(n.body);
+    return line && ids.includes(line[2]!) ? [line[1]!] : [];
+  });
+  const addresses = [...records.map((r) => r.email), ...sent.map((r) => r.email), ...merged].map((a) => a.trim().toLowerCase()).filter(Boolean);
+  // Their name as a row might carry it: in full, or without the first name.
+  const names = records.flatMap((r) => [r.fullName ?? "", `${r.firstName ?? ""} ${r.lastName ?? ""}`, r.lastName ?? ""]).map(plain);
+  return { addresses: [...new Set(addresses)], names: [...new Set([...names, ""])] };
+}
+
+/** A place or a donation with nobody attached, under one of their addresses. */
+const unattachedPlace = ({ addresses }: Theirs) => and(isNull(eventTickets.memberId), inArray(sql`lower(${eventTickets.attendeeEmail})`, addresses));
+const unattachedGift = ({ addresses }: Theirs) =>
+  and(isNull(contributions.memberId), sql`jsonb_typeof(${contributions.metadata}) = 'object'`, inArray(sql`lower(${contributions.metadata}->>'donorEmail')`, addresses));
+const donorName = sql`${contributions.metadata}->>'donorName'`;
+
+/**
+ * The ones in somebody else's name, which stay: an address can be shared, and a
+ * partner's details cannot be put back. Ids only, for the erasure's entry. A
+ * place in a booking they paid for is theirs to clear (`eraseRecord`).
+ */
+async function underTheirAddressInAnotherName(theirs: Theirs, memberIds: string[]): Promise<{ eventPlaces: string[]; payments: string[] }> {
+  const theirPayments = db.select({ id: contributions.id }).from(contributions).where(inArray(contributions.memberId, memberIds));
+  const [places, gifts] = await Promise.all([
+    db.select({ id: eventTickets.id }).from(eventTickets).where(and(unattachedPlace(theirs), notInArray(inSql(eventTickets.attendeeName), theirs.names), or(isNull(eventTickets.contributionId), notInArray(eventTickets.contributionId, theirPayments)))),
+    db.select({ id: contributions.id }).from(contributions).where(and(unattachedGift(theirs), notInArray(inSql(donorName), theirs.names))),
+  ]);
+  return { eventPlaces: places.map((r) => r.id), payments: gifts.map((r) => r.id) };
+}
+
+/** What a seat loses, and keeps what makes it a count. */
+const EMPTY_SEAT = { attendeeName: null, attendeeEmail: null, accessNeeds: null, dietaryRequirements: null, zoomRegistrantId: null, zoomJoinUrl: null, cancellationReason: null };
+/** The metadata keys that name a payer (`eraseRecord`). */
+const withoutPayer = sql`${contributions.metadata} - array['donorName', 'donorEmail', 'message', 'wpRefundReason']::text[]`;
+
+/**
+ * Rows with nobody attached that are theirs: a send to their address, and a
+ * guest's place or a signed-out donation under it in their name or in none.
+ */
+async function scrubUnattached(theirs: Theirs): Promise<void> {
+  await db.update(emailRecipients).set({ email: "" }).where(and(isNull(emailRecipients.memberId), inArray(sql`lower(${emailRecipients.email})`, theirs.addresses)));
+  const places = and(unattachedPlace(theirs), inArray(inSql(eventTickets.attendeeName), theirs.names));
+  const registered = await db.select({ id: eventTickets.id }).from(eventTickets).where(and(places, isNotNull(eventTickets.zoomRegistrantId)));
+  for (const seat of registered) await revokeTicketRegistration(seat.id);
+  await db.update(eventTickets).set(EMPTY_SEAT).where(places);
+  await db.update(contributions).set({ metadata: withoutPayer }).where(and(unattachedGift(theirs), inArray(inSql(donorName), theirs.names)));
+}
+
 /** The rows the cascade from `members` would leave holding this record's person. */
 async function eraseRecord(person: ErasedRecord, isPerson: boolean): Promise<void> {
   const memberId = person.id;
-  const address = person.email.trim().toLowerCase();
 
   // The address, scrubbed from the rows the FKs keep. `email_recipients` is
   // `set null` on member_id but carries `email` NOT NULL, so without this the
@@ -558,9 +638,6 @@ async function eraseRecord(person: ErasedRecord, isPerson: boolean): Promise<voi
   // could stop it. Deleting it would silently re-enable delivery to an address
   // that asked us to stop, so it stays, and the inventory says so.
   await db.update(emailRecipients).set({ email: "" }).where(eq(emailRecipients.memberId, memberId));
-  // Below, a row with nobody attached that carries their address is theirs too:
-  // a send, a signed-out donation, a guest's place in somebody else's booking.
-  await db.update(emailRecipients).set({ email: "" }).where(and(isNull(emailRecipients.memberId), sql`lower(${emailRecipients.email}) = ${address}`));
 
   // Their committee appointments stay as the Society's record of who held
   // office, unlinked (`on delete set null`), but a display name typed on one is
@@ -591,10 +668,7 @@ async function eraseRecord(person: ErasedRecord, isPerson: boolean): Promise<voi
   // revoked first, while the address can still be read. Best-effort, and a
   // no-op while Zoom is dormant.
   const theirPayments = db.select({ id: contributions.id }).from(contributions).where(eq(contributions.memberId, memberId));
-  const theirPlaces = or(
-    eq(eventTickets.memberId, memberId),
-    and(isNull(eventTickets.memberId), or(inArray(eventTickets.contributionId, theirPayments), sql`lower(${eventTickets.attendeeEmail}) = ${address}`)),
-  );
+  const theirPlaces = or(eq(eventTickets.memberId, memberId), and(isNull(eventTickets.memberId), inArray(eventTickets.contributionId, theirPayments)));
   const registered = await db
     .select({ id: eventTickets.id })
     .from(eventTickets)
@@ -602,7 +676,7 @@ async function eraseRecord(person: ErasedRecord, isPerson: boolean): Promise<voi
   for (const seat of registered) await revokeTicketRegistration(seat.id);
   await db
     .update(eventTickets)
-    .set({ attendeeName: null, attendeeEmail: null, accessNeeds: null, dietaryRequirements: null, zoomRegistrantId: null, zoomJoinUrl: null, cancellationReason: null })
+    .set(EMPTY_SEAT)
     .where(theirPlaces);
 
   // Their payments keep the amount and the date, not the person. A payment
@@ -614,13 +688,8 @@ async function eraseRecord(person: ErasedRecord, isPerson: boolean): Promise<voi
   // writes none of them back for an erased payer (it asks the tombstone below).
   await db
     .update(contributions)
-    .set({ metadata: sql`${contributions.metadata} - array['donorName', 'donorEmail', 'message', 'wpRefundReason']::text[]` })
-    .where(
-      and(
-        or(eq(contributions.memberId, memberId), and(isNull(contributions.memberId), sql`lower(${contributions.metadata}->>'donorEmail') = ${address}`)),
-        sql`jsonb_typeof(${contributions.metadata}) = 'object'`,
-      ),
-    );
+    .set({ metadata: withoutPayer })
+    .where(and(eq(contributions.memberId, memberId), sql`jsonb_typeof(${contributions.metadata}) = 'object'`));
   // A refund note can carry what the office typed when it cancelled.
   await db
     .update(contributions)

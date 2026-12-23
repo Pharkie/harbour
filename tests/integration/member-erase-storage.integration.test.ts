@@ -166,9 +166,12 @@ describe.skipIf(!hasDb)("erasing a member's files with R2 on (integration)", () 
     listStatus = 403;
     expect(await sweepErasedPhotos([memberId])).toEqual([memberId]);
     expect(await bin()).toHaveLength(1);
+    expect(deletes, "the file the row names was not tried").toEqual([expect.stringContaining(`members/${memberId}/bin/x.jpg`)]);
 
     expect(await svc.eraseMember(actor, memberId, "Maya Kosch")).toEqual({ ok: true });
     expect(sent).toHaveBeenCalledWith(expect.objectContaining({ what: expect.stringContaining(`members/${memberId}/`) }));
+    const [entry] = await db.select({ detail: schema.auditLog.detail }).from(schema.auditLog).where(eq(schema.auditLog.action, "member.erase_files_left"));
+    expect(entry!.detail).toEqual({ folders: [`members/${memberId}/`] });
     sent.mockRestore();
 
     listStatus = 200;

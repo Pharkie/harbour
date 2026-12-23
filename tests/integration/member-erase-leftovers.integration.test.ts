@@ -73,6 +73,37 @@ describe.skipIf(!hasDb)("what an erasure leaves of a person (integration)", () =
     expect(left).toMatchObject({ attendeeName: null, attendeeEmail: null });
   });
 
+  it("🛑 leaves a partner's place and donation under a shared address, and says how many", async () => {
+    const maya = await person("home@example.org");
+    const [ev] = await db.insert(schema.events).values({ slug: "talk", title: "Talk", startsAt: new Date("2027-01-10T10:00:00Z") }).returning({ id: schema.events.id });
+    const seat = async (attendeeName: string | null) =>
+      (await db.insert(schema.eventTickets).values({ eventId: ev!.id, attendeeName, attendeeEmail: "home@example.org" }).returning({ id: schema.eventTickets.id }))[0]!.id;
+    const gift = (donorName: string) => payment({ type: "donation", metadata: { donorName, donorEmail: "home@example.org" } });
+    const partnerSeat = await seat("Sam Kosch");
+    const ownSeats = [await seat("  maya   KOSCH "), await seat("Kosch"), await seat(null)];
+    const partnerGift = await gift("Sam Kosch");
+    const ownGift = await gift("Maya Kosch");
+
+    expect(await erase.eraseMember(actor, maya, "Maya Kosch")).toEqual({ ok: true });
+    const email = async (id: string) => (await db.select({ email: schema.eventTickets.attendeeEmail }).from(schema.eventTickets).where(eq(schema.eventTickets.id, id)))[0]!.email;
+    expect(await email(partnerSeat)).toBe("home@example.org");
+    for (const id of ownSeats) expect(await email(id)).toBeNull();
+    expect((await row(partnerGift)).metadata).toEqual({ donorName: "Sam Kosch", donorEmail: "home@example.org" });
+    expect((await row(ownGift)).metadata).toEqual({});
+    const [entry] = await db.select({ detail: schema.auditLog.detail }).from(schema.auditLog).where(eq(schema.auditLog.action, "member.deleted"));
+    expect(entry!.detail!.leftUnderTheirAddress).toEqual({ eventPlaces: [partnerSeat], payments: [partnerGift] });
+  });
+
+  it("matches a merged duplicate's own address, which the merge replaced", async () => {
+    const keep = await person("keep@example.org");
+    const dup = await person("old@example.org");
+    await merge.mergeMembers(actor, keep, dup);
+    const gift = await payment({ type: "donation", metadata: { fund: "general", donorName: "Maya Kosch", donorEmail: "old@example.org" } });
+
+    expect(await erase.eraseMember(actor, keep, "Maya Kosch")).toEqual({ ok: true });
+    expect((await row(gift)).metadata).toEqual({ fund: "general" });
+  });
+
   it("clears the notes left by earlier erasures only when told to", async () => {
     const owed = await payment({ refundNote: "Event cancelled: Maya is in hospital" });
     const machine = await payment({ refundNote: "Refund owed — Stripe was not configured when this was cancelled." });

@@ -180,8 +180,8 @@ export const photosBinnedFor = (memberIds: string[]): SQL => inArray(sql`${siteF
  * After an erasure's rows are gone: whatever is still in each record's folder,
  * a file no row names included, and the bin rows of a change made while it ran.
  * Returns the records whose folder could not be listed or emptied. Their bin
- * rows stay, so the nightly purge tries those files again. Never throws: the
- * record is gone by now.
+ * rows stay, so the nightly purge tries those files again once they are
+ * `BIN_DAYS` old. Never throws: the record is gone by now.
  */
 export async function sweepErasedPhotos(memberIds: string[]): Promise<string[]> {
   const left: string[] = [];
@@ -189,14 +189,23 @@ export async function sweepErasedPhotos(memberIds: string[]): Promise<string[]> 
   for (const id of memberIds) {
     let clear = true;
     try {
-      for (const key of await listKeys(`members/${id}/`)) {
+      let keys: string[];
+      try {
+        keys = await listKeys(`members/${id}/`);
+      } catch (e) {
+        clear = false;
+        console.error(`[photo-bin] Erasure could not list members/${id}/`, e);
+        // The files the bin rows name can still go.
+        keys = (await db.select({ key: siteFilesBin.storageKey }).from(siteFilesBin).where(photosBinnedFor([id]))).map((r) => r.key);
+      }
+      for (const key of keys) {
         if (await deleteObject(key, { everywhere: true })) continue;
         clear = false;
         console.error(`[photo-bin] Erasure left a file: ${key}`);
       }
     } catch (e) {
       clear = false;
-      console.error(`[photo-bin] Erasure could not list members/${id}/`, e);
+      console.error(`[photo-bin] Erasure could not empty members/${id}/`, e);
     }
     (clear ? emptied : left).push(id);
   }
