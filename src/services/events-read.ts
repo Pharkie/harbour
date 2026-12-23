@@ -458,6 +458,12 @@ function enquiryFormShown(contactFormEnabled: boolean, organiserCount: number): 
   return contactFormEnabled && organiserCount > 0;
 }
 
+/** Whether the slug has a public event page, without loading its details. */
+export async function publishedEventExists(slug: string): Promise<boolean> {
+  const [row] = await db.select({ id: events.id }).from(events).where(and(eq(events.slug, slug), eq(events.published, true))).limit(1);
+  return row !== undefined;
+}
+
 export async function getEventBySlug(slug: string): Promise<EventDetail | null> {
   const [row] = await db
     .select()

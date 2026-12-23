@@ -15,6 +15,7 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
    *  `membership.lapsed`. It needs a human: reinstating is a filing decision no
    *  webhook should make. */
   "membership.archived_payment",
+  "membership.missing_member_payment",
   /** A membership ended and Harbour ended the Stripe mandate with it
    *  (services/stripe.ts → `cancelMandates`): archiving a record, any
    *  activation that replaces an older subscription, and a second subscription
@@ -24,6 +25,9 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
    *  cancelled goes on charging somebody no longer entitled to be charged. The
    *  second verb says it could NOT be cancelled and names the subscription: the
    *  rare entry somebody has to act on. */
+  "membership.merge_mandate_queued",
+  "membership.merge_mandate_retrying",
+  "membership.merge_mandate_protected",
   "membership.old_mandate_cancelled",
   "membership.old_mandate_not_cancelled",
   /** Erasing a person ended their Stripe subscriptions and deleted their Stripe
@@ -107,6 +111,7 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
   // Approving clears those stamps; this entry is what survives that.
   "membership.free_year_declined",
   "accreditation.renewal_queried",
+  "payment.held_refund_requested",
   "payment.refunded",
   /** A signed Stripe payment that charged something other than what the row it
    *  names was owed (or a tier's price), refused and left unsettled for the
@@ -153,9 +158,13 @@ export const MEMBERSHIP_AUDIT_LABELS: Record<MembershipAuditAction, string> = {
   // Says what happened and what it needs, because it is the rare entry somebody
   // has to ACT on: the payment is real and the record is filed away.
   "membership.archived_payment": "Payment on an archived record — needs review",
+  "membership.missing_member_payment": "Payment without a member record — needs review",
   // Names the SUBSCRIPTION, not the person: the two labels differ only in what
   // the reader must do. The second reads as an instruction because it needs a
   // human, and missing it leaves a member charged twice.
+  "membership.merge_mandate_queued": "Old subscription queued for cancellation after merge",
+  "membership.merge_mandate_retrying": "Old subscription cancellation failed — automatic retry pending",
+  "membership.merge_mandate_protected": "Old subscription still belongs to a current membership — left alone",
   "membership.old_mandate_cancelled": "Old subscription cancelled",
   "membership.old_mandate_not_cancelled": "Old subscription still live — cancel it in Stripe",
   "membership.erase_stripe": "Stripe subscriptions and customer ended for an erasure",
@@ -187,6 +196,7 @@ export const MEMBERSHIP_AUDIT_LABELS: Record<MembershipAuditAction, string> = {
   "membership.free_year_approved": "Approved a free first year",
   "membership.free_year_declined": "Declined a free first year",
   "accreditation.renewal_queried": "Queried a UKCP renewal",
+  "payment.held_refund_requested": "Requested a refund for a held payment",
   "payment.refunded": "Payment refunded",
   "payment.amount_mismatch": "Stripe payment did not match what was owed, not settled: needs review",
   "gift_aid.claim_filed": "Recorded a Gift Aid claim as filed",
@@ -209,6 +219,7 @@ export const MEMBERSHIP_AUDIT_KIND: Record<MembershipAuditAction, AuditKind> = {
   "membership.lapsed": "filing",
   "membership.lapse_payment_confirmed": "filing",
   "membership.archived_payment": "filing",
+  "membership.missing_member_payment": "payments",
   // Beside it for the same reason: not the fundraiser's doing, nothing about
   // the fund to review, and the reader who wants it is already filtering for
   // the other two.
@@ -219,6 +230,7 @@ export const MEMBERSHIP_AUDIT_KIND: Record<MembershipAuditAction, AuditKind> = {
   // triggered. That includes per-attendee cancel-and-refund, which the events
   // verbs leave out: it lands here, under Payments, where somebody looking for
   // money goes.
+  "payment.held_refund_requested": "payments",
   "payment.refunded": "payments",
   "payment.amount_mismatch": "payments",
   "gift_aid.claim_filed": "payments",
@@ -228,6 +240,9 @@ export const MEMBERSHIP_AUDIT_KIND: Record<MembershipAuditAction, AuditKind> = {
   // though one rejoin can write both: that one is about a filing state, these
   // about a billing mandate. "Why has this member been charged twice" is asked
   // in Payments.
+  "membership.merge_mandate_queued": "payments",
+  "membership.merge_mandate_retrying": "payments",
+  "membership.merge_mandate_protected": "payments",
   "membership.old_mandate_cancelled": "payments",
   "membership.old_mandate_not_cancelled": "payments",
   "membership.erase_stripe": "payments",

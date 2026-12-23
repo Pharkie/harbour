@@ -1,6 +1,6 @@
 import { and, eq, exists, inArray, isNull, sql } from "drizzle-orm";
 
-import { db } from "../db/client.js";
+import { db, type DbOrTx } from "../db/client.js";
 import { members, memberships, membershipTiers } from "../db/schema/index.js";
 import { deriveStatus } from "../lib/member-status.js";
 import { assertCan, assertSection, ServiceError, type Actor } from "./authz.js";
@@ -29,22 +29,11 @@ export type { DuplicateGroup, DuplicateMember };
 
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
 
-/** Groups of likely-duplicate members — linked (transitively) by a shared email
- *  or a shared first+last name. Each returned group has 2+ members. */
-export async function findDuplicateGroups(actor: Actor): Promise<DuplicateGroup[]> {
-  // Merging duplicates is Record history and data requests (row 13), and
-  // finding them is a sweep of the whole list: both, whole. Each group shows
-  // town, joined and accreditation, which every role holding both reads.
-  assertCan(actor, "people.list", "read");
-  assertCan(actor, "person.records", "read");
-  const rows = await db
-    .select({ id: members.id, fullName: members.fullName, first: members.firstName, last: members.lastName, email: members.email, createdAt: members.createdAt, updatedAt: members.updatedAt, accreditation: members.accreditation, town: members.town, filingState: members.filingState })
-    .from(members)
-    .where(isNull(members.deletedAt));
+type DuplicateKey = { id: string; email: string; first: string; last: string };
+const emailKey = (r: DuplicateKey) => norm(r.email);
+const nameKey = (r: DuplicateKey) => (r.first.trim() && r.last.trim() ? `${norm(r.first)} ${norm(r.last)}` : "");
 
-  const emailKey = (r: (typeof rows)[number]) => norm(r.email);
-  const nameKey = (r: (typeof rows)[number]) => (r.first.trim() && r.last.trim() ? `${norm(r.first)} ${norm(r.last)}` : "");
-
+function groupedDuplicates<T extends DuplicateKey>(rows: T[]) {
   // Union-find over members; link any two that share an email or a name key.
   const parent = new Map<string, string>(rows.map((r) => [r.id, r.id]));
   const find = (x: string): string => {
@@ -73,7 +62,33 @@ export async function findDuplicateGroups(actor: Actor): Promise<DuplicateGroup[
     (byRoot.get(root) ?? byRoot.set(root, []).get(root)!).push(r);
   }
 
-  const grouped = [...byRoot.values()].filter((g) => g.length >= 2);
+  return [...byRoot.values()].filter((g) => g.length >= 2);
+}
+
+// The bell needs only the group count. Skip record details, membership
+// history and survivor suggestions until the existing screen is opened.
+export async function countDuplicateGroups(actor: Actor, tx: DbOrTx = db): Promise<number> {
+  assertCan(actor, "people.list", "read");
+  assertCan(actor, "person.records", "read");
+  const rows = await tx.select({ id: members.id, first: members.firstName, last: members.lastName, email: members.email })
+    .from(members).where(isNull(members.deletedAt));
+  return groupedDuplicates(rows).length;
+}
+
+/** Groups of likely-duplicate members — linked (transitively) by a shared email
+ *  or a shared first+last name. Each returned group has 2+ members. */
+export async function findDuplicateGroups(actor: Actor): Promise<DuplicateGroup[]> {
+  // Merging duplicates is Record history and data requests (row 13), and
+  // finding them is a sweep of the whole list: both, whole. Each group shows
+  // town, joined and accreditation, which every role holding both reads.
+  assertCan(actor, "people.list", "read");
+  assertCan(actor, "person.records", "read");
+  const rows = await db
+    .select({ id: members.id, fullName: members.fullName, first: members.firstName, last: members.lastName, email: members.email, createdAt: members.createdAt, updatedAt: members.updatedAt, accreditation: members.accreditation, town: members.town, filingState: members.filingState })
+    .from(members)
+    .where(isNull(members.deletedAt));
+
+  const grouped = groupedDuplicates(rows);
   const groupedIds = grouped.flatMap((g) => g.map((r) => r.id));
   const membership = await membershipLabels(groupedIds);
   const firstJoined = await firstJoinedByMember(groupedIds);
@@ -193,9 +208,10 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
   const { closeEarlierMembershipCheckout } = await import("./stripe.js");
   const stripeDown = () => new ServiceError("invalid", "Stripe could not be reached to close an open payment page. Try again shortly.");
   if ((await closeEarlierMembershipCheckout(mergedId)) === "unknown") throw stripeDown();
-  const mergedLive = await holdsCurrent(mergedId);
+  const mergedLiveAtCheckoutClose = await holdsCurrent(mergedId);
+  let mergedLive = mergedLiveAtCheckoutClose;
   if (mergedLive && (await closeEarlierMembershipCheckout(survivorId)) === "unknown") throw stripeDown();
-  const survivorLive = await holdsCurrent(survivorId);
+  let survivorLive = await holdsCurrent(survivorId);
   if (survivorLive && mergedLive) throw new ServiceError("invalid", "Both records hold a current membership. Cancel one of them before merging.");
   // An archived record is no member whatever it holds (`hasCurrentMembership`).
   if (mergedLive && survivor.filingState === "archived") {
@@ -211,20 +227,26 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
   const filled: string[] = [];
   let homeCopied = false;
 
-  // The subscriptions the merged record's rows are about to stop naming: read
-  // before the rows go, ended after the merge stands (`cancelMandates`, as
-  // archive does). The survivor's own are never touched.
-  // Both directions: when the survivor is the live one, the merged record's
-  // rows are deleted; when the merged one is, the survivor's own (lapsed) rows
-  // may still name a spared subscription and are kept under it, never ended.
+  const { queueMergeMandate, attemptMergeMandate } = await import("./merge-mandates.js");
+  const { supersededMandateIds } = await import("./stripe-mandates.js");
   let mergedMandates: string[] = [];
-  {
-    const { supersededMandateIds } = await import("./stripe-mandates.js");
-    const [theirs, ours] = await Promise.all([supersededMandateIds(mergedId, null), supersededMandateIds(survivorId, null)]);
-    mergedMandates = survivorLive ? theirs.filter((id) => !ours.includes(id)) : mergedLive ? ours.filter((id) => !theirs.includes(id)) : [];
-  }
+  const mandateJobs: string[] = [];
 
   await db.transaction(async (tx) => {
+    // Read the billing rows inside the merge, after locking them, so a
+    // settlement that got there first changes what this merge may discard.
+    await tx.select({ id: memberships.id }).from(memberships)
+      .where(inArray(memberships.memberId, [survivorId, mergedId])).orderBy(memberships.id).for("update");
+    mergedLive = (await tx.select({ id: memberships.id }).from(memberships).where(and(eq(memberships.memberId, mergedId), liveMembership(now))).limit(1)).length > 0;
+    survivorLive = (await tx.select({ id: memberships.id }).from(memberships).where(and(eq(memberships.memberId, survivorId), liveMembership(now))).limit(1)).length > 0;
+    if (survivorLive && mergedLive) throw new ServiceError("invalid", "Both records hold a current membership. Cancel one of them before merging.");
+    if (mergedLive && !mergedLiveAtCheckoutClose) throw new ServiceError("invalid", "The membership changed during the merge. Try again shortly.");
+    if (mergedLive && survivor.filingState === "archived") throw new ServiceError("invalid", "Reinstate the archived record before merging a current membership into it.");
+    const theirs = await supersededMandateIds(mergedId, null, tx);
+    const ours = await supersededMandateIds(survivorId, null, tx);
+    mergedMandates = survivorLive ? theirs.filter((id) => !ours.includes(id)) : mergedLive ? ours.filter((id) => !theirs.includes(id)) : [];
+    for (const subscriptionId of mergedMandates) mandateJobs.push(await queueMergeMandate(tx, survivorId, subscriptionId));
+
     // 1. Copy the chosen profile fields from the merged record onto the survivor.
     for (const c of cols) {
       await tx.execute(sql`update members set ${sql.raw(`"${c}"`)} = (select ${sql.raw(`"${c}"`)} from members where id = ${mergedId}) where id = ${survivorId}`);
@@ -307,11 +329,16 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
         where o.n = 0 or x.started_at < o.first_start`);
       await tx.delete(memberships).where(eq(memberships.memberId, mergedId));
     } else {
+      // A current membership's customer may displace the survivor's old one.
+      // Keep that customer on the merged record for late invoices and erasure.
+      // Read both old values in one statement, before either is overwritten.
       await tx.execute(sql`
-        update members s set stripe_customer_id = m.stripe_customer_id
-        from members m
+        update members target
+        set stripe_customer_id = case when target.id = s.id then m.stripe_customer_id else s.stripe_customer_id end
+        from members s, members m
         where s.id = ${survivorId} and m.id = ${mergedId} and m.stripe_customer_id is not null
-          and (s.stripe_customer_id is null or ${mergedLive})`);
+          and (s.stripe_customer_id is null or ${mergedLive})
+          and (target.id = s.id or (target.id = m.id and s.stripe_customer_id <> m.stripe_customer_id))`);
     }
 
     // 2. Dedupe the unique-keyed tables (delete merged rows that would collide),
@@ -395,10 +422,14 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
     if (soft.length === 0) throw new ServiceError("not_found", "One of the records doesn’t exist (or is already merged).");
   });
 
-  // Never throws: a Stripe fault files an entry naming the subscription.
-  if (mergedMandates.length) {
-    const { cancelMandates } = await import("./stripe-mandates.js");
-    await cancelMandates(survivorId, mergedMandates, "merge");
+  // Durable before the merge committed. Try promptly, but a process exit or a
+  // Stripe failure leaves the scheduled sweep to finish the work.
+  for (const jobId of mandateJobs) {
+    try {
+      await attemptMergeMandate(jobId);
+    } catch (err) {
+      console.error("[merge] mandate cancellation will be retried", err);
+    }
   }
 
   // The copied home address is placed as any saved one is (never throws).

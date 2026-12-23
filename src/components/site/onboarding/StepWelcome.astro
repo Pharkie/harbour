@@ -2,7 +2,7 @@
 import { db } from "../../../db/client.js";
 import { sql } from "drizzle-orm";
 import { moduleOn } from "../../../lib/modules.js";
-import { JOURNAL_TITLE } from "../../../lib/org.js";
+import { JOURNAL_TITLE, JOURNAL_ARCHIVE_START_YEAR, ONBOARDING_WELCOME_INTRO, ONBOARDING_WEBSITE } from "../../../lib/org.js";
 
 interface Props {
   /** The step after this one in this member's order (`nextWalkableStep`): the
@@ -14,7 +14,7 @@ const { nextHref } = Astro.props;
 /**
  * Step 1. The one place in the flow where selling is the job: the member has
  * just set a password and does not yet know what it bought them. So it is the
- * one step with an intro under its heading, and the five things
+ * one step where an installation may provide an intro, and the five things
  * are laid out as a welcome, not a form: an editorial ink rule and a line icon
  * each, the website leading across the full width on a desktop.
  *
@@ -47,9 +47,9 @@ const glyph = (k: keyof typeof ICONS): string =>
 const item = "border-t-2 border-foreground pt-5";
 ---
 
-<p class="mt-4 max-w-[52ch] text-lede text-foreground-muted">
-  We’re excited to share the new home of the Society with you. Here is what’s new.
-</p>
+{ONBOARDING_WELCOME_INTRO && (
+  <p class="mt-4 max-w-[52ch] text-lede text-foreground-muted">{ONBOARDING_WELCOME_INTRO}</p>
+)}
 
 <div class="mt-10 grid gap-x-10 gap-y-9 md:grid-cols-2">
   {/* The website leads: it is what they are looking at and the change they
@@ -57,10 +57,10 @@ const item = "border-t-2 border-foreground pt-5";
   <section class={`${item} md:col-span-2`}>
     <h2 class="flex items-center gap-3 font-serif text-subhead">
       <Fragment set:html={glyph("website")} />
-      A refreshed website
+      {ONBOARDING_WEBSITE.heading}
     </h2>
     <p class="mt-2 text-body text-foreground-muted">
-      Redesigned, with our new look, and everything in one place instead of two.
+      {ONBOARDING_WEBSITE.description}
     </p>
   </section>
   {
@@ -71,7 +71,7 @@ const item = "border-t-2 border-foreground pt-5";
           Full access to the journal
         </h2>
         <p class="mt-2 text-body text-foreground-muted">
-          Every issue of <em>{JOURNAL_TITLE}</em> from 1990 to this year: {n(c?.articles)} articles across {n(c?.issues)} issues,
+          {JOURNAL_ARCHIVE_START_YEAR ? <>Every issue of <em>{JOURNAL_TITLE}</em> from {JOURNAL_ARCHIVE_START_YEAR} to this year</> : <>The <em>{JOURNAL_TITLE}</em> archive</>}: {n(c?.articles)} articles across {n(c?.issues)} issues,
           searchable and free to read while your membership is current.
         </p>
       </section>

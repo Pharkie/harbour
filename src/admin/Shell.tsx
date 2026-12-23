@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
+import { useNotifications } from "./notifications-context";
 import { SendRing } from "./SendProgress";
 import { ActiveSendsProvider } from "./useActiveSends";
 import { NAV_PATH, navItems, peopleHomeFor, type Me, type Status } from "./data";
@@ -61,6 +62,11 @@ const HelpIcon = (
  */
 const CHROME_ICON = "group relative flex min-h-11 min-w-11 items-center justify-center no-underline transition-colors pointer-fine:min-h-0 pointer-fine:min-w-0";
 const CHROME_CHIP = "flex h-7 w-7 items-center justify-center rounded";
+const BellIcon = (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0" />
+  </svg>
+);
 const CHROME_TIP =
   "pointer-events-none absolute left-1/2 top-full z-30 mt-1 -translate-x-1/2 whitespace-nowrap rounded-(--radius-lg) border border-[var(--chrome-line)] bg-chrome px-2 py-1 text-ui-xs font-medium text-chrome-fg opacity-0 shadow-(--shadow-e2) transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100";
 
@@ -89,6 +95,20 @@ const NAV_LINK = "hm-control self-start no-underline pointer-fine:min-h-0";
 /** The OS/browser light-dark preference via the standard media query (false in
  *  non-browser/SSR contexts). */
 const prefersDark = (): boolean => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+
+function NotificationBell() {
+  const { data, error } = useNotifications();
+  const active = /^\/notifications\/?$/.test(useLocation().pathname);
+  if (!data?.enabled) return null;
+  const count = error ? null : data.items.filter((item) => item.state !== "resolved").length;
+  return (
+    <Link to="/notifications" aria-label={count === null ? "Notifications" : `Notifications, ${count} open`} aria-current={active ? "page" : undefined} className={`${CHROME_ICON} ${active ? "text-chrome-fg" : "text-[var(--chrome-dim)] hover:text-chrome-fg"}`}>
+      <span className={`${CHROME_CHIP} ${active ? "bg-[var(--chrome-line)]" : "bg-[var(--chrome-field)]"}`}>{BellIcon}</span>
+      {count !== null && count > 0 && <span aria-hidden="true" className="absolute -right-1 -top-1 min-w-4 rounded-full bg-primary px-1 text-center text-[10px] font-semibold text-onfill">{count}</span>}
+      <span aria-hidden="true" className={CHROME_TIP}>Notifications</span>
+    </Link>
+  );
+}
 
 export function Shell({ active, me, children }: { active: string; me: Me; children: ReactNode }) {
   // Dark mode is scoped to the admin via a `.dark` class on this root (token
@@ -294,6 +314,7 @@ export function Shell({ active, me, children }: { active: string; me: Me; childr
               paused, or finished in the last minute — see SendProgress.tsx for
               why it is absent rather than idle the rest of the time. */}
           <SendRing />
+          <NotificationBell />
           <div className="relative">
             <button
               ref={menuBtnRef}

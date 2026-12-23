@@ -49,6 +49,11 @@ vi.mock("stripe", () => {
   return { default: FakeStripe };
 });
 
+const { sendSystemEmail } = vi.hoisted(() => ({
+  sendSystemEmail: vi.fn(async (_key: string, _to: string | string[], _opts: unknown) => ({ result: { ok: true as const }, subject: "s", text: "t", html: "<p>t</p>" })),
+}));
+vi.mock("../../src/services/system-emails.js", async (original) => ({ ...(await original<typeof import("../../src/services/system-emails.js")>()), sendSystemEmail }));
+
 const hasDb = await testDbAvailable();
 
 describe.skipIf(!hasDb)("membership payments in the money ledger (integration)", () => {
@@ -79,6 +84,8 @@ describe.skipIf(!hasDb)("membership payments in the money ledger (integration)",
 
   beforeEach(async () => {
     await resetDb();
+    await db.insert(schema.committeePositions).values({ title: "Membership Secretary", mailbox: "membership@example.org" });
+    sendSystemEmail.mockClear();
     paidBy.clear();
     refundedOn.clear();
     const [t] = await db
@@ -174,6 +181,111 @@ describe.skipIf(!hasDb)("membership payments in the money ledger (integration)",
     // The membership itself was refused, as before, and filed for the office.
     const audit = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "membership.archived_payment"));
     expect(audit).toHaveLength(1);
+  });
+
+  const officeNotices = () => sendSystemEmail.mock.calls.filter(([key]) => key === "payment-held-office");
+
+  it.each(["treasurer@example.org", "Membership@example.org"])("alerts distinct role mailboxes once on replay (%s)", async (mailbox) => {
+    await db.insert(schema.committeePositions).values({ title: "Treasurer", mailbox });
+    await aMember({ subscriptionId: "sub_shared", filingState: "archived" });
+    const paid = { ...renewal({ subscriptionId: "sub_shared", invoiceId: "in_shared" }), currency: "gbp" };
+    await Promise.all([stripe.applySettlement(paid), stripe.applySettlement(paid)]);
+    const expected = mailbox.startsWith("treasurer") ? ["membership@example.org", mailbox] : ["membership@example.org"];
+    expect(officeNotices().map(([, to]) => to)).toEqual(expected);
+  });
+
+  it("emails the office once for each archived payment, even with simultaneous replays", async () => {
+    await aMember({ subscriptionId: "sub_archived", filingState: "archived" });
+    const paid = { ...renewal({ subscriptionId: "sub_archived", invoiceId: "in_archived" }), currency: "gbp" };
+    await Promise.all([stripe.applySettlement(paid), stripe.applySettlement(paid)]);
+    await stripe.applySettlement({ ...paid, invoiceId: "in_archived_later" });
+    expect(officeNotices()).toHaveLength(2);
+    const { baseUrl } = await import("../../src/lib/env.js");
+    expect(officeNotices()[0]).toEqual(["payment-held-office", "membership@example.org", {
+      ctaUrl: `${baseUrl()}/admin/notifications`,
+    }]);
+    await stripe.applySettlement({ kind: "resume_membership", subscriptionId: "sub_archived" });
+    expect(officeNotices()).toHaveLength(2);
+  });
+
+  it("files both archived refusal effects for the first payment but emails the office once", async () => {
+    const id = await aMember({ subscriptionId: "sub_first_archived", filingState: "archived" });
+    const checkout = { kind: "activate_membership" as const, subscriptionId: "sub_first_archived", invoiceId: "in_first_archived", customerId: null, memberId: id, tierId, rejoinMemberId: null, rejoinMarketingOptIn: false, amountTotalPennies: 5000, currency: "gbp" };
+    const invoice = { ...renewal({ subscriptionId: "sub_first_archived", invoiceId: "in_first_archived", billingReason: "subscription_create" }), currency: "gbp" };
+    expect((await stripe.applySettlement(checkout)).changed).toBe(0);
+    expect((await stripe.applySettlement(invoice)).changed).toBe(0);
+    await stripe.applySettlement(checkout);
+    await stripe.applySettlement(invoice);
+
+    const audit = await db.select().from(schema.auditLog).where(and(eq(schema.auditLog.subjectId, id), eq(schema.auditLog.action, "membership.archived_payment")));
+    expect(audit.map((row) => row.detail?.effect).sort()).toEqual(["activate_membership", "renew_membership"]);
+    expect(officeNotices()).toHaveLength(1);
+  });
+
+  it("propagates a failed audit insert without consuming the payment's notice claim", async () => {
+    const { fileHeldMembershipPayment } = await import("../../src/services/stripe-held-payment-notice.js");
+    const id = await aMember({ subscriptionId: "sub_audit_failure", filingState: "archived" });
+    const entry = { action: "membership.archived_payment" as const, subjectId: id, subjectLabel: "Ruth Aldous", detail: { effect: "activate_membership" } };
+    const payment = { key: "sub_audit_failure", pennies: 5000, currency: "gbp", ref: "in_audit_failure" };
+    // A missing foreign-key subject makes the actual audit write fail.
+    await expect(fileHeldMembershipPayment({ ...entry, subjectId: "00000000-0000-4000-8000-000000000000" }, payment)).rejects.toThrow();
+    expect(officeNotices()).toHaveLength(0);
+
+    await fileHeldMembershipPayment(entry, payment);
+    expect(officeNotices()).toHaveLength(1);
+    const audit = await db.select().from(schema.auditLog).where(eq(schema.auditLog.subjectId, id));
+    expect(audit).toHaveLength(1);
+  });
+
+  it("keeps a paid refusal filed with no configured role mailbox", async () => {
+    await db.delete(schema.committeePositions);
+    await aMember({ subscriptionId: "sub_no_mailbox", filingState: "archived" });
+    const paid = { ...renewal({ subscriptionId: "sub_no_mailbox", invoiceId: "in_no_mailbox" }), currency: "gbp" };
+    await stripe.applySettlement(paid);
+    const [audit] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "membership.archived_payment"));
+    expect(audit?.detail).toMatchObject({ heldPaymentNoticeKey: "in_no_mailbox", stripePaymentRef: "in_no_mailbox", paidPennies: 5000, paidCurrency: "gbp" });
+    expect(officeNotices()).toHaveLength(0);
+  });
+
+  it("keeps the refusal filed when the email service throws", async () => {
+    const id = await aMember({ subscriptionId: "sub_mail_failure", filingState: "archived" });
+    sendSystemEmail.mockRejectedValueOnce(new Error("Mail unavailable"));
+    const paid = { ...renewal({ subscriptionId: "sub_mail_failure", invoiceId: "in_mail_failure" }), currency: "gbp" };
+    expect((await stripe.applySettlement(paid)).changed).toBe(0);
+    const audit = await db.select().from(schema.auditLog).where(and(eq(schema.auditLog.subjectId, id), eq(schema.auditLog.action, "membership.archived_payment")));
+    expect(audit).toHaveLength(1);
+  });
+
+  it("files both refusal reasons but emails once when the first payment is seen again", async () => {
+    const id = await aMember({ subscriptionId: "sub_cross_reason", filingState: "archived" });
+    await stripe.applySettlement({ ...renewal({ subscriptionId: "sub_cross_reason", invoiceId: "in_cross_reason", billingReason: "subscription_create" }), currency: "gbp" });
+    const mismatch = { kind: "activate_membership" as const, subscriptionId: "sub_cross_reason", invoiceId: "in_cross_reason", customerId: null, memberId: id, tierId, rejoinMemberId: null, rejoinMarketingOptIn: false, amountTotalPennies: 100, currency: "gbp" };
+    expect((await stripe.applySettlement(mismatch)).refused).toBe("amount_mismatch");
+    const audit = await db.select().from(schema.auditLog).where(eq(schema.auditLog.subjectId, id));
+    expect(audit.map((row) => row.action)).toEqual(expect.arrayContaining(["membership.archived_payment", "payment.amount_mismatch"]));
+    expect(officeNotices()).toHaveLength(1);
+  });
+
+  it("notifies once when a superseded subscription charges, without disturbing the current one", async () => {
+    const id = await aMember({ subscriptionId: "sub_current" });
+    await db.insert(schema.memberships).values({ memberId: id, tierId, status: "lapsed", stripeSubscriptionId: "sub_old" });
+    const paid = { ...renewal({ subscriptionId: "sub_old", invoiceId: "in_old" }), currency: "gbp" };
+    expect((await stripe.applySettlement(paid)).changed).toBe(0);
+    expect((await stripe.applySettlement(paid)).changed).toBe(0);
+    expect(officeNotices()).toHaveLength(1);
+    expect(officeNotices()[0]?.[2]).toMatchObject({ ctaUrl: expect.stringContaining("/admin/notifications") });
+    await stripe.applySettlement({ kind: "resume_membership", subscriptionId: "sub_old" });
+    expect(officeNotices()).toHaveLength(1);
+  });
+
+  it("reports an amount mismatch for a guest only once, without sending to the payer", async () => {
+    const [c] = await db.insert(schema.contributions).values({ type: "donation", status: "pending", amountPennies: 5000 }).returning();
+    const paid = { kind: "settle_contribution" as const, contributionId: c!.id, paymentIntentId: "pi_guest", invoiceId: null, customerEmail: "guest@example.org", customerName: "Guest Person", amountTotalPennies: 100, currency: "gbp" };
+    await Promise.all([stripe.applySettlement(paid), stripe.applySettlement(paid)]);
+    const { baseUrl } = await import("../../src/lib/env.js");
+    expect(officeNotices()).toEqual([["payment-held-office", "membership@example.org", {
+      ctaUrl: `${baseUrl()}/admin/notifications`,
+    }]]);
   });
 
   it("an unreachable Stripe costs the row its payment intent, not the row", async () => {

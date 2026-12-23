@@ -45,7 +45,7 @@ export type RefundOutcome =
  * Only a refund that returned money records. "Refund owed" (Stripe dormant, or
  * a payment the office took) writes `refundNote` instead.
  */
-async function recordRefundAudit(
+export async function recordRefundAudit(
   c: { id: string; memberId: string | null; type: string; amountPennies: number },
   amountPennies: number,
   refundId: string,

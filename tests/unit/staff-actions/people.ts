@@ -25,7 +25,7 @@ export const PEOPLE_ACTIONS: Record<string, Record<string, Entry>> = {
   "member-archive": { archiveMember: "person.records edit", reinstateMember: "person.records edit" },
   "member-erase": { eraseInventory: "person.records edit", eraseMember: "person.records edit" },
   "member-export": { exportMemberRecord: "person.records edit" },
-  "member-merge": { findDuplicateGroups: "people.list read", mergeMembers: "person.records edit" },
+  "member-merge": { countDuplicateGroups: "people.list read + person.records read", findDuplicateGroups: "people.list read", mergeMembers: "person.records edit" },
   "members": { setMemberRole: "person.signin edit", setMemberRoles: "person.signin edit",
     listNotes: "person.notes read", addNote: "person.notes edit", deleteNote: "person.notes edit", paymentsByMemberForAdmin: "person.payments read" },
   "members-create": { createMember: "people.list edit" },

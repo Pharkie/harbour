@@ -37,13 +37,16 @@ class FakeStripeError extends Error {
 const subs = new Map<string, {
   status: string;
   items?: { data: { current_period_end: number }[] };
-  latest_invoice?: { status: string; lines: { data: { period: { end: number } }[] } };
+  latest_invoice?: { status: string; amount_paid?: number; lines: { data: { period: { end: number } }[] } };
 }>();
 const cancelled: string[] = [];
 const retrieved: string[] = [];
 let afterLapseScan: (() => Promise<void>) | null = null;
 let beforeSubscriptionRead: ((id: string) => Promise<void>) | null = null;
 const cancelRefusedWith = new Map<string, Error>();
+let beforeSubscriptionCancel: ((id: string) => void) | null = null;
+const invoiceHistory = new Map<string, { amount_paid: number; status_transitions: { paid_at: number | null } }[]>();
+const invoiceReadRefusedWith = new Map<string, Error>();
 const customersDeleted: string[] = [];
 /** Run once, just before a customer is deleted (a payment landing mid-erase). */
 let customerHook: (() => Promise<void>) | null = null;
@@ -95,6 +98,14 @@ vi.mock("stripe", () => {
         return { id, deleted: true };
       },
     };
+    invoices = {
+      list: async function* ({ subscription, status }: { subscription: string; status: string }) {
+        expect(status).toBe("paid");
+        const refusal = invoiceReadRefusedWith.get(subscription);
+        if (refusal) throw refusal;
+        for (const invoice of invoiceHistory.get(subscription) ?? []) yield invoice;
+      },
+    };
     subscriptions = {
       search: async function* ({ query }: { query: string }) {
         for (const s of subsByMember.get(query.split("'")[3]!) ?? []) yield s;
@@ -109,6 +120,7 @@ vi.mock("stripe", () => {
       cancel: async (id: string) => {
         const refusal = cancelRefusedWith.get(id);
         if (refusal) throw refusal;
+        beforeSubscriptionCancel?.(id);
         subs.set(id, { status: "canceled" });
         cancelled.push(id);
         return { id, status: "canceled" };
@@ -181,6 +193,9 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
     afterLapseScan = null;
     beforeSubscriptionRead = null;
     cancelRefusedWith.clear();
+    beforeSubscriptionCancel = null;
+    invoiceHistory.clear();
+    invoiceReadRefusedWith.clear();
     customersDeleted.length = 0;
     customerHook = null;
     subsByMember.clear();
@@ -794,6 +809,26 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       expect((await paymentsFor("in_late_both")).map((p) => p.memberId)).toEqual([survivor]);
     });
 
+    it("the current merged record's customer replaces the survivor's customer without losing its invoice history", async () => {
+      const survivor = await aMemberWith("keep-customers@example.org", { status: "lapsed" });
+      const merged = await aMemberWith("live-customers@example.org", { status: "active", endsAt: new Date(Date.now() + 100 * DAY) });
+      await db.update(schema.members).set({ stripeCustomerId: "cus_old" }).where(eq(schema.members.id, survivor));
+      await db.update(schema.members).set({ stripeCustomerId: "cus_live" }).where(eq(schema.members.id, merged));
+
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      await mergeMembers(staff, survivor, merged);
+      expect((await memberRow(survivor))!.stripeCustomerId).toBe("cus_live");
+      expect(await memberRow(merged)).toMatchObject({ stripeCustomerId: "cus_old", mergedIntoId: survivor });
+
+      const card = (customerId: string, last4: string) => stripe.applySettlement({ kind: "record_card", customerId, brand: "visa", last4, expMonth: 12, expYear: 2030 });
+      expect((await card("cus_live", "1234")).changed).toBe(1);
+      expect((await card("cus_old", "9876")).changed).toBe(0);
+      expect((await membershipRows(survivor)).find((r) => r.status === "active")!.cardLast4).toBe("1234");
+
+      await lateInvoice("sub_old", "cus_old", "in_late_displaced");
+      expect((await paymentsFor("in_late_displaced")).map((p) => p.memberId)).toEqual([survivor]);
+    });
+
     it("a failed Stripe cancel leaves the subscription ids on the merge note and an entry naming them", async () => {
       const survivor = await aMemberWith("live4@example.org", { status: "active", endsAt: new Date(now.getTime() + 100 * DAY) });
       const merged = await aMemberWith("dupe4@example.org", { status: "lapsed", subscriptionId: "sub_stuck" });
@@ -804,9 +839,101 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
 
       const notes = await db.select().from(schema.memberNotes).where(eq(schema.memberNotes.memberId, survivor));
       expect(notes.some((n) => n.body.includes("sub_stuck"))).toBe(true);
-      const entry = (await auditFor(survivor)).find((r) => r.action === "membership.old_mandate_not_cancelled");
+      const entry = (await auditFor(survivor)).find((r) => r.action === "membership.merge_mandate_retrying");
       expect((entry!.detail as { subscriptionId?: string; context?: string }).subscriptionId).toBe("sub_stuck");
       expect((entry!.detail as { context?: string }).context).toBe("merge");
+    });
+
+    it("retries after the merge has committed and does not cancel the survivor's subscription", async () => {
+      const survivor = await aMemberWith("retry-keep@example.org", { status: "active", subscriptionId: "sub_keep" });
+      const merged = await aMemberWith("retry-merge@example.org", { status: "lapsed", subscriptionId: "sub_retry" });
+      cancelRefusedWith.set("sub_retry", new Error("Stripe is down"));
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      const { sweepMergeMandates } = await import("../../src/services/merge-mandates.js");
+      await mergeMembers(staff, survivor, merged);
+      expect((await memberRow(merged))!.mergedIntoId).toBe(survivor);
+      expect(cancelled).toEqual([]);
+      cancelRefusedWith.clear();
+      await sweepMergeMandates();
+      expect(cancelled).toEqual([]); // Too soon to retry.
+      await Promise.all([sweepMergeMandates(new Date(Date.now() + DAY)), sweepMergeMandates(new Date(Date.now() + DAY))]);
+      expect(cancelled).toEqual(["sub_retry"]);
+      await sweepMergeMandates(new Date(Date.now() + 2 * DAY));
+      expect(cancelled).toEqual(["sub_retry"]);
+    });
+
+    it("recovers when the immediate attempt never ran after the merge committed", async () => {
+      const survivor = await aMemberWith("crash-keep@example.org", { status: "active" });
+      const merged = await aMemberWith("crash-merge@example.org", { status: "lapsed", subscriptionId: "sub_retry" });
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      const mandates = await import("../../src/services/merge-mandates.js");
+      const attempt = vi.spyOn(mandates, "attemptMergeMandate").mockRejectedValueOnce(new Error("Process interrupted"));
+      try {
+        await mergeMembers(staff, survivor, merged);
+      } finally {
+        attempt.mockRestore();
+      }
+      expect((await memberRow(merged))!.mergedIntoId).toBe(survivor);
+      expect(retrieved).not.toContain("sub_retry");
+      await mandates.sweepMergeMandates();
+      expect(cancelled).toEqual(["sub_retry"]);
+    });
+
+    it("a retry leaves a subscription that now belongs to a current membership alone", async () => {
+      const survivor = await aMemberWith("protect-keep@example.org", { status: "active", subscriptionId: "sub_keep" });
+      const merged = await aMemberWith("protect-merge@example.org", { status: "lapsed", subscriptionId: "sub_retry" });
+      cancelRefusedWith.set("sub_retry", new Error("Stripe is down"));
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      const { sweepMergeMandates } = await import("../../src/services/merge-mandates.js");
+      await mergeMembers(staff, survivor, merged);
+      cancelRefusedWith.clear();
+      beforeSubscriptionRead = async (id) => {
+        if (id === "sub_retry") await db.update(schema.memberships).set({ stripeSubscriptionId: id }).where(eq(schema.memberships.memberId, survivor));
+      };
+      await sweepMergeMandates(new Date(Date.now() + DAY));
+      expect(cancelled).toEqual([]);
+      expect((await auditFor(survivor)).some((r) => r.action === "membership.merge_mandate_protected")).toBe(true);
+    });
+
+    it("a subscription already cancelled since the first attempt is finished without another cancellation", async () => {
+      const survivor = await aMemberWith("already-keep@example.org", { status: "active" });
+      const merged = await aMemberWith("already-merge@example.org", { status: "lapsed", subscriptionId: "sub_retry" });
+      cancelRefusedWith.set("sub_retry", new Error("Stripe is down"));
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      const { sweepMergeMandates } = await import("../../src/services/merge-mandates.js");
+      await mergeMembers(staff, survivor, merged);
+      cancelRefusedWith.clear();
+      subs.set("sub_retry", { status: "canceled" });
+      await sweepMergeMandates(new Date(Date.now() + DAY));
+      await sweepMergeMandates(new Date(Date.now() + 2 * DAY));
+      expect(cancelled).toEqual([]);
+      expect(retrieved.filter((id) => id === "sub_retry")).toHaveLength(2);
+    });
+
+    it("stops after five attempts, with a staff notification that cannot issue a refund", async () => {
+      const survivor = await aMemberWith("exhaust-keep@example.org", { status: "active" });
+      const merged = await aMemberWith("exhaust-merge@example.org", { status: "lapsed", subscriptionId: "sub_retry" });
+      cancelRefusedWith.set("sub_retry", new Error("Stripe is down"));
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      const { sweepMergeMandates } = await import("../../src/services/merge-mandates.js");
+      const { listNotifications, updateNotification } = await import("../../src/services/notifications.js");
+      const alerts = await import("../../src/services/stripe-held-payment-notice.js");
+      const alert = vi.spyOn(alerts, "sendMandateRoleAlert").mockResolvedValue(undefined);
+      try {
+        await mergeMembers(staff, survivor, merged);
+        expect(alert).not.toHaveBeenCalled();
+        expect((await listNotifications(staff)).items.some((item) => item.title === "Old subscription needs review")).toBe(false);
+        for (let i = 1; i <= 6; i++) await sweepMergeMandates(new Date(Date.now() + i * DAY));
+        expect(alert).toHaveBeenCalledExactlyOnceWith("membership", "treasurer");
+      } finally {
+        alert.mockRestore();
+      }
+      expect(retrieved.filter((id) => id === "sub_retry")).toHaveLength(5);
+      const notices = (await listNotifications(staff)).items.filter((item) => item.title === "Old subscription needs review");
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({ state: "attention", stripeRef: "sub_retry" });
+      expect(notices[0]!.canRefund).toBeFalsy();
+      await expect(updateNotification(staff, { id: notices[0]!.id, version: notices[0]!.version, action: "refund" })).rejects.toThrow(/cannot be refunded/);
     });
 
     it("the mirror: the merged record holds the current membership, the survivor's spared subscription is ended", async () => {
@@ -1253,6 +1380,20 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       expect(customersDeleted).toEqual(["cus_dup"]);
     });
 
+    it("🛑 erases the live and displaced Stripe customers after merging a current duplicate", async () => {
+      const survivor = await lapsedWith("erase-displaced@example.org", "past_due");
+      const merged = await aMemberWith("erase-current@example.org", { status: "active", endsAt: new Date(Date.now() + 100 * DAY) });
+      await db.update(schema.members).set({ stripeCustomerId: "cus_live" }).where(eq(schema.members.id, merged));
+      const actor = await staff();
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      await mergeMembers(actor, survivor, merged);
+      await db.update(schema.memberships).set({ status: "lapsed", currentPeriodEnd: new Date(Date.now() - DAY) }).where(eq(schema.memberships.memberId, survivor));
+
+      const erase = await import("../../src/services/member-erase.js");
+      expect(await erase.eraseMember(actor, survivor, "Mem Ber")).toEqual({ ok: true });
+      expect([...customersDeleted].sort()).toEqual(["cus_live", "cus_past_due"]);
+    });
+
     it("🛑 a paid membership Checkout counts as still a member", async () => {
       const id = await aMemberWith("erase-paid@example.org", { status: "lapsed" });
       await db.update(schema.members).set({ membershipCheckoutSessionId: "cs_paid" }).where(eq(schema.members.id, id));
@@ -1265,7 +1406,7 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
 
     const paidRetry = (subId: string) => {
       const end = Math.floor((Date.now() + 300 * DAY) / 1000);
-      subs.set(subId, { status: "active", items: { data: [{ current_period_end: end }] }, latest_invoice: { status: "paid", lines: { data: [{ period: { end } }] } } });
+      subs.set(subId, { status: "active", items: { data: [{ current_period_end: end }] }, latest_invoice: { status: "paid", amount_paid: 5000, lines: { data: [{ period: { end } }] } } });
     };
 
     it("🛑 a retry that took payment: the office is told to refund, before either webhook arrives", async () => {
@@ -1297,10 +1438,73 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       expect((await auditFor(id)).some((r) => r.action === "membership.erase_refund_owed")).toBe(true);
     });
 
+    it("🛑 detects a retry that pays an older invoice between the subscription read and cancellation", async () => {
+      const id = await lapsedWith("erase-old-invoice@example.org", "past_due");
+      beforeSubscriptionCancel = (sid) => {
+        // Stripe reports the latest invoice as open, and an earlier invoice is
+        // paid only after the last subscription read. The older invoice could
+        // be on a later page than the first hundred, all created more recently.
+        const paidAt = Math.floor(Date.now() / 1000);
+        invoiceHistory.set(sid, [
+          ...Array.from({ length: 100 }, () => ({ amount_paid: 5000, status_transitions: { paid_at: paidAt - 86400 } })),
+          { amount_paid: 5000, status_transitions: { paid_at: paidAt } },
+        ]);
+      };
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "paid_mid_erase" });
+      expect(cancelled).toEqual(["sub_past_due"]);
+      expect(await memberRow(id)).toBeDefined();
+      expect((await auditFor(id)).find((r) => r.action === "membership.erase_refund_owed")!.detail).toMatchObject({ subscriptions: ["sub_past_due"] });
+    });
+
+    it("old paid invoices and zero-value invoices during erasure do not create a refund note", async () => {
+      const id = await lapsedWith("erase-invoice-history@example.org", "past_due");
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const end = nowSeconds + 300 * DAY / 1000;
+      subs.set("sub_past_due", { status: "active", items: { data: [{ current_period_end: end }] }, latest_invoice: { status: "paid", amount_paid: 0, lines: { data: [{ period: { end } }] } } });
+      invoiceHistory.set("sub_past_due", [
+        { amount_paid: 5000, status_transitions: { paid_at: nowSeconds - 86400 } },
+        { amount_paid: 0, status_transitions: { paid_at: nowSeconds } },
+      ]);
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      expect((await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "membership.erase_refund_owed"))).length).toBe(0);
+    });
+
+    it("🛑 refuses if it cannot read invoices after cancelling the subscription", async () => {
+      const id = await lapsedWith("erase-invoice-refusal@example.org", "past_due");
+      invoiceReadRefusedWith.set("sub_past_due", new Error("Stripe invoice list timed out"));
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "stripe" });
+      expect(cancelled).toEqual(["sub_past_due"]);
+      expect(await memberRow(id)).toBeDefined();
+      expect(customersDeleted).toEqual([]);
+      const failedAttempt = (await auditFor(id)).find((r) => r.action === "membership.erase_stripe")!;
+      expect(failedAttempt.detail).toMatchObject({
+        subscriptions: [{ id: "sub_past_due", status: "past_due" }],
+        failed: { id: "sub_past_due", what: "subscription", error: "Stripe invoice list timed out" },
+        paymentScanPendingSince: expect.any(String),
+      });
+      // Model a later retry without advancing the database's clock: the first
+      // attempt was two minutes ago, and payment succeeded just before cancel.
+      const originalStart = new Date(Date.now() - 120_000);
+      await db.update(schema.auditLog).set({ detail: { ...failedAttempt.detail, paymentScanPendingSince: originalStart.toISOString() } }).where(eq(schema.auditLog.id, failedAttempt.id));
+      invoiceHistory.set("sub_past_due", [{ amount_paid: 5000, status_transitions: { paid_at: Math.floor(originalStart.getTime() / 1000) + 1 } }]);
+      invoiceReadRefusedWith.clear();
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "paid_mid_erase" });
+      expect(await memberRow(id)).toBeDefined();
+      expect((await auditFor(id)).filter((r) => r.action === "membership.erase_refund_owed")).toHaveLength(1);
+      // Once the office has been told, its next attempt can finish.
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+    });
+
     it("🛑 a cancelled subscription that still carries a paid future invoice erases cleanly, with no refund note", async () => {
       const id = await lapsedWith("erase-cancelled-paid@example.org", "canceled");
       const end = Math.floor((Date.now() + 300 * DAY) / 1000);
-      subs.set("sub_canceled", { status: "canceled", items: { data: [{ current_period_end: end }] }, latest_invoice: { status: "paid", lines: { data: [{ period: { end } }] } } });
+      subs.set("sub_canceled", { status: "canceled", items: { data: [{ current_period_end: end }] }, latest_invoice: { status: "paid", amount_paid: 5000, lines: { data: [{ period: { end } }] } } });
       const erase = await import("../../src/services/member-erase.js");
 
       expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });

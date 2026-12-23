@@ -952,11 +952,16 @@ const railGroups = groups
     const b = sheetButton();
     if (b && !changedSinceOpen && sheet?.open && !window.matchMedia("(min-width: 1024px)").matches) b.textContent = "Close";
   };
-  sheet?.addEventListener("toggle", () => {
-    if (!sheet.open) return;
+  // The native toggle event is deferred and can arrive after the first tick.
+  // Observe the open attribute instead, and consume any pending change before
+  // recording a tick made in the same task as opening the sheet.
+  const resetOnOpen = () => {
+    if (!sheet?.open) return;
     changedSinceOpen = false;
     showCloseIfUnchanged();
-  });
+  };
+  const openChanges = new MutationObserver(resetOnOpen);
+  if (sheet) openChanges.observe(sheet, { attributes: true, attributeFilter: ["open"] });
 
   /** The fieldset that holds a group's own options (a nested group's is its own). */
   const groupFieldset = (root: ParentNode, group: string) =>
@@ -1096,6 +1101,7 @@ const railGroups = groups
   form?.addEventListener("change", (e) => {
     const target = e.target as HTMLElement;
     if (target instanceof HTMLInputElement && target.type === "text") return; // the box submits on Enter
+    if (openChanges.takeRecords().length) resetOnOpen();
     changedSinceOpen = true;
     void apply(formUrl(), true, target instanceof HTMLInputElement && target.type === "checkbox" ? target.name : null);
   });

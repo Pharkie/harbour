@@ -32,6 +32,27 @@ test.describe("§7 on a phone", () => {
     await expect(summary).toBeFocused();
   });
 
+  test("an immediate tick after opening the sheet keeps its Show count", async ({ page }) => {
+    await page.goto("/find-a-therapist");
+    const sheet = page.locator("details[data-filter-sheet]");
+    const ukcp = await optionCount(page, "reg", "UKCP");
+    // Open and tick in the same browser task, before the deferred toggle event.
+    await sheet.evaluate(async (el) => {
+      const details = el as HTMLDetailsElement;
+      const toggled = new Promise<void>((resolve) => details.addEventListener("toggle", () => resolve(), { once: true }));
+      details.open = true;
+      details.querySelector<HTMLInputElement>('input[name="reg"][value="UKCP"]')!.click();
+      await toggled;
+    });
+    await expect(countLine(page)).toHaveText(`${ukcp} therapists`);
+    const button = sheet.locator("[data-filter-submit]");
+    await expect(button).toHaveText(`Show ${ukcp} therapists`);
+    await button.click();
+    await expect(sheet).not.toHaveAttribute("open", "");
+    await sheet.locator("> summary").click();
+    await expect(button).toHaveText("Close");
+  });
+
   test("§10.2 Phone: tick UKCP in the sheet: the list follows behind, Show N therapists, then a UKCP chip and Clear all filters", async ({ page }) => {
     await page.goto("/find-a-therapist");
     const sheet = page.locator("details[data-filter-sheet]");
