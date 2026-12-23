@@ -64,6 +64,7 @@ export const SYSTEM_EMAIL_KEYS = [
   "supervision-confirm",
   "website-unreachable",
   "member-welcome",
+  "member-welcome-reminder",
   "mailing-list-confirm",
   "donation-receipt",
   "purchase-receipt",
@@ -417,6 +418,15 @@ const welcomeCallout = (sentTo: string): string =>
   `• The button goes to an address ending ${ORG_DOMAIN}.\n` +
   "• We will never email you asking for a password or card details. If a message asks you to send or confirm one, it is not from us. You choose your password on our site.\n" +
   "• Rather not use a link in an email? Type {welcome_address} into your browser and enter your email address there instead.";
+
+/** The welcome's and its reminders' green box before launch, and the line for
+ *  somebody who will be asked to set up two-factor. */
+const WELCOME_PREVIEW_NOTE =
+  "**This is a preview, before we launch**\n" +
+  "• This is a test email: the new site is not open to every member yet.\n" +
+  "• Please set up your account, check your membership in Harbour, look round the website and try a few searches in Find a therapist.\n" +
+  "• Anything wrong or unclear? Tell us in the message box when you finish setting up.";
+const WELCOME_TWO_FACTOR_NOTE = "Setting up includes two-factor sign-in, so have your phone ready with an authenticator app.";
 
 /** The catalogue, keyed by SystemEmailKey. Being a Record over the closed key set
  *  means a missing OR extra entry fails the type-check — the structural guarantee
@@ -842,13 +852,9 @@ export const EDITABLE_EMAILS: Record<SystemEmailKey, EditableEmailBody> = {
     // the committee's preview (`isBeforeLaunch`, services/stripe-client.ts): the
     // send drops it the moment the live key goes in, so no member ever reads
     // "this is a test" after launch. Code-held like the call-out.
-    previewNote:
-      "**This is a preview, before we launch**\n" +
-      "• This is a test email: the new site is not open to every member yet.\n" +
-      "• Please set up your account, check your membership in Harbour, look round the website and try a few searches in Find a therapist.\n" +
-      "• Anything wrong or unclear? Tell us in the message box when you finish setting up.",
+    previewNote: WELCOME_PREVIEW_NOTE,
     // Shown only to someone the welcome will ask to set up two-factor.
-    twoFactorNote: "Setting up includes two-factor sign-in, so have your phone ready with an authenticator app.",
+    twoFactorNote: WELCOME_TWO_FACTOR_NOTE,
     defaults: {
       subject: MEMBER_WELCOME_EMAIL?.subject ?? `Welcome to the new ${ORG_SHORT_NAME} website`,
       heading: MEMBER_WELCOME_EMAIL?.heading ?? "Your new account",
@@ -857,6 +863,29 @@ export const EDITABLE_EMAILS: Record<SystemEmailKey, EditableEmailBody> = {
         "Dear {first_name},\n\n" +
           "Our website and members’ area are now one site, and your account has come across with your membership and your payment history. Passwords couldn’t come across, so the first step is to set a new one. A few short steps then take you through checking the details we hold and your email preferences.\n\n" +
           "Set up your account to start using it.",
+      ctaLabel: "Set up my account",
+    },
+  },
+  "member-welcome-reminder": {
+    name: "Reminder to set up an account",
+    when: "To a current member who was sent the welcome and has not set up, about 2, 4 and 8 weeks after it. Never once they have set up.",
+    kind: "action",
+    category: "account",
+    placeholders: [
+      { token: "first_name", label: "Member’s first name" },
+      { token: "welcome_address", label: "Address of this site’s welcome page" },
+    ],
+    sample: { first_name: "Jane", welcome_address: `${ORG_DOMAIN}/welcome` },
+    callout: welcomeCallout("• It follows our welcome email about the new site.\n"),
+    previewNote: WELCOME_PREVIEW_NOTE,
+    twoFactorNote: WELCOME_TWO_FACTOR_NOTE,
+    defaults: {
+      subject: `Set up your ${ORG_SHORT_NAME} account`,
+      heading: "Set up your account",
+      body:
+        "Dear {first_name},\n\n" +
+        "Your account on our new website is ready for you to set up. You choose a password, then a few short steps take you through checking the details we hold.\n\n" +
+        "The button below is a new link, so please use this one rather than the link in an earlier email.",
       ctaLabel: "Set up my account",
     },
   },

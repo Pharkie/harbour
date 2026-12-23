@@ -72,6 +72,11 @@ describe("the one-run queues", () => {
     expect(called("schedule").map(([name]) => name)).not.toContain("content-link-scan");
   });
 
+  it("never retries a welcome-reminder run, which would claim more people into an outage", async () => {
+    await jobsWithRunner();
+    expect(called("updateQueue")).toContainEqual(["welcome-reminders", { retryLimit: 0 }]);
+  });
+
   it("a press that queues says so", async () => {
     const jobs = await jobsWithRunner();
     expect(await jobs.enqueueContentLinkScan()).toBe(true);

@@ -735,6 +735,18 @@ async function alreadySentAll(pairs: readonly { memberId: string; kind: string }
   return sent;
 }
 
+/** For each of these rows, whether its member really had it: nothing held it
+ *  back or diverted it. `alreadySent` without its "while the mode is on". */
+export async function reachedAmong(rows: readonly { memberId: string; redirectedTo: string | null }[]): Promise<(r: { memberId: string; redirectedTo: string | null }) => boolean> {
+  const staff = new Set<string>();
+  const addresses = new Map<string, string | null>();
+  for (const r of rows) {
+    if (r.redirectedTo === STAFF_ONLY_STAMP && !staff.has(r.memberId) && (await isStaffMember(r.memberId))) staff.add(r.memberId);
+    if (onlyToStampAddresses(r.redirectedTo) && !addresses.has(r.memberId)) addresses.set(r.memberId, await signInAddress(r.memberId));
+  }
+  return (r) => reachedMember(r.redirectedTo, staff.has(r.memberId), addresses.get(r.memberId));
+}
+
 /** The member's sign-in address now, for reading a list-mode stamp. */
 async function signInAddress(memberId: string): Promise<string | null> {
   const [m] = await db.select({ email: members.email }).from(members).where(eq(members.id, memberId));
