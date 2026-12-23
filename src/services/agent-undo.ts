@@ -257,13 +257,19 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
       if (!e) throw notFound("event");
       const { peopleOn } = await import("./agent-events-changes.js");
       const named = !keyHides(actor, "basic");
-      const programme = (await peopleOn(id)).map((p) => ({ person_id: p.memberId, role: p.role, ...(named ? { name: p.name } : {}) }));
+      const programme = (await peopleOn(id)).map((p) => ({ person_id: p.memberId, role: p.role, ...(named ? { name: p.name } : {}), ...(p.shownName ? { shownName: p.shownName } : {}) }));
       return { ...(e as unknown as Record<string, unknown>), programme };
     },
     write: async (actor, id, values) => {
       const { updateDraftEvent } = await import("./agent-drafts.js");
-      // The speakers go back under the tool's own name, the rest by field.
-      await updateDraftEvent(actor, id, Object.fromEntries(Object.entries(values).map(([arg, v]) => [arg === "speakers" ? arg : EVENT_UNDO_FIELDS[arg]!, v])));
+      // The speakers go back under the tool's own name, the rest by field. One
+      // put back is billed as they were; one who never left keeps what they
+      // are billed as now.
+      const { peopleOn } = await import("./agent-events-changes.js");
+      const on = new Set((await peopleOn(id)).map((p) => p.memberId));
+      const back = (values.speakers as { person_id: string; shownName?: string }[] | undefined) ?? [];
+      const billing = back.flatMap((s) => (s.shownName && !on.has(s.person_id) ? [{ memberId: s.person_id, shownName: s.shownName }] : []));
+      await updateDraftEvent(actor, id, Object.fromEntries(Object.entries(values).map(([arg, v]) => [arg === "speakers" ? arg : EVENT_UNDO_FIELDS[arg]!, v])), billing);
     },
   }),
   update_page_draft: fieldEdit({

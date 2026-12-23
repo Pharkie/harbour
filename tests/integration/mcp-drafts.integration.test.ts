@@ -183,6 +183,67 @@ describe.skipIf(!hasDb)("MCP draft tools (integration)", () => {
       expect(await linked()).toEqual([]);
     });
 
+    it("Undo bills a speaker as before, and a removal that would delete their answers is refused", async () => {
+      const made = await keyFor(ed);
+      const record = await import("../../src/services/agent-record.js");
+      const id = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;
+      const [ada] = await db.insert(schema.members).values({ email: "ada@example.com", firstName: "Ada", lastName: "Nkemelu" }).returning();
+      const on = async () => (await db.select().from(schema.eventPeople).where(eq(schema.eventPeople.eventId, id)))[0];
+      await db.insert(schema.eventPeople).values({ eventId: id, memberId: ada!.id, role: "speaker", shownName: "Dr Ada Nkemelu" });
+
+      await db.update(schema.eventPeople).set({ dietaryRequirements: "No nuts" });
+      const refused = await call(made.secret, "update_event_draft", { event_id: id, speakers: [] });
+      expect(refused.text).toContain("dietary answer or an attendance mark");
+      expect((await on())!.dietaryRequirements).toBe("No nuts");
+
+      await db.update(schema.eventPeople).set({ dietaryRequirements: null });
+      expect((await call(made.secret, "update_event_draft", { event_id: id, speakers: [] })).isError).toBe(false);
+      const [change] = (await record.agentRuns(ed)).runs[0]!.changes.filter((c) => c.undoable);
+      await record.undoAgentChange(ed, change!.id);
+      expect((await on())!.shownName).toBe("Dr Ada Nkemelu");
+    });
+
+    it("an erased speaker leaves the record, whether the agent added them or took them off", async () => {
+      const made = await keyFor(ed);
+      const erase = await import("../../src/services/member-erase.js");
+      const id = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;
+      const people = await db
+        .insert(schema.members)
+        .values([
+          { email: "ada@example.com", firstName: "Ada", lastName: "Nkemelu" },
+          { email: "ruth@example.com", firstName: "Ruth", lastName: "Adebayo" },
+        ])
+        .returning();
+      const [ada, ruth] = people;
+      await db.insert(schema.eventPeople).values({ eventId: id, memberId: ruth!.id, role: "speaker", shownName: "Dr Ruth Adebayo" });
+      const set = (who: string) => call(made.secret, "update_event_draft", { event_id: id, speakers: [{ person_id: who, role: "speaker" }], request: "Swap the speaker" });
+      expect((await set(ada!.id)).isError).toBe(false);
+      const record = async () => JSON.stringify(await db.select().from(schema.agentChanges));
+      expect(await record()).toContain("Ada Nkemelu");
+      expect(await record()).toContain("Dr Ruth Adebayo");
+
+      expect(await erase.eraseMember(boss, ada!.id, "Ada Nkemelu")).toEqual({ ok: true });
+      // Added: that one change names both, so it goes whole.
+      expect(await record()).not.toContain("Nkemelu");
+      expect(await record()).not.toContain("Adebayo");
+
+      expect((await set(ruth!.id)).isError).toBe(false);
+      expect((await call(made.secret, "update_event_draft", { event_id: id, speakers: [], request: "Take her off" })).isError).toBe(false);
+      expect(await record()).toContain("Ruth Adebayo");
+      expect(await erase.eraseMember(boss, ruth!.id, "Ruth Adebayo")).toEqual({ ok: true });
+      expect(await record()).not.toContain("Adebayo");
+    });
+
+    it("a draft-only save writes nothing once the event is published", async () => {
+      const { updateEvent } = await import("../../src/services/events.js");
+      const [live] = await db.insert(schema.events).values({ slug: "live", title: "Live", startsAt: new Date("2027-03-13T10:00:00Z"), published: true }).returning();
+      const [ada] = await db.insert(schema.members).values({ email: "ada@example.com", firstName: "Ada", lastName: "Nkemelu" }).returning();
+      await expect(updateEvent(ed, live!.id, { title: "Changed", people: [{ memberId: ada!.id }] }, { draftOnly: "Published since" })).rejects.toThrow("Published since");
+      expect((await eventRow(live!.id)).title).toBe("Live");
+      expect(await db.select().from(schema.eventPeople)).toHaveLength(0);
+      expect(queued).toHaveLength(0);
+    });
+
     it("refuse the editor's own route, saying where in Harbour to publish", async () => {
       const made = await keyFor(ed);
       const id = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;

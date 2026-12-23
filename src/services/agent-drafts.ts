@@ -112,14 +112,21 @@ export async function createDraftEvent(actor: Actor, input: Record<string, unkno
 
 /** Change a draft event's own details and its speakers (the whole list,
  *  checked as `change_live_event` checks it): refused once it is published. */
-export async function updateDraftEvent(actor: Actor, id: string, input: Record<string, unknown>): Promise<{ id: string; title: string }> {
+export async function updateDraftEvent(
+  actor: Actor,
+  id: string,
+  input: Record<string, unknown>,
+  // How speakers Undo puts back are billed: no argument of the tool.
+  billing?: { memberId: string; shownName: string }[],
+): Promise<{ id: string; title: string }> {
   await assertDraftEvent(actor, id);
   const fields = draftFieldsOf(input);
   const { planSpeakers } = await import("./agent-events-changes.js");
   const speakers = await planSpeakers(actor, id, input);
   if (Object.keys(fields).length === 0 && !speakers) throw new ServiceError("invalid", "Name at least one field to change.");
   // `updateEvent` files "Changed a draft event" for a key.
-  const saved = await updateEvent(actor, id, speakers ? { ...fields, people: speakers.after.map(({ memberId }) => ({ memberId, role: "speaker" as const })) } : fields);
+  const people = speakers ? { people: speakers.after.map(({ memberId }) => ({ memberId, role: "speaker" as const })), ...(billing?.length ? { personCards: billing } : {}) } : {};
+  const saved = await updateEvent(actor, id, { ...fields, ...people }, { draftOnly: notADraftEvent(id) });
   if (!saved) throw new ServiceError("not_found", NO_EVENT);
   return { id, title: saved.title };
 }

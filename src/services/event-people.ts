@@ -29,6 +29,8 @@ const initialsOfRecord = (r: { fullName: string | null; firstName: string | null
 // listing, and their membership has to be live. Deciding it in the page instead
 // would be a second copy of that rule, pointing at a 404 the day it drifted.
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 /** A linked member as a public page renders one: a name, and a profile path when
  *  the directory would actually show them. */
 export type EventPersonView = {
@@ -174,7 +176,7 @@ export function cleanEventPeople(input: unknown): EventPersonLink[] {
  * Authorisation is the caller's: `updateEvent` and `addProposalToSpeakers`,
  * which each assert their gate before anything is read.
  */
-export async function setEventPeople(eventId: string, wanted: EventPersonLink[]): Promise<void> {
+export async function setEventPeople(eventId: string, wanted: EventPersonLink[], within?: Tx): Promise<void> {
   if (!UUID_RE.test(eventId)) return;
   if (wanted.length > MAX_EVENT_PEOPLE) throw new ServiceError("invalid", TOO_MANY_EVENT_PEOPLE);
   const ids = wanted.map((p) => p.memberId);
@@ -184,7 +186,7 @@ export async function setEventPeople(eventId: string, wanted: EventPersonLink[])
       : new Set<string>();
   const keep = wanted.filter((p) => real.has(p.memberId));
   const keepIds = keep.map((p) => p.memberId);
-  await db.transaction(async (tx) => {
+  const write = async (tx: Tx) => {
     // Taken off the Speakers box: a host stays a host who does not speak; anyone
     // else goes. The kept rows are updated, not re-made, so what a speaker told
     // us through their dietary link survives the save.
@@ -202,7 +204,8 @@ export async function setEventPeople(eventId: string, wanted: EventPersonLink[])
           set: { role: "speaker", position: sql`excluded.position` },
           setWhere: isNull(eventPeople.name),
         });
-  });
+  };
+  await (within ? write(within) : db.transaction(write));
 }
 
 // 🛑 THE MEMBER'S SIDE OF THIS LINK HAS ONE READER: `memberEventActivity` in
@@ -412,9 +415,9 @@ export function cleanPersonCards(input: unknown): EventPersonCardInput[] {
  *  somebody not on the event is ignored, so the paragraph of somebody the event
  *  does not bill cannot be changed through it; a guest speaker's own billing is
  *  not touched. Authorisation is the caller's (`updateEvent`). */
-export async function setEventPersonCards(eventId: string, cards: EventPersonCardInput[]): Promise<void> {
+export async function setEventPersonCards(eventId: string, cards: EventPersonCardInput[], within?: Tx): Promise<void> {
   if (!UUID_RE.test(eventId) || cards.length === 0) return;
-  await db.transaction(async (tx) => {
+  const write = async (tx: Tx) => {
     for (const c of cards) {
       const done = await tx
         .update(eventPeople)
@@ -423,5 +426,6 @@ export async function setEventPersonCards(eventId: string, cards: EventPersonCar
         .returning({ id: eventPeople.id });
       if (done.length > 0 && c.bio !== undefined) await tx.update(members).set({ speakerBio: c.bio || null }).where(eq(members.id, c.memberId));
     }
-  });
+  };
+  await (within ? write(within) : db.transaction(write));
 }

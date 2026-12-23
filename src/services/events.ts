@@ -8,7 +8,7 @@ import { eventHasPassed, eventSaleOver } from "../lib/event-attendance.js";
 import { isEventFormat, isOnlinePlatform } from "../lib/event-platforms.js";
 import { asRefundPolicy, isRefundPolicy, type RefundPolicy } from "../lib/event-refund.js";
 import { slugify } from "../lib/slug.js";
-import { eventTicketTypes, eventTickets, events, venues, type EventAttachment, type EventLink, type EventSpeaker } from "../db/schema/index.js";
+import { eventProposals, eventTicketTypes, eventTickets, events, venues, type EventAttachment, type EventLink, type EventSpeaker } from "../db/schema/index.js";
 import { listImageRefs } from "./site-media.js";
 import { recordAudit } from "./audit.js";
 import { cleanEventOrganisers, eventOrganisersForEditor, setEventOrganisers } from "./event-organisers.js";
@@ -449,7 +449,15 @@ export type EventUpdate = {
 };
 
 /** Update an event's fields and (if given) replace its ticket tiers. `assertEventAccess` decides who may. */
-export async function updateEvent(actor: Actor, id: string, input: EventUpdate, opts: { creating?: boolean } = {}): Promise<AdminEventFull | null> {
+export async function updateEvent(
+  actor: Actor,
+  id: string,
+  input: EventUpdate,
+  // `draftOnly`: save only while the event is still a draft, or refuse with
+  // these words. Checked under the event row's lock, with the people written
+  // inside it, so nobody can publish between the check and the write.
+  opts: { creating?: boolean; draftOnly?: string } = {},
+): Promise<AdminEventFull | null> {
   if (!UUID_RE.test(id)) return null;
   await assertEventAccess(actor, id, "write");
   // A key that reads no names reads the programme without them, so it may not
@@ -678,6 +686,13 @@ export async function updateEvent(actor: Actor, id: string, input: EventUpdate, 
     // Taken explicitly rather than left to the UPDATE below, which happens only
     // when `patch` has something in it.
     if (input.tiers) await tx.select({ id: events.id }).from(events).where(eq(events.id, id)).for("update");
+    if (opts.draftOnly) {
+      const [now] = await tx.select({ published: events.published, cancelledAt: events.cancelledAt }).from(events).where(eq(events.id, id)).for("update");
+      const [booked] = await tx.select({ n: count() }).from(eventTickets).where(eq(eventTickets.eventId, id));
+      const [proposed] = await tx.select({ n: count() }).from(eventProposals).where(eq(eventProposals.eventId, id));
+      if (!now || now.published || now.cancelledAt || (booked?.n ?? 0) > 0 || (proposed?.n ?? 0) > 0) throw new ServiceError("invalid", opts.draftOnly);
+      existing.published = false;
+    }
     // Each guest speaker with an email is a person, on the event's people list,
     // and only the rest stay in `speakers` (`saveGuestSpeakers`). In here so a
     // save that fails makes nobody.
@@ -723,6 +738,10 @@ export async function updateEvent(actor: Actor, id: string, input: EventUpdate, 
       const added = rows.filter((_, i) => kept[i] == null);
       if (added.length > 0) await tx.insert(eventTicketTypes).values(added);
     }
+    if (opts.draftOnly) {
+      if (nextPeople) await setEventPeople(id, nextPeople, tx);
+      if (input.personCards !== undefined) await setEventPersonCards(id, cleanPersonCards(input.personCards), tx);
+    }
   });
 
   // The linked members, in their own transaction rather than inside the one
@@ -733,8 +752,8 @@ export async function updateEvent(actor: Actor, id: string, input: EventUpdate, 
   // The hosts first, then the speakers: a person can be both, on one row
   // (services/event-organisers.ts).
   if (input.organisers !== undefined) await setEventOrganisers(id, cleanEventOrganisers(input.organisers));
-  if (nextPeople) await setEventPeople(id, nextPeople);
-  if (input.personCards !== undefined) await setEventPersonCards(id, cleanPersonCards(input.personCards));
+  if (nextPeople && !opts.draftOnly) await setEventPeople(id, nextPeople);
+  if (input.personCards !== undefined && !opts.draftOnly) await setEventPersonCards(id, cleanPersonCards(input.personCards));
 
   // The trail. AFTER the transaction, for the same reason the attachment bytes
   // are dropped after it: a save that rolled back did not happen, and an audit
