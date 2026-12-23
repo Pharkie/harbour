@@ -40,6 +40,8 @@ const EVENT_ARGS = {
   cpd_hours: z.number().min(0).max(100).optional(),
   contact_form_enabled: z.boolean().optional(),
 };
+/** The whole list of speakers, on a draft or a live event. */
+const SPEAKERS_ARG = z.array(z.strictObject({ person_id: uuid, role: z.enum(EVENT_PERSON_ROLES) })).max(100).optional();
 /** The event tools' arguments, by the `EventUpdate` field each sets. */
 const EVENT_FIELD: Record<keyof typeof EVENT_ARGS, string> = {
   title: "title",
@@ -59,7 +61,7 @@ const EVENT_FIELD: Record<keyof typeof EVENT_ARGS, string> = {
 };
 const eventFieldsOf = (args: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(Object.entries(EVENT_FIELD).flatMap(([arg, field]) => (args[arg] !== undefined ? [[field, args[arg]]] : [])));
-const EVENT_FIELDS_NOTE = `Dates are London time, YYYY-MM-DDTHH:mm. Category is one of ${Object.keys(EVENT_CATEGORY_LABEL).join(", ")}. Tickets, prices, speakers and organisers are set in Harbour, signed in; a picture or a file is put on with upload_event_file. The answer carries the draft's Harbour link and what is still to do there: pass both on to the person.`;
+const EVENT_FIELDS_NOTE = `Dates are London time, YYYY-MM-DDTHH:mm. Category is one of ${Object.keys(EVENT_CATEGORY_LABEL).join(", ")}. Tickets, prices, guest speakers and organisers are set in Harbour, signed in; a picture or a file is put on with upload_event_file. The answer carries the draft's Harbour link and what is still to do there: pass both on to the person.`;
 /** The events tool's default length, said in its description. */
 const EVENTS_DEFAULT = 10;
 
@@ -415,23 +417,28 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
   server.registerTool(
     "update_event_draft",
     {
-      description: `Change a draft event's own details by id: give only the fields to change. An event on the website, cancelled, or with bookings or proposals is refused: change it in Harbour. ${EVENT_FIELDS_NOTE}`,
+      description: `Change a draft event's own details and speakers by id: give only what to change. speakers is the whole list, in order, each a person_id from search_people and the role speaker (someone not on file is added with create_person first; hosts and guest speakers are set in Harbour). An event on the website, cancelled, or with bookings or proposals is refused: change it in Harbour. ${EVENT_FIELDS_NOTE}`,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-      inputSchema: { event_id: uuid, ...EVENT_ARGS, ...WRITE_ARGS },
+      inputSchema: { event_id: uuid, ...EVENT_ARGS, speakers: SPEAKERS_ARG, ...WRITE_ARGS },
     },
     (args) =>
       screened(caller, "update_event_draft", args, async () => {
         const { updateDraftEvent } = await import("./agent-drafts.js");
-        const saved = await updateDraftEvent(actor, args.event_id, eventFieldsOf(args));
+        const saved = await updateDraftEvent(actor, args.event_id, { ...eventFieldsOf(args), speakers: args.speakers });
         const { EVENT_STILL_TO_DO, eventInHarbour } = await import("./agent-drafts.js");
-        return { updated: true, id: saved.id, title: untrusted(saved.title), published: false, harbour_link: eventInHarbour(saved.id), still_to_do_in_harbour: EVENT_STILL_TO_DO };
+        const still = args.speakers?.length ? EVENT_STILL_TO_DO.filter((s) => s !== "Speakers") : EVENT_STILL_TO_DO;
+        return { updated: true, id: saved.id, title: untrusted(saved.title), published: false, harbour_link: eventInHarbour(saved.id), still_to_do_in_harbour: still };
       }, async () => {
         const { assertDraftEvent } = await import("./agent-drafts.js");
         await assertDraftEvent(actor, args.event_id);
         const { getEventForAdmin } = await import("./events.js");
         const now = await getEventForAdmin(actor, args.event_id);
         if (!now) throw new ServiceError("not_found", "No such event.");
-        return { id: args.event_id, changes: changesOf(now, args, EVENT_FIELD) };
+        const { planSpeakers } = await import("./agent-events-changes.js");
+        const speakers = await planSpeakers(actor, args.event_id, args);
+        // Ids only: this tool names nobody in its answers.
+        const ids = (list: { memberId: string }[]) => list.map((s) => ({ person_id: s.memberId }));
+        return { id: args.event_id, changes: [...changesOf(now, args, EVENT_FIELD), ...(speakers?.changed ? [{ field: "speakers", from: ids(speakers.before), to: ids(speakers.after) }] : [])] };
       }),
   );
 
@@ -617,7 +624,7 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
         booking_open: z.boolean().optional(),
         on_site: z.literal(false).optional(),
         organiser_ids: z.array(uuid).max(20).optional(),
-        speakers: z.array(z.strictObject({ person_id: uuid, role: z.enum(EVENT_PERSON_ROLES) })).max(100).optional(),
+        speakers: SPEAKERS_ARG,
         ...WRITE_ARGS,
       },
     },

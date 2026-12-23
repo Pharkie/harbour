@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { and, eq, isNull } from "drizzle-orm";
 
+import { keyHides } from "../lib/api-key-grants.js";
 import { db } from "../db/client.js";
 import { committeeAppointments, committeePositions, emailCampaigns, events, members, memberships, membershipTiers, siteFiles, sitePages } from "../db/schema/index.js";
 import { CONTACT_ARGS, type McpToolName } from "../lib/mcp-tools.js";
@@ -37,7 +38,10 @@ type Undoable = {
 export const fieldLabel = (arg: string): string => (arg.charAt(0).toUpperCase() + arg.slice(1)).replace(/_/g, " ");
 
 const empty = (v: unknown): boolean => v === null || v === undefined || v === "";
-const same = (a: unknown, b: unknown): boolean => (empty(a) && empty(b)) || JSON.stringify(a) === JSON.stringify(b);
+/** A list of people is the same list when it holds the same ids in the same
+ *  order: the call gives ids, the record names them too. */
+const compared = (v: unknown): unknown => (Array.isArray(v) ? v.map((x: unknown) => (x as { person_id?: unknown } | null)?.person_id ?? x) : v);
+const same = (a: unknown, b: unknown): boolean => (empty(a) && empty(b)) || JSON.stringify(compared(a)) === JSON.stringify(compared(b));
 
 /** The words "changed since", naming what changed, the refusal Undo gives. */
 export const changedSince = (what: string): ServiceError => new ServiceError("invalid", `${what} changed since, so this can't be undone here. Change it in Harbour.`);
@@ -109,6 +113,8 @@ export const EVENT_UNDO_FIELDS: Record<string, string> = {
   asks_dietary: "asksDietary",
   cpd_hours: "cpdHours",
   contact_form_enabled: "contactFormEnabled",
+  // Not a column: the speakers as `update_event_draft`'s undo reads them.
+  speakers: "programme",
 };
 
 const PAGE_FIELDS = { heading: "heading", title: "title", description: "description", body: "body" };
@@ -252,11 +258,21 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
       const { getEventForAdmin } = await import("./events.js");
       const e = await getEventForAdmin(actor, id);
       if (!e) throw notFound("event");
-      return e as unknown as Record<string, unknown>;
+      const { peopleOn } = await import("./agent-events-changes.js");
+      const named = !keyHides(actor, "basic");
+      const programme = (await peopleOn(id)).map((p) => ({ person_id: p.memberId, role: p.role, ...(named ? { name: p.name } : {}), ...(p.shownName ? { shownName: p.shownName } : {}) }));
+      return { ...(e as unknown as Record<string, unknown>), programme };
     },
     write: async (actor, id, values) => {
       const { updateDraftEvent } = await import("./agent-drafts.js");
-      await updateDraftEvent(actor, id, Object.fromEntries(Object.entries(values).map(([arg, v]) => [EVENT_UNDO_FIELDS[arg]!, v])));
+      // The speakers go back under the tool's own name, the rest by field. One
+      // put back is billed as they were; one who never left keeps what they
+      // are billed as now.
+      const { peopleOn } = await import("./agent-events-changes.js");
+      const on = new Set((await peopleOn(id)).map((p) => p.memberId));
+      const back = (values.speakers as { person_id: string; shownName?: string }[] | undefined) ?? [];
+      const billing = back.flatMap((s) => (s.shownName && !on.has(s.person_id) ? [{ memberId: s.person_id, shownName: s.shownName }] : []));
+      await updateDraftEvent(actor, id, Object.fromEntries(Object.entries(values).map(([arg, v]) => [arg === "speakers" ? arg : EVENT_UNDO_FIELDS[arg]!, v])), billing);
     },
   }),
   update_page_draft: fieldEdit({
@@ -632,6 +648,7 @@ export function undoLine(plan: UndoPlan): string | null {
 
 /** A value as one short phrase: long text cut, empty as "empty". */
 function shown(v: unknown): string {
+  if (Array.isArray(v)) return v.length === 0 ? "nobody" : shown(v.map((x: unknown) => (x as { name?: string } | null)?.name ?? "a person").join(", "));
   if (empty(v)) return "empty";
   if (typeof v === "boolean") return v ? "yes" : "no";
   const s = typeof v === "string" ? v : JSON.stringify(v);

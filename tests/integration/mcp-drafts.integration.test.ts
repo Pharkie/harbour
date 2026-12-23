@@ -150,6 +150,147 @@ describe.skipIf(!hasDb)("MCP draft tools (integration)", () => {
       expect(queued).toHaveLength(0);
     });
 
+    it("set a draft's speakers from people on file, say so in the record, and Undo takes them off", async () => {
+      const made = await keyFor(ed);
+      const record = await import("../../src/services/agent-record.js");
+      const id = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;
+      const [ada] = await db.insert(schema.members).values({ email: "ada@example.com", firstName: "Ada", lastName: "Nkemelu" }).returning();
+      const speakers = [{ person_id: ada!.id, role: "speaker" }];
+      const linked = async () => (await db.select({ id: schema.eventPeople.memberId }).from(schema.eventPeople).where(eq(schema.eventPeople.eventId, id))).map((r) => r.id);
+
+      // A dry run names nobody and writes nothing.
+      const dry = await call(made.secret, "update_event_draft", { event_id: id, speakers, dry_run: true });
+      expect(dry.text).toContain(ada!.id);
+      expect(dry.text).not.toContain("Nkemelu");
+      expect(await linked()).toEqual([]);
+
+      const changed = await call(made.secret, "update_event_draft", { event_id: id, speakers });
+      expect(changed.isError).toBe(false);
+      expect(changed.json().still_to_do_in_harbour).not.toContain("Speakers");
+      expect(await linked()).toEqual([ada!.id]);
+      expect((await audits("event.draft_changed"))[0]!.actorLabel).toContain("via key Claude");
+      expect(queued).toHaveLength(0);
+
+      // A host is refused, as on a live event.
+      expect((await call(made.secret, "update_event_draft", { event_id: id, speakers: [{ person_id: ada!.id, role: "host" }] })).text).toContain("can't add a host");
+      // So is somebody not on file.
+      expect((await call(made.secret, "update_event_draft", { event_id: id, speakers: [{ person_id: "00000000-0000-0000-0000-00000000dead", role: "speaker" }] })).isError).toBe(true);
+      expect(await linked()).toEqual([ada!.id]);
+
+      const [change] = (await record.agentRuns(ed)).runs[0]!.changes.filter((c) => c.tool === "update_event_draft" && c.undoable);
+      expect(JSON.stringify(change)).toContain("Ada Nkemelu");
+      await record.undoAgentChange(ed, change!.id);
+      expect(await linked()).toEqual([]);
+    });
+
+    it("Undo bills a speaker as before, and a removal that would delete their answers is refused", async () => {
+      const made = await keyFor(ed);
+      const record = await import("../../src/services/agent-record.js");
+      const id = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;
+      const [ada] = await db.insert(schema.members).values({ email: "ada@example.com", firstName: "Ada", lastName: "Nkemelu" }).returning();
+      const on = async () => (await db.select().from(schema.eventPeople).where(eq(schema.eventPeople.eventId, id)))[0];
+      await db.insert(schema.eventPeople).values({ eventId: id, memberId: ada!.id, role: "speaker", shownName: "Dr Ada Nkemelu" });
+
+      await db.update(schema.eventPeople).set({ dietaryRequirements: "No nuts" });
+      const refused = await call(made.secret, "update_event_draft", { event_id: id, speakers: [] });
+      expect(refused.text).toContain("dietary answer or an attendance mark");
+      expect((await on())!.dietaryRequirements).toBe("No nuts");
+
+      await db.update(schema.eventPeople).set({ dietaryRequirements: null });
+      expect((await call(made.secret, "update_event_draft", { event_id: id, speakers: [] })).isError).toBe(false);
+      const [change] = (await record.agentRuns(ed)).runs[0]!.changes.filter((c) => c.undoable);
+      await record.undoAgentChange(ed, change!.id);
+      expect((await on())!.shownName).toBe("Dr Ada Nkemelu");
+    });
+
+    it("an erased speaker leaves the record, whether the agent added them or took them off", async () => {
+      const made = await keyFor(ed);
+      const erase = await import("../../src/services/member-erase.js");
+      const id = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;
+      const people = await db
+        .insert(schema.members)
+        .values([
+          { email: "ada@example.com", firstName: "Ada", lastName: "Nkemelu" },
+          { email: "ruth@example.com", firstName: "Ruth", lastName: "Adebayo" },
+        ])
+        .returning();
+      const [ada, ruth] = people;
+      await db.insert(schema.eventPeople).values({ eventId: id, memberId: ruth!.id, role: "speaker", shownName: "Dr Ruth Adebayo" });
+      const set = (who: string) => call(made.secret, "update_event_draft", { event_id: id, speakers: [{ person_id: who, role: "speaker" }], request: "Swap the speaker" });
+      expect((await set(ada!.id)).isError).toBe(false);
+      const record = async () => JSON.stringify(await db.select().from(schema.agentChanges));
+      expect(await record()).toContain("Ada Nkemelu");
+      expect(await record()).toContain("Dr Ruth Adebayo");
+
+      expect(await erase.eraseMember(boss, ada!.id, "Ada Nkemelu")).toEqual({ ok: true });
+      // Added: that one change names both, so it goes whole.
+      expect(await record()).not.toContain("Nkemelu");
+      expect(await record()).not.toContain("Adebayo");
+
+      expect((await set(ruth!.id)).isError).toBe(false);
+      expect((await call(made.secret, "update_event_draft", { event_id: id, speakers: [], request: "Take her off" })).isError).toBe(false);
+      expect(await record()).toContain("Ruth Adebayo");
+      expect(await erase.eraseMember(boss, ruth!.id, "Ruth Adebayo")).toEqual({ ok: true });
+      expect(await record()).not.toContain("Adebayo");
+    });
+
+    it("refuses to move a host with answers onto the speakers, which would delete their row", async () => {
+      const made = await keyFor(ed);
+      const [live] = await db.insert(schema.events).values({ slug: "live", title: "Live", startsAt: new Date("2027-03-13T10:00:00Z"), published: true }).returning();
+      const [bob] = await db.insert(schema.members).values({ email: "bob@example.com", firstName: "Bob", lastName: "Hale" }).returning();
+      await db.insert(schema.eventPeople).values({ eventId: live!.id, memberId: bob!.id, role: "host", isHost: true, dietaryRequirements: "No nuts" });
+      await db.insert(schema.eventSpeakerEmails).values({ eventId: live!.id, kind: "briefing", recipientKey: bob!.id });
+      const rows = () => db.select().from(schema.eventPeople).where(eq(schema.eventPeople.eventId, live!.id));
+      const speakers = [{ person_id: bob!.id, role: "speaker" }];
+
+      const moved = await call(made.secret, "change_live_event", { event_id: live!.id, organiser_ids: [], speakers });
+      expect(moved.text).toContain("dietary answer or an attendance mark");
+      expect(await rows()).toMatchObject([{ role: "host", dietaryRequirements: "No nuts" }]);
+
+      // Added to the speakers and still a host, the row stays. So it does
+      // when a speaker who hosts stops speaking.
+      expect((await call(made.secret, "change_live_event", { event_id: live!.id, speakers })).isError).toBe(false);
+      expect(await rows()).toMatchObject([{ role: "speaker", isHost: true, dietaryRequirements: "No nuts" }]);
+      expect((await call(made.secret, "change_live_event", { event_id: live!.id, speakers: [] })).isError).toBe(false);
+      expect(await rows()).toMatchObject([{ role: "host", dietaryRequirements: "No nuts" }]);
+    });
+
+    it("refuses to publish when a speaker lands after the briefing check", async () => {
+      const made = await keyFor(ed);
+      const id = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;
+      const [ada] = await db.insert(schema.members).values({ email: "ada@example.com", firstName: "Ada", lastName: "Nkemelu" }).returning();
+      let publishing!: ReturnType<typeof call>;
+      // Hold the event's row as a draft save does, so the publish passes its
+      // checks and waits on the lock while the speaker is committed.
+      await db.transaction(async (tx) => {
+        await tx.select({ id: schema.events.id }).from(schema.events).where(eq(schema.events.id, id)).for("update");
+        publishing = call(made.secret, "publish_event", { event_id: id });
+        await new Promise((r) => setTimeout(r, 1_500));
+        await tx.insert(schema.eventPeople).values({ eventId: id, memberId: ada!.id, role: "speaker" });
+      });
+      expect((await publishing).text).toContain("changed while this was being published");
+      expect((await eventRow(id)).published).toBe(false);
+      expect(queued).toHaveLength(0);
+    });
+
+    it("saves many drafts' speakers at once without running out of connections", { timeout: 20_000 }, async () => {
+      const { updateEvent } = await import("../../src/services/events.js");
+      const [draft] = await db.insert(schema.events).values({ slug: "draft", title: "Draft", startsAt: new Date("2027-03-13T10:00:00Z") }).returning();
+      const [ada] = await db.insert(schema.members).values({ email: "ada@example.com", firstName: "Ada", lastName: "Nkemelu" }).returning();
+      const save = () => updateEvent(ed, draft!.id, { people: [{ memberId: ada!.id, role: "speaker" }] }, { draftOnly: "not a draft" });
+      await Promise.all(Array.from({ length: 25 }, save));
+    });
+
+    it("a draft-only save writes nothing once the event is published", async () => {
+      const { updateEvent } = await import("../../src/services/events.js");
+      const [live] = await db.insert(schema.events).values({ slug: "live", title: "Live", startsAt: new Date("2027-03-13T10:00:00Z"), published: true }).returning();
+      const [ada] = await db.insert(schema.members).values({ email: "ada@example.com", firstName: "Ada", lastName: "Nkemelu" }).returning();
+      await expect(updateEvent(ed, live!.id, { title: "Changed", people: [{ memberId: ada!.id }] }, { draftOnly: "Published since" })).rejects.toThrow("Published since");
+      expect((await eventRow(live!.id)).title).toBe("Live");
+      expect(await db.select().from(schema.eventPeople)).toHaveLength(0);
+      expect(queued).toHaveLength(0);
+    });
+
     it("refuse the editor's own route, saying where in Harbour to publish", async () => {
       const made = await keyFor(ed);
       const id = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;

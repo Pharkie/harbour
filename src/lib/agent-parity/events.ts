@@ -12,7 +12,7 @@ export const EVENTS_PARITY: AreaParity = {
     "GET /api/events/[id]/attendees": ["event_attendees"],
     "POST /api/events/[id]/attendees/export": ["export_attendees_csv"],
     "POST /api/events/[id]/cancel": ["cancel_event"],
-    // A draft's details, publishing it, and a live event's details, booking,
+    // A draft's details and speakers, publishing it, and a live event's details, booking,
     // place on the site, organisers (fewer only) and speakers; its ticket types
     // and prices stay in Harbour (E11).
     "PATCH /api/events/[id]": ["update_event_draft", "publish_event", "change_live_event"],

@@ -29,7 +29,8 @@ import { ServiceError, type Actor } from "./authz.js";
 //   an erasure; this record is the owner's view, so a person leaves it.
 // Every tool that acts on one person sets `subject_id` (its `person_id`, or
 // `SUBJECT_OF`); a call on many people (attendance, proposals decided, UKCP
-// renewals approved) names its event or list, never a person.
+// renewals approved) names its event or list, never a person. A change of
+// speakers is found by the ids in its values.
 
 /** Writes by one key this close together are one run. */
 export const RUN_GAP_MS = 30 * 60_000;
@@ -312,6 +313,10 @@ export async function pruneAgentUndo(): Promise<number> {
  *  them, and every value kept. */
 export async function eraseFromAgentRecord(memberId: string): Promise<void> {
   await db.update(agentChanges).set({ target: "An erased person", line: null, undo: null, request: null }).where(eq(agentChanges.subjectId, memberId));
+  // A change of speakers acts on an event and names its people in the values
+  // kept: it keeps the event's title and loses the rest.
+  const held = (side: "from" | "to") => sql`${agentChanges.undo} @> ${JSON.stringify({ changes: [{ field: "speakers", [side]: [{ person_id: memberId }] }] })}::jsonb`;
+  await db.update(agentChanges).set({ line: null, undo: null, request: null }).where(or(held("from"), held("to")));
 }
 
 /** How many changes `actor`'s own keys made since they last read the record
