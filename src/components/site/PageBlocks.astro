@@ -40,8 +40,12 @@ interface Props {
   /** Where a Document list's covers are fetched from, when not their own
    *  address: a key's preview link draws them under its token. */
   pictureUrl?: (id: string) => string;
+  /** A key's members' view of the page (pages/agent-preview): its members-only
+   *  lists drawn as a member reads them. It opens no file: each is still
+   *  checked against whoever asks for it. */
+  asMember?: boolean;
 }
-const { content, slug, pictureUrl } = Astro.props;
+const { content, slug, pictureUrl, asMember = false } = Astro.props;
 
 const bodyHtml = content.body;
 
@@ -64,10 +68,10 @@ const folders = pictureUrl ? new Map([...listed].map(([id, l]) => [id, coversAt(
 const hasMembersOnly = [...folders.values()].some(function anyProtected(l): boolean {
   return l.membersOnly || l.folders.some(anyProtected);
 });
-const canOpenMembersOnly = hasMembersOnly && (await canReadMembersOnly(Astro.locals.actor));
+const canOpenMembersOnly = hasMembersOnly && (asMember || (await canReadMembersOnly(Astro.locals.actor)));
 // Staff open these by role and are not members, so "may open" and "is a member"
 // are asked apart: only a member reads "Included in your membership".
-const isMember = canOpenMembersOnly && (await isCurrentMember(Astro.locals.actor));
+const isMember = canOpenMembersOnly && (asMember || (await isCurrentMember(Astro.locals.actor)));
 // 🛑 SIGN-IN IS THE WRONG DOOR FOR SOMEBODY ALREADY THROUGH IT. /sign-in bounces
 // a signed-in visitor to /account, so a LAPSED member clicking an issue would
 // land on their own account page with nothing said. They are sent to renew
@@ -131,7 +135,7 @@ const buttonHref = (pageId: string | null, href: string): string | null => {
   segments(bodyHtml).map((segment) => {
     if (segment.kind === "html") return <Fragment set:html={standaloneLinks(scrollableTables(segment.html))} />;
     if (segment.kind === "documents")
-      return <DocumentList listing={folders.get(segment.folderId)} canOpenMembersOnly={canOpenMembersOnly} member={isMember} signedIn={Boolean(Astro.locals.actor?.id)} gatedHref={gatedHref} />;
+      return <DocumentList listing={folders.get(segment.folderId)} canOpenMembersOnly={canOpenMembersOnly} member={isMember} signedIn={asMember || Boolean(Astro.locals.actor?.id)} gatedHref={gatedHref} />;
     if (segment.kind === "button") {
       const href = buttonHref(segment.pageId, segment.href);
       if (!href) return null;

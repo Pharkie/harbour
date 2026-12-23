@@ -205,17 +205,17 @@ export async function takeUpload(keyId: string, uploadId: string, target: Upload
   };
 }
 
-export async function createPreviewLink(keyId: string, pageId: string, draft: boolean): Promise<{ preview_url: string; expires_at: string }> {
+export async function createPreviewLink(keyId: string, pageId: string, draft: boolean, asMember = false): Promise<{ preview_url: string; expires_at: string }> {
   const token = newToken();
   const expiresAt = minutesOn(PREVIEW_LINK_MINUTES);
-  await db.insert(agentLinks).values({ purpose: "preview", tokenHash: hash(token), keyId, pageId, draft, expiresAt });
+  await db.insert(agentLinks).values({ purpose: "preview", tokenHash: hash(token), keyId, pageId, draft, asMember, expiresAt });
   return { preview_url: `${baseUrl()}/agent-preview/${token}`, expires_at: expiresAt.toISOString() };
 }
 
 /** The page a preview link shows, or null when the link is dead. */
-export async function previewTarget(token: string): Promise<{ pageId: string; draft: boolean } | null> {
+export async function previewTarget(token: string): Promise<{ pageId: string; draft: boolean; asMember: boolean } | null> {
   const link = await liveLink(token, "preview");
-  return link?.pageId ? { pageId: link.pageId, draft: link.draft === true } : null;
+  return link?.pageId ? { pageId: link.pageId, draft: link.draft === true, asMember: link.asMember === true } : null;
 }
 
 export async function createDownloadLink(keyId: string): Promise<{ download_url: string; expires_at: string }> {
@@ -271,25 +271,25 @@ export async function pruneAgentLinks(): Promise<number> {
  *  address. Null when the link is dead, the page has gone, or (live) it is not
  *  on the site. Its pictures are drawn from the link's own address
  *  (`previewImage`), so they show while the site is Signed-in only. */
-export async function previewPage(token: string): Promise<{ page: import("../lib/site-blocks.js").SitePageContent; slug: string; draft: boolean } | null> {
+export async function previewPage(token: string): Promise<{ page: import("../lib/site-blocks.js").SitePageContent; slug: string; draft: boolean; asMember: boolean } | null> {
   const found = await previewContent(token);
   if (!found) return null;
   const { parsePageContent } = await import("../lib/site-blocks.js");
   const drawn = JSON.stringify(found.content).replace(PAGE_IMAGE, (_m, id: string) => `/agent-preview/${token}/image/${id}`);
-  return { page: parsePageContent(JSON.parse(drawn)), slug: found.slug, draft: found.draft };
+  return { page: parsePageContent(JSON.parse(drawn)), slug: found.slug, draft: found.draft, asMember: found.asMember };
 }
 
 /** A picture's address in stored page content (services/site-media.ts `imageUrl`). */
 const PAGE_IMAGE = /\/api\/website\/image\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
 
-async function previewContent(token: string): Promise<{ content: unknown; slug: string; draft: boolean } | null> {
+async function previewContent(token: string): Promise<{ content: unknown; slug: string; draft: boolean; asMember: boolean } | null> {
   const target = await previewTarget(token);
   if (!target) return null;
   const { sitePages } = await import("../db/schema/index.js");
   const [row] = await db.select({ slug: sitePages.slug, draft: sitePages.draft, published: sitePages.published }).from(sitePages).where(eq(sitePages.id, target.pageId)).limit(1);
   if (!row) return null;
   const content = target.draft ? row.draft : row.published;
-  return content ? { content, slug: row.slug, draft: target.draft } : null;
+  return content ? { content, slug: row.slug, draft: target.draft, asMember: target.asMember } : null;
 }
 
 /**

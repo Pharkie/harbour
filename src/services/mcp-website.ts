@@ -710,9 +710,9 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
   server.registerTool(
     "page_preview",
     {
-      description: `A link to look at a website page by page_id, as a signed-out visitor would see it: version draft (its saved draft, as the editor's Preview shows it) or live (what the site shows now). Read-only, good for ${PREVIEW_LINK_MINUTES} minutes, and works while the site is Signed-in only, pictures included: open it in your own browser to check how a change looks. Not the homepage, whose named fields change_named_page's dry_run shows. Nothing on the page changes.`,
+      description: `A link to look at a website page by page_id, as a signed-out visitor would see it, or with as member as a signed-in member would (lists of members-only documents drawn as theirs; the files themselves still need a member signed in): version draft (its saved draft, as the editor's Preview shows it) or live (what the site shows now). Read-only, good for ${PREVIEW_LINK_MINUTES} minutes, and works while the site is Signed-in only, pictures included: open it in your own browser to check how a change looks. Not the homepage, whose named fields change_named_page's dry_run shows. Nothing on the page changes.`,
       annotations: READ_ONLY,
-      inputSchema: { page_id: uuid, version: z.enum(["draft", "live"]).optional() },
+      inputSchema: { page_id: uuid, version: z.enum(["draft", "live"]).optional(), as: z.enum(["visitor", "member"]).optional() },
     },
     (args) =>
       screened(caller, "page_preview", args, async () => {
@@ -725,7 +725,7 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
         const draft = (args.version ?? "draft") === "draft";
         if (!draft && !page.published) throw new ServiceError("invalid", "That page is not on the site: ask for its draft.");
         const { createPreviewLink } = await import("./agent-links.js");
-        return { ...(await createPreviewLink(caller.key.id, page.id, draft)), version: draft ? "draft" : "live", address: `/${page.slug}`, harbour_link: pageInHarbour(page.id, page.slug) };
+        return { ...(await createPreviewLink(caller.key.id, page.id, draft, args.as === "member")), as: args.as ?? "visitor", version: draft ? "draft" : "live", address: `/${page.slug}`, harbour_link: pageInHarbour(page.id, page.slug) };
       }),
   );
 
