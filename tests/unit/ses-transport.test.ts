@@ -12,6 +12,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // AWS. Assigned rather than spied: aws4fetch signs and then calls the global
 // `fetch`, and under Bun a spy did not take (tests/unit/storage.test.ts).
 
+// Nobody is on the do-not-email list: sendSes looks it up in the database, and
+// this file must pass where there is none (GitHub's runner has no tables).
+vi.mock("../../src/services/email-suppression.js", () => ({ blockedAmong: async () => new Set<string>() }));
+
 const ENV = {
   AWS_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE",
   AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
