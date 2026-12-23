@@ -11,7 +11,7 @@ const hasDb = await testDbAvailable();
 
 type Sent = { to: string | string[]; subject: string; text: string };
 const sent: Sent[] = [];
-const ses: { fail: "rejected" | "transient" | null } = { fail: null };
+const ses: { fail: "rejected" | "transient" | null; detail?: string } = { fail: null };
 
 vi.mock("../../src/services/email.js", async (importActual) => {
   const actual = await importActual<typeof import("../../src/services/email.js")>();
@@ -19,7 +19,7 @@ vi.mock("../../src/services/email.js", async (importActual) => {
     ...actual,
     isEmailConfigured: () => true,
     sendEmail: async (msg: Sent) => {
-      if (ses.fail) return { ok: false, reason: "error", cause: ses.fail };
+      if (ses.fail) return { ok: false, reason: "error", cause: ses.fail, detail: ses.detail };
       sent.push({ to: msg.to, subject: msg.subject, text: msg.text });
       return { ok: true, id: `ses_${sent.length}` };
     },
@@ -47,6 +47,7 @@ describe.skipIf(!hasDb)("welcome reminders (integration)", () => {
     await resetDb();
     sent.length = 0;
     ses.fail = null;
+    ses.detail = undefined;
     delete process.env.EMAIL_ONLY_TO;
     const [tier] = await db.insert(schema.membershipTiers).values({ slug: "uk", name: "UK", pricePennies: 5000, billingInterval: "year" }).returning({ id: schema.membershipTiers.id });
     tierId = tier!.id;
@@ -108,6 +109,26 @@ describe.skipIf(!hasDb)("welcome reminders (integration)", () => {
     expect(await svc.runWelcomeReminders(day(15))).toMatchObject({ due: 0, sent: 0, unconfirmed: 1 });
     expect(await db.select().from(schema.passwordResetTokens)).toHaveLength(2);
     expect((await svc.welcomeFollowUps()).get(m.id)!.remindedAt).toEqual([]);
+  });
+
+  it("stops after three transient failures in a row, claiming nobody else", async () => {
+    for (let i = 0; i < 5; i++) await welcomed();
+    ses.fail = "transient";
+    expect(await svc.runWelcomeReminders(day(14))).toMatchObject({ due: 5, failed: 3, stopped: true, unconfirmed: 3 });
+    ses.fail = null;
+    expect(await svc.runWelcomeReminders(day(15))).toMatchObject({ due: 2, sent: 2, stopped: false });
+  });
+
+  it("undoes the claim when nothing can have left", async () => {
+    await welcomed();
+    ses.fail = "transient";
+    for (const detail of ["Unable to connect. Is the computer able to access the url?", "getaddrinfo ENOTFOUND email.eu-west-2.amazonaws.com"]) {
+      ses.detail = detail;
+      expect(await svc.runWelcomeReminders(day(14))).toMatchObject({ failed: 1, unconfirmed: 0 });
+      expect(await reminders()).toHaveLength(0);
+    }
+    ses.fail = null;
+    expect(await svc.runWelcomeReminders(day(15))).toMatchObject({ sent: 1 });
   });
 
   it("ends the older welcome link and leaves a password reset alone", async () => {

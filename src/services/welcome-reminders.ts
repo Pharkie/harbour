@@ -4,7 +4,7 @@ import { db } from "../db/client.js";
 import { authCredentials, memberCommunications, memberOnboarding, members, memberships, passwordResetTokens } from "../db/schema/index.js";
 import { isDiverting } from "../lib/email-only-to.js";
 import { baseUrl } from "../lib/env.js";
-import { welcomeReminderDue, welcomeReminderKind, WELCOME_REMINDER_BATCH, WELCOME_REMINDER_FAILURES_MAX, WELCOME_REMINDER_KINDS, WELCOME_REMINDER_LAST_DAY, WELCOME_REMINDER_UNCONFIRMED, WELCOME_REMINDERS_FROM_DAY, type WelcomeFollowUp } from "../lib/welcome-reminders.js";
+import { nothingLeft, welcomeReminderDue, welcomeReminderKind, WELCOME_REMINDER_BATCH, WELCOME_REMINDER_FAILURES_MAX, WELCOME_REMINDER_KINDS, WELCOME_REMINDER_LAST_DAY, WELCOME_REMINDER_TRANSIENT_STOP, WELCOME_REMINDER_UNCONFIRMED, WELCOME_REMINDERS_FROM_DAY, type WelcomeFollowUp } from "../lib/welcome-reminders.js";
 import { isEmailConfigured } from "./email.js";
 import { serviceBlockFor } from "./email-suppression.js";
 import { WELCOME_KIND, welcomeVars } from "./onboarding.js";
@@ -116,23 +116,34 @@ export type WelcomeReminderResult = {
   causes: Record<string, number>;
   /** Claimed and never confirmed, within the reminder window: not sent again. */
   unconfirmed: number;
+  /** Given up part way after transient failures in a row; the rest wait. */
+  stopped: boolean;
 };
 
 /** Today's reminders, at most `WELCOME_REMINDER_BATCH`. */
 export async function runWelcomeReminders(now: Date = new Date()): Promise<WelcomeReminderResult> {
-  const result: WelcomeReminderResult = { emailLive: isEmailConfigured(), due: 0, sent: 0, failed: 0, causes: {}, unconfirmed: 0 };
+  const result: WelcomeReminderResult = { emailLive: isEmailConfigured(), due: 0, sent: 0, failed: 0, causes: {}, unconfirmed: 0, stopped: false };
   if (!result.emailLive) return result;
   const due = await collectDueWelcomeReminders(now);
   result.due = due.length;
   const vars = due.length ? await welcomeVars(baseUrl()) : {};
+  let transientInARow = 0;
   for (const d of due.slice(0, WELCOME_REMINDER_BATCH)) {
     try {
       const outcome = await sendOne(d, vars, now);
-      if (outcome === "sent") result.sent += 1;
+      if (outcome === "sent") {
+        result.sent += 1;
+        transientInARow = 0;
+      }
     } catch (e) {
       const cause = e instanceof SendFailed ? e.message : "error";
       result.failed += 1;
       result.causes[cause] = (result.causes[cause] ?? 0) + 1;
+      transientInARow = cause === "transient" ? transientInARow + 1 : 0;
+      if (transientInARow >= WELCOME_REMINDER_TRANSIENT_STOP) {
+        result.stopped = true;
+        break;
+      }
     }
   }
   result.unconfirmed = await db.$count(
@@ -145,11 +156,12 @@ export async function runWelcomeReminders(now: Date = new Date()): Promise<Welco
 /** The run in one line, counts only. */
 export function welcomeReminderSummary(r: WelcomeReminderResult): string {
   const causes = Object.entries(r.causes).map(([cause, n]) => `${cause} ${n}`).join(", ");
-  return `${r.due} due, ${r.sent} sent, ${r.failed} failed${causes ? ` (${causes})` : ""}, ${r.unconfirmed} not confirmed`;
+  return `${r.due} due, ${r.sent} sent, ${r.failed} failed${causes ? ` (${causes})` : ""}, ${r.unconfirmed} not confirmed${r.stopped ? ", stopped early" : ""}`;
 }
 
-/** Whether the run should fail its job: nothing went, or more than a few did not. */
-export const welcomeReminderRunFailed = (r: WelcomeReminderResult): boolean => r.failed > 0 && (r.sent === 0 || r.failed > WELCOME_REMINDER_FAILURES_MAX);
+/** Whether the run should fail its job: it gave up, nothing went, or more than a
+ *  few did not. */
+export const welcomeReminderRunFailed = (r: WelcomeReminderResult): boolean => r.stopped || (r.failed > 0 && (r.sent === 0 || r.failed > WELCOME_REMINDER_FAILURES_MAX));
 
 /** A send that did not succeed; the message is its cause, never SES's text. */
 class SendFailed extends Error {}
@@ -180,7 +192,7 @@ async function sendOne(d: Due, vars: Record<string, string>, now: Date): Promise
     // 🛑 UNDONE ONLY WHEN IT CERTAINLY DID NOT GO. A reply that timed out may
     // follow an accepted message, and undoing that would kill the link in their
     // inbox and send the same stage again.
-    const notSent = result.reason === "not_configured" || result.reason === "no_recipients" || result.cause === "rejected" || result.cause === "throttled";
+    const notSent = result.reason === "not_configured" || result.reason === "no_recipients" || result.cause === "rejected" || result.cause === "throttled" || (result.cause === "transient" && nothingLeft(result.detail));
     if (notSent) {
       await db.delete(memberCommunications).where(eq(memberCommunications.id, claim.rowId));
       await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, claim.token.id));

@@ -503,6 +503,10 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
   // One run sends a batch (lib/welcome-reminders.ts), so it has a bulk send's
   // expiry, and reports what it did like the renewal reminders.
   await createBulkSendQueue(boss, WELCOME_REMINDERS_QUEUE);
+  // 🛑 No retries: a failed run already claimed what it tried, and an immediate
+  // second one would claim the next people into the same outage. Tomorrow's run
+  // takes the rest.
+  await boss.updateQueue(WELCOME_REMINDERS_QUEUE, { retryLimit: 0 });
   await boss.work(WELCOME_REMINDERS_QUEUE, async (jobs): Promise<SendJobOutput | undefined> => {
     const { runWelcomeReminders, welcomeReminderRunFailed, welcomeReminderSummary } = await import("./welcome-reminders.js");
     let output: SendJobOutput | undefined;

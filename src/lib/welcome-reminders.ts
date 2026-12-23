@@ -30,6 +30,16 @@ export const WELCOME_REMINDER_BATCH = 200;
  *  run where nothing went fails it too. */
 export const WELCOME_REMINDER_FAILURES_MAX = 3;
 
+/** This many transient failures in a row stop the run: the service is down or
+ *  the network is, and each further send would claim another person's stage. */
+export const WELCOME_REMINDER_TRANSIENT_STOP = 3;
+
+/** True when a transient send error proves nothing left: the name did not
+ *  resolve, or nothing accepted the connection. Bun's own words for both (the
+ *  app runs on Bun), anchored so an answer from SES never matches. A timeout or
+ *  a reset may follow an accepted message, so neither is here. */
+export const nothingLeft = (detail: string | undefined): boolean => /^(Unable to connect\.|getaddrinfo (ENOTFOUND|EAI_AGAIN)\b|connect ECONNREFUSED\b)/.test(detail ?? "");
+
 /** The kept copy of a reminder until the send is known to have gone. A row still
  *  holding it was never confirmed: it is not sent again, and not shown as sent. */
 export const WELCOME_REMINDER_UNCONFIRMED = "Not confirmed as sent.";
