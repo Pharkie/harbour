@@ -233,6 +233,11 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
   let mergedMandates: string[] = [];
   const mandateJobs: string[] = [];
 
+  // The merged record's address is retired like a changed one (mailchimp-sync.ts).
+  const { formerAddressAudience, rememberFormerAddress, archiveFormerAddresses } = await import("./mailchimp-sync.js");
+  const [kept] = await db.select({ email: members.email }).from(members).where(eq(members.id, survivorId)).limit(1);
+  const formerAudience = await formerAddressAudience(merged.email, kept?.email ?? "");
+
   await db.transaction(async (tx) => {
     // Read the billing rows inside the merge, after locking them, so a
     // settlement that got there first changes what this merge may discard.
@@ -423,7 +428,9 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
       .where(and(eq(members.id, mergedId), isNull(members.deletedAt)))
       .returning({ id: members.id });
     if (soft.length === 0) throw new ServiceError("not_found", "One of the records doesn’t exist (or is already merged).");
+    if (formerAudience) await rememberFormerAddress(tx, formerAudience, survivorId, merged.email);
   });
+  if (formerAudience) await archiveFormerAddresses(survivorId);
 
   // Durable before the merge committed. Try promptly, but a process exit or a
   // Stripe failure leaves the scheduled sweep to finish the work.

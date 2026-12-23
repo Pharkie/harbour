@@ -91,6 +91,14 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     expect(await notes()).toEqual([]);
   });
 
+  it("archives a merged record's address, keeping the survivor's", async () => {
+    const { mergeMembers } = await import("../../src/services/member-merge.js");
+    const [keep] = await db.insert(schema.members).values({ email: NEW, firstName: "Jane", lastName: "Hollis", fullName: "Jane Hollis" }).returning();
+    await mergeMembers(admin, keep!.id, memberId);
+    expect(archived).toHaveBeenCalledExactlyOnceWith(expectedUrl, expect.objectContaining({ method: "DELETE" }));
+    expect(await pending()).toEqual([]);
+  });
+
   it("takes a contact Mailchimp does not hold as done", async () => {
     archived.mockResolvedValueOnce(new Response("missing", { status: 404 }));
     await change();
