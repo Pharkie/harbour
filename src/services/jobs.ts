@@ -446,9 +446,9 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
     for (const _ of jobs) await reconcileMembershipPeriods();
   });
   await boss.createQueue(PAYMENT_EMAIL_RETRY_QUEUE);
-  await boss.work<PaymentEmailRetryData>(PAYMENT_EMAIL_RETRY_QUEUE, async (jobs) => {
+  await boss.work<PaymentEmailRetryData, void, { includeMetadata: true }>(PAYMENT_EMAIL_RETRY_QUEUE, { includeMetadata: true }, async (jobs) => {
     const { runPaymentEmailRetry } = await import("./payment-emails.js");
-    for (const job of jobs) await runPaymentEmailRetry(job.data.retry);
+    for (const job of jobs) await runPaymentEmailRetry(job.data.retry, { lastAttempt: job.retryCount >= job.retryLimit });
   });
   await boss.createQueue(PROPOSAL_RECEIPT_QUEUE);
   await boss.work<ProposalReceiptData>(PROPOSAL_RECEIPT_QUEUE, async (jobs) => {
@@ -873,9 +873,10 @@ export async function placementRetryState(jobId: string): Promise<"queued" | "ru
 /**
  * Queue a re-send of a payment email whose send failed transiently.
  *
- * A second failure for the same row queues a second job, and that is
- * harmless: the send claims its log row before it goes (`sendOnce` in
- * services/payment-emails.ts), so whichever job runs second finds it sent.
+ * Two jobs for the same row are harmless: the send claims its log row before it
+ * goes (`sendOnce` in services/payment-emails.ts), so whichever runs second
+ * finds it sent. A failure inside the job throws, so this job is retried and no
+ * other is queued.
  * Retried with backoff for a couple of hours: an SES fault that outlasts that
  * is an outage somebody is already looking at.
  */

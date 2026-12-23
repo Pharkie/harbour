@@ -39,7 +39,10 @@ export type EmailMessage = { to: string | string[]; subject: string; text: strin
 export type SendResult =
   /** `withheld`: EMAIL_ONLY_TO let none of its recipients through (staff, or
    *  a list of addresses), so nothing left (services/ses.ts). */
-  | { ok: true; id: string; withheld?: true }
+  /** `dropped`: recipients on the do-not-email list, left off while the rest
+   *  were sent to. A caller with several recipients must not report that as
+   *  having reached them all. */
+  | { ok: true; id: string; withheld?: true; dropped?: string[] }
   | {
       ok: false;
       reason: "not_configured" | "no_recipients" | "error";
@@ -88,7 +91,7 @@ export async function sendEmail(msg: EmailMessage): Promise<SendResult> {
     from = (await configuredSenderHeader()) ?? undefined;
   }
   const res = await sendSes({ to, subject: msg.subject, text: msg.text, ...(msg.html ? { html: msg.html } : {}), ...(reply ? { replyTo: reply } : {}), ...(from ? { from } : {}), ...(msg.attachments?.length ? { attachments: msg.attachments } : {}) });
-  if (res.ok) return { ok: true, id: res.messageId, ...(res.withheld ? { withheld: true as const } : {}) };
+  if (res.ok) return { ok: true, id: res.messageId, ...(res.withheld ? { withheld: true as const } : {}), ...(res.dropped ? { dropped: res.dropped } : {}) };
   if (res.reason === "not_configured") return { ok: false, reason: "not_configured" };
   return { ok: false, reason: "error", detail: res.detail, cause: res.reason };
 }

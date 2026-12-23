@@ -207,7 +207,7 @@ async function notifyStaffOfApplication(application: FreeYearApplication): Promi
     .where(eq(members.id, application.memberId))
     .limit(1);
   if (!applicant) return;
-  await sendSystemEmail(
+  const { result } = await sendSystemEmail(
     "membership-application-review",
     to.map((s) => s.email),
     {
@@ -223,6 +223,9 @@ async function notifyStaffOfApplication(application: FreeYearApplication): Promi
       ctaUrl: `${baseUrl()}/admin/people/${application.memberId}/approve`,
     },
   );
+  // Counted, never named: the log holds no addresses.
+  if (!result.ok) console.error(`[free-year] staff not told of an application (${result.reason})`);
+  else if (result.dropped?.length) console.error(`[free-year] ${result.dropped.length} of ${to.length} staff not told of an application (do-not-email list)`);
 }
 
 /**

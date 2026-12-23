@@ -13,6 +13,8 @@ import { hashPassword } from "./auth.js";
 import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
 import { hasCurrentMembership } from "./membership-check.js";
 import { clearAccountLimits, clearLimit, consume, isLimited } from "./rate-limit.js";
+import { serviceBlockFor } from "./email-suppression.js";
+import { SUPPRESSED_DETAIL } from "./ses.js";
 import { sendSystemEmail } from "./system-emails.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
 
@@ -231,11 +233,11 @@ async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome"
  * No enumeration guard here, deliberately: the caller already holds the member
  * record, so the route answers nothing the screen has not.
  */
-export async function issueAdminResetLink(actor: Actor, memberId: string, opts: { baseUrl: string; route: "send" | "copy" }): Promise<{ link: string | null; emailed: boolean; withheld?: boolean; email: string; purpose: "reset" | "set-password" }> {
+export async function issueAdminResetLink(actor: Actor, memberId: string, opts: { baseUrl: string; route: "send" | "copy" }): Promise<{ link: string | null; emailed: boolean; withheld?: boolean; suppressed?: "bounce" | "complaint" | "manual" | null; email: string; purpose: "reset" | "set-password" }> {
   assertSuperadmin(actor);
   if (opts.route === "send") {
     const sent = await emailSignInLink(actor, memberId, { baseUrl: opts.baseUrl });
-    return { link: null, emailed: sent.emailed, withheld: sent.withheld, email: sent.email, purpose: sent.purpose };
+    return { link: null, emailed: sent.emailed, withheld: sent.withheld, suppressed: sent.suppressed, email: sent.email, purpose: sent.purpose };
   }
   const [m] = await db
     .select({ id: members.id, email: members.email })
@@ -287,7 +289,7 @@ export async function emailSignInLink(
   actor: Actor,
   memberId: string,
   opts: { baseUrl: string; /** The address the caller checked: refused if the record's has moved since. */ expectedEmail?: string },
-): Promise<{ emailed: boolean; withheld: boolean; email: string; expiresAt: Date; purpose: "reset" | "set-password" }> {
+): Promise<{ emailed: boolean; withheld: boolean; suppressed: "bounce" | "complaint" | "manual" | null; email: string; expiresAt: Date; purpose: "reset" | "set-password" }> {
   const [m] = await db
     .select({ id: members.id, email: members.email, firstName: members.firstName })
     .from(members)
@@ -307,6 +309,7 @@ export async function emailSignInLink(
   });
   const withheld = result.ok && result.withheld === true;
   const emailed = result.ok && !withheld;
+  const suppressed = !result.ok && result.detail === SUPPRESSED_DETAIL ? (await serviceBlockFor(m.email))?.reason ?? null : null;
   // 🛑 The older links die only once a new one has really left: a failed or
   // withheld send must not destroy a live welcome link in the member's inbox,
   // and its own unsent token is no use to anyone.
@@ -321,7 +324,7 @@ export async function emailSignInLink(
     detail: { route: "send", emailed, ...(withheld ? { withheld: true } : {}), purpose },
   });
 
-  return { emailed, withheld, email: m.email, expiresAt, purpose };
+  return { emailed, withheld, suppressed, email: m.email, expiresAt, purpose };
 }
 
 export type ResetTokenState = "live" | "expired" | "used" | "unknown";
