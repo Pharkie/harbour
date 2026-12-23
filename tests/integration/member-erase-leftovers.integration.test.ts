@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
@@ -80,18 +80,31 @@ describe.skipIf(!hasDb)("what an erasure leaves of a person (integration)", () =
       (await db.insert(schema.eventTickets).values({ eventId: ev!.id, attendeeName, attendeeEmail: "home@example.org" }).returning({ id: schema.eventTickets.id }))[0]!.id;
     const gift = (donorName: string) => payment({ type: "donation", metadata: { donorName, donorEmail: "home@example.org" } });
     const partnerSeat = await seat("Sam Kosch");
-    const ownSeats = [await seat("  maya   KOSCH "), await seat("Kosch"), await seat(null)];
+    const ownSeat = await seat("  maya   KOSCH ");
+    // A surname alone or no name could be anybody's at that address.
+    const unsure = [await seat("Kosch"), await seat(null)];
+    const notice = await import("../../src/services/staff-change-notice.js");
+    const sent = vi.spyOn(notice, "sendStaffNotice").mockResolvedValue();
     const partnerGift = await gift("Sam Kosch");
     const ownGift = await gift("Maya Kosch");
 
     expect(await erase.eraseMember(actor, maya, "Maya Kosch")).toEqual({ ok: true });
     const email = async (id: string) => (await db.select({ email: schema.eventTickets.attendeeEmail }).from(schema.eventTickets).where(eq(schema.eventTickets.id, id)))[0]!.email;
     expect(await email(partnerSeat)).toBe("home@example.org");
-    for (const id of ownSeats) expect(await email(id)).toBeNull();
+    for (const id of unsure) expect(await email(id)).toBe("home@example.org");
+    expect(await email(ownSeat)).toBeNull();
     expect((await row(partnerGift)).metadata).toEqual({ donorName: "Sam Kosch", donorEmail: "home@example.org" });
     expect((await row(ownGift)).metadata).toEqual({});
     const [entry] = await db.select({ detail: schema.auditLog.detail }).from(schema.auditLog).where(eq(schema.auditLog.action, "member.deleted"));
-    expect(entry!.detail!.leftUnderTheirAddress).toEqual({ eventPlaces: [partnerSeat], payments: [partnerGift] });
+    const listed = { eventPlaces: expect.arrayContaining([partnerSeat, ...unsure]), payments: [partnerGift] };
+    expect(entry!.detail!.leftUnderTheirAddress).toEqual(listed);
+    const [check] = await db.select({ detail: schema.auditLog.detail, label: schema.auditLog.subjectLabel }).from(schema.auditLog).where(eq(schema.auditLog.action, "member.erase_rows_left"));
+    expect(check).toEqual({ detail: listed, label: null });
+    expect(sent).toHaveBeenCalledTimes(1);
+    const { what } = sent.mock.calls[0]![0];
+    for (const id of [partnerSeat, ...unsure, partnerGift]) expect(what).toContain(id);
+    expect(what).not.toMatch(/Kosch|example\.org/);
+    sent.mockRestore();
   });
 
   it("matches a merged duplicate's own address, which the merge replaced", async () => {
@@ -102,6 +115,26 @@ describe.skipIf(!hasDb)("what an erasure leaves of a person (integration)", () =
 
     expect(await erase.eraseMember(actor, keep, "Maya Kosch")).toEqual({ ok: true });
     expect((await row(gift)).metadata).toEqual({ fund: "general" });
+  });
+
+  it("sends nothing when nothing is left", async () => {
+    const notice = await import("../../src/services/staff-change-notice.js");
+    const sent = vi.spyOn(notice, "sendStaffNotice").mockResolvedValue();
+    const maya = await person("maya@example.org");
+
+    expect(await erase.eraseMember(actor, maya, "Maya Kosch")).toEqual({ ok: true });
+    expect(sent).not.toHaveBeenCalled();
+    expect(await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.erase_rows_left"))).toHaveLength(0);
+    sent.mockRestore();
+  });
+
+  it("🛑 takes no address from a merge line naming anything but a record merged into this one", async () => {
+    const maya = await person("maya@example.org");
+    await db.insert(schema.memberNotes).values({ memberId: maya, author: "Merge", body: `Merged in duplicate record: Maya Kosch <other@example.org> (was id ${maya}).` });
+    const gift = await payment({ type: "donation", metadata: { donorName: "Maya Kosch", donorEmail: "other@example.org" } });
+
+    expect(await erase.eraseMember(actor, maya, "Maya Kosch")).toEqual({ ok: true });
+    expect((await row(gift)).metadata).toHaveProperty("donorEmail", "other@example.org");
   });
 
   it("clears the notes left by earlier erasures only when told to", async () => {

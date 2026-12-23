@@ -26,6 +26,7 @@ import {
   supervisionArrangements,
   siteFilesBin,
 } from "../db/schema/index.js";
+import { baseUrl } from "../lib/env.js";
 import { countOf } from "../lib/format.js";
 import { roleCan, type Section } from "../lib/capabilities.js";
 import { assertSection, type Actor } from "./authz.js";
@@ -464,7 +465,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     action: "member.deleted",
     subjectId: memberId,
     subjectLabel: nameOf(person),
-    detail: { erased: true, restorable: false, files: keys.length, ...(headshots.free.length || headshots.kept.length ? { headshots: { deleted: headshots.free.map((h) => h.id), kept: headshots.kept.map((h) => h.id) } } : {}), ...(stripeEnded.subscriptions.length || stripeEnded.customers.length ? { stripe: { subscriptions: stripeEnded.subscriptions, customers: stripeEnded.customers } } : {}), ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}), ...(leftAlone.eventPlaces.length || leftAlone.payments.length ? { leftUnderTheirAddress: leftAlone } : {}) },
+    detail: { erased: true, restorable: false, files: keys.length, ...(headshots.free.length || headshots.kept.length ? { headshots: { deleted: headshots.free.map((h) => h.id), kept: headshots.kept.map((h) => h.id) } } : {}), ...(stripeEnded.subscriptions.length || stripeEnded.customers.length ? { stripe: { subscriptions: stripeEnded.subscriptions, customers: stripeEnded.customers } } : {}), ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}), ...(leftAlone.eventPlaces.length || leftAlone.payments.length ? { leftUnderTheirAddress: { eventPlaces: leftAlone.eventPlaces.map((r) => r.id), payments: leftAlone.payments } } : {}) },
   });
 
   await scrubUnattached(theirs);
@@ -502,6 +503,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     const { sendStaffNotice } = await import("./staff-change-notice.js");
     void sendStaffNotice({ headline: "Erased files left in storage", what: `An erasure finished, but some files could not be removed. Delete what is left under ${folders.join(", ")} in file storage.`, at: new Date() });
   }
+  if (leftAlone.eventPlaces.length || leftAlone.payments.length) await tellOfRowsLeft(actor, leftAlone);
   if (heldStaffRoles.length > 0) {
     const { noticeStaffRecordEnded } = await import("./staff-change-notice.js");
     void noticeStaffRecordEnded({ actor, kind: "erased", name: nameOf(person), roles: heldStaffRoles, email: person.email });
@@ -558,8 +560,9 @@ export async function clearLeftRefundNotes(opts: { commit: boolean }): Promise<s
 const plain = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
 const inSql = (column: unknown) => sql`lower(btrim(regexp_replace(coalesce(${column}, ''), '\\s+', ' ', 'g')))`;
 
-/** What a row with nobody attached is matched on. `names` includes "" so that a
- *  row naming nobody matches. */
+/** What a row with nobody attached is matched on: an address, and a name that is
+ *  a first and last name of theirs. A surname alone, or no name, is not enough:
+ *  an address can be shared. */
 type Theirs = { addresses: string[]; names: string[] };
 
 /**
@@ -575,14 +578,16 @@ async function addressesAndNames(records: ErasedRecord[]): Promise<Theirs> {
     db.selectDistinct({ email: emailRecipients.email }).from(emailRecipients).where(inArray(emailRecipients.memberId, ids)),
     db.select({ body: memberNotes.body }).from(memberNotes).where(and(inArray(memberNotes.memberId, ids), eq(memberNotes.author, "Merge"))),
   ]);
+  // Only a record merged into this one (`records` after the first): a line
+  // naming any other id is not the merge's.
+  const duplicateIds = ids.slice(1);
   const merged = notes.flatMap((n) => {
     const line = /^Merged in duplicate record: .*<([^<>\s]+@[^<>\s]+)> \(was id ([0-9a-f-]{36})\)\./.exec(n.body);
-    return line && ids.includes(line[2]!) ? [line[1]!] : [];
+    return line && duplicateIds.includes(line[2]!) ? [line[1]!] : [];
   });
   const addresses = [...records.map((r) => r.email), ...sent.map((r) => r.email), ...merged].map((a) => a.trim().toLowerCase()).filter(Boolean);
-  // Their name as a row might carry it: in full, or without the first name.
-  const names = records.flatMap((r) => [r.fullName ?? "", `${r.firstName ?? ""} ${r.lastName ?? ""}`, r.lastName ?? ""]).map(plain);
-  return { addresses: [...new Set(addresses)], names: [...new Set([...names, ""])] };
+  const names = records.flatMap((r) => (r.firstName?.trim() && r.lastName?.trim() ? [plain(`${r.firstName} ${r.lastName}`)] : []));
+  return { addresses: [...new Set(addresses)], names: [...new Set(names)] };
 }
 
 /** A place or a donation with nobody attached, under one of their addresses. */
@@ -591,18 +596,39 @@ const unattachedGift = ({ addresses }: Theirs) =>
   and(isNull(contributions.memberId), sql`jsonb_typeof(${contributions.metadata}) = 'object'`, inArray(sql`lower(${contributions.metadata}->>'donorEmail')`, addresses));
 const donorName = sql`${contributions.metadata}->>'donorName'`;
 
+type RowsLeft = { eventPlaces: { id: string; eventId: string }[]; payments: string[] };
+
 /**
- * The ones in somebody else's name, which stay: an address can be shared, and a
- * partner's details cannot be put back. Ids only, for the erasure's entry. A
- * place in a booking they paid for is theirs to clear (`eraseRecord`).
+ * The ones not in their name, which stay: an address can be shared, and a
+ * partner's details cannot be put back. A place in a booking they paid for is
+ * theirs to clear (`eraseRecord`).
  */
-async function underTheirAddressInAnotherName(theirs: Theirs, memberIds: string[]): Promise<{ eventPlaces: string[]; payments: string[] }> {
+async function underTheirAddressInAnotherName(theirs: Theirs, memberIds: string[]): Promise<RowsLeft> {
   const theirPayments = db.select({ id: contributions.id }).from(contributions).where(inArray(contributions.memberId, memberIds));
   const [places, gifts] = await Promise.all([
-    db.select({ id: eventTickets.id }).from(eventTickets).where(and(unattachedPlace(theirs), notInArray(inSql(eventTickets.attendeeName), theirs.names), or(isNull(eventTickets.contributionId), notInArray(eventTickets.contributionId, theirPayments)))),
+    db.select({ id: eventTickets.id, eventId: eventTickets.eventId }).from(eventTickets).where(and(unattachedPlace(theirs), notInArray(inSql(eventTickets.attendeeName), theirs.names), or(isNull(eventTickets.contributionId), notInArray(eventTickets.contributionId, theirPayments)))),
     db.select({ id: contributions.id }).from(contributions).where(and(unattachedGift(theirs), notInArray(inSql(donorName), theirs.names))),
   ]);
-  return { eventPlaces: places.map((r) => r.id), payments: gifts.map((r) => r.id) };
+  return { eventPlaces: places, payments: gifts.map((r) => r.id) };
+}
+
+/**
+ * Somebody has to look at what was left, so it goes to Activity and to the
+ * superadmins, by id and where to find it, with no name or address. Neither may
+ * fail an erasure that has happened.
+ */
+async function tellOfRowsLeft(actor: Actor, left: RowsLeft): Promise<void> {
+  try {
+    await recordAudit({ actor, action: "member.erase_rows_left", detail: { eventPlaces: left.eventPlaces.map((r) => r.id), payments: left.payments } });
+  } catch (e) {
+    console.error(`[member-erase] could not record rows left: places ${left.eventPlaces.map((r) => r.id).join(", ")}; payments ${left.payments.join(", ")}`, e);
+  }
+  const where = [
+    ...left.eventPlaces.map((r) => `event place ${r.id} at ${baseUrl()}/admin/events/${r.eventId}`),
+    ...left.payments.map((id) => `payment ${baseUrl()}/admin/donations/${id}`),
+  ].join("; ");
+  const { sendStaffNotice } = await import("./staff-change-notice.js");
+  void sendStaffNotice({ headline: "Check what an erasure left", what: `An erasure left these under the person’s email address because the name on them did not match, so check whether each is theirs: ${where}.`, at: new Date() });
 }
 
 /** What a seat loses, and keeps what makes it a count. */
