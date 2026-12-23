@@ -71,14 +71,22 @@ export function normaliseRecipients(to: string | string[]): string[] {
   return [...seen];
 }
 
+/** True when a transient error proves nothing left: the name did not resolve, or
+ *  nothing accepted the connection. Bun's own words for both (the app runs on
+ *  Bun), anchored so an answer from SES never matches. A timeout or a reset may
+ *  follow an accepted message, so neither is here. */
+const neverConnected = (detail: string | undefined): boolean => /^(Unable to connect\.|getaddrinfo (ENOTFOUND|EAI_AGAIN)\b|connect ECONNREFUSED\b)/.test(detail ?? "");
+
 /**
- * True only when a failed send certainly did not leave. `transient` is not one:
- * SES may accept a message and answer after our timeout, so the person can hold
- * that email, and whatever it carries (a password link) has to keep working.
+ * True only when a failed send certainly did not leave. `transient` is not one
+ * unless nothing was ever connected: SES may accept a message and answer after
+ * our timeout, so the person can hold that email, and whatever it carries (a
+ * password link) has to keep working.
  */
 export function surelyNotSent(result: SendResult): boolean {
   if (result.ok) return false;
   if (result.reason !== "error") return true;
+  if (result.cause === "transient") return neverConnected(result.detail);
   return result.cause === "rejected" || result.cause === "throttled" || result.cause === "not_configured";
 }
 

@@ -34,15 +34,10 @@ export const WELCOME_REMINDER_FAILURES_MAX = 3;
  *  the network is, and each further send would claim another person's stage. */
 export const WELCOME_REMINDER_TRANSIENT_STOP = 3;
 
-/** True when a transient send error proves nothing left: the name did not
- *  resolve, or nothing accepted the connection. Bun's own words for both (the
- *  app runs on Bun), anchored so an answer from SES never matches. A timeout or
- *  a reset may follow an accepted message, so neither is here. */
-export const nothingLeft = (detail: string | undefined): boolean => /^(Unable to connect\.|getaddrinfo (ENOTFOUND|EAI_AGAIN)\b|connect ECONNREFUSED\b)/.test(detail ?? "");
-
-/** The kept copy of a reminder until the send is known to have gone. A row still
- *  holding it was never confirmed: it is not sent again, and not shown as sent. */
-export const WELCOME_REMINDER_UNCONFIRMED = "Not confirmed as sent.";
+/** The kept copy of a welcome or reminder until the send is known to have gone.
+ *  A row still holding it was never confirmed: it is not sent again, and a
+ *  reminder is not shown as sent. */
+export const WELCOME_UNCONFIRMED = "Not confirmed as sent.";
 
 export const welcomeReminderKind = (stage: number): string => `member-welcome-reminder-${stage}`;
 export const WELCOME_REMINDER_KINDS = WELCOME_REMINDER_DAYS.map((_, i) => welcomeReminderKind(i + 1));
