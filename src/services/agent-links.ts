@@ -41,6 +41,9 @@ export const UPLOAD_MAX_BYTES = Math.max(IMAGE_MAX_BYTES, DOCUMENT_MAX_BYTES);
 /** A journal PDF, article or issue: the screens' one ceiling. */
 export const PDF_MAX_BYTES = 100 * 1024 * 1024;
 
+/** Where an upload link's bytes wait. */
+const uploadKey = (linkId: string): string => `agent-uploads/${linkId}`;
+
 const hash = (token: string): string => createHash("sha256").update(token).digest("hex");
 const newToken = (): string => randomBytes(32).toString("base64url");
 const minutesOn = (m: number): Date => new Date(Date.now() + m * 60_000);
@@ -130,7 +133,7 @@ export async function receiveUpload(token: string, request: Request): Promise<Re
   const bytes = await readCapped(request.body, maxBytes);
   if (!bytes) return Response.json({ error: tooLarge(maxBytes) }, { status: 413 });
   if (bytes.byteLength === 0) return Response.json({ error: "No file came with that request." }, { status: 400 });
-  const key = `agent-uploads/${link.id}`;
+  const key = uploadKey(link.id);
   // Claimed before the write, so two requests at once store one file.
   const [claimed] = await db
     .update(agentLinks)
@@ -262,8 +265,11 @@ export async function pruneAgentLinks(): Promise<number> {
   const gone = await db
     .delete(agentLinks)
     .where(or(lt(agentLinks.expiresAt, sql`now()`)))
-    .returning({ storageKey: agentLinks.storageKey });
-  for (const g of gone) if (g.storageKey) await deleteObject(g.storageKey);
+    .returning({ id: agentLinks.id, purpose: agentLinks.purpose });
+  // By the row's id, never its `storageKey`: a claimed upload has none, and a
+  // restart during the save would leave the sent file (location data and all)
+  // with nothing naming it, out of an erasure's reach.
+  for (const g of gone) if (g.purpose === "upload") await deleteObject(uploadKey(g.id));
   return gone.length;
 }
 

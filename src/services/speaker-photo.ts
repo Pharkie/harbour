@@ -106,23 +106,32 @@ export async function copyProfileToSpeakerPhoto(actor: Actor, memberId: string, 
   assertEventsChange(actor);
   if (!UUID_RE.test(memberId)) return { ok: false, reason: "not_found" };
   if (!permissionConfirmed) return { ok: false, reason: "no_permission" };
-  const [m] = await db.select({ path: members.speakerPhotoPath, avatar: members.avatarPath }).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt))).limit(1);
-  if (!m) return { ok: false, reason: "not_found" };
-  if (!m.avatar) return { ok: false, reason: "no_profile_photo" };
+  const person = and(eq(members.id, memberId), isNull(members.deletedAt));
+  const [there] = await db.select({ id: members.id }).from(members).where(person).limit(1);
+  if (!there) return { ok: false, reason: "not_found" };
   await assertMayChangePhoto(actor, memberId);
-  const ext = m.avatar.split(".").pop() ?? "";
-  const mime = Object.entries(EXT).find(([, e]) => e === ext)?.[0];
-  const bytes = await getObject(m.avatar);
-  if (!bytes || !mime) return { ok: false, reason: "storage" };
-  const key = `members/${memberId}/speaker.${ext}`;
-  if (!(await putObject(key, bytes, mime))) return { ok: false, reason: "storage" };
-  if (m.path && m.path !== key && !(await deleteObject(m.path, { everywhere: true }))) {
-    if (!(await deleteObject(key, { everywhere: true }))) {
-      console.error(`[speaker-photo] Rollback failed; stranded storage key: ${key}`);
+  // The upload's lock: what is copied and recorded as confirmed is what is
+  // saved, never a photo another save put there meanwhile.
+  const copied = await db.transaction<SpeakerPhotoResult>(async (tx) => {
+    const [m] = await tx.select({ path: members.speakerPhotoPath, avatar: members.avatarPath }).from(members).where(person).for("update");
+    if (!m) return { ok: false, reason: "not_found" };
+    if (!m.avatar) return { ok: false, reason: "no_profile_photo" };
+    const ext = m.avatar.split(".").pop() ?? "";
+    const mime = Object.entries(EXT).find(([, e]) => e === ext)?.[0];
+    const bytes = await getObject(m.avatar);
+    if (!bytes || !mime) return { ok: false, reason: "storage" };
+    const key = `members/${memberId}/speaker.${ext}`;
+    if (!(await putObject(key, bytes, mime))) return { ok: false, reason: "storage" };
+    if (m.path && m.path !== key && !(await deleteObject(m.path, { everywhere: true }))) {
+      if (!(await deleteObject(key, { everywhere: true }))) {
+        console.error(`[speaker-photo] Rollback failed; stranded storage key: ${key}`);
+      }
+      return { ok: false, reason: "storage" };
     }
-    return { ok: false, reason: "storage" };
-  }
-  await db.update(members).set({ speakerPhotoPath: key, speakerPhotoPermissionBy: actor?.id ?? null, speakerPhotoPermissionAt: new Date() }).where(eq(members.id, memberId));
+    await tx.update(members).set({ speakerPhotoPath: key, speakerPhotoPermissionBy: actor?.id ?? null, speakerPhotoPermissionAt: new Date() }).where(eq(members.id, memberId));
+    return { ok: true };
+  });
+  if (!copied.ok) return copied;
   // 🛑 The columns above hold only the LATEST confirmation (an upload or Initials
   // clears them), so the Activity line is the durable record: who confirmed, for
   // whom, and at which event.
@@ -134,13 +143,17 @@ export async function copyProfileToSpeakerPhoto(actor: Actor, memberId: string, 
 export async function removeSpeakerPhoto(actor: Actor, memberId: string): Promise<"removed" | "none" | "storage"> {
   assertEventsChange(actor);
   if (!UUID_RE.test(memberId)) return "none";
-  const [m] = await db.select({ path: members.speakerPhotoPath }).from(members).where(eq(members.id, memberId)).limit(1);
-  if (!m?.path) return "none";
+  const [had] = await db.select({ path: members.speakerPhotoPath }).from(members).where(eq(members.id, memberId)).limit(1);
+  if (!had?.path) return "none";
   await assertMayChangePhoto(actor, memberId);
-  // A delete that fails leaves the column on the object, so erasure still finds it.
-  if (!(await deleteObject(m.path, { everywhere: true }))) return "storage";
-  await db.update(members).set({ speakerPhotoPath: null, speakerPhotoPermissionBy: null, speakerPhotoPermissionAt: null }).where(eq(members.id, memberId));
-  return "removed";
+  return db.transaction(async (tx) => {
+    const [m] = await tx.select({ path: members.speakerPhotoPath }).from(members).where(eq(members.id, memberId)).for("update");
+    if (!m?.path) return "none" as const;
+    // A delete that fails leaves the column on the object, so erasure still finds it.
+    if (!(await deleteObject(m.path, { everywhere: true }))) return "storage" as const;
+    await tx.update(members).set({ speakerPhotoPath: null, speakerPhotoPermissionBy: null, speakerPhotoPermissionAt: null }).where(eq(members.id, memberId));
+    return "removed" as const;
+  });
 }
 
 /** The photo's storage key, mime and whether anyone may see it, or null. */
