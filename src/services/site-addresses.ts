@@ -66,15 +66,15 @@ async function forwardOf(slug: string, exceptIds: readonly string[]): Promise<st
  * Refuse an act on one of the journal's own pages by someone who may not change
  * them (`assertPageAccess`), so a Website editor cannot take one out of the
  * Journal's reach or off the site with the page above it. The refusal names the
- * page; a key is told the permission it lacks. `act` ends "Only Journal staff
- * can …".
+ * page and both accesses these acts take; a key is told the permission it lacks.
+ * `act` starts the second sentence ("Moving it").
  */
 export async function assertMayActOnJournalPage(actor: Actor, page: { id: string; slug: string }, act: string): Promise<void> {
   if (!isJournalPage(page.slug) || roleCan(actor, "journal", "write")) return;
   if (actor?.viaKey) throw sectionRefusal(actor, "journal", "write");
   const [row] = isUuid(page.id) ? await db.select({ draft: sitePages.draft, published: sitePages.published }).from(sitePages).where(eq(sitePages.id, page.id)).limit(1) : [];
   const words = row ? parsePageContent(row.published ?? row.draft) : null;
-  throw new ServiceError("forbidden", `${pageMenuName(words?.title, words?.heading, page.slug)} is one of the journal's own pages. Only Journal staff can ${act}.`);
+  throw new ServiceError("forbidden", `${pageMenuName(words?.title, words?.heading, page.slug)} is one of the journal's own pages. ${act} needs Journal access as well as Website access.`);
 }
 
 /**
@@ -100,7 +100,7 @@ export async function assertAddressesFree(changes: readonly AddressChange[], act
     // footer and the footer's refusals all find them by it, so a move would
     // silently lift all three. Checked here because every act that changes an
     // address (Change, Move to…, Add to menu…) checks its plan here first.
-    await assertMayActOnJournalPage(actor, { id: c.pageId, slug: c.from }, "move it");
+    await assertMayActOnJournalPage(actor, { id: c.pageId, slug: c.from }, "Moving it");
     if (isRequiredFooterPage(c.from)) throw new ServiceError("invalid", `/${c.from} keeps its address: every page's footer links to it.`);
     if (seen.has(c.to)) throw new ServiceError("invalid", `Two pages would both be at /${c.to}`);
     seen.add(c.to);

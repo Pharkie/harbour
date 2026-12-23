@@ -88,7 +88,7 @@ export async function assertPageUnpublish(actor: Actor, id: string): Promise<voi
   if (isFieldPage(row.slug)) throw new ServiceError("invalid", "The homepage is always on the site.");
   if (!row.published) throw new ServiceError("invalid", "That page is not on the site.");
   const { assertCarriesOnlyWhatItMay, pagesUnderPage } = await import("./site-pages.js");
-  await assertCarriesOnlyWhatItMay(actor, (await pagesUnderPage(id)).filter((p) => p.published), "take it off the site");
+  await assertCarriesOnlyWhatItMay(actor, (await pagesUnderPage(id)).filter((p) => p.published), "Taking it off the site");
 }
 
 /** Take it off, as the owner allowed (`unpublishPage`). */
@@ -107,7 +107,7 @@ export async function unpublishPageForKey(actor: Actor, id: string): Promise<{ i
 export async function assertPageDelete(actor: Actor, id: string): Promise<void> {
   const row = await pageOrRefuse(actor, id);
   const { assertMayActOnJournalPage } = await import("./site-addresses.js");
-  await assertMayActOnJournalPage(actor, row, "delete it");
+  await assertMayActOnJournalPage(actor, row, "Deleting it");
   if (isFieldPage(row.slug)) throw new ServiceError("invalid", "The homepage can't be deleted.");
   const { assertNotInNav } = await import("./site-nav.js");
   await assertNotInNav(id);

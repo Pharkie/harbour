@@ -476,7 +476,7 @@ export async function publishPage(actor: Actor, id: string, from: PublishFrom = 
   // The header draws a top-menu page under the name these words give it.
   if (await pageInNav(id)) assertFitsTopMenu(pageMenuName(words.title, words.heading, existing.slug));
   const now = new Date();
-  await assertCarriesOnlyWhatItMay(actor, await db.select({ id: sitePages.id, slug: sitePages.slug, systemKey: sitePages.systemKey }).from(sitePages).where(eq(sitePages.unpublishedWithPageId, id)), "put it back on the site");
+  await assertCarriesOnlyWhatItMay(actor, await db.select({ id: sitePages.id, slug: sitePages.slug, systemKey: sitePages.systemKey }).from(sitePages).where(eq(sitePages.unpublishedWithPageId, id)), "Putting it back on the site");
 
   // 🛑 AND THE PAGES THAT CAME OFF WITH IT GO BACK, AND ONLY THOSE. A page the
   // office had already unpublished before the section went is not in this list,
@@ -558,7 +558,7 @@ export async function unpublishPage(actor: Actor, id: string): Promise<PageDetai
   // listed by name before the press.
   const carried = await pagesUnderPage(id);
   const alsoOff = carried.filter((p) => p.published);
-  await assertCarriesOnlyWhatItMay(actor, alsoOff, "take it off the site");
+  await assertCarriesOnlyWhatItMay(actor, alsoOff, "Taking it off the site");
   const [row] = await db
     .update(sitePages)
     .set({ lastPublished: keepWhatWasLive(), published: null, unpublishedWithPageId: null, unpublishedWithSection: null, updatedAt: new Date(), updatedBy: actor?.id ?? null })
@@ -670,7 +670,7 @@ export async function deletePage(actor: Actor, id: string): Promise<void> {
   assertSection(actor, "website", "write");
   const [existing] = await db.select({ slug: sitePages.slug, systemKey: sitePages.systemKey }).from(sitePages).where(eq(sitePages.id, id)).limit(1);
   if (!existing) throw new ServiceError("not_found", "That page no longer exists");
-  await assertMayActOnJournalPage(actor, { id, slug: existing.slug }, "delete it");
+  await assertMayActOnJournalPage(actor, { id, slug: existing.slug }, "Deleting it");
   // 🛑 A PAGE WITH A SYSTEM KEY IS WHAT A ROLE'S HOME DEPENDS ON (lib/role-homes.ts):
   // deleting it and making another would not carry the key. Folders' rule
   // (`assertNotSystem`); nothing here ever sets or clears the key.
