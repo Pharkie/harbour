@@ -272,10 +272,12 @@ office.
 
 A confirmed change of sign-in email, or an edit by staff, also archives the
 former address: at once, then every night until Mailchimp confirms. Merging two
-records does the same with the merged record's address. A note goes
-on the person's record only if it is still failing after a week, and is removed
-when a later try works. Nothing is recorded while the add-on is off or not set
-up. An address somebody else holds by then is left alone.
+records does the same with the merged record's address, unless that one was
+subscribed and the record kept has no answer. A note goes on the person's record
+only if it is still failing after a week, and is removed when a later try works.
+The address is recorded whenever an audience id is set, and Mailchimp is called
+only while the add-on is on; erasure deletes it there for good. An address
+somebody else holds by then is left alone.
 
 ## 🛑 The webhook NEVER changes a sign-in email
 

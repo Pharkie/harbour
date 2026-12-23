@@ -449,7 +449,12 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // anyway. A failure does not stop the erase (no retry queue): it is recorded
   // below and told to the office, who remove the contact by hand.
   const { deleteFromMailchimpForErasure, formerAddressesOf } = await import("./mailchimp-sync.js");
-  const { byHand: mailchimpByHand } = await deleteFromMailchimpForErasure([...records.map((r) => r.email), ...(await formerAddressesOf(recordIds))]);
+  // The earlier addresses recorded as theirs too: each they changed from, and a
+  // merged duplicate's own. Not what campaigns were sent to, which can hold an
+  // address once mistyped onto the record. The delete is permanent, so one
+  // somebody else now holds is left.
+  const earlier = await heldByNobodyElse([...(await formerAddressesOf(recordIds)), ...(await mergedAddresses(records))], recordIds);
+  const { byHand: mailchimpByHand } = await deleteFromMailchimpForErasure([...records.map((r) => r.email).filter((e) => !e.endsWith("@deleted.invalid")), ...earlier]);
 
   // Rows with nobody attached are found by address, so the addresses are read
   // now, while the rows that hold the earlier ones are still there.
@@ -566,27 +571,42 @@ const inSql = (column: unknown) => sql`lower(btrim(regexp_replace(coalesce(${col
  *  an address can be shared. */
 type Theirs = { addresses: string[]; names: string[] };
 
-/**
- * Every address Harbour still holds for these records: the one on each, what
- * campaigns were sent to, and a merged duplicate's own, which the merge
- * replaced and wrote into its note (services/member-merge.ts, the only writer
- * of that line, never edited). An address the person changed themselves is
- * held nowhere else.
- */
-async function addressesAndNames(records: ErasedRecord[]): Promise<Theirs> {
+/** A merged duplicate's own address, which the merge replaced and wrote into
+ *  its note (services/member-merge.ts, the only writer of that line, never
+ *  edited). */
+async function mergedAddresses(records: ErasedRecord[]): Promise<string[]> {
   const ids = records.map((r) => r.id);
-  const [sent, notes] = await Promise.all([
-    db.selectDistinct({ email: emailRecipients.email }).from(emailRecipients).where(inArray(emailRecipients.memberId, ids)),
-    db.select({ body: memberNotes.body }).from(memberNotes).where(and(inArray(memberNotes.memberId, ids), eq(memberNotes.author, "Merge"))),
-  ]);
+  const notes = await db.select({ body: memberNotes.body }).from(memberNotes).where(and(inArray(memberNotes.memberId, ids), eq(memberNotes.author, "Merge")));
   // Only a record merged into this one (`records` after the first): a line
   // naming any other id is not the merge's.
   const duplicateIds = ids.slice(1);
-  const merged = notes.flatMap((n) => {
+  return notes.flatMap((n) => {
     const line = /^Merged in duplicate record: .*<([^<>\s]+@[^<>\s]+)> \(was id ([0-9a-f-]{36})\)\./.exec(n.body);
-    return line && duplicateIds.includes(line[2]!) ? [line[1]!] : [];
+    return line && duplicateIds.includes(line[2]!) ? [line[1]!.trim().toLowerCase()] : [];
   });
-  const addresses = [...records.map((r) => r.email), ...sent.map((r) => r.email), ...merged].map((a) => a.trim().toLowerCase()).filter(Boolean);
+}
+
+/** These addresses, less any a record outside these now holds. */
+async function heldByNobodyElse(addresses: string[], ids: string[]): Promise<string[]> {
+  const all = [...new Set(addresses)];
+  if (all.length === 0) return [];
+  const held = await db
+    .select({ email: sql<string>`lower(trim(${members.email}))` })
+    .from(members)
+    .where(and(isNull(members.deletedAt), notInArray(members.id, ids), inArray(sql`lower(trim(${members.email}))`, all)));
+  const taken = new Set(held.map((h) => h.email));
+  return all.filter((a) => !taken.has(a));
+}
+
+/**
+ * Every address Harbour still holds for these records: the one on each, what
+ * campaigns were sent to, and a merged duplicate's own. An address the person
+ * changed themselves is otherwise held only as a former mailing-list address.
+ */
+async function addressesAndNames(records: ErasedRecord[]): Promise<Theirs> {
+  const ids = records.map((r) => r.id);
+  const sent = await db.selectDistinct({ email: emailRecipients.email }).from(emailRecipients).where(inArray(emailRecipients.memberId, ids));
+  const addresses = [...records.map((r) => r.email), ...sent.map((r) => r.email), ...(await mergedAddresses(records))].map((a) => a.trim().toLowerCase()).filter(Boolean);
   const names = records.flatMap((r) => (r.firstName?.trim() && r.lastName?.trim() ? [plain(`${r.firstName} ${r.lastName}`)] : []));
   return { addresses: [...new Set(addresses)], names: [...new Set(names)] };
 }
