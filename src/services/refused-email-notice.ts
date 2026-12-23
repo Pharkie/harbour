@@ -3,14 +3,20 @@ import { inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { members } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
+import type { SendResult } from "./email.js";
 import { consume, YEAR_SECONDS, YEARLY_KEY } from "./rate-limit.js";
+import { SUPPRESSED_DETAIL } from "./ses.js";
 
-/** A scheduled email the do-not-email list refused. `once` names what it was
+/** An automatic email the do-not-email list refused. `once` names what it was
  *  about, the same on every day it is tried. */
 export type RefusedEmail = { memberId: string; subject: string; once: string };
 
+/** Whether a send failed because the address is on the do-not-email list, so
+ *  every later try is refused too. */
+export const refusedByList = (result: SendResult): boolean => !result.ok && result.reason === "error" && result.detail === SUPPRESSED_DETAIL;
+
 /**
- * Tell staff which scheduled emails the do-not-email list refused: one notice
+ * Tell staff which automatic emails the do-not-email list refused: one notice
  * for a whole run, naming only those not already reported. The payment emails'
  * counterpart is `tellStaffUnsent` (services/payment-emails.ts). Never throws.
  */

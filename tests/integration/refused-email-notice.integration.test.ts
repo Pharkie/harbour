@@ -38,7 +38,8 @@ describe.skipIf(!hasDb)("telling staff what the do-not-email list refused (integ
   const before: Record<string, string | undefined> = {};
   let realFetch: typeof globalThis.fetch;
   let sent: { to: string; subject: string; text: string }[] = [];
-  let outage = false;
+  /** The status SES answers a member's message with, while not 0. */
+  let outage = 0;
   let tierId: string;
 
   const DAY = 86_400_000;
@@ -66,7 +67,7 @@ describe.skipIf(!hasDb)("telling staff what the do-not-email list refused (integ
   beforeEach(async () => {
     await resetDb();
     sent = [];
-    outage = false;
+    outage = 0;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (!url.includes("amazonaws.com")) throw new Error(`unexpected fetch in this test: ${url}`);
@@ -74,7 +75,7 @@ describe.skipIf(!hasDb)("telling staff what the do-not-email list refused (integ
       const raw = typeof input !== "string" && !(input instanceof URL) ? await input.text() : String(init?.body ?? "");
       const body = JSON.parse(raw) as { Destination: { ToAddresses: string[] }; Content: { Simple: { Subject: { Data: string }; Body: { Text: { Data: string } } } } };
       const to = body.Destination.ToAddresses[0]!;
-      if (outage && to !== STAFF) return new Response("{}", { status: 500 });
+      if (outage && to !== STAFF) return new Response("{}", { status: outage });
       sent.push({ to, subject: body.Content.Simple.Subject.Data, text: body.Content.Simple.Body.Text.Data });
       return new Response(JSON.stringify({ MessageId: "m-1" }), { status: 200 });
     }) as typeof fetch;
@@ -116,14 +117,47 @@ describe.skipIf(!hasDb)("telling staff what the do-not-email list refused (integ
     expect(toListed()).toEqual([]);
   });
 
-  it("says nothing about a passing failure", async () => {
+  it("tries a throttled reminder again, and says nothing", async () => {
     const { runRenewalReminders } = await import("../../src/services/renewal-reminders.js");
     await member(OTHER, new Date(NOW.getTime() + 20 * DAY));
-    outage = true;
+    outage = 429;
 
     expect((await runRenewalReminders(NOW)).membership.failed).toBe(1);
+    outage = 0;
 
+    expect((await runRenewalReminders(new Date(NOW.getTime() + DAY))).membership.sent).toBe(1);
     expect(toStaff()).toEqual([]);
+  });
+
+  it("never sends again a reminder that may have left, and records it as not confirmed", async () => {
+    const { runRenewalReminders } = await import("../../src/services/renewal-reminders.js");
+    const id = await member(OTHER, new Date(NOW.getTime() + 20 * DAY));
+    outage = 500;
+
+    await runRenewalReminders(NOW);
+    outage = 0;
+    await runRenewalReminders(new Date(NOW.getTime() + DAY));
+
+    expect(sent).toEqual([]);
+    const rows = await db.select({ body: schema.memberCommunications.body }).from(schema.memberCommunications).where(eq(schema.memberCommunications.memberId, id));
+    expect(rows).toEqual([{ body: "Not confirmed as sent." }]);
+  });
+
+  it("tells staff of each refused payment email once, and never throws at the webhook", async () => {
+    const stripe = await import("../../src/services/stripe-settlement-emails.js");
+    const id = await member(LISTED[0]!, new Date(NOW.getTime() + 20 * DAY));
+    await db.update(schema.memberships).set({ stripeSubscriptionId: "sub_1" }).where(eq(schema.memberships.memberId, id));
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await stripe.sendCardUpdateReminder(id);
+      await stripe.sendRenewalConfirmationAsk(id, "in_1", "https://pay.example/in_1");
+      await stripe.sendMembershipRenewalReceipt("sub_1", "in_1", NOW, 5000);
+      await stripe.sendMembershipWelcome(id);
+    }
+
+    expect(toStaff().map((m) => m.subject).sort()).toEqual(["A membership email couldn’t be sent", "A payment email couldn’t be sent", "A payment email couldn’t be sent", "A payment email couldn’t be sent"]);
+    expect(toStaff()[0]!.text).toContain("couldn’t be emailed to bella Test: their address is on the do-not-email list.");
+    expect(toListed()).toEqual([]);
   });
 
   it("tells staff of a refused membership-ended notice, without failing the lapse job", async () => {

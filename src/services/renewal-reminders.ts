@@ -36,12 +36,12 @@ import {
   REGISTRATION_OFFSETS,
 } from "../lib/renewal-reminders.js";
 import type { SystemEmailKey } from "../lib/system-email-templates.js";
+import { WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 import { isCycleFinished, periodLabel, submittableRegistrationYear } from "./accreditation.js";
-import { isEmailConfigured } from "./email.js";
+import { isEmailConfigured, surelyNotSent } from "./email.js";
 import { hasConfirmedThisCycle, renewalCycleEnd } from "./member-wizard.js";
 import { sendSystemEmail } from "./system-emails.js";
-import { type RefusedEmail, tellStaffRefused } from "./refused-email-notice.js";
-import { SUPPRESSED_DETAIL } from "./ses.js";
+import { type RefusedEmail, refusedByList, tellStaffRefused } from "./refused-email-notice.js";
 import { isStaffMember } from "./staff-roles.js";
 import { canSeeUkcpRenewals, ukcpRenewalViewers } from "./settings.js";
 import { welcomeGate } from "./welcome-gate.js";
@@ -765,6 +765,9 @@ export async function unsent<T extends { memberId: string; kind: string }>(due: 
 /** Send one reminder through the system-email chokepoint and log it (the log row
  *  is the idempotency key). Exported for the integration test's delivery path.
  *
+ *  🛑 A send that may have left (`surelyNotSent` is false: SES did not answer) is
+ *  logged as not confirmed, as a welcome is, so it is never sent again.
+ *
  *  🛑 A failure returns its reason. A rejected send writes no communications row,
  *  so without it a run that was refused wholesale reads like a run with nothing
  *  to do. Callers count these and log ONE line per kind, not one per failure.
@@ -776,13 +779,14 @@ export async function deliverReminder(
   mail: ReminderMail,
 ): Promise<{ ok: true } | { ok: false; error: string; refused?: RefusedEmail }> {
   const { result, subject, text } = await sendSystemEmail(mail.key, to.email, { vars: mail.vars, ctaUrl: mail.ctaUrl, needsTwoFactor: mail.needsTwoFactor });
-  if (result.ok) {
-    const body = mail.keptCtaUrl === undefined ? text : text.replaceAll(mail.ctaUrl, mail.keptCtaUrl);
+  if (result.ok || !surelyNotSent(result)) {
+    const kept = mail.keptCtaUrl === undefined ? text : text.replaceAll(mail.ctaUrl, mail.keptCtaUrl);
+    const body = result.ok ? kept : WELCOME_UNCONFIRMED;
     await db.insert(memberCommunications).values({ memberId: to.memberId, subject, body, channel: "email", kind: to.kind, sentBy: "system" });
   }
   if (result.ok) return { ok: true };
   const error = result.detail ? `${result.reason}: ${result.detail}` : result.reason;
-  if (result.reason !== "error" || result.detail !== SUPPRESSED_DETAIL) return { ok: false, error };
+  if (!refusedByList(result)) return { ok: false, error };
   // One renewal whichever of its reminders was due: the kind without its `T-n`.
   return { ok: false, error, refused: { memberId: to.memberId, subject, once: to.kind.replace(/:T-\d+/, "") } };
 }
