@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type Ref } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type Ref } from "react";
 import { Link } from "react-router-dom";
 
 import { CATEGORY_LABEL, CPD_TYPE_OPTIONS, type AdminEventFull, type EventPersonCard, type EventAttachment, type EventLink, type EventPersonLink, type EventSpeaker } from "../data";
@@ -544,6 +544,15 @@ export function DetailsFields({
   };
   /** What was typed when "Add … as a new speaker" was chosen. */
   const [newSpeaker, setNewSpeaker] = useState<string | null>(null);
+  /** A guest row to point to: the new speaker's address is on it already. */
+  const [pointAt, setPointAt] = useState<number | null>(null);
+  const guestRows = useRef<(HTMLInputElement | null)[]>([]);
+  // After the dialog has closed and handed focus back.
+  useEffect(() => {
+    if (pointAt === null) return;
+    guestRows.current[pointAt]?.focus();
+    setPointAt(null);
+  }, [pointAt]);
   /** On Speakers already: by their record, or as a guest row that has one. */
   const speaks = (id: string) => draft.people.some((p) => p.memberId === id) || draft.speakers.some((s) => s.personId === id);
   const addSpeaker = (m: { id: string; name: string }) => {
@@ -762,6 +771,9 @@ export function DetailsFields({
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex w-full flex-wrap items-center gap-2">
                       <input
+                        ref={(el) => {
+                          guestRows.current[i] = el;
+                        }}
                         aria-label="Speaker name"
                         className={`${inputRowCls} max-w-[360px] text-ui-sm`}
                         value={s.name}
@@ -842,7 +854,9 @@ export function DetailsFields({
                 setNewSpeaker(null);
               }}
               onGuest={(g) => {
-                set((d) => ({ speakers: [...d.speakers, { name: g.name, email: g.email, bio: "", imageId: null }] }));
+                const at = draft.speakers.findIndex((s) => (s.email ?? "").trim().toLowerCase() === g.email.toLowerCase());
+                if (at >= 0) setPointAt(at);
+                else set((d) => ({ speakers: [...d.speakers, { name: g.name, email: g.email, bio: "", imageId: null }] }));
                 setNewSpeaker(null);
               }}
             />

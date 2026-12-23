@@ -56,6 +56,32 @@ describe.skipIf(!hasDb)("a new speaker from the event editor (integration)", () 
     expect(await byEmail("ada@example.org")).toEqual([]);
   });
 
+  it("counts every try, found or not, and over the limit answers a held address as an unknown one", async () => {
+    const { LOOKUP_PER_HOUR } = await import("../../src/services/people-lookup.js");
+    await db.insert(schema.members).values({ email: "ruth@example.org", firstName: "Ruth", lastName: "Adebayo" });
+    const count = async () => (await db.select().from(schema.rateLimits).where(eq(schema.rateLimits.key, `lookup:${adminId}`)))[0]?.count;
+
+    await speakers.addNewSpeaker(organiser, { name: "Nobody", email: "nobody@example.org" });
+    expect(await count()).toBe(1);
+    await speakers.addNewSpeaker(organiser, { name: "Ruth", email: "ruth@example.org" });
+    expect(await count()).toBe(2);
+
+    await db.update(schema.rateLimits).set({ count: LOOKUP_PER_HOUR }).where(eq(schema.rateLimits.key, `lookup:${adminId}`));
+    const answer = (email: string) => speakers.addNewSpeaker(organiser, { name: "Ruth", email }).then(() => "answered", (e: { code: string; message: string }) => `${e.code}: ${e.message}`);
+    const held = await answer("ruth@example.org");
+    expect(held).toMatch(/^rate_limited:/);
+    expect(await answer("nobody@example.org")).toBe(held);
+  });
+
+  it("offers the person when the same address is added twice at once", async () => {
+    const add = () => speakers.addNewSpeaker(admin, { name: "Ada Nkemelu", email: "ada@example.org" });
+    const both = await Promise.all([add(), add()]);
+
+    expect(both.map((r) => "made" in r && r.made).sort()).toEqual([false, true]);
+    expect(new Set(both.map((r) => r.person!.id)).size).toBe(1);
+    expect(await byEmail("ada@example.org")).toHaveLength(1);
+  });
+
   it("leaves an old free-text guest on a past event as it is when a new speaker is added beside it", async () => {
     const eventId = (await events.createEvent(admin, { title: "Autumn Seminar", startsAtLocal: "2027-11-07T09:30" })).id;
     const old = { name: "Ruth Akintola", bio: "Spoke once.", imageId: null };

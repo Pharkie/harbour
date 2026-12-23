@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { PersonHit } from "../../lib/people-lookup";
 import { Dialog } from "../Dialog";
@@ -31,6 +31,22 @@ export function NewSpeakerDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  /** Cancel or Esc unmounts this: an answer that arrives after is dropped, so it
+   *  adds nobody and closes nothing opened since. */
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
+  // The fields go when somebody is offered, so focus moves to the answer's button.
+  const primary = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (existing) (primary.current ?? cancel.current)?.focus();
+  }, [existing]);
+
   const add = async () => {
     if (busy) return;
     setBusy(true);
@@ -38,6 +54,7 @@ export function NewSpeakerDialog({
     try {
       const r = await fetch("/api/events/speakers", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, email }) });
       const d = (await r.json()) as { person?: PersonHit | null; made?: boolean; error?: string };
+      if (!open.current) return;
       if (!r.ok) throw new Error(d.error ?? `HTTP ${r.status}`);
       if (!d.person) onGuest({ name: name.trim(), email: email.trim() });
       else if (d.made) onPerson(d.person);
@@ -55,25 +72,30 @@ export function NewSpeakerDialog({
     void add();
   };
   const already = existing !== null && isSpeaker(existing);
+  const heading = existing ? (already ? "Already a speaker" : "Already in Harbour") : "New speaker";
 
   return (
     <Dialog
       open
       onClose={onClose}
-      title={existing ? (already ? "Already a speaker" : "Already in Harbour") : "New speaker"}
+      title={heading}
       actions={
         <>
           {!already && (
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => (existing ? onPerson(existing) : void add())}>
+            <button ref={primary} type="button" className="btn btn-primary" disabled={busy} onClick={() => (existing ? onPerson(existing) : void add())}>
               {existing ? "Add as speaker" : "Add speaker"}
             </button>
           )}
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <button ref={cancel} type="button" className="btn btn-ghost" onClick={onClose}>
             Cancel
           </button>
         </>
       }
     >
+      {/* Mounted before it has words, so the change is read out. */}
+      <p role="status" className="sr-only">
+        {existing ? `${heading}: ${existing.name}` : ""}
+      </p>
       {existing ? (
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
