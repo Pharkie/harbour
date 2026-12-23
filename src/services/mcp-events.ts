@@ -266,7 +266,7 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
   server.registerTool(
     "event_money",
     {
-      description: `What one event has taken, by id: the total taken (net of refunds, in pounds), of it the donations, places booked against capacity (booked: ${BOOKED_IN_HARBOUR}), and each payment newest first (ticket or donation, amount, any refund, status and who paid). Only payments that went through count toward the total. Refunds are made in Harbour by cancelling a booking, or in Stripe. Everyone it names counts toward the key's people for the hour. Who paid needs Name and email. ${EVENT_TITLE_NOTE}`,
+      description: `What one event has taken, by id: the total taken (net of refunds, in pounds), of it the donations, places booked against capacity (booked: ${BOOKED_IN_HARBOUR}), and each payment newest first (ticket or donation, amount, any refund, whether a refund is still owed and why, status and who paid). Only payments that went through count toward the total. Refunds are made in Harbour by cancelling a booking, or in Stripe. Everyone it names counts toward the key's people for the hour. Who paid needs Name and email. ${EVENT_TITLE_NOTE}`,
       annotations: READ_ONLY,
       inputSchema: { event_id: uuid },
     },
@@ -286,7 +286,7 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
           wordpress_places: m.wpPlaces,
           capacity: m.capacity,
           harbour_link: `${baseUrl()}/admin/events/${ev.id}?tab=money`,
-          payments: m.payments.map((p) => ({ id: p.id, when: p.when, kind: p.kind, amount: p.amountPennies / 100, refunded: p.refundedPennies === null ? null : p.refundedPennies / 100, status: p.status, who: p.who, person_id: p.memberId })),
+          payments: m.payments.map((p) => ({ id: p.id, when: p.when, kind: p.kind, amount: p.amountPennies / 100, refunded: p.refundedPennies === null ? null : p.refundedPennies / 100, status: p.status, refund_owed: p.refundOwed, refund_owed_reason: p.refundReason, who: p.who, person_id: p.memberId })),
         };
       }),
   );
