@@ -111,6 +111,8 @@ export async function createMember(actor: Actor, input: NewMemberInput, opts: { 
  *  or contact detail can ride in on it. */
 export async function createSpeakerContact(actor: Actor, speaker: { name: string; email: string }): Promise<{ id: string }> {
   assertEventsChange(actor);
+  // An address's longest, as a guest speaker's is held to (events-fields.ts).
+  if (speaker.email.trim().length > 254) throw new ServiceError("invalid", "That email address is too long.");
   return addPerson(actor, { name: speaker.name, email: speaker.email });
 }
 
