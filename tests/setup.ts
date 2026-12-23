@@ -1,10 +1,25 @@
 // Vitest setup. Ensures DATABASE_URL exists so importing the db client / service
 // modules doesn't throw. Unit tests exercise pure logic (e.g. authorization) and
 // never open a connection; integration tests that hit Postgres set a real URL.
+import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 
 process.env.DATABASE_URL ||= "postgres://test:test@localhost:5432/harbour_test";
+
+// 🛑 A SMALL POOL PER TEST WORKER. Several runs share one Postgres, whose
+// connection limit they can exhaust together ("sorry, too many clients
+// already"), and postgres.js takes up to 10 per process. Files run one at a
+// time, so this is all a run needs; a test that needs more in flight at once
+// sets it for itself.
+process.env.DB_POOL_MAX ||= "3";
+
+// 🛑 UPLOADS GO TO SCRATCH. services/storage.ts falls back to /data/uploads,
+// the box's volume, and `bun run test` does not load .env: without this a test
+// that stores a file fails with EROFS or writes outside the checkout. A value
+// already set (CI, the gate) wins.
+process.env.STORAGE_DIR ||= join(tmpdir(), "harbour-test-uploads", createHash("sha1").update(process.cwd()).digest("hex").slice(0, 8));
 
 // 🛑 NO ONE-SECOND GATE INSIDE THE SUITE. services/geocode.ts spaces live
 // Nominatim requests a second apart because OpenStreetMap's usage policy says
