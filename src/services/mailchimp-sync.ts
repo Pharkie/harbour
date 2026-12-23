@@ -4,7 +4,6 @@ import { db, withDatabaseSessionLock } from "../db/client.js";
 import { emailSuppressions, mailchimpCampaigns, memberCommunications, memberNotes, members } from "../db/schema/index.js";
 import { consentingPeople, mailableSharedViews } from "./campaigns.js";
 import { audienceForMembers } from "./campaigns-audience.js";
-import { SOURCE_NO_CONSENT_RECORD } from "../lib/email-prefs.js";
 import { newsletterSql } from "./people-facets.js";
 import { MAILCHIMP_CLEANED } from "../lib/suppression.js";
 import { extensionConfig, extensionLive, recordExtensionSync } from "./extensions.js";
@@ -51,6 +50,14 @@ function refusesLiveWrite(audienceId: string, confirmed: boolean | undefined): b
  * 100 is comfortably above normal drift and far below "something has gone wrong".
  */
 const MAX_UNCONFIRMED_NEW_CONTACTS = 100;
+/**
+ * The same kind of breaker for archives: a run that would take more than this
+ * many contacts out of the audience takes none, says so, and waits for a person
+ * (`confirmedBulkArchive`). Set by judgement, not from a measured run: a night's
+ * new refusals are a handful (a save archives its own at once), while the
+ * imported unsubscribes and dead addresses a first run can meet number about 170.
+ */
+export const MAX_UNCONFIRMED_ARCHIVES = 50;
 const normalEmail = (email: string): string => email.trim().toLowerCase();
 
 /** A single account-wide lock serialises Harbour's additions across nightly and
@@ -169,6 +176,8 @@ export type SyncOptions = {
   /** Required when a run would create more than MAX_UNCONFIRMED_NEW_CONTACTS
    *  contacts — the first full sync at cut-over. Contacts cost money. */
   confirmedBulkAdd?: boolean;
+  /** Required when a run would archive more than MAX_UNCONFIRMED_ARCHIVES. */
+  confirmedBulkArchive?: boolean;
 };
 
 /** Who Mailchimp holds a copy of: everybody who may be sent the newsletter, as
@@ -276,9 +285,13 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
     // A bounded run only writes the contacts the caller chose to sync.
     const bounded = Boolean(opts.onlyEmails?.length || opts.limit != null);
     // A refused run adds nobody, and still archives those who have said no.
-    const sweep = bounded ? { archived: 0, failed: 0 } : await archiveRefusals(audienceId);
+    const sweep: Awaited<ReturnType<typeof archiveRefusals>> = bounded ? { archived: 0, failed: 0 } : await archiveRefusals(audienceId, opts.confirmedBulkArchive);
     const { archived } = sweep;
-    const unsent = sweep.failed ? `${sweep.failed} opt-out${sweep.failed === 1 ? "" : "s"} did not reach Mailchimp and will be retried.` : "";
+    const unsent = [sweep.refused, sweep.failed ? `${sweep.failed} opt-out${sweep.failed === 1 ? "" : "s"} did not reach Mailchimp and will be retried.` : ""].filter(Boolean).join(" ");
+    if (sweep.refused) {
+      const { sendStaffNotice } = await import("./staff-change-notice.js");
+      await sendStaffNotice({ headline: "Mailchimp archiving stopped", what: `${sweep.refused} Check the preview, then run the sync with confirmation.`, at: new Date() });
+    }
     if (writes.refused) {
       await recordExtensionSync(KEY, { ok: false, error: [writes.refused, unsent].filter(Boolean).join(" ") });
       return { synced: 0, archived, failed: sweep.failed, skipped: true };
@@ -300,16 +313,15 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
 // ── Who is archived ──────────────────────────────────────────────────────────
 // ONE rule, for the nightly run, one person, the queued retry and the preview:
 // an address goes only when its person has said no. A recorded unsubscribe, the
-// Newsletter switch off, an archived record, an imported person with no record
-// either way (SOURCE_NO_CONSENT_RECORD), or an address on the failed list
+// Newsletter switch off, an archived record, or an address on the failed list
 // (`email_suppressions`). Somebody merely never asked (staff-added, a speaker,
-// an event booker) stays, and a Mailchimp signup is not copied into Harbour.
+// an event booker, an imported person the old site held no answer for) stays,
+// and a Mailchimp signup is not copied into Harbour.
 
 /** A record that says no. `newsletterSql`, read beside it, wins. */
 const saidNoSql = () => sql<boolean>`(${members.unsubscribedAt} is not null
   or ${members.filingState} = 'archived'
-  or exists (select 1 from member_email_prefs p where p.member_id = ${members.id} and p.category = 'newsletter')
-  or (not ${members.marketingOptIn} and ${members.marketingOptInSource} is not distinct from ${SOURCE_NO_CONSENT_RECORD}))`;
+  or exists (select 1 from member_email_prefs p where p.member_id = ${members.id} and p.category = 'newsletter'))`;
 
 /** Must this address leave the audience? An address nobody holds any more
  *  (changed, or erased) goes too: only Harbour's own writes ask about one. */
@@ -343,10 +355,26 @@ async function refusedAddresses(): Promise<Set<string>> {
   return new Set(rows.map(({ email }) => normalEmail(email)));
 }
 
-async function archiveRefusals(audienceId: string): Promise<{ archived: number; failed: number }> {
+/** Every address the rule says must go. */
+async function addressesToArchive(): Promise<string[]> {
+  const due: string[] = [];
+  for (const email of await refusedAddresses()) if (await shouldArchiveAddress(email)) due.push(email);
+  return due;
+}
+
+async function archiveRefusals(audienceId: string, confirmed: boolean | undefined): Promise<{ archived: number; failed: number; refused?: string }> {
+  const due = await addressesToArchive();
+  // The breaker counts those in the audience, as the preview does; without a
+  // list of it, every one of them.
+  const listed = await listAudienceEmails(audienceId);
+  const present = listed.ok ? new Set(listed.contacts.map((c) => normalEmail(c.email))) : null;
+  const held = present ? due.filter((email) => present.has(email)).length : due.length;
+  if (!confirmed && held > MAX_UNCONFIRMED_ARCHIVES) {
+    return { archived: 0, failed: 0, refused: `Refused: would archive ${held} Mailchimp contacts (limit ${MAX_UNCONFIRMED_ARCHIVES} without confirmation). Nobody was archived.` };
+  }
   let archived = 0;
   let failed = 0;
-  for (const email of await refusedAddresses()) {
+  for (const email of due) {
     // Earlier requests may have taken long enough for this address to change
     // hands or for its consent or suppression to change. Check at each write.
     if (!(await shouldArchiveAddress(email))) continue;
@@ -761,10 +789,7 @@ export async function previewMailchimpSync(audienceIdOverride?: string): Promise
   }
 
   // The real sync's rule, for those actually in the audience.
-  let wouldArchive = 0;
-  for (const email of await refusedAddresses()) {
-    if (present.has(email) && (await shouldArchiveAddress(email))) wouldArchive += 1;
-  }
+  const wouldArchive = (await addressesToArchive()).filter((email) => present.has(email)).length;
 
   const wouldAdd = [...reachable].filter((email) => !present.has(email)).length;
   return {

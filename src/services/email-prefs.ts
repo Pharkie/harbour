@@ -1,4 +1,4 @@
-import { and, eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { members, memberEmailPrefs } from "../db/schema/index.js";
@@ -135,6 +135,24 @@ export async function setOnboardingMarketing(actor: Actor, optIn: boolean, categ
  */
 export async function setRejoinMarketing(memberId: string, optIn: boolean): Promise<void> {
   await setMarketingMaster(memberId, optIn, "join:rejoin", { restamp: true });
+}
+
+/**
+ * The join form's box, for somebody already on file (only a signed-out joiner is
+ * shown it): recorded as for a new joiner, a tick as consent and an empty box as
+ * a no. It never overturns a yes or a no already recorded, since the form proves
+ * nothing about who typed the address.
+ */
+export async function setJoinMarketing(memberId: string, optIn: boolean, now: Date): Promise<void> {
+  await db
+    .update(members)
+    .set(optIn ? { marketingOptIn: true, marketingOptInAt: now, marketingOptInSource: "join:existing-record" } : { unsubscribedAt: now })
+    .where(and(eq(members.id, memberId), eq(members.marketingOptIn, false), isNull(members.unsubscribedAt)));
+}
+
+/** The public newsletter form, once confirmed, turns the Newsletter switch back on. */
+export async function restoreNewsletter(memberId: string): Promise<void> {
+  await applyPref(memberId, "newsletter", true);
 }
 
 /** What the member changed themselves, and what the form drew (see below). */

@@ -444,7 +444,7 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
           //
           // As on every signed-out branch, NO PASSWORD IS TAKEN: the address
           // alone must not hand anybody the record. A paid join writes
-          // nothing at all here (`activate_membership` makes their first
+          // no credential or membership here (`activate_membership` makes their first
           // membership row on payment and files them a member), and the welcome
           // email's button sets their password (`accountPathFor`), which proves
           // the address. A free year writes its application below, as for
@@ -654,6 +654,11 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
     });
     if (!memberId) return { ok: false, reason: "email_taken" };
   } else {
+    // The marketing box, shown only signed out (join.astro).
+    if (!actor?.id && !rejoin) {
+      const { setJoinMarketing } = await import("./email-prefs.js");
+      await setJoinMarketing(memberId, input.marketingOptIn ?? false, now);
+    }
     if (!rejoin && (!contact || freeJoin)) {
       // A signed-in member starting or renewing, somebody resuming an abandoned
       // join, or a contact applying for a free year. Either way the account

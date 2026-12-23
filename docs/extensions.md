@@ -202,9 +202,10 @@ then a list-level unsubscribe would legitimately mean more than newsletters._
 
 The webhook only prevents FUTURE drift. A society switching the add-on on may
 hold people as consenting who already unsubscribed or hard-bounced in Mailchimp,
-and Harbour would email them. Before the first SES send, run the preview (read
-only) to count them, then import them with the same scoping as the webhook. The
-import is a dry run by default; `--commit` applies.
+and Harbour would email them. Before the first SES send, import them with the
+same scoping as the webhook (a dry run by default; `--commit` applies), and
+only then read the preview: its archive figure counts what Harbour records, so
+before the import it leaves out everyone whose unsubscribe is still to come in.
 
 ## ⚠️ The trap: `status_if_new`
 
@@ -254,10 +255,12 @@ office.
 - Somebody who has **said no** is **archived** in Mailchimp (not deleted —
   deletion is permanent and loses their unsubscribe history). No means: a recorded
   unsubscribe, the Newsletter switch off, an archived record, an address on the
-  failed list, a join form with the box left empty, or an imported person for whom
-  the old site held no record either way.
-- Somebody **never asked** (staff-added, a speaker, an event booker) is left as
-  Mailchimp has them. A Mailchimp signup is not copied into Harbour as consent.
+  failed list, or a join form with the box left empty.
+- Somebody **never asked** (staff-added, a speaker, an event booker, an imported
+  person the old site held no answer for) is left as Mailchimp has them. A
+  Mailchimp signup is not copied into Harbour as consent.
+- A run that would archive more than 50 contacts archives nobody and says so
+  until a person runs it with `confirmedBulkArchive`.
 
 ## 🛑 The webhook NEVER changes a sign-in email
 

@@ -465,7 +465,6 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     it.each<[string, Row]>([
       ["a recorded unsubscribe", { unsubscribedAt: new Date() }],
       ["an archived record", { filingState: "archived" }],
-      ["an imported person with no consent record", { marketingOptInSource: "import:wordpress:no-consent-record" }],
     ])("%s is archived", async (_kind, row) => {
       expect(await outcome((await record(row)).id)).toEqual(gone);
     });
@@ -485,8 +484,23 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     it.each<[string, Row]>([
       ["a contact staff added, a speaker or an event booker", { filingState: "contact" }],
       ["a member never asked", { filingState: "member" }],
+      ["an imported person the old site held no answer for", { marketingOptInSource: "import:wordpress:no-consent-record" }],
     ])("%s stays", async (_kind, row) => {
       expect(await outcome((await record(row)).id)).toEqual(kept);
+    });
+
+    it("archives nobody past the limit, says so, and does it when a person confirms", async () => {
+      const count = sync.MAX_UNCONFIRMED_ARCHIVES + 1;
+      const emails = Array.from({ length: count }, (_, i) => `refuser-${i}@example.com`);
+      await db.insert(schema.members).values(emails.map((email) => ({ email, firstName: "Said", lastName: "No", marketingOptIn: false, unsubscribedAt: new Date() })));
+      held = emails;
+
+      const result = await sync.syncMailchimpAudience();
+      expect(result.archived).toBe(0);
+      expect(archived()).toBe(0);
+      expect((await ext.extensionStatus("mailchimp"))?.lastError).toContain(`would archive ${count} Mailchimp contacts`);
+
+      expect((await sync.syncMailchimpAudience({ confirmedBulkArchive: true })).archived).toBe(count);
     });
 
     it("turning only Newsletter off archives at once, and turning it back on puts them back", async () => {
@@ -502,6 +516,34 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       provider.mockClear();
       await prefs.setOwnMarketing(actor, true, { newsletter: true, announcements: true });
       expect((await sync.syncMailchimpAudience()).synced).toBe(2);
+    });
+  });
+
+  describe("the public forms", () => {
+    it("turns Newsletter back on once the newsletter form is confirmed", async () => {
+      const list = await import("../../src/services/mailing-list.js");
+      const { sealSignup } = await import("../../src/services/unsubscribe.js");
+      const prefs = await import("../../src/services/email-prefs.js");
+      const m = await aMember("again@example.com");
+      await db.insert(schema.memberEmailPrefs).values({ memberId: m.id, category: "newsletter" });
+      expect(await list.isOnMailingList(m.id)).toBe(true);
+
+      const token = sealSignup({ email: m.email, firstName: "Test", lastName: "Person", source: "mailing-list:home" });
+      expect(await list.confirmMailingListSignup(token)).toEqual({ ok: true });
+      expect((await prefs.getMemberMarketing(admin, m.id))?.categories.newsletter).toBe(true);
+    });
+
+    it.each([
+      ["a box left empty is a no", false, {}, false, true],
+      ["a tick is consent", true, {}, true, false],
+      ["an empty box leaves a yes alone", false, { marketingOptIn: true }, true, false],
+      ["a tick leaves a no alone", true, { unsubscribedAt: new Date(0) }, false, true],
+    ] as const)("for somebody already on file, %s", async (_name, ticked, before, optIn, refused) => {
+      const prefs = await import("../../src/services/email-prefs.js");
+      const [m] = await db.insert(schema.members).values({ email: "on-file@example.com", firstName: "On", lastName: "File", marketingOptIn: false, ...before }).returning();
+      await prefs.setJoinMarketing(m!.id, ticked, new Date());
+      const [after] = await db.select().from(schema.members).where(eq(schema.members.id, m!.id));
+      expect([after!.marketingOptIn, after!.unsubscribedAt !== null]).toEqual([optIn, refused]);
     });
   });
 
