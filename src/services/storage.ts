@@ -29,6 +29,12 @@ const LOCAL_DIR = env("STORAGE_DIR") ?? "/data/uploads";
 export const isR2Configured = (): boolean => Boolean(R2_ACCOUNT && R2_KEY && R2_SECRET);
 export const storageBackend = (): "r2" | "local" => (isR2Configured() ? "r2" : "local");
 
+// A call to R2 that never answers would hold its caller for ever. A transfer is
+// given long enough for the largest upload; a delete or a page of a listing
+// moves no file, so less.
+const TRANSFER_TIMEOUT_MS = 10 * 60_000;
+const CALL_TIMEOUT_MS = 30_000;
+
 let _client: AwsClient | null = null;
 function r2(): AwsClient {
   if (!_client) _client = new AwsClient({ accessKeyId: R2_KEY!, secretAccessKey: R2_SECRET!, region: "auto", service: "s3" });
@@ -91,8 +97,13 @@ export async function putObject(key: string, body: Uint8Array, contentType: stri
   if (!(await keepRevisionBytes(key, body))) return false;
   if (isR2Configured()) {
     // Cast: TS 5.7's Uint8Array<ArrayBufferLike> isn't structurally BodyInit, but it is one at runtime.
-    const res = await r2().fetch(r2url(key), { method: "PUT", body: body as unknown as BodyInit, headers: { "content-type": contentType } });
-    return res.ok;
+    const res = await r2()
+      .fetch(r2url(key), { method: "PUT", body: body as unknown as BodyInit, headers: { "content-type": contentType }, signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) })
+      .catch((e: unknown) => {
+        console.error(`[storage] R2 did not take ${key}: ${e instanceof Error ? e.message : String(e)}`);
+        return null;
+      });
+    return res?.ok ?? false;
   }
   const p = localPath(key);
   await mkdir(dirname(p), { recursive: true });
@@ -123,12 +134,14 @@ export type ObjectRead = { status: "ok"; bytes: Uint8Array } | { status: "absent
 export async function readObject(key: string): Promise<ObjectRead> {
   if (isR2Configured()) {
     const res = await r2()
-      .fetch(r2url(key), { method: "GET" })
+      .fetch(r2url(key), { method: "GET", signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) })
       .catch(() => null);
     if (!res) return { status: "unreadable" };
     if (res.status === 404) return { status: "absent" };
     if (!res.ok) return { status: "unreadable" };
-    return { status: "ok", bytes: new Uint8Array(await res.arrayBuffer()) };
+    // The deadline covers the body too.
+    const body = await res.arrayBuffer().catch(() => null);
+    return body ? { status: "ok", bytes: new Uint8Array(body) } : { status: "unreadable" };
   }
   try {
     return { status: "ok", bytes: new Uint8Array(await readFile(localPath(key))) };
@@ -163,7 +176,7 @@ export async function listObjects(prefix = ""): Promise<StoredObject[]> {
     const q = new URLSearchParams({ "list-type": "2", "max-keys": "1000" });
     if (prefix) q.set("prefix", prefix);
     if (token) q.set("continuation-token", token);
-    const res = await r2().fetch(`https://${r2host()}/${R2_BUCKET}?${q}`, { method: "GET" });
+    const res = await r2().fetch(`https://${r2host()}/${R2_BUCKET}?${q}`, { method: "GET", signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
     if (!res.ok) throw new Error(`R2 list failed: ${res.status}`);
     const xml = await res.text();
     for (const m of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
@@ -211,7 +224,7 @@ export async function deleteObject(key: string, opts: { everywhere?: boolean } =
     // outage. S3 answers 204 for a key that was never there; 404 is read the
     // same way.
     const res = await r2()
-      .fetch(r2url(key), { method: "DELETE" })
+      .fetch(r2url(key), { method: "DELETE", signal: AbortSignal.timeout(CALL_TIMEOUT_MS) })
       .catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     if (res instanceof Error || !(res.ok || res.status === 404)) {
       console.error(`[storage] R2 refused to delete ${key}: ${res instanceof Error ? res.message : `HTTP ${res.status}`}`);

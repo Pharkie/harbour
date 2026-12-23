@@ -45,6 +45,8 @@ describe.skipIf(!hasDb)("erasing a member's files with R2 on (integration)", () 
   /** When set, R2 refuses only keys containing this. */
   let refuseOnly: string | null = null;
   let deletes: string[] = [];
+  /** What R2 answers a listing with. */
+  let listStatus = 200;
 
   beforeAll(async () => {
     db = await getTestDb();
@@ -65,10 +67,12 @@ describe.skipIf(!hasDb)("erasing a member's files with R2 on (integration)", () 
     r2Status = 204;
     refuseOnly = null;
     deletes = [];
+    listStatus = 200;
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const req = input as Request;
       const url = typeof input === "string" ? input : (req?.url ?? String(input));
       if (!url.includes("r2.cloudflarestorage.com")) throw new Error(`unexpected fetch in this test: ${url}`);
+      if (req.method === "GET") return new Response("<ListBucketResult></ListBucketResult>", { status: listStatus });
       if (req.method !== "DELETE") throw new Error(`unexpected ${req.method} to R2 in this test`);
       deletes.push(url);
       const status = refuseOnly && !url.includes(refuseOnly) ? 204 : r2Status;
@@ -151,5 +155,42 @@ describe.skipIf(!hasDb)("erasing a member's files with R2 on (integration)", () 
     expect(existsSync(onVolume), "the duplicate's file outlived the erasure").toBe(false);
     const left = await db.select({ id: schema.members.id }).from(schema.members).where(eq(schema.members.id, d!.id));
     expect(left).toHaveLength(0);
+  });
+
+  it("🛑 keeps the bin rows of a folder it could not list, and tells the superadmins", async () => {
+    const notice = await import("../../src/services/staff-change-notice.js");
+    const sent = vi.spyOn(notice, "sendStaffNotice").mockResolvedValue();
+    const { sweepErasedPhotos } = await import("../../src/services/photo-bin.js");
+    const bin = async () => db.select({ id: schema.siteFilesBin.id }).from(schema.siteFilesBin);
+    await db.insert(schema.siteFilesBin).values({ id: crypto.randomUUID(), row: { photoOf: memberId, kind: "profile" }, title: "Profile photo", storageKey: `members/${memberId}/bin/x.jpg`, fileId: memberId, membersOnly: true });
+    listStatus = 403;
+    expect(await sweepErasedPhotos([memberId])).toEqual([memberId]);
+    expect(await bin()).toHaveLength(1);
+    expect(deletes, "the file the row names was not tried").toEqual([expect.stringContaining(`members/${memberId}/bin/x.jpg`)]);
+
+    expect(await svc.eraseMember(actor, memberId, "Maya Kosch")).toEqual({ ok: true });
+    expect(sent).toHaveBeenCalledWith(expect.objectContaining({ what: expect.stringContaining(`members/${memberId}/`) }));
+    const [entry] = await db.select({ detail: schema.auditLog.detail }).from(schema.auditLog).where(eq(schema.auditLog.action, "member.erase_files_left"));
+    expect(entry!.detail).toEqual({ folders: [`members/${memberId}/`] });
+    sent.mockRestore();
+
+    listStatus = 200;
+    expect(await sweepErasedPhotos([memberId])).toEqual([]);
+    expect(await bin()).toHaveLength(0);
+  });
+
+  it("gives up on R2 after a deadline, as a refusal", async () => {
+    const storage = await import("../../src/services/storage.js");
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+    const answering = globalThis.fetch;
+    globalThis.fetch = (async (req: Request) => {
+      req.signal.throwIfAborted();
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    expect(await storage.deleteObject("members/a/x.jpg")).toBe(false);
+    expect(await storage.putObject("members/a/x.jpg", new Uint8Array([1]), "image/jpeg")).toBe(false);
+    expect(await storage.readObject("members/a/x.jpg")).toEqual({ status: "unreadable" });
+    globalThis.fetch = answering;
+    timeout.mockRestore();
   });
 });

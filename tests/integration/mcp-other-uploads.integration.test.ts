@@ -509,6 +509,18 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
     expect(await personRow()).toMatchObject({ speakerPhotoPermissionBy: boss.id });
   });
 
+  it("brings a speaker photo back unconfirmed when whoever confirmed it has been erased", async () => {
+    const { secret } = await keyFor(boss);
+    await db.insert(schema.eventPeople).values({ eventId: event, memberId: person, role: "speaker" });
+    await call(secret, "add_person_photo", { person_id: person, kind: "speaker", ...png() });
+    const [confirmer] = await db.insert(schema.members).values({ email: "confirmer@example.org", firstName: "Co", lastName: "Nfirmer" }).returning({ id: schema.members.id });
+    await db.update(schema.members).set({ speakerPhotoPermissionBy: confirmer!.id, speakerPhotoPermissionAt: new Date() }).where(eq(schema.members.id, person));
+    expect((await call(secret, "remove_person_photo", { person_id: person, kind: "speaker" })).isError).toBe(false);
+    await db.delete(schema.members).where(eq(schema.members.id, confirmer!.id));
+    await undo("remove_person_photo");
+    expect(await personRow()).toMatchObject({ speakerPhotoPermissionBy: null, speakerPhotoPermissionAt: null });
+  });
+
   it("refuses a key without the permission, and an Undo once another photo is there or the old one has gone", async () => {
     const boss1 = await keyFor(boss);
     await call(boss1.secret, "add_person_photo", { person_id: person, kind: "profile", ...png() });
