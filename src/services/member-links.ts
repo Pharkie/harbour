@@ -33,21 +33,21 @@
 
 export type Merge = "move" | "drop" | "stay" | "parent" | readonly string[];
 export type NotRecord = "credential" | "staff" | "evidence" | "derived" | "unverified";
-export type Kept = { label: readonly [one: string, many: string]; reason: (retentionYears: number) => string };
+export type Kept = { label: readonly [one: string, many: string]; reason: string };
 export type MemberLink = { section: string; merge: Merge; kept?: Kept } | { not: NotRecord; merge: Merge };
 
 const own = (section: string, merge: Merge, kept?: Kept): MemberLink => (kept ? { section, merge, kept } : { section, merge });
 const not = (why: NotRecord, merge: Merge): MemberLink => ({ not: why, merge });
 
-const COUNTED = (): string => "Counted, not identified";
+const COUNTED = "Counted, not identified";
 
 /** `table.column` → its decision. The kept lines appear in the dialog in this order. */
 export const MEMBER_LINKS: Record<string, MemberLink> = {
   // ── The person's own data ──────────────────────────────────────────────────
-  "contributions.member_id": own("payments", "move", { label: ["payment", "payments"], reason: (y) => `HMRC needs ${y} years of evidence` }),
+  "contributions.member_id": own("payments", "move", { label: ["payment", "payments"], reason: "We keep payment records for financial reporting." }),
   // The declaration goes with the gift it covers.
-  "gift_aid_declarations.member_id": own("giftAidDeclarations", "move", { label: ["Gift Aid declaration", "Gift Aid declarations"], reason: (y) => `Same ${y} years` }),
-  "journal_authors.member_id": own("journalAuthorship", "move", { label: ["journal article, as author", "journal articles, as author"], reason: () => "Published authorship is a matter of record" }),
+  "gift_aid_declarations.member_id": own("giftAidDeclarations", "move", { label: ["Gift Aid declaration", "Gift Aid declarations"], reason: "We keep the donor's name and home address as evidence for Gift Aid claims." }),
+  "journal_authors.member_id": own("journalAuthorship", "move", { label: ["journal article, as author", "journal articles, as author"], reason: "Published authorship is a matter of record" }),
   // Their places at events and the CPD attendance on them.
   "event_tickets.member_id": own("events", "move", { label: ["event attendance, as a number in Reports", "event attendances, as a number in Reports"], reason: COUNTED }),
   // A recording bought follows its payment: the row names nobody, and a merge
@@ -88,22 +88,22 @@ export const MEMBER_LINKS: Record<string, MemberLink> = {
   "member_affiliations.member_id": own("affiliations", ["institution_id", "kind"]),
   "committee_appointments.member_id": own("committeeAppointments", "move", {
     label: ["committee appointment", "committee appointments"],
-    reason: () => "The Society’s record of who held office",
+    reason: "The Society’s record of who held office",
   }),
   // The annual renewal: CPD, supervision and the officer's decisions hang off it.
   "accreditation_submissions.member_id": own("accreditationRenewals", ["year"]),
   // The sign-offs this person gave on another member's supervision hours.
   "supervision_arrangements.confirmed_by_member_id": own("supervisionConfirmationsGiven", "move", {
     label: ["supervision confirmation given", "supervision confirmations given"],
-    reason: () => "Part of another member’s UKCP evidence",
+    reason: "Part of another member’s UKCP evidence",
   }),
   "journal_issue_editors.member_id": own("journalIssuesEdited", "move", {
     label: ["journal issue, as editor", "journal issues, as editor"],
-    reason: () => "Published editorship is a matter of record",
+    reason: "Published editorship is a matter of record",
   }),
   "archive_reviews.reviewer_id": own("archiveReviews", "move", {
     label: ["Archive Checker review", "Archive Checker reviews"],
-    reason: () => "The journal’s record of which articles were checked, under the reviewer’s name",
+    reason: "The journal’s record of which articles were checked, under the reviewer’s name",
   }),
   // Whether they were asked, never what they said: the answers hold no member id.
   "equality_prompts.member_id": own("equalityMonitoring", ["cycle"]),

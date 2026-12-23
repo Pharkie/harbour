@@ -17,8 +17,7 @@ import { PoundsInput } from "./PoundsInput";
  * copy decision, never a prop value.
  */
 export type SettingsConsequence =
-  | "Blank: no declaration is collected."
-  | "The erase dialog states this number to members as fact.";
+  | "Blank: no declaration is collected.";
 
 function Consequence({ text }: { text?: SettingsConsequence }) {
   return text ? <span className="text-ui-xs leading-[1.45] text-foreground-subtle">{text}</span> : null;
