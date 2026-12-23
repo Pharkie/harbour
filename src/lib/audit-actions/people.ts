@@ -41,6 +41,11 @@ export const PEOPLE_AUDIT_ACTIONS = [
   "member.email_changed",
   "member.merged",
   "member.deleted",
+  /** An erasure finished but storage kept a person's files; names the folders. */
+  "member.erase_files_left",
+  /** An erasure left places or payments under the person's address in a name
+   *  that is not theirs; names their ids, for somebody to check. */
+  "member.erase_rows_left",
   "member.archived",
   "member.reinstated",
   /** An ARCHIVED person rejoined through the join flow and paid, which brought
@@ -99,6 +104,8 @@ export const PEOPLE_AUDIT_LABELS: Record<PeopleAuditAction, string> = {
   "member.email_changed": "Email changed",
   "member.merged": "Records merged",
   "member.deleted": "Member deleted",
+  "member.erase_files_left": "Erased files left in storage",
+  "member.erase_rows_left": "Erasure left rows to check",
   // Archived is a FILING state, not an erasure — the label must never say
   // deleted or removed, because an archived record still holds the person's
   // name, address and history and so does not answer an erasure request.
@@ -147,6 +154,8 @@ export const PEOPLE_AUDIT_KIND: Record<PeopleAuditAction, AuditKind> = {
   // longer see this person in the list".
   "member.archived": "filing",
   "member.deleted": "filing",
+  "member.erase_files_left": "filing",
+  "member.erase_rows_left": "filing",
   "member.reinstated": "filing",
   "member.rejoined": "filing",
   "member.erasure_requested": "filing",

@@ -1,3 +1,7 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import * as OTPAuth from "otpauth";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -5,6 +9,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { KEY_CAPABILITIES } from "../../src/lib/api-key-grants.js";
 import { grantOf } from "../../src/lib/capabilities.js";
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+
+// 🛑 Set BEFORE services/storage.ts is imported: it reads STORAGE_DIR at load.
+process.env.STORAGE_DIR = mkdtempSync(join(tmpdir(), "harbour-mcp-drafts-"));
 
 vi.mock("astro:middleware", () => ({ defineMiddleware: (fn: unknown) => fn }));
 
@@ -201,6 +208,91 @@ describe.skipIf(!hasDb)("MCP draft tools (integration)", () => {
       const [change] = (await record.agentRuns(ed)).runs[0]!.changes.filter((c) => c.undoable);
       await record.undoAgentChange(ed, change!.id);
       expect((await on())!.shownName).toBe("Dr Ada Nkemelu");
+    });
+
+    describe("Undo takes back what a past guest billing wrote on the person", () => {
+      const PNG = new Uint8Array(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+      let made: Awaited<ReturnType<typeof keyFor>>;
+      let cy: string;
+
+      const person = async () => (await db.select({ bio: schema.members.speakerBio, photo: schema.members.speakerPhotoPath }).from(schema.members).where(eq(schema.members.id, cy)))[0]!;
+      /** A draft the agent puts Cy on as a speaker, and that change's id. */
+      const addCy = async () => {
+        const record = await import("../../src/services/agent-record.js");
+        const id = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;
+        expect((await call(made.secret, "update_event_draft", { event_id: id, speakers: [{ person_id: cy, role: "speaker" }] })).isError).toBe(false);
+        const changes = (await record.agentRuns(ed)).runs.flatMap((r) => r.changes).filter((c) => c.tool === "update_event_draft" && c.undoable);
+        return { id, change: changes[0]!.id };
+      };
+      const undo = async (change: string) => (await import("../../src/services/agent-record.js")).undoAgentChange(ed, change);
+      const on = async (id: string) => db.select().from(schema.eventPeople).where(eq(schema.eventPeople.eventId, id));
+
+      beforeEach(async () => {
+        made = await keyFor(ed);
+        cy = (await db.insert(schema.members).values({ email: "cy@example.com", firstName: "Cy", lastName: "Speaker" }).returning())[0]!.id;
+        const storage = await import("../../src/services/storage.js");
+        await storage.putObject("site/cy.png", PNG, "image/png");
+        const [file] = await db.insert(schema.siteFiles).values({ title: "Cy", storageKey: "site/cy.png", filename: "cy.png", contentType: "image/png", sizeBytes: PNG.length }).returning();
+        const [past] = await db.insert(schema.events).values({ slug: "last-year", title: "Last year", startsAt: new Date("2025-01-10T10:00:00Z"), published: true }).returning();
+        await db.insert(schema.eventPeople).values({ eventId: past!.id, memberId: cy, name: "Dr Cy Speaker", bio: "Cy, last year.", imageId: file!.id });
+      });
+
+      it("leaves somebody who had nothing with nothing", async () => {
+        const a = await addCy();
+        expect(await person()).toEqual({ bio: "Cy, last year.", photo: expect.stringMatching(/speaker\./) });
+        await undo(a.change);
+        expect(await person()).toEqual({ bio: null, photo: null });
+        expect(await on(a.id)).toEqual([]);
+      });
+
+      it("keeps the paragraph and photo they already had", async () => {
+        await db.update(schema.members).set({ speakerBio: "Cy's own." }).where(eq(schema.members.id, cy));
+        const first = await addCy();
+        const photo = (await person()).photo;
+        await undo(first.change);
+        expect(await person()).toEqual({ bio: "Cy's own.", photo: null });
+
+        await db.update(schema.members).set({ speakerBio: null, speakerPhotoPath: photo }).where(eq(schema.members.id, cy));
+        const second = await addCy();
+        await undo(second.change);
+        expect(await person()).toEqual({ bio: null, photo });
+      });
+
+      it.each([["first", "second"], ["second", "first"]])("ends with nothing after two events are undone, the %s then the %s", async (one, two) => {
+        const changes = { first: await addCy(), second: await addCy() };
+        await undo(changes[one as "first"].change);
+        await undo(changes[two as "first"].change);
+        expect(await person()).toEqual({ bio: null, photo: null });
+        expect(await on(changes.first.id)).toEqual([]);
+        expect(await on(changes.second.id)).toEqual([]);
+      });
+
+      it("leaves a paragraph and photo somebody else has changed since", async () => {
+        const a = await addCy();
+        await db.update(schema.members).set({ speakerBio: "Rewritten." }).where(eq(schema.members.id, cy));
+        const { uploadSpeakerPhoto } = await import("../../src/services/speaker-photo.js");
+        expect(await uploadSpeakerPhoto(boss, cy, PNG, "image/png")).toMatchObject({ ok: true });
+        const photo = (await person()).photo;
+        await undo(a.change);
+        expect(await person()).toEqual({ bio: "Rewritten.", photo });
+        expect(await on(a.id)).toEqual([]);
+      });
+
+      it("touches nothing when the Undo is refused, and writes nothing when it puts a speaker back", async () => {
+        const a = await addCy();
+        await db.update(schema.eventPeople).set({ dietaryRequirements: "No nuts" }).where(eq(schema.eventPeople.eventId, a.id));
+        await expect(undo(a.change)).rejects.toThrow(/dietary answer/);
+        expect(await person()).toEqual({ bio: "Cy, last year.", photo: expect.any(String) });
+
+        await db.update(schema.eventPeople).set({ dietaryRequirements: null }).where(eq(schema.eventPeople.eventId, a.id));
+        await db.update(schema.members).set({ speakerBio: null }).where(eq(schema.members.id, cy));
+        expect((await call(made.secret, "update_event_draft", { event_id: a.id, speakers: [] })).isError).toBe(false);
+        const record = await import("../../src/services/agent-record.js");
+        const [removal] = (await record.agentRuns(ed)).runs[0]!.changes.filter((c) => c.undoable);
+        await undo(removal!.id);
+        expect((await on(a.id)).map((p) => p.memberId)).toEqual([cy]);
+        expect((await person()).bio).toBeNull();
+      });
     });
 
     it("an erased speaker leaves the record, whether the agent added them or took them off", async () => {
