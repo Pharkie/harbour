@@ -676,6 +676,12 @@
     .amount-ladder-stacked { grid-template-columns: 1fr 1fr; }
     .amount-ladder-stacked > :last-child:nth-child(odd) { grid-column: 1 / -1; }
   }
+  /* The same stacked shape when large text makes even short labels too wide
+     for one row: in em, so it never happens at the usual size. */
+  @container (max-width: 15em) {
+    .amount-ladder { grid-template-columns: 1fr 1fr; }
+    .amount-ladder > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  }
 
   /* TEAL, never coral. Coral is the Society's colour and reads as an error at
      button size: it sits a few degrees from the red this palette uses for

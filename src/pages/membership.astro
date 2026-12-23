@@ -181,7 +181,7 @@ const faqs: Faq[] = [
         cards.map((t) => (
           <article data-tier-card={t.name} class="ground-sand flex flex-col p-6 lg:p-8">
             <h3 class="text-subhead lg:text-[1.75rem]">{t.name}</h3>
-            <div class="mt-4 flex items-baseline gap-2">
+            <div class="mt-4 flex flex-wrap items-baseline gap-2">
               <span class="font-serif text-title font-semibold">{tierPrice(t.pricePennies)}</span>
               <span class="kicker">per {t.billingInterval}</span>
             </div>

@@ -121,7 +121,7 @@ export function DonationChoice({
   const oneRow = ladderFitsOneRow(labels);
 
   return (
-    <div>
+    <div className="@container">
       <div className="kicker">{label}</div>
 
       {/* One row while every label fits a 64px cell; otherwise the same cells in

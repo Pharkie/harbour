@@ -19,7 +19,8 @@ const { active, upcomingCount, pastCount, recordingCount = 0 } = Astro.props;
 {/* The website's tab (`.site-tab`, global.css): the live one lifted onto the
     rule the head ends on. 🛑 The space before each count is load-bearing: it
     keeps "Upcoming 3" two words in the accessible name. */}
-<nav aria-label="Events" class="mt-6 flex gap-0.5 lg:mt-8">
+<div class="@container">
+<nav aria-label="Events" class="mt-6 flex gap-0.5 @max-[15em]:flex-wrap lg:mt-8">
   <a href="/events" class="site-tab" aria-current={active === "upcoming" ? "page" : undefined}>
     Upcoming{" "}<span class="mono text-caption font-normal text-foreground-subtle">{upcomingCount}</span>
   </a>
@@ -34,3 +35,4 @@ const { active, upcomingCount, pastCount, recordingCount = 0 } = Astro.props;
     )
   }
 </nav>
+</div>
