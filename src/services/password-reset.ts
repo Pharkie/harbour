@@ -271,11 +271,11 @@ export async function sendPurchaseAccessLink(memberId: string, email: string, op
  * No enumeration guard here, deliberately: the caller already holds the member
  * record, so the route answers nothing the screen has not.
  */
-export async function issueAdminResetLink(actor: Actor, memberId: string, opts: { baseUrl: string; route: "send" | "copy" }): Promise<{ link: string | null; emailed: boolean; withheld?: boolean; suppressed?: "bounce" | "complaint" | "manual" | null; email: string; purpose: "reset" | "set-password" }> {
+export async function issueAdminResetLink(actor: Actor, memberId: string, opts: { baseUrl: string; route: "send" | "copy" }): Promise<{ link: string | null; emailed: boolean; withheld?: boolean; unconfirmed?: boolean; suppressed?: "bounce" | "complaint" | "manual" | null; email: string; purpose: "reset" | "set-password" }> {
   assertSuperadmin(actor);
   if (opts.route === "send") {
     const sent = await emailSignInLink(actor, memberId, { baseUrl: opts.baseUrl });
-    return { link: null, emailed: sent.emailed, withheld: sent.withheld, suppressed: sent.suppressed, email: sent.email, purpose: sent.purpose };
+    return { link: null, emailed: sent.emailed, withheld: sent.withheld, unconfirmed: sent.unconfirmed, suppressed: sent.suppressed, email: sent.email, purpose: sent.purpose };
   }
   const [m] = await db
     .select({ id: members.id, email: members.email })
