@@ -259,7 +259,7 @@ const isActive = (i: number): boolean => i === activeIndex && activeIndex >= 0;
               the burger's height; Large is the wider header's. */}
           <div class="hdr-narrow ml-auto flex shrink-0 items-center gap-3">
             <a href={action.href} class:list={["btn shrink-0 whitespace-nowrap px-4 no-underline", action.variant]}>{action.label}</a>
-            <a href="/search" aria-label="Search" title="Search" class="flex h-11 w-11 shrink-0 items-center justify-center border border-[var(--border-control)] text-foreground no-underline">
+            <a href="/search" aria-label="Search" title="Search" class="hdr-bar-search flex h-11 w-11 shrink-0 items-center justify-center border border-[var(--border-control)] text-foreground no-underline">
               <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75" stroke="currentColor" stroke-width="1.5"></circle><path d="M13 13l5 5" stroke="currentColor" stroke-width="1.5"></path></svg>
             </a>
             <details class="group shrink-0">
@@ -303,6 +303,7 @@ const isActive = (i: number): boolean => i === activeIndex && activeIndex >= 0;
                     </a>
                   ))
                 }
+                <a href="/search" class="hdr-drawer-search flex min-h-[44px] items-center border-b border-border font-sans text-[1rem] text-foreground no-underline">Search</a>
                 {/* The account block is set as the menu above it: Source Sans
                     16px, 44px rows, the same hairline under each. */}
                 {
@@ -376,6 +377,19 @@ const isActive = (i: number): boolean => i === activeIndex && activeIndex >= 0;
   .hdr-nav .nav-current::after { top: max(calc(50% + 1.1em), 100%); }
   .hdr-cluster { column-gap: var(--hdr-gap); }
   .hdr-signin { font-size: var(--hdr-nav-size); }
+
+  /* The narrowest phones: the gap closes up, Search moves from the bar into
+     the drawer, and anything that still does not fit (large text) wraps. In em,
+     so it is 360px at the usual text size and arrives sooner with larger
+     text. */
+  .hdr .hdr-drawer-search { display: none; }
+  @media (max-width: 22.49em) {
+    .hdr { --hdr-gap: 16px; }
+    .hdr .hdr-bar-search { display: none; }
+    .hdr .hdr-drawer-search { display: flex; }
+    .hdr .hdr-row { flex-wrap: wrap; row-gap: 12px; }
+    .hdr .hdr-row > .hdr-narrow { flex-shrink: 1; flex-wrap: wrap; justify-content: flex-end; }
+  }
 
   @media (min-width: 800px) {
     .hdr .hdr-wide { display: flex; }
