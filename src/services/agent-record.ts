@@ -211,7 +211,10 @@ export async function recordAgentChange(
     let undo: UndoPlan | null = plan;
     if (undo && u?.after) undo = await u.after(actor, args, out, undo).catch(() => null);
     const { target, subjectId } = await agentTargetOf(tool, args, out, plan);
-    const people = await peopleTouched(args, out, undo ?? plan, before).catch((e) => (console.error("[agent-record] people not kept", tool, e), null));
+    // `others` is who else held a post when it was ended (agent-undo.ts):
+    // the call did not touch them.
+    const { others: _others, ...scanned } = (undo ?? plan ?? {}) as Record<string, unknown>;
+    const people = await peopleTouched(args, out, scanned, before).catch((e) => (console.error("[agent-record] people not kept", tool, e), null));
     await db.insert(agentChanges).values({
       kind: "change",
       keyId: key.id,
@@ -223,7 +226,7 @@ export async function recordAgentChange(
       subjectId,
       line: undo ? undoLine(undo) : null,
       // `changes` is empty for the previous version, which reads it on Undo.
-      undo: people ? { ...(undo ?? { kind: "people", changes: [] }), people } : undo,
+      undo: people?.length ? { ...(undo ?? { kind: "people", changes: [] }), people } : undo,
     });
   } catch (e) {
     console.error("[agent-record] change not recorded", tool, e);
@@ -365,8 +368,8 @@ export async function pruneAgentUndo(): Promise<number> {
   const old = lt(agentChanges.at, sql`now() - (${UNDO_DAYS} * interval '1 day')`);
   const cleared = await db
     .update(agentChanges)
-    .set({ undo: sql`CASE WHEN jsonb_exists(${agentChanges.undo}, 'people') THEN jsonb_build_object('kind', 'people', 'changes', '[]'::jsonb, 'people', ${agentChanges.undo} -> 'people') END`, line: null })
-    .where(and(isNotNull(agentChanges.undo), sql`${agentChanges.undo} ->> 'kind' is distinct from 'people'`, old))
+    .set({ undo: sql`CASE WHEN jsonb_array_length(${agentChanges.undo} -> 'people') > 0 THEN jsonb_build_object('kind', 'people', 'changes', '[]'::jsonb, 'people', ${agentChanges.undo} -> 'people') END`, line: null })
+    .where(and(isNotNull(agentChanges.undo), sql`(${agentChanges.undo} ->> 'kind' is distinct from 'people' or ${agentChanges.undo} -> 'people' = '[]'::jsonb)`, old))
     .returning({ id: agentChanges.id });
   await db.update(agentChanges).set({ request: null }).where(and(isNull(agentChanges.undo), isNull(agentChanges.subjectId), isNotNull(agentChanges.request), old));
   return cleared.length;

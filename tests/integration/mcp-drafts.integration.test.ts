@@ -329,6 +329,16 @@ describe.skipIf(!hasDb)("MCP draft tools (integration)", () => {
       }
     });
 
+    it("drops the words of a change that reached nobody after the 30 days", async () => {
+      const made = await keyFor(ed);
+      const record = await import("../../src/services/agent-record.js");
+      const id = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;
+      expect((await call(made.secret, "update_event_draft", { event_id: id, title: "Spring Seminar", request: "Retitle Ada's talk" })).isError).toBe(false);
+      await db.update(schema.agentChanges).set({ at: new Date(Date.now() - 31 * 86_400_000) });
+      await record.pruneAgentUndo();
+      expect((await db.select().from(schema.agentChanges)).map((r) => [r.request, r.undo])).toEqual([[null, null], [null, null]]);
+    });
+
     it("a draft-only save writes nothing once the event is published", async () => {
       const { updateEvent } = await import("../../src/services/events.js");
       const [live] = await db.insert(schema.events).values({ slug: "live", title: "Live", startsAt: new Date("2027-03-13T10:00:00Z"), published: true }).returning();
