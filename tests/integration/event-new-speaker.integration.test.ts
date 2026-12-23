@@ -81,6 +81,14 @@ describe.skipIf(!hasDb)("a new speaker from the event editor (integration)", () 
     expect(await byEmail("ada@example.org")).toEqual([]);
   });
 
+  it("makes nobody from an erased address, which stays a guest row", async () => {
+    const { emailFingerprint } = await import("../../src/services/member-erase.js");
+    await db.insert(schema.erasedPeople).values({ emailSha256: emailFingerprint("gone@example.org") });
+
+    expect(await speakers.addNewSpeaker(organiser, { name: "Gone Person", email: "gone@example.org" })).toEqual({ person: null });
+    expect(await byEmail("gone@example.org")).toEqual([]);
+  });
+
   it("counts every try, found or not, and over the limit answers a held address as an unknown one", async () => {
     const { LOOKUP_PER_HOUR } = await import("../../src/services/people-lookup.js");
     await db.insert(schema.members).values({ email: "ruth@example.org", firstName: "Ruth", lastName: "Adebayo" });
