@@ -8,8 +8,8 @@ import { claimCheckoutSession } from "../../../../services/stripe.js";
 // server-side (paid ✓), settles the contribution (idempotent with the webhook),
 // and on the FIRST claim gives this browser a grant to read what it just bought
 // (services/purchase-grant.ts). It signs nobody in, whoever the address on
-// Stripe's page belongs to (see `claimCheckoutSession`): the purchase email's
-// link sets the account's password. Replays and shared URLs settle nothing and
+// Stripe's page belongs to (see `claimCheckoutSession`): the account is reached by
+// its password, or by a link sent to its address. Replays and shared URLs settle nothing and
 // grant nothing.
 export const prerender = false;
 

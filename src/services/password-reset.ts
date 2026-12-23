@@ -15,6 +15,7 @@ import { hasCurrentMembership } from "./membership-check.js";
 import { clearAccountLimits, clearLimit, consume, isLimited } from "./rate-limit.js";
 import { serviceBlockFor } from "./email-suppression.js";
 import { SUPPRESSED_DETAIL } from "./ses.js";
+import { surelyNotSent } from "./email.js";
 import { sendSystemEmail } from "./system-emails.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
 
@@ -108,9 +109,8 @@ export async function requestPasswordReset(email: string, opts: { baseUrl: strin
 
 /**
  * Issue a set-password token for a member directly (no email, no existing-
- * credential requirement) — for flows that compose their own message: guest
- * purchases ("access your purchase anytime") and the switchover welcome
- * campaign. Returns the path to link to.
+ * credential requirement) for account messages that replace earlier links.
+ * Returns the path to link to.
  */
 export async function issueSetPasswordToken(memberId: string): Promise<string> {
   await db.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, memberId));
@@ -180,15 +180,33 @@ export async function issueWelcomeToken(memberId: string): Promise<string> {
   return `/welcome/${token}`;
 }
 
+/** A fresh welcome link beside whatever the member holds, for a send that ends
+ *  the older ones only once it has gone (`endWelcomeTokens`). */
+export async function addWelcomeToken(tx: Pick<typeof db, "insert">, memberId: string): Promise<{ id: string; token: string }> {
+  const token = randomBytes(32).toString("base64url");
+  const id = tokenId(token);
+  await tx.insert(passwordResetTokens).values({ id, memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE.welcome), purpose: "welcome" });
+  return { id, token };
+}
+
+/** After the email carrying `keptId` was sent, the welcome links made before it
+ *  end: never a password reset, nor a link asked for since. Held back instead,
+ *  the new one does. */
+export async function endWelcomeTokens(memberId: string, keptId: string, heldBack: boolean): Promise<void> {
+  // Compared in the database: a JavaScript date drops the microseconds.
+  const older = sql`${passwordResetTokens.createdAt} < (select created_at from password_reset_tokens where id = ${keptId})`;
+  await db.delete(passwordResetTokens).where(heldBack ? eq(passwordResetTokens.id, keptId) : and(eq(passwordResetTokens.memberId, memberId), eq(passwordResetTokens.purpose, "welcome"), older));
+}
+
 /** How many unexpired links of one kind a member can hold at once from the public doors. */
 const LIVE_LINKS_MAX = 5;
 
 /**
  * A further link for a member, added beside the ones they already hold. Used by
- * the public doors (`requestPasswordReset`, `resendWelcome`), where the person
- * asking is not known to be the member: every other unexpired link on the
- * account keeps working, and only a spent or expired link of the same kind is
- * cleared. At `LIVE_LINKS_MAX` live links of the kind nothing is added (null):
+ * the public doors, where the person asking is not known to be the member.
+ * Every other unexpired link on the account keeps working, and only a spent
+ * or expired link of the same kind is cleared. At `LIVE_LINKS_MAX` live links
+ * of the kind nothing is added (null):
  * the member already holds working ones. Whichever link is used first ends the
  * others (`resetPassword`).
  *
@@ -196,15 +214,23 @@ const LIVE_LINKS_MAX = 5;
  * concurrent requests cannot pass the cap, and `requireNoPassword` is judged
  * after any password was set rather than before.
  */
-async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome", opts: { requireNoPassword?: boolean } = {}): Promise<string | null> {
+async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome" | "set-password", opts: { requireNoPassword?: boolean } = {}): Promise<string | null> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${memberId}, 0))`);
-    if (opts.requireNoPassword) {
+    if (opts.requireNoPassword || purpose === "set-password") {
       const [cred] = await tx.select({ id: authCredentials.id }).from(authCredentials).where(and(eq(authCredentials.memberId, memberId), eq(authCredentials.type, "password"))).limit(1);
       if (cred) return null;
     }
     const ofKind = and(eq(passwordResetTokens.memberId, memberId), eq(passwordResetTokens.purpose, purpose))!;
     const live = and(isNull(passwordResetTokens.usedAt), gt(passwordResetTokens.expiresAt, sql`now()`))!;
+    if (purpose === "set-password") {
+      // A link they were sent to get in with. Not a `reset`: anybody can ask for
+      // one, or staff copy one, and it lasts an hour. Senders of these two drop
+      // the link when its email does not leave (`discardPasswordLink`).
+      const [held] = await tx.select({ id: passwordResetTokens.id }).from(passwordResetTokens)
+        .where(and(eq(passwordResetTokens.memberId, memberId), inArray(passwordResetTokens.purpose, ["welcome", "set-password"]), live)).limit(1);
+      if (held) return null;
+    }
     await tx.delete(passwordResetTokens).where(and(ofKind, not(live)));
     const held = await tx.select({ id: passwordResetTokens.id }).from(passwordResetTokens).where(and(ofKind, live));
     if (held.length >= LIVE_LINKS_MAX) return null;
@@ -212,6 +238,29 @@ async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome"
     await tx.insert(passwordResetTokens).values({ id: tokenId(token), memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE[purpose]), purpose });
     return token;
   });
+}
+
+/** End the one link at `path` (`/reset-password/<token>`, `/welcome/<token>`): its email did not leave. */
+export async function discardPasswordLink(path: string): Promise<void> {
+  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, tokenId(path.slice(path.lastIndexOf("/") + 1))));
+}
+
+/**
+ * A journal purchase emails a password link to a buyer who has no password and
+ * holds no link already sent to them. A link whose email did not leave is
+ * dropped, so their next purchase sends one.
+ */
+export async function sendPurchaseAccessLink(memberId: string, email: string, opts: { baseUrl: string }): Promise<void> {
+  const token = await addPublicLinkToken(memberId, "set-password");
+  if (!token) return;
+  const path = `/reset-password/${token}`;
+  let left = false;
+  try {
+    const { result } = await sendSystemEmail("purchase-access", email, { ctaUrl: `${opts.baseUrl}${path}` });
+    left = !surelyNotSent(result) && !(result.ok && result.withheld === true);
+  } finally {
+    if (!left) await discardPasswordLink(path);
+  }
 }
 
 /**
@@ -442,6 +491,7 @@ export async function resendWelcome(memberId: string, opts: { baseUrl: string })
     ctaUrl: `${opts.baseUrl}${path}`,
     needsTwoFactor: await mustSetUpTwoFactor(m.id),
   });
+  if (surelyNotSent(result)) await discardPasswordLink(path);
   return result.ok;
 }
 

@@ -72,6 +72,17 @@ export function normaliseRecipients(to: string | string[]): string[] {
 }
 
 /**
+ * True only when a failed send certainly did not leave. `transient` is not one:
+ * SES may accept a message and answer after our timeout, so the person can hold
+ * that email, and whatever it carries (a password link) has to keep working.
+ */
+export function surelyNotSent(result: SendResult): boolean {
+  if (result.ok) return false;
+  if (result.reason !== "error") return true;
+  return result.cause === "rejected" || result.cause === "throttled" || result.cause === "not_configured";
+}
+
+/**
  * Send one transactional email via SES. Never throws — returns a result the
  * caller can fold into its own outcome (delivery is best-effort; a caller logs
  * the communication only when this succeeds).

@@ -13,6 +13,7 @@
  */
 import { can, grantOf, reaches, type Capability, type Who } from "./capabilities.js";
 import type { MemberStatus } from "./member-status.js";
+import type { WelcomeFollowUp } from "./welcome-reminders.js";
 import { NOT_PLACED, type AttendedKind, type PeopleFilters, type StoredPeopleFilter } from "./people-filter.js";
 
 /** One row of the People list, as `queryPeople` builds it (the admin mirrors it
@@ -85,6 +86,9 @@ export type MemberRecord = {
   ukcpRegistered: boolean;
   /** Registered, and their renewal for the cycle just finished is not in. */
   ukcpRenewalOutstanding: boolean;
+  /** Sent the cut-over welcome: when, when reminded, and whether they have set
+   *  up (services/welcome-reminders.ts). Null when never sent it. */
+  welcome: WelcomeFollowUp | null;
   /** The FILING axis (design Rev B §37-38). */
   filingState: string | null;
   /** Where a free first year has got to: `freeYearStage` in lib/free-year.ts,
@@ -133,6 +137,7 @@ export const LIST_FIELD_ACCESS = {
   email: "person.basic",
   hasPhoto: "person.basic",
   onCommittee: "person.basic",
+  welcome: "person.membership",
   tier: "person.membership",
   tierName: "person.membership",
   tierPricePennies: "person.membership",
@@ -244,6 +249,7 @@ const FILTER_FIELD: Record<keyof PeopleFilters, ListField> = {
   attended: "lastAttended",
   attendedWithin: "lastAttended",
   ukcp: "ukcpRegistered",
+  welcome: "welcome",
   q: "name",
   place: "point",
 };

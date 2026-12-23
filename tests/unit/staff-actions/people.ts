@@ -28,7 +28,7 @@ export const PEOPLE_ACTIONS: Record<string, Record<string, Entry>> = {
   "member-merge": { countDuplicateGroups: "people.list read + person.records read", findDuplicateGroups: "people.list read", mergeMembers: "person.records edit" },
   "members": { setMemberRole: "person.signin edit", setMemberRoles: "person.signin edit",
     listNotes: "person.notes read", addNote: "person.notes edit", deleteNote: "person.notes edit", paymentsByMemberForAdmin: "person.payments read" },
-  "members-create": { createMember: "people.list edit" },
+  "members-create": { createMember: "people.list edit", createSpeakerContact: ["events part", { name: "Ada Nkemelu", email: "ada.nkemelu@example.org" }] },
   "members-history": { getMemberHistory: "record" },
   "members-list": { listMembers: "people.list part", listMembersForMap: "people.list read" },
   "members-photo": { uploadMemberPhoto: "person.basic edit", removeMemberPhoto: "person.basic edit", getMemberPhoto: "none" },

@@ -22,7 +22,6 @@ import {
   memberRoles,
   members,
   memberships,
-  appSettings,
   supervisionArrangements,
 } from "../db/schema/index.js";
 import { countOf } from "../lib/format.js";
@@ -158,11 +157,6 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
     headshotsOfPeople(ids, readsOf(actor)),
   ]);
 
-  // Read straight off the settings row rather than through getSettings(),
-  // which is superadmin-gated and reshapes the config for the Settings screen.
-  // Seeing the inventory is a people:write action, not an admin one.
-  const [cfg] = await db.select({ years: appSettings.retentionYears }).from(appSettings).limit(1);
-  const years = cfg?.years ?? 6;
   const mailchimp = await (await import("./mailchimp-sync.js")).mailchimpErasureApplies();
   // A customer id on the record, or only a subscription id on a membership row
   // (a customer that was nulled, or never stored): both mean Stripe holds them.
@@ -171,7 +165,7 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
     (await n(db.select({ n: count() }).from(memberships).where(and(inArray(memberships.memberId, ids), isNotNull(memberships.stripeSubscriptionId)))));
 
   const kept = [
-    ...keptLinks.map(({ kept: k }, i) => ({ label: countOf(linked[i]!, ...k.label), count: linked[i]!, reason: k.reason(years) })),
+    ...keptLinks.map(({ kept: k }, i) => ({ label: countOf(linked[i]!, ...k.label), count: linked[i]!, reason: k.reason })),
     // The one address we keep, and the office should be able to say why: it is
     // what stops us mailing someone who bounced or complained.
     { label: countOf(suppressed, "do-not-email record"), count: suppressed, reason: "The only thing that stops us emailing them again" },

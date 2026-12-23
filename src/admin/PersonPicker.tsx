@@ -41,6 +41,7 @@ export function PersonPicker({
   value,
   clearOnPick = false,
   onCreate,
+  createLabel,
   onClear,
   ariaLabel,
   placeholder,
@@ -56,6 +57,7 @@ export function PersonPicker({
   clearOnPick?: boolean;
   /** A typed name or address that matches nobody (see TypeAhead). */
   onCreate?: (text: string) => Promise<void> | void;
+  createLabel?: (text: string) => string;
   onClear?: () => void;
   ariaLabel: string;
   placeholder: string;
@@ -113,6 +115,7 @@ export function PersonPicker({
         initialValue={value?.name ?? ""}
         clearOnPick={clearOnPick}
         onCreate={onCreate}
+        createLabel={createLabel}
         onClear={onClear}
         ariaLabel={ariaLabel}
         placeholder={placeholder}

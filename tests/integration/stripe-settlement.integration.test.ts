@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
@@ -8,6 +8,13 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 // (re-delivered webhooks), the registration-fee → feePaid side-effect, and guest
 // materialisation can't be exercised with mocks — they need real rows + the
 // unique-ish update guard. Skipped when no test DB is reachable.
+
+// Off (the suite's own state) unless a test needs an email to leave.
+let emailLeaves = false;
+vi.mock("../../src/services/email.js", async (importActual) => {
+  const actual = await importActual<typeof import("../../src/services/email.js")>();
+  return { ...actual, sendEmail: async (msg: Parameters<typeof actual.sendEmail>[0]) => (emailLeaves ? ({ ok: true, id: "ses_test" } as const) : actual.sendEmail(msg)) };
+});
 
 const hasDb = await testDbAvailable();
 
@@ -93,7 +100,9 @@ describe.skipIf(!hasDb)("applySettlement (integration)", () => {
     const tokens = await db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, m.id));
     expect(tokens.map((t) => t.purpose)).toEqual(["welcome"]);
 
-    // The journal purchase still gets its set-password link.
+    // The journal purchase still gets its set-password link, kept once its email has left.
+    emailLeaves = true;
+    onTestFinished(() => void (emailLeaves = false));
     const article = await aContribution({ memberId: null, type: "article_purchase" });
     await applySettlement({ kind: "settle_contribution", contributionId: article.id, paymentIntentId: "pi_a", invoiceId: null, customerEmail: "reader@example.org", customerName: "A Reader" });
     const [reader] = await db.select().from(schema.members).where(eq(schema.members.email, "reader@example.org"));

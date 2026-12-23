@@ -15,6 +15,7 @@ import { recordAudit } from "./audit.js";
 import { assertCan, assertSection, ServiceError, type Actor } from "./authz.js";
 import { welcomeListingLine } from "./directory-eligibility.js";
 import { staffToNotify } from "./staff-notifications.js";
+import { surelyNotSent } from "./email.js";
 import { sendSystemEmail } from "./system-emails.js";
 
 /**
@@ -557,12 +558,13 @@ export async function approveFreeYear(actor: Actor, memberId: string, now: Date 
   // that offers a free year may be one the register excludes.
   // A contact who applied online has no password yet, so their button sets one
   // (`accountPathFor`).
-  const { accountPathFor } = await import("./password-reset.js");
-  const account = await accountPathFor(memberId).catch(() => ({ path: "/account" }));
-  await sendSystemEmail("membership-welcome", row.email, {
+  const { accountPathFor, discardPasswordLink } = await import("./password-reset.js");
+  const account = await accountPathFor(memberId).catch(() => ({ path: "/account", setsPassword: false }));
+  const welcomed = await sendSystemEmail("membership-welcome", row.email, {
     vars: { first_name: row.firstName, listing: await welcomeListingLine(memberId) },
     ctaUrl: `${baseUrl()}${account.path}`,
-  }).catch(() => {});
+  }).catch(() => null);
+  if (account.setsPassword && (!welcomed || surelyNotSent(welcomed.result))) await discardPasswordLink(account.path);
 
   return {
     membershipId: row.membershipId,

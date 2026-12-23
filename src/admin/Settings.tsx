@@ -95,7 +95,6 @@ export function Settings() {
             value={s.records.retentionYears}
             unit="years"
             onChange={(n) => setSettings((c) => (c ? { ...c, records: { ...c.records, retentionYears: n } } : c))}
-            hint="The erase dialog states this number to members as fact."
           />
         </div>
       </Section>
