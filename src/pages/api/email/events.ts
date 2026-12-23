@@ -19,7 +19,8 @@ type SesNotification = {
   eventType?: string;
   notificationType?: string;
   mail?: { messageId?: string };
-  bounce?: { bounceType?: string };
+  bounce?: { bounceType?: string; bouncedRecipients?: { emailAddress?: string }[] };
+  complaint?: { complainedRecipients?: { emailAddress?: string }[] };
 };
 
 export const POST: APIRoute = async ({ request }) => {
@@ -74,6 +75,7 @@ export const POST: APIRoute = async ({ request }) => {
       eventType: ev.eventType ?? ev.notificationType ?? "",
       messageId: ev.mail?.messageId,
       bounceType: ev.bounce?.bounceType,
+      recipients: (ev.bounce?.bouncedRecipients ?? ev.complaint?.complainedRecipients)?.flatMap((r) => (r.emailAddress ? [r.emailAddress] : [])),
     });
     return new Response("ok");
   }

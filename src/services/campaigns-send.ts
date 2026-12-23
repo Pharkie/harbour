@@ -632,7 +632,7 @@ export async function drainCampaign(campaignId: string, opts: { clock?: Clock } 
         viewUrl,
         cref: camp.id, // outbound links carry ?cref=<campaignId> for conversion attribution
       });
-      return sendSes({ to: r.email, subject: camp.subject, text: rendered.text, html: rendered.html, ...(from ? { from } : {}) });
+      return sendSes({ bulk: true, to: r.email, subject: camp.subject, text: rendered.text, html: rendered.html, ...(from ? { from } : {}) });
     },
     // 🛑 THE MEMBER'S TIMELINE ROW IS WRITTEN HERE, ONCE SES HAS ACCEPTED THE
     // MESSAGE, and never in `claim`: the claim is taken before the send, and a

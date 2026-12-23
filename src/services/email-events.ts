@@ -1,7 +1,8 @@
 import { eq } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { emailRecipients, emailSuppressions } from "../db/schema/index.js";
+import { emailRecipients } from "../db/schema/index.js";
+import { recordOwnFailure } from "./email-suppression.js";
 
 // SES delivery events → per-recipient status. Positive events upgrade only
 // (never downgrade clicked→delivered); bounce/complaint are terminal and also
@@ -51,7 +52,8 @@ export function mapSesEvent(eventType: string, bounceType?: string): { status: R
   }
 }
 
-export type SesEvent = { eventType: string; messageId?: string; bounceType?: string };
+/** `recipients` are the addresses SES names on a bounce or complaint. */
+export type SesEvent = { eventType: string; messageId?: string; bounceType?: string; recipients?: string[] };
 
 /** Apply one SES event to the recipient(s) with that provider message id. */
 export async function applySesEvent(ev: SesEvent): Promise<{ updated: number }> {
@@ -70,8 +72,12 @@ export async function applySesEvent(ev: SesEvent): Promise<{ updated: number }> 
       .set({ status: next, lastEventAt: now, ...(m.status === "clicked" ? { clickedAt: now } : {}) })
       .where(eq(emailRecipients.id, r.id));
     updated += 1;
-    if (m.suppress) {
-      await db.insert(emailSuppressions).values({ email: r.email, reason: m.suppress }).onConflictDoNothing();
+  }
+  if (m.suppress) {
+    // A campaign's address is its recipient row's. A service email has no row,
+    // so it is the address SES names.
+    for (const email of rows.length ? rows.map((r) => r.email) : (ev.recipients ?? [])) {
+      await recordOwnFailure(email, m.suppress);
     }
   }
   return { updated };

@@ -137,6 +137,58 @@ describe.skipIf(!hasDb)("the do-not-email list (integration)", () => {
     expect(sent).toEqual([]);
   });
 
+  // ── an old Mailchimp bounce ───────────────────────────────────────────────
+
+  const OLD = "old.bounce@example.org";
+  const oldId = "00000000-0000-0000-0000-00000000f604";
+  const aMailchimpBounce = async () => {
+    await db.insert(schema.members).values({ id: oldId, email: OLD, fullName: "Olive Old", firstName: "Olive", lastName: "Old" });
+    await mailchimpCleans();
+  };
+  const mailchimpCleans = async () => {
+    const { applyMailchimpEvent } = await import("../../src/services/mailchimp-sync.js");
+    await applyMailchimpEvent({ type: "cleaned", data: { email: OLD, reason: "hard" } });
+  };
+  const rowsOfOld = async () => {
+    const { eq } = await import("drizzle-orm");
+    return db.select({ reason: schema.emailSuppressions.reason, detail: schema.emailSuppressions.detail }).from(schema.emailSuppressions).where(eq(schema.emailSuppressions.email, OLD));
+  };
+  const serviceSend = () => email.sendEmail({ to: OLD, subject: "Your receipt", text: "Thank you" });
+
+  it("sends service email to an address only Mailchimp gave up on, and bulk email skips it", async () => {
+    await aMailchimpBounce();
+    expect(await serviceSend()).toMatchObject({ ok: true });
+    const { sendSes, SUPPRESSED_DETAIL } = await import("../../src/services/ses.js");
+    expect(await sendSes({ to: OLD, subject: "News", text: "News", bulk: true })).toMatchObject({ ok: false, detail: SUPPRESSED_DETAIL });
+    expect(sent).toEqual([[OLD]]);
+    const { directMessageTarget } = await import("../../src/services/communications.js");
+    expect((await directMessageTarget(admin, oldId))?.suppressed).toBeNull();
+  });
+
+  it("lets Harbour's own permanent bounce replace the Mailchimp row, and keeps it", async () => {
+    await aMailchimpBounce();
+    const { applySesEvent } = await import("../../src/services/email-events.js");
+    await applySesEvent({ eventType: "Bounce", bounceType: "Permanent", messageId: "a-reset", recipients: [OLD] });
+    expect(await rowsOfOld()).toEqual([{ reason: "bounce", detail: null }]);
+    await mailchimpCleans();
+    expect(await rowsOfOld()).toEqual([{ reason: "bounce", detail: null }]);
+    expect(await serviceSend()).toMatchObject({ ok: false });
+    expect(sent).toEqual([]);
+  });
+
+  it("keeps a row added by hand, and a complaint, over a later Mailchimp event", async () => {
+    await aMailchimpBounce();
+    const { applySesEvent } = await import("../../src/services/email-events.js");
+    await applySesEvent({ eventType: "Complaint", messageId: "a-receipt", recipients: [OLD] });
+    await mailchimpCleans();
+    expect(await rowsOfOld()).toEqual([{ reason: "complaint", detail: null }]);
+    const { eq } = await import("drizzle-orm");
+    await db.update(schema.emailSuppressions).set({ reason: "manual", detail: null }).where(eq(schema.emailSuppressions.email, OLD));
+    await applySesEvent({ eventType: "Bounce", bounceType: "Permanent", messageId: "another", recipients: [OLD] });
+    expect(await rowsOfOld()).toEqual([{ reason: "manual", detail: null }]);
+    expect(await serviceSend()).toMatchObject({ ok: false });
+  });
+
   // ── the other routes ──────────────────────────────────────────────────────
 
   it("fails a campaign recipient listed after the send was queued, and sends the rest", async () => {

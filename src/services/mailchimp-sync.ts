@@ -4,6 +4,7 @@ import { db, withDatabaseSessionLock } from "../db/client.js";
 import { emailSuppressions, mailchimpCampaigns, memberCommunications, memberNotes, members } from "../db/schema/index.js";
 import { consentingPeople, mailableSharedViews } from "./campaigns.js";
 import { audienceForMembers } from "./campaigns-audience.js";
+import { MAILCHIMP_CLEANED } from "../lib/suppression.js";
 import { extensionConfig, extensionLive, recordExtensionSync } from "./extensions.js";
 import { accountBillableContacts, archiveMember, audienceStats, campaignRecipients, deleteMemberPermanently, isMailchimpConfigured, listAudienceEmails, listSentCampaigns, MAILCHIMP_PLAN_LIMIT, planHeadroom, setMemberTags, upsertMember, verifyAudience } from "./mailchimp.js";
 
@@ -396,7 +397,7 @@ export async function applyMailchimpEvent(e: MailchimpWebhookEvent): Promise<{ a
       // anyone's preferences.
       await db
         .insert(emailSuppressions)
-        .values({ email, reason: "bounce", detail: `Mailchimp cleaned${e.data?.reason ? `: ${e.data.reason}` : ""}` })
+        .values({ email, reason: "bounce", detail: `${MAILCHIMP_CLEANED}${e.data?.reason ? `: ${e.data.reason}` : ""}` })
         .onConflictDoNothing();
       return { applied: "suppressed" };
     }
@@ -764,7 +765,7 @@ export async function reconcileMailchimpOptOuts(audienceId: string, opts: { comm
       if (r.action === "suppress") {
         await db
           .insert(emailSuppressions)
-          .values({ email: r.email, reason: "bounce", detail: "Mailchimp cleaned (historical, imported at reconciliation)" })
+          .values({ email: r.email, reason: "bounce", detail: `${MAILCHIMP_CLEANED} (historical, imported at reconciliation)` })
           .onConflictDoNothing();
       } else {
         await optOutCategory(person.id, "newsletter");

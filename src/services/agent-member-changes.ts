@@ -2,7 +2,7 @@
 import { and, asc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { auditLog, emailSuppressions, memberships, membershipTiers, memberWorkLocations, members } from "../db/schema/index.js";
+import { auditLog, memberships, membershipTiers, memberWorkLocations, members } from "../db/schema/index.js";
 import { addressMessage } from "../lib/address-messages.js";
 import { ACCESS_OPTIONS } from "../lib/directory-fields.js";
 import { emailCategoryLabel, isMemberSelectable, MEMBER_EMAIL_CATEGORIES } from "../lib/email-prefs.js";
@@ -21,6 +21,7 @@ import { countRead, personOf } from "./agent-people-changes.js";
 import { recordAudit } from "./audit.js";
 import { can } from "../lib/capabilities.js";
 import { listedBecause } from "../lib/suppression.js";
+import { serviceBlockFor } from "./email-suppression.js";
 import { assertCan, assertSection, ServiceError, type Actor } from "./authz.js";
 import { currentMembershipFirst } from "./membership-check.js";
 
@@ -519,7 +520,7 @@ export async function assertMessage(actor: Actor, memberId: string, body: Record
   const person = await onFile(actor, memberId);
   if (person.filingState === "archived") throw new ServiceError("invalid", "This record is archived. Reinstate it before writing to them.");
   if (!person.email) throw new ServiceError("invalid", "This person has no email address.");
-  const [suppressed] = await db.select({ reason: emailSuppressions.reason }).from(emailSuppressions).where(eq(emailSuppressions.email, person.email)).limit(1);
+  const suppressed = await serviceBlockFor(person.email);
   if (suppressed) throw new ServiceError("invalid", `Their address ${listedBecause(suppressed.reason, "the Society's")}, so nothing may be sent to it.`);
   await assertMailable(memberId);
   return { person, from, subject, message };

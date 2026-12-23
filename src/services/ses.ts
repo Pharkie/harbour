@@ -65,7 +65,9 @@ export const isSendingEnabled = (): boolean => SENDING_ENABLED && emailModeRefus
 /** A file sent with the message: an event's feedback report (services/event-feedback-report.ts). */
 export type EmailAttachment = { filename: string; contentType: string; content: Uint8Array };
 
-export type SesMessage = { to: string | string[]; subject: string; text: string; html?: string; replyTo?: string; from?: string; attachments?: EmailAttachment[] };
+export type SesMessage = { to: string | string[]; subject: string; text: string; html?: string; replyTo?: string; from?: string; attachments?: EmailAttachment[];
+  /** A campaign: it skips every listed address, a Mailchimp-only one included. */
+  bulk?: boolean };
 
 /**
  * Why a send did not happen and, for a bulk send, whether trying again can help.
@@ -190,7 +192,7 @@ export async function sendSes(msg: SesMessage): Promise<SesResult> {
     // 🛑 THE DO-NOT-EMAIL LIST, FOR EVERY SEND. Inside the `try` like the staff
     // lookup: a database that cannot answer is never a send to everyone.
     const { blockedAmong } = await import("./email-suppression.js");
-    const blocked = await blockedAmong(to);
+    const blocked = await blockedAmong(to, { bulk: msg.bulk });
     const dropped = to.filter((a) => blocked.has(a.trim().toLowerCase()));
     if (blocked.size > 0) {
       to = to.filter((a) => !blocked.has(a.trim().toLowerCase()));

@@ -81,9 +81,9 @@ export type PaymentEmailRetry =
  * the webhook over a mail fault risks Stripe disabling the endpoint during the
  * very outage the retries exist for.
  *
- * 🛑 ONLY A TRANSIENT FAULT, AND NEVER A REFUSAL. A refused address (the
- * do-not-email list, or SES rejecting the message) will be refused again, so
- * staff are told instead. `not_configured` is the beta's ordinary state (email
+ * 🛑 NEVER FOR A LISTED ADDRESS. The do-not-email list will refuse it again, so
+ * staff are told instead. Every other failure is retried, an SES refusal
+ * included: a bad key or paused sending is put right within minutes. `not_configured` is the beta's ordinary state (email
  * dormant until the SES keys are set), and queueing it would fill the queue with
  * sends that cannot happen; the claim is released and the next real delivery
  * tries again.
@@ -96,9 +96,9 @@ const inRetryJob = new AsyncLocalStorage<Attempt>();
 
 async function afterFailedSend(args: { memberId: string; kind: string; retry?: PaymentEmailRetry }, subject: string, result: Extract<SendResult, { ok: false }>): Promise<void> {
   if (result.reason !== "error") return;
-  const refused = result.cause === "rejected";
-  if (!refused) {
-    const job = inRetryJob.getStore();
+  const listed = result.detail === SUPPRESSED_DETAIL;
+  const job = inRetryJob.getStore();
+  if (!listed) {
     if (job && !job.lastAttempt) throw new Error(`payment email ${args.kind}: ${result.detail ?? "send failed"}`);
     if (!job) {
       if (!args.retry) return;
@@ -112,7 +112,10 @@ async function afterFailedSend(args: { memberId: string; kind: string; retry?: P
       return;
     }
   }
-  await tellStaffUnsent(args.memberId, args.kind, subject, result.detail === SUPPRESSED_DETAIL ? "their address is on the do-not-email list" : refused ? "the email service refused it" : "every attempt to send it failed");
+  await tellStaffUnsent(args.memberId, args.kind, subject, listed ? "their address is on the do-not-email list" : "every attempt to send it failed");
+  // The job's last attempt fails too, so monitoring counts it: the notice above
+  // goes by the same email service and may not arrive.
+  if (job && !listed) throw new Error(`payment email ${args.kind}: ${result.detail ?? "send failed"}`);
 }
 
 /** Once per email: the success page and Stripe's redelivery both ask. */
@@ -130,7 +133,7 @@ async function tellStaffUnsent(memberId: string, kind: string, subject: string, 
 
 /** The job body: re-run the send that failed. Exported for the runner and for
  *  the tests — the queue itself is a no-op under vitest (services/jobs.ts).
- *  Throws while the send still fails and the job has attempts left. */
+ *  Throws while the send still fails, the last attempt included. */
 export async function runPaymentEmailRetry(retry: PaymentEmailRetry, attempt: Attempt = { lastAttempt: false }): Promise<Outcome> {
   return inRetryJob.run(attempt, () => resend(retry));
 }
@@ -163,7 +166,7 @@ async function resend(retry: PaymentEmailRetry): Promise<Outcome> {
  * between claim and send; `sendSystemEmail` resolves them again, which is one
  * extra read of the override table.
  *
- * `retry` is what a TRANSIENT failure is re-tried with (see `afterFailedSend`).
+ * `retry` is what a failure is re-tried with (see `afterFailedSend`).
  */
 async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKey; kind: string; vars: Record<string, string>; ctaUrl?: string | null; retry?: PaymentEmailRetry }): Promise<Outcome> {
   const { subject, email } = await resolveSystemEmail(args.key, { vars: args.vars, ctaUrl: args.ctaUrl });

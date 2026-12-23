@@ -13,7 +13,7 @@ import { hashPassword } from "./auth.js";
 import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
 import { hasCurrentMembership } from "./membership-check.js";
 import { clearAccountLimits, clearLimit, consume } from "./rate-limit.js";
-import { suppressionReasonFor } from "./email-suppression.js";
+import { serviceBlockFor } from "./email-suppression.js";
 import { SUPPRESSED_DETAIL } from "./ses.js";
 import { sendSystemEmail } from "./system-emails.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
@@ -290,7 +290,7 @@ export async function emailSignInLink(
   });
   const withheld = result.ok && result.withheld === true;
   const emailed = result.ok && !withheld;
-  const suppressed = !result.ok && result.detail === SUPPRESSED_DETAIL ? await suppressionReasonFor(m.email) : null;
+  const suppressed = !result.ok && result.detail === SUPPRESSED_DETAIL ? (await serviceBlockFor(m.email))?.reason ?? null : null;
   // 🛑 The older links die only once a new one has really left: a failed or
   // withheld send must not destroy a live welcome link in the member's inbox,
   // and its own unsent token is no use to anyone.
