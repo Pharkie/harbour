@@ -5,6 +5,7 @@ import { db } from "../db/client.js";
 import { auditLog, members, membershipTiers, memberships } from "../db/schema/index.js";
 import { recordAuditIn } from "./audit.js";
 import { isEmailConfigured } from "./email.js";
+import { type RefusedEmail, tellStaffRefused } from "./refused-email-notice.js";
 import { deliverReminder, unsent } from "./renewal-reminders.js";
 import { cancelMandateForLapsedMembership, hasStripePaymentAhead } from "./stripe-mandates.js";
 import { isStripeConfigured } from "./stripe.js";
@@ -143,6 +144,8 @@ export type LapseNoticeResult = {
   sent: number;
   /** Attempted, and the sender rejected it. No row written for these. */
   failed: number;
+  /** Of those failed, how many the do-not-email list refused: staff are told. */
+  refused?: number;
   /** Owed a notice but never attempted, because email is dormant. */
   skipped: number;
   /** The first sender error of the run, so a log line carries a cause and not
@@ -213,6 +216,7 @@ export async function notifyLapsed(lapsed: Candidate[]): Promise<LapseNoticeResu
   let sent = 0;
   let failed = 0;
   let firstError: string | undefined;
+  const refused: RefusedEmail[] = [];
   for (const d of due) {
     // `deliverReminder` writes the row only on a successful send, so a row here
     // is an email somebody received.
@@ -220,13 +224,15 @@ export async function notifyLapsed(lapsed: Candidate[]): Promise<LapseNoticeResu
     if (outcome.ok) sent += 1;
     else {
       failed += 1;
-      firstError ??= outcome.error;
+      if (outcome.refused) refused.push(outcome.refused);
+      else firstError ??= outcome.error;
     }
   }
   // One line for the batch, carrying the first cause: a line per failure hides
   // the count in the noise.
-  if (failed > 0) console.error(`[lapse] ${failed} of ${due.length} membership-ended notices were rejected by the sender — first was "${firstError}"`);
-  return { emailLive: true, due: due.length, sent, failed, skipped: 0, ...(firstError ? { firstError } : {}) };
+  if (failed > 0) console.error(`[lapse] ${failed} of ${due.length} membership-ended notices were rejected by the sender — first was "${firstError ?? "on the do-not-email list"}"`);
+  await tellStaffRefused({ one: "A renewal email couldn’t be sent", many: "Renewal emails couldn’t be sent" }, refused);
+  return { emailLive: true, due: due.length, sent, failed, skipped: 0, ...(firstError ? { firstError } : {}), ...(refused.length ? { refused: refused.length } : {}) };
 }
 
 /**
@@ -418,9 +424,10 @@ async function recentlyLapsed(now: Date, lapsedIds: string[]): Promise<Candidate
 }
 
 /**
- * The lapse job's run, for the queue: throws when a notice was refused, so the
- * job ends `failed` and monitor-daily's nightly-jobs check pages. The refused
- * notice is sent by the retry or the next night's run (`recentlyLapsed`).
+ * The lapse job's run, for the queue: throws when a notice failed, so the job
+ * ends `failed` and monitor-daily's nightly-jobs check pages. That notice is
+ * sent by the retry or the next night's run (`recentlyLapsed`). One the
+ * do-not-email list refused does not fail the job: staff have been told.
  */
 export async function runLapseJob(opts: Parameters<typeof runLapseMemberships>[0] = {}): Promise<string> {
   // A paid renewal moves a waiting tier change before the lapse run looks at the
@@ -432,7 +439,7 @@ export async function runLapseJob(opts: Parameters<typeof runLapseMemberships>[0
   const movesNote = applied || dropped ? ` · tier moves ${applied} applied, ${dropped} dropped` : "";
   if (r.ranWhileDormant) return `skipped: billing is not configured${movesNote}`;
   const summary = `${r.lapsed} lapsed · ${describeLapseNotices(r.notice)}${movesNote}`;
-  if (r.notice.failed > 0) throw new Error(`[lapse] ${summary} (first refusal: ${r.notice.firstError ?? "unknown"})`);
+  if (r.notice.failed > (r.notice.refused ?? 0)) throw new Error(`[lapse] ${summary} (first refusal: ${r.notice.firstError ?? "unknown"})`);
   return summary;
 }
 

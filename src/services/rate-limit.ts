@@ -1,4 +1,4 @@
-import { and, eq, inArray, like, sql } from "drizzle-orm";
+import { and, eq, inArray, like, notLike, or, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { rateLimits } from "../db/schema/index.js";
@@ -68,9 +68,14 @@ export async function refund(key: string): Promise<void> {
   }
 }
 
-/** The longest window any caller uses is a day (welcome-resend); a row whose
- *  window started two days ago counts for nothing. */
+/** The longest window a caller uses is a day (welcome-resend), the yearly keys
+ *  below apart; a row whose window started two days ago counts for nothing. */
 const PRUNE_AFTER_SECONDS = 2 * 24 * 3600;
+
+/** A key starting with this holds its window for a year
+ *  (services/refused-email-notice.ts), so the prune keeps it that long. */
+export const YEARLY_KEY = "yearly:";
+export const YEAR_SECONDS = 366 * 24 * 3600;
 
 /** Delete the counters whose window has long expired, for the daily
  *  housekeeping: the per-IP keys (the directory's above all) add a row per
@@ -78,7 +83,8 @@ const PRUNE_AFTER_SECONDS = 2 * 24 * 3600;
  *  number deleted. Throws, unlike the calls above: a sweep that fails should
  *  fail its job. */
 export async function pruneExpiredLimits(): Promise<number> {
-  const gone = await db.delete(rateLimits).where(expired(PRUNE_AFTER_SECONDS)).returning({ key: rateLimits.key });
+  const done = or(and(expired(PRUNE_AFTER_SECONDS), notLike(rateLimits.key, `${YEARLY_KEY}%`)), expired(YEAR_SECONDS));
+  const gone = await db.delete(rateLimits).where(done).returning({ key: rateLimits.key });
   return gone.length;
 }
 
