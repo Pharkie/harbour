@@ -303,4 +303,32 @@ describe.skipIf(!hasDb)("the do-not-email list (integration)", () => {
     await enquiry(route.POST, { id: ev!.id });
     expect(sent).toEqual([["orla@example.org"], [OFFICE_EMAIL.toLowerCase()]]);
   });
+
+  it("sends the cut-over welcome past a Mailchimp-only failure, once, and never past our own", async () => {
+    const onboarding = await import("../../src/services/onboarding.js");
+    const [tier] = await db.insert(schema.membershipTiers).values({ slug: "uk", name: "UK", pricePennies: 5000, billingInterval: "year" }).returning();
+    const addresses = ["old@example.org", "bounced@example.org", "complained@example.org", "both@example.org"];
+    for (const address of addresses) {
+      const [m] = await db.insert(schema.members).values({ email: address, firstName: address.split("@")[0]!, lastName: "Test" }).returning();
+      await db.insert(schema.memberships).values({ memberId: m!.id, tierId: tier!.id, status: "active" });
+    }
+    await db.insert(schema.emailSuppressions).values([
+      { email: "old@example.org", reason: "bounce", detail: "Mailchimp cleaned (import)" },
+      { email: "bounced@example.org", reason: "bounce" },
+      { email: "complained@example.org", reason: "complaint" },
+      { email: "both@example.org", reason: "bounce", detail: "Mailchimp cleaned (import)" },
+      { email: "Both@example.org", reason: "bounce" },
+    ]);
+
+    const { wave, misses } = await onboarding.welcomeWave({ only: addresses });
+    expect(wave.map((c) => c.email)).toEqual(["old@example.org"]);
+    expect(misses).toEqual(addresses.slice(1).map((address) => ({ email: address, reason: "suppressed" })));
+
+    expect(await onboarding.runWelcomeSend()).toMatchObject({ due: 1, sent: 1, failed: 0 });
+    expect(await onboarding.runWelcomeSend()).toMatchObject({ due: 0, sent: 0 });
+    expect(sent).toEqual([["old@example.org"]]);
+    // Bulk email still skips it.
+    expect(await email.sendEmail({ to: "old@example.org", subject: "News", text: "News", bulk: true })).toMatchObject({ ok: false });
+    expect(sent).toHaveLength(1);
+  });
 });

@@ -15,8 +15,9 @@ import { MAILCHIMP_CLEANED, stopsServiceEmail, type SuppressionReason } from "..
 const clean = (address: string): string => address.trim().toLowerCase();
 
 /** Addresses still written to although they are listed (lib/email-despite.ts).
- *  Campaigns and the welcome leave listed addresses out of their audiences
- *  before this is asked, so it does not put anyone back there. */
+ *  Campaigns leave listed addresses out of their audience, and the welcome
+ *  leaves out those `serviceBlockFor` names, before this is asked, so it does
+ *  not put anyone back in either. */
 function allowedAnyway(): Set<string> {
   return new Set(parseDespite(env("EMAIL_DESPITE_SUPPRESSION")).hashes);
 }
