@@ -186,7 +186,10 @@ const ogImageAbs = shareImage.startsWith("http") ? shareImage : new URL(shareIma
     <Analytics />
     <slot name="head" />
   </head>
-  <body class="flex min-h-screen flex-col">
+  <body class="flex min-h-screen flex-col wrap-break-word">
+    {/* `wrap-break-word`: a word wider than its line (large text on a phone)
+        breaks instead of pushing the page sideways. A grid or flex column
+        needs `wrap-anywhere` too: this does not shrink one. */}
     {/* Keyboard-first (docs/keyboard.md): first Tab stop jumps past the chrome. */}
     <a
       href="#main"

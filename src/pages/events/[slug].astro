@@ -314,7 +314,7 @@ const call = event && !isPast ? await publicCallForEvent(event.id) : null;
           <div class="px-5 py-9 md:px-8 lg:pl-12 lg:pr-11 lg:py-12">
           {/* The facts, as About's are: each term in 600 beside its detail, in
               the body's type (ds/patterns.html). */}
-          <dl class="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-body leading-[1.6] sm:gap-x-10">
+          <dl class="grid wrap-anywhere grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-body leading-[1.6] sm:gap-x-10">
             <dt class="font-semibold text-foreground">Date</dt>
             <dd class="m-0 text-foreground">{eventDays(event.startsAt, event.endsAt)}</dd>
             <dt class="font-semibold text-foreground">Time</dt>
