@@ -213,6 +213,29 @@ describe.skipIf(!hasDb)("a contact joining online (integration)", () => {
     expect(await answer(first.memberId)).toEqual([true, false]);
   });
 
+  it("a ticked box, retried empty, is a no once paid", async () => {
+    const first = await signedOut("changed.mind@example.org", true);
+    if (!first.ok) throw new Error(first.reason);
+    await signedOut("changed.mind@example.org", false);
+    expect(await answer(first.memberId)).toEqual([true, false]);
+
+    await pay();
+    expect(await answer(first.memberId)).toEqual([false, true]);
+  });
+
+  it("a paid tick is dated and sourced, and an answer given another way is left alone", async () => {
+    const first = await signedOut("kept@example.org", true);
+    if (!first.ok) throw new Error(first.reason);
+    await pay();
+    const [m] = await db.select().from(schema.members).where(eq(schema.members.id, first.memberId));
+    expect([m!.marketingOptInSource, m!.marketingOptInAt !== null]).toEqual(["join", true]);
+
+    const [other] = await db.insert(schema.members).values({ email: "said.yes@example.org", firstName: "Imogen", lastName: "Ashworth", filingState: "contact", marketingOptIn: true, marketingOptInSource: "mailing-list:home", marketingOptInAt: new Date() }).returning();
+    await signedOut("said.yes@example.org", false);
+    await pay();
+    expect(await answer(other!.id)).toEqual([true, false]);
+  });
+
   it("anybody who can sign in, or has a membership behind them, is still asked to", async () => {
     const withPassword = await aContact("has.a.password@example.org");
     await db.insert(schema.authCredentials).values({ memberId: withPassword.id, type: "password", hashedPassword: auth.hashPassword(PASSWORD) });

@@ -1,9 +1,9 @@
-import { and, eq, isNull, ne, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { members, memberEmailPrefs } from "../db/schema/index.js";
 import { UUID_RE } from "../lib/ids.js";
-import { allSubscribed, EMAIL_CATEGORIES, followedSubscription, isEmailCategory, optInKey, isMemberSelectable, MEMBER_EMAIL_CATEGORIES, type EmailCategory } from "../lib/email-prefs.js";
+import { SOURCE_UNPROVEN_JOIN, allSubscribed, EMAIL_CATEGORIES, followedSubscription, isEmailCategory, optInKey, isMemberSelectable, MEMBER_EMAIL_CATEGORIES, type EmailCategory } from "../lib/email-prefs.js";
 
 // 🛑 THE WRITE PATHS ITERATE THE MEMBER-FACING LIST, NOT EVERY KEY. These
 // forms post every switch they DREW and the services treat an absent key as
@@ -139,14 +139,19 @@ export async function setRejoinMarketing(memberId: string, optIn: boolean): Prom
 
 /**
  * A signed-out joiner's marketing box, recorded only once the payment or the
- * emailed link has proved it: a tick as consent, an empty box as a no. It never
- * overturns a yes or a no already recorded.
+ * emailed link has proved it: a tick as consent, an empty box as a no. The only
+ * answer it overturns is the tick that same unfinished join stored
+ * (`SOURCE_UNPROVEN_JOIN`), never one given any other way.
  */
 export async function setJoinMarketing(memberId: string, optIn: boolean, now: Date): Promise<void> {
   const written = await db
     .update(members)
-    .set(optIn ? { marketingOptIn: true, marketingOptInAt: now, marketingOptInSource: "join" } : { unsubscribedAt: now })
-    .where(and(eq(members.id, memberId), isNull(members.deletedAt), ne(members.filingState, "archived"), eq(members.marketingOptIn, false), isNull(members.unsubscribedAt)))
+    .set(
+      optIn
+        ? { marketingOptIn: true, marketingOptInAt: now, marketingOptInSource: "join" }
+        : { marketingOptIn: false, unsubscribedAt: now, marketingOptInSource: sql`nullif(${members.marketingOptInSource}, ${SOURCE_UNPROVEN_JOIN})` },
+    )
+    .where(and(eq(members.id, memberId), isNull(members.deletedAt), ne(members.filingState, "archived"), or(eq(members.marketingOptIn, false), eq(members.marketingOptInSource, SOURCE_UNPROVEN_JOIN)), isNull(members.unsubscribedAt)))
     .returning({ id: members.id });
   if (written.length > 0) await mirrorConsent(memberId);
 }

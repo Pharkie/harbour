@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { members } from "../db/schema/index.js";
 import { baseUrl } from "../lib/env.js";
+import { SOURCE_UNPROVEN_JOIN } from "../lib/email-prefs.js";
 import { restoreNewsletter } from "./email-prefs.js";
 import { newsletterSql } from "./people-facets.js";
 import { consume } from "./rate-limit.js";
@@ -67,8 +68,9 @@ export async function subscribeToMailingList(input: SignupInput): Promise<Subscr
 
   // Marketing on with the Newsletter switch off is not on the list: they are
   // asking to get it again.
-  const [existing] = await db.select({ onNewsletter: newsletterSql() }).from(members).where(eq(members.email, email)).limit(1);
-  if (existing?.onNewsletter) return { ok: true };
+  // Nor is a tick from a join never paid for: this form proves it.
+  const [existing] = await db.select({ onNewsletter: newsletterSql(), source: members.marketingOptInSource }).from(members).where(eq(members.email, email)).limit(1);
+  if (existing?.onNewsletter && existing.source !== SOURCE_UNPROVEN_JOIN) return { ok: true };
   if (!(await consume(`subscribe-to:${email}`, 3, 24 * 60 * 60))) return { ok: true };
 
   const token = sealSignup({ email, firstName: first, lastName: last, source: input.source });
@@ -108,13 +110,13 @@ export async function confirmMailingListSignup(token: string, now: Date = new Da
   const { email, firstName: first, lastName: last, source } = opened.signup;
 
   const [existing] = await db
-    .select({ id: members.id, onNewsletter: newsletterSql(), first: members.firstName, last: members.lastName })
+    .select({ id: members.id, onNewsletter: newsletterSql(), source: members.marketingOptInSource, first: members.firstName, last: members.lastName })
     .from(members)
     .where(eq(members.email, email))
     .limit(1);
 
   if (existing) {
-    if (existing.onNewsletter) return { ok: true };
+    if (existing.onNewsletter && existing.source !== SOURCE_UNPROVEN_JOIN) return { ok: true };
     // Fill a missing name, never replace one we hold. The record may be a member
     // called Samantha who typed "Sam" into a newsletter box; the newsletter box is
     // not the place that gets to rename her.

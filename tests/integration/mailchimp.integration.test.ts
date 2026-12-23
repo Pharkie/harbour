@@ -508,6 +508,16 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       expect((await sync.syncMailchimpAudience()).archived).toBe(count);
     });
 
+    it("leaves the monthly job's archives to the sweep", async () => {
+      const [m] = await db.insert(schema.members).values({ email: EMAIL, firstName: "Test", lastName: "Person", marketingOptIn: true }).returning();
+      const { archiveMemberSystem } = await import("../../src/services/member-archive.js");
+      expect(await archiveMemberSystem(m!.id, { reason: "Lapsed" })).toEqual({ ok: true });
+      expect(archived()).toBe(0);
+
+      expect((await sync.syncMailchimpAudience()).archived).toBe(1);
+      expect(archived()).toBe(1);
+    });
+
     it("leaves what the nightly import brings in to the sweep, so the limit counts it", async () => {
       heldAs = "unsubscribed";
       await db.insert(schema.members).values({ email: EMAIL, firstName: "Test", lastName: "Person", marketingOptIn: true });
@@ -544,6 +554,15 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       const token = sealSignup({ email: m.email, firstName: "Test", lastName: "Person", source: "mailing-list:home" });
       expect(await list.confirmMailingListSignup(token)).toEqual({ ok: true });
       expect((await prefs.getMemberMarketing(admin, m.id))?.categories.newsletter).toBe(true);
+    });
+
+    it("takes the newsletter form as the answer of somebody whose join was never paid", async () => {
+      const list = await import("../../src/services/mailing-list.js");
+      const { sealSignup } = await import("../../src/services/unsubscribe.js");
+      const [m] = await db.insert(schema.members).values({ email: "unpaid@example.com", firstName: "Test", lastName: "Person", marketingOptIn: true, marketingOptInSource: "join:unproven" }).returning();
+      expect(await list.confirmMailingListSignup(sealSignup({ email: m!.email, firstName: "Test", lastName: "Person", source: "mailing-list:home" }))).toEqual({ ok: true });
+      const [after] = await db.select().from(schema.members).where(eq(schema.members.id, m!.id));
+      expect(after!.marketingOptInSource).toBe("mailing-list:home");
     });
 
     it.each([
