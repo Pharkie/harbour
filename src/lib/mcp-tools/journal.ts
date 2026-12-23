@@ -35,6 +35,8 @@ const ISSUE_CHANGE: KeyHold = {
 const ARTICLE_CHANGE: KeyHold = { hold: "alone", what: "change a journal article on the website, which deposits its DOI with Crossref", risk: 1, where: "Journal, on the article", when: (body) => body[ARTICLE_LIVE_FLAG] === true };
 
 export const JOURNAL_TOOLS = {
+  // A PDF into the build its screen starts; checked and published in Harbour.
+  upload_journal_pdf: { method: "POST", route: "/api/mcp/tools/upload_journal_pdf/[id]", id: ["article_id", "issue_id"] },
   journal_articles: { method: "GET", route: "/api/mcp/tools/journal_articles" },
   journal_issues: { method: "GET", route: "/api/mcp/tools/journal_issues" },
   journal_authors: { method: "GET", route: "/api/mcp/tools/journal_authors" },
@@ -60,6 +62,7 @@ export const JOURNAL_TOOLS = {
 } as const satisfies Record<string, McpToolRoute>;
 
 export const JOURNAL_KEY_ROUTES: Record<string, KeyRouteEntry> = {
+  "/api/mcp/tools/upload_journal_pdf/[id]": { POST: "ordinary" },
   // The published journal as its screens read it. An author comes without a
   // member link (services/journal-authors.ts): no one's details.
   "/api/mcp/tools/journal_articles": "ordinary",

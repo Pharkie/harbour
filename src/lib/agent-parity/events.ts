@@ -5,6 +5,8 @@ import type { AreaParity } from "./types.js";
 
 export const EVENTS_PARITY: AreaParity = {
   agentTools: {
+    "POST /api/events/[id]/attachments": ["upload_event_file"],
+    "POST /api/events/images": ["upload_event_file"],
     "GET /api/events": ["list_events"],
     "POST /api/events": ["create_event_draft"],
     "GET /api/events/[id]/attendees": ["event_attendees"],
@@ -82,10 +84,8 @@ export const EVENTS_PARITY: AreaParity = {
     "DELETE /api/events/[id]/recording-sale": "Not planned: a recording's ticket and prices stay in Harbour with the other ticket types (E11; 19 Nov)",
     "PATCH /api/venues/[id]": "Risk 3: live events share a venue (E36; 28 Oct)",
     "DELETE /api/venues/[id]": "Risk 3: live events share a venue (E36; 28 Oct)",
-    "POST /api/events/[id]/attachments": "Not planned: event pictures and files (E12)",
-    "GET /api/events/images": "Not planned: event pictures and files (E12)",
-    "POST /api/events/images": "Not planned: event pictures and files (E12)",
-    "PATCH /api/events/images": "Not planned: event pictures and files (E12)",
+    "GET /api/events/images": "The screen's own: the picture picker (website_files lists the library)",
+    "PATCH /api/events/images": "Not planned: a picture already in the library is described with organise_files (E12)",
     "GET /api/events/[id]/attachment/[file]": "Public: an event's file, served to the event page",
     "POST /api/events/[id]/proposals": "Public: the proposal form a proposer sends",
     "POST /api/events/[id]/feedback": "The screen's own: makes the default feedback form on first look",

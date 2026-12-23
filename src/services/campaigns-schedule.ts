@@ -50,7 +50,7 @@ type Scheduled = Pick<typeof emailCampaigns.$inferSelect, "subject" | "blocks" |
 /** JSON with every object's keys sorted: Postgres stores jsonb with its keys
  *  reordered, so the blocks read back from a row must digest as they did
  *  when written. */
-const canonicalJson = (v: unknown): string =>
+export const canonicalJson = (v: unknown): string =>
   JSON.stringify(v, (_k, x: unknown) =>
     x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x,
   );
