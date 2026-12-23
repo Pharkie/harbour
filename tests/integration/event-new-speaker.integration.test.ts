@@ -62,6 +62,16 @@ describe.skipIf(!hasDb)("a new speaker from the event editor (integration)", () 
     expect(row).toMatchObject({ actorId: adminId, subjectId: made!.id });
   });
 
+  it("records the event the person was made for, one the actor may edit", async () => {
+    const eventId = (await events.createEvent(admin, { title: "Autumn Seminar", category: "workshop", startsAtLocal: "2027-11-07T09:30" })).id;
+    await expect(speakers.addNewSpeaker(conference, { name: "Bo", email: "bo@example.org", eventId })).rejects.toMatchObject({ code: "forbidden" });
+    expect(await byEmail("bo@example.org")).toEqual([]);
+
+    await speakers.addNewSpeaker(organiser, { name: "Ada Nkemelu", email: "ada@example.org", eventId });
+    const [row] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.created"));
+    expect(row!.detail).toMatchObject({ eventId });
+  });
+
   it("🛑 takes a name and an email only, and gives no way to add people otherwise", async () => {
     const extra = { name: "Ada Nkemelu", email: "ada@example.org", phone: "07700 900000", town: "Leeds", tierSlug: "uk-member", roles: ["superadmin"], marketingOptIn: true };
     await speakers.addNewSpeaker(organiser, extra);

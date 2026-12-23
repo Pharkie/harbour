@@ -7,11 +7,13 @@ import { db } from "../db/client.js";
 import { committeeAppointments, committeePositions, emailCampaigns, events, members, memberships, membershipTiers, siteFiles, sitePages } from "../db/schema/index.js";
 import { CONTACT_ARGS, type McpToolName } from "../lib/mcp-tools.js";
 import { PERSON_ARGS } from "../lib/mcp-tools/people.js";
+import { UUID_RE } from "../lib/ids.js";
 import { renewalDayKey } from "../lib/member-admin.js";
 import { STORED_STATUS_LABEL } from "../lib/member-status.js";
 import { parsePageContent } from "../lib/site-blocks.js";
 import { baseUrl } from "../lib/env.js";
 import { ServiceError, type Actor } from "./authz.js";
+import type { PastGuestFill } from "./event-people.js";
 import { UNTRUSTED } from "./mcp-shared.js";
 
 // UNDO FOR WHAT AN AGENT CHANGED (docs/agents.md §6, "By an agent"). Each tool
@@ -52,7 +54,7 @@ function fieldEdit(o: {
   idArg: string;
   fields: Record<string, string>;
   read: (actor: Actor, id: string) => Promise<Record<string, unknown>>;
-  write: (actor: Actor, id: string, values: Record<string, unknown>) => Promise<void>;
+  write: (actor: Actor, id: string, values: Record<string, unknown>, plan: UndoPlan) => Promise<void>;
 }): Undoable {
   return {
     before: async (actor, args) => {
@@ -75,7 +77,7 @@ function fieldEdit(o: {
       const now = await o.read(actor, id);
       const moved = changes.filter((c) => !same(now[o.fields[c.field]!], c.to));
       if (moved.length > 0) throw changedSince(moved.map((c) => fieldLabel(c.field)).join(", "));
-      await o.write(actor, id, Object.fromEntries(changes.map((c) => [c.field, empty(c.from) && typeof c.to === "string" ? "" : c.from])));
+      await o.write(actor, id, Object.fromEntries(changes.map((c) => [c.field, empty(c.from) && typeof c.to === "string" ? "" : c.from])), plan);
     },
   };
 }
@@ -116,6 +118,39 @@ export const EVENT_UNDO_FIELDS: Record<string, string> = {
   // Not a column: the speakers as `update_event_draft`'s undo reads them.
   speakers: "programme",
 };
+
+/** The agent names speakers by person only, and the save fills those it adds
+ *  from their past guest billing (`fillFromPastGuest`): what that wrote on each
+ *  is kept too, for Undo to take back. */
+function withPastGuestFills(edit: Undoable): Undoable {
+  return {
+    ...edit,
+    before: async (actor, args) => {
+      const plan = await edit.before(actor, args);
+      if (!plan || !Array.isArray(args.speakers)) return plan;
+      const { peopleOn } = await import("./agent-events-changes.js");
+      const { speakerGaps } = await import("./event-people.js");
+      const { photoClock } = await import("./photo-bin.js");
+      const on = new Set((await peopleOn(plan.id as string)).map((p) => p.memberId));
+      const named = (args.speakers as { person_id?: unknown }[]).flatMap((s) => (typeof s.person_id === "string" && UUID_RE.test(s.person_id) && !on.has(s.person_id) ? [s.person_id] : []));
+      const since = await photoClock();
+      return { ...plan, gaps: await speakerGaps(named), since };
+    },
+    after: async (actor, args, out, plan) => {
+      const { gaps, since, ...rest } = plan as UndoPlan & { gaps?: Awaited<ReturnType<typeof import("./event-people.js").speakerGaps>>; since?: string };
+      const done = await edit.after!(actor, args, out, rest);
+      if (!done || !gaps?.length) return done;
+      const filled: PastGuestFill[] = [];
+      for (const g of gaps) {
+        const [now] = await db.select({ bio: members.speakerBio, photo: members.speakerPhotoPath }).from(members).where(eq(members.id, g.memberId)).limit(1);
+        const bio = g.noBio ? now?.bio : null;
+        const photo = g.noPhoto && now?.photo;
+        if (bio || photo) filled.push({ memberId: g.memberId, ...(bio ? { bio } : {}), ...(photo ? { photoSince: since! } : {}) });
+      }
+      return { ...done, filled };
+    },
+  };
+}
 
 const PAGE_FIELDS = { heading: "heading", title: "title", description: "description", body: "body" };
 
@@ -251,7 +286,7 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
   update_contact_details: fieldEdit({ idArg: "person_id", fields: CONTACT_ARGS, read: personRecord, write: personWrite(CONTACT_ARGS) }),
   set_directory_listing: fieldEdit({ idArg: "person_id", fields: LISTED, read: personRecord, write: personWrite(LISTED) }),
 
-  update_event_draft: fieldEdit({
+  update_event_draft: withPastGuestFills(fieldEdit({
     idArg: "event_id",
     fields: EVENT_UNDO_FIELDS,
     read: async (actor, id) => {
@@ -263,18 +298,31 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
       const programme = (await peopleOn(id)).map((p) => ({ person_id: p.memberId, role: p.role, ...(named ? { name: p.name } : {}), ...(p.shownName ? { shownName: p.shownName } : {}) }));
       return { ...(e as unknown as Record<string, unknown>), programme };
     },
-    write: async (actor, id, values) => {
-      const { updateDraftEvent } = await import("./agent-drafts.js");
+    write: async (actor, id, values, plan) => {
+      const { assertDraftEvent, updateDraftEvent } = await import("./agent-drafts.js");
+      const { peopleOn, planSpeakers } = await import("./agent-events-changes.js");
       // The speakers go back under the tool's own name, the rest by field. One
       // put back is billed as they were; one who never left keeps what they
       // are billed as now.
-      const { peopleOn } = await import("./agent-events-changes.js");
-      const on = new Set((await peopleOn(id)).map((p) => p.memberId));
-      const back = (values.speakers as { person_id: string; shownName?: string }[] | undefined) ?? [];
-      const billing = back.flatMap((s) => (s.shownName && !on.has(s.person_id) ? [{ memberId: s.person_id, shownName: s.shownName }] : []));
-      await updateDraftEvent(actor, id, Object.fromEntries(Object.entries(values).map(([arg, v]) => [arg === "speakers" ? arg : EVENT_UNDO_FIELDS[arg]!, v])), billing);
+      const put = async (some: Record<string, unknown>) => {
+        const on = new Set((await peopleOn(id)).map((p) => p.memberId));
+        const back = (some.speakers as { person_id: string; shownName?: string }[] | undefined) ?? [];
+        const billing = back.flatMap((s) => (s.shownName && !on.has(s.person_id) ? [{ memberId: s.person_id, shownName: s.shownName }] : []));
+        await updateDraftEvent(actor, id, Object.fromEntries(Object.entries(some).map(([arg, v]) => [arg === "speakers" ? arg : EVENT_UNDO_FIELDS[arg]!, v])), { billing });
+      };
+      const filled = (plan.filled as PastGuestFill[] | undefined) ?? [];
+      const { speakers, ...rest } = values;
+      if (filled.length === 0) return put(values);
+      // What a past guest billing wrote on the person goes back while they are
+      // still on this event, so only once nothing can refuse their removal.
+      if (Object.keys(rest).length > 0) await put(rest);
+      await assertDraftEvent(actor, id);
+      await planSpeakers(actor, id, { speakers });
+      const { takeBackPastGuestFill } = await import("./event-people.js");
+      for (const f of filled) await takeBackPastGuestFill(actor, f);
+      await put({ speakers });
     },
-  }),
+  })),
   update_page_draft: fieldEdit({
     idArg: "page_id",
     fields: PAGE_FIELDS,
