@@ -1,0 +1,71 @@
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+
+const hasDb = await testDbAvailable();
+
+// "Add <name> as a new speaker" (services/event-new-speaker.ts): a person made
+// at once, only for a role that may add people; an address somebody has is
+// offered instead.
+describe.skipIf(!hasDb)("a new speaker from the event editor (integration)", () => {
+  let db: Awaited<ReturnType<typeof getTestDb>>;
+  let schema: typeof import("../../src/db/schema/index.js");
+  let speakers: typeof import("../../src/services/event-new-speaker.js");
+  let events: typeof import("../../src/services/events.js");
+
+  const adminId = "00000000-0000-0000-0000-0000000000a7";
+  const admin = { id: adminId, role: "superadmin" as const };
+  const organiser = { id: adminId, role: "events_admin" as const };
+
+  beforeAll(async () => {
+    db = await getTestDb();
+    schema = await import("../../src/db/schema/index.js");
+    speakers = await import("../../src/services/event-new-speaker.js");
+    events = await import("../../src/services/events.js");
+  });
+  afterAll(async () => resetDb());
+  beforeEach(async () => {
+    await resetDb();
+    await db.insert(schema.members).values({ id: adminId, email: "office@example.com", firstName: "Of", lastName: "Fice" });
+  });
+
+  const byEmail = (email: string) => db.select().from(schema.members).where(eq(schema.members.email, email));
+
+  it("makes a contact at once, found by the picker, with no membership or consent", async () => {
+    const r = await speakers.addNewSpeaker(admin, { name: "Dr Ada Nkemelu", email: " Ada@Example.org " });
+
+    const [made] = await byEmail("ada@example.org");
+    expect(r).toEqual({ made: true, person: { id: made!.id, name: "Dr Ada Nkemelu", email: "ada@example.org", member: false } });
+    expect(made).toMatchObject({ filingState: "contact", marketingOptIn: false, directoryOptIn: false });
+    expect(await db.select().from(schema.memberships)).toEqual([]);
+  });
+
+  it("offers the person who has the address, with only the picker's facts, and makes nobody", async () => {
+    const id = (await db.insert(schema.members).values({ email: "ruth@example.org", firstName: "Ruth", lastName: "Adebayo", phone: "07700 900000" }).returning({ id: schema.members.id }))[0]!.id;
+    for (const actor of [admin, organiser]) {
+      expect(await speakers.addNewSpeaker(actor, { name: "R. Adebayo", email: "RUTH@example.org" })).toEqual({ made: false, person: { id, name: "Ruth Adebayo", email: "ruth@example.org", member: false } });
+    }
+    expect(await byEmail("ruth@example.org")).toHaveLength(1);
+  });
+
+  it("🛑 makes nobody for a role that may not add people, and refuses one that may not change events", async () => {
+    expect(await speakers.addNewSpeaker(organiser, { name: "Ada Nkemelu", email: "ada@example.org" })).toEqual({ person: null });
+    await expect(speakers.addNewSpeaker({ id: adminId, role: "registration_admin" as const }, { name: "Ada Nkemelu", email: "ada@example.org" })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(speakers.addNewSpeaker(null, { name: "Ada Nkemelu", email: "ada@example.org" })).rejects.toThrow();
+    expect(await byEmail("ada@example.org")).toEqual([]);
+  });
+
+  it("leaves an old free-text guest on a past event as it is when a new speaker is added beside it", async () => {
+    const eventId = (await events.createEvent(admin, { title: "Autumn Seminar", startsAtLocal: "2027-11-07T09:30" })).id;
+    const old = { name: "Ruth Akintola", bio: "Spoke once.", imageId: null };
+    await db.update(schema.events).set({ startsAt: new Date(Date.now() - 30 * 86_400_000), endsAt: null, speakers: [old] }).where(eq(schema.events.id, eventId));
+    const r = await speakers.addNewSpeaker(admin, { name: "Ada Nkemelu", email: "ada@example.org" });
+    const personId = r.person!.id;
+
+    const saved = await events.updateEvent(admin, eventId, { speakers: [old], people: [{ memberId: personId, role: "speaker" }] });
+
+    expect(saved!.speakers).toEqual([old]);
+    expect(saved!.people.map((p) => p.memberId)).toEqual([personId]);
+  });
+});

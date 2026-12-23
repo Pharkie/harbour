@@ -7,6 +7,8 @@ export const EVENTS_PARITY: AreaParity = {
   agentTools: {
     "GET /api/events": ["list_events"],
     "POST /api/events": ["create_event_draft"],
+    // The editor's new speaker: the person, then their place on a live event.
+    "POST /api/events/speakers": ["create_person", "search_people", "change_live_event"],
     "GET /api/events/[id]/attendees": ["event_attendees"],
     "POST /api/events/[id]/attendees/export": ["export_attendees_csv"],
     "POST /api/events/[id]/cancel": ["cancel_event"],
