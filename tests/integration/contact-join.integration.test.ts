@@ -34,6 +34,9 @@ vi.mock("stripe", () => {
           created.push(params);
           return { id: `cs_fake_${created.length}`, url: "https://checkout.stripe.test/session" };
         },
+        // A retry closes the page the first press opened.
+        retrieve: async (id: string) => ({ id, status: "open" }),
+        expire: async (id: string) => ({ id, status: "expired" }),
       },
     };
     subscriptions = {
@@ -60,6 +63,12 @@ vi.mock("../../src/services/email.js", async (importActual) => {
     },
   };
 });
+
+const mirrored = vi.fn();
+vi.mock("../../src/services/mailchimp-sync.js", async (importActual) => ({
+  ...(await importActual<typeof import("../../src/services/mailchimp-sync.js")>()),
+  syncMailchimpMember: async (id: string) => mirrored(id),
+}));
 
 const hasDb = await testDbAvailable();
 
@@ -154,6 +163,77 @@ describe.skipIf(!hasDb)("a contact joining online (integration)", () => {
     const [kept] = await db.select().from(schema.memberCommunications).where(eq(schema.memberCommunications.kind, "membership-welcome"));
     expect(kept!.body).not.toContain("/reset-password/");
     expect(kept!.body).toContain(`${baseUrl()}/account`);
+  });
+
+  // The signed-out form's marketing box: nothing is written to anybody on file
+  // until the payment proves it.
+  const answer = async (id: string) => {
+    const [m] = await db.select().from(schema.members).where(eq(schema.members.id, id));
+    return [m!.marketingOptIn, m!.unsubscribedAt !== null];
+  };
+  const signedOut = (email: string, marketingOptIn: boolean) =>
+    membership.startJoin(null, { tierSlug: "uk-member", firstName: "Imogen", lastName: "Ashworth", email, marketingOptIn }, { baseUrl: BASE });
+  /** The last Checkout opened, paid, as Stripe's webhook reports it. */
+  async function pay() {
+    const { planSettlement } = await import("../../src/services/stripe-settlement-plan.js");
+    const metadata = created.at(-1)!.metadata!;
+    await stripe.applySettlement(
+      planSettlement({
+        type: "checkout.session.completed",
+        data: { object: { mode: "subscription", subscription: "sub_paid", customer: "cus_paid", metadata, created: Math.floor(Date.now() / 1000), amount_total: 5000, currency: "gbp", payment_status: "paid" } },
+      } as never),
+    );
+  }
+
+  it.each([
+    [true, [true, false]],
+    [false, [false, true]],
+  ])("a stranger typing a contact's address changes nothing until paid (box %s)", async (box, paid) => {
+    const [c] = await db.insert(schema.members).values({ email: "quiet@example.org", firstName: "Imogen", lastName: "Ashworth", filingState: "contact", marketingOptIn: false }).returning();
+    mirrored.mockClear();
+
+    expect(await signedOut("quiet@example.org", box)).toMatchObject({ ok: true });
+    expect(await answer(c!.id)).toEqual([false, false]);
+    expect(mirrored).not.toHaveBeenCalled();
+
+    await pay();
+    expect(await answer(c!.id)).toEqual(paid);
+    expect(mirrored).toHaveBeenCalledWith(c!.id);
+  });
+
+  it("an unfinished join, retried, records the box only when paid", async () => {
+    const first = await signedOut("new.joiner@example.org", false);
+    if (!first.ok) throw new Error(first.reason);
+    expect(await answer(first.memberId)).toEqual([false, false]);
+    const retry = await signedOut("new.joiner@example.org", true);
+    expect(retry).toMatchObject({ ok: true, resume: true });
+    expect(await answer(first.memberId)).toEqual([false, false]);
+
+    await pay();
+    expect(await answer(first.memberId)).toEqual([true, false]);
+  });
+
+  it("a ticked box, retried empty, is a no once paid", async () => {
+    const first = await signedOut("changed.mind@example.org", true);
+    if (!first.ok) throw new Error(first.reason);
+    await signedOut("changed.mind@example.org", false);
+    expect(await answer(first.memberId)).toEqual([true, false]);
+
+    await pay();
+    expect(await answer(first.memberId)).toEqual([false, true]);
+  });
+
+  it("a paid tick is dated and sourced, and an answer given another way is left alone", async () => {
+    const first = await signedOut("kept@example.org", true);
+    if (!first.ok) throw new Error(first.reason);
+    await pay();
+    const [m] = await db.select().from(schema.members).where(eq(schema.members.id, first.memberId));
+    expect([m!.marketingOptInSource, m!.marketingOptInAt !== null]).toEqual(["join", true]);
+
+    const [other] = await db.insert(schema.members).values({ email: "said.yes@example.org", firstName: "Imogen", lastName: "Ashworth", filingState: "contact", marketingOptIn: true, marketingOptInSource: "mailing-list:home", marketingOptInAt: new Date() }).returning();
+    await signedOut("said.yes@example.org", false);
+    await pay();
+    expect(await answer(other!.id)).toEqual([true, false]);
   });
 
   it("anybody who can sign in, or has a membership behind them, is still asked to", async () => {

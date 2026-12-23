@@ -1,9 +1,9 @@
-import { and, eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { members, memberEmailPrefs } from "../db/schema/index.js";
 import { UUID_RE } from "../lib/ids.js";
-import { allSubscribed, EMAIL_CATEGORIES, followedSubscription, isEmailCategory, optInKey, isMemberSelectable, MEMBER_EMAIL_CATEGORIES, type EmailCategory } from "../lib/email-prefs.js";
+import { SOURCE_UNPROVEN_JOIN, allSubscribed, EMAIL_CATEGORIES, followedSubscription, isEmailCategory, optInKey, isMemberSelectable, MEMBER_EMAIL_CATEGORIES, type EmailCategory } from "../lib/email-prefs.js";
 
 // 🛑 THE WRITE PATHS ITERATE THE MEMBER-FACING LIST, NOT EVERY KEY. These
 // forms post every switch they DREW and the services treat an absent key as
@@ -119,7 +119,7 @@ export async function setOnboardingMarketing(actor: Actor, optIn: boolean, categ
   const drawn = was?.optIn ? drawnPrefs : (Object.fromEntries(MEMBER_EMAIL_CATEGORY_KEYS.map((k) => [k, false])) as CategoryPrefs);
   await setMarketingMaster(actor.id, optIn, "onboarding:welcome", { restamp: true });
   await applyFormCategories(actor.id, categories, { touched, drawn });
-  if (!optIn) await mirrorConsent(actor.id);
+  if (!optIn || categories.newsletter !== true) await mirrorConsent(actor.id);
 }
 
 /**
@@ -135,6 +135,30 @@ export async function setOnboardingMarketing(actor: Actor, optIn: boolean, categ
  */
 export async function setRejoinMarketing(memberId: string, optIn: boolean): Promise<void> {
   await setMarketingMaster(memberId, optIn, "join:rejoin", { restamp: true });
+}
+
+/**
+ * A signed-out joiner's marketing box, recorded only once the payment or the
+ * emailed link has proved it: a tick as consent, an empty box as a no. The only
+ * answer it overturns is the tick that same unfinished join stored
+ * (`SOURCE_UNPROVEN_JOIN`), never one given any other way.
+ */
+export async function setJoinMarketing(memberId: string, optIn: boolean, now: Date): Promise<void> {
+  const written = await db
+    .update(members)
+    .set(
+      optIn
+        ? { marketingOptIn: true, marketingOptInAt: now, marketingOptInSource: "join" }
+        : { marketingOptIn: false, unsubscribedAt: now, marketingOptInSource: sql`nullif(${members.marketingOptInSource}, ${SOURCE_UNPROVEN_JOIN})` },
+    )
+    .where(and(eq(members.id, memberId), isNull(members.deletedAt), ne(members.filingState, "archived"), or(eq(members.marketingOptIn, false), eq(members.marketingOptInSource, SOURCE_UNPROVEN_JOIN)), isNull(members.unsubscribedAt)))
+    .returning({ id: members.id });
+  if (written.length > 0) await mirrorConsent(memberId);
+}
+
+/** The public newsletter form, once confirmed, turns the Newsletter switch back on. */
+export async function restoreNewsletter(memberId: string): Promise<void> {
+  await applyPref(memberId, "newsletter", true);
 }
 
 /** What the member changed themselves, and what the form drew (see below). */
@@ -268,11 +292,11 @@ export async function setMarketingByMember(memberId: string, optIn: boolean, cat
 /** Opt a member out of ONE category (a category-scoped unsubscribe link). The
  *  caller must have verified the HMAC token. Idempotent; returns the member's
  *  first name for the confirmation page. */
-export async function optOutCategory(memberId: string, category: EmailCategory): Promise<{ ok: boolean; name?: string }> {
+export async function optOutCategory(memberId: string, category: EmailCategory, opts: { mirror?: boolean } = {}): Promise<{ ok: boolean; name?: string }> {
   const [m] = await db.select({ first: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m) return { ok: false };
   await applyPref(memberId, category, false);
-  await mirrorConsent(memberId);
+  if (opts.mirror !== false) await mirrorConsent(memberId);
   return { ok: true, name: m.first };
 }
 

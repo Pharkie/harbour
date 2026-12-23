@@ -31,6 +31,8 @@ export type Settlement =
       kind: "activate_membership";
       invoiceId?: string | null;
       joinAttemptId?: string;
+      /** A signed-out join form\'s marketing box, on a payment that has arrived. */
+      joinMarketing?: boolean;
       subscriptionId: string;
       customerId: string | null;
       memberId: string | null;
@@ -109,6 +111,8 @@ export type Settlement =
       subscriptionMemberId?: string | null;
       subscriptionTierId?: string | null;
       joinAttemptId?: string;
+      /** A signed-out join form\'s marketing box, on a payment that has arrived. */
+      joinMarketing?: boolean;
       /** The invoice's `created` — the staleness floor the adoption path hands to
        *  `activate_membership`, the same guard a Checkout Session gets. */
       occurredAt?: Date | null;
@@ -236,6 +240,11 @@ function invoiceSubscriptionId(inv: Stripe.Invoice): string | null {
   return idOf(parent?.subscription_details?.subscription) ?? idOf((inv as unknown as { subscription?: unknown }).subscription);
 }
 
+function joinMarketingOf(meta: unknown): { joinMarketing?: boolean } {
+  const v = (meta as Record<string, unknown> | null | undefined)?.joinMarketingOptIn;
+  return v === "1" || v === "0" ? { joinMarketing: v === "1" } : {};
+}
+
 /**
  * The subscription's metadata as it stood when the invoice was finalized —
  * Stripe's words for the field: *"Becomes an immutable snapshot of the
@@ -344,6 +353,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
         return {
           kind: "activate_membership",
           ...(joinAttemptId ? { joinAttemptId } : {}),
+          ...(s.payment_status === "unpaid" ? {} : joinMarketingOf(s.metadata)),
           subscriptionId,
           ...(idOf(s.invoice) ? { invoiceId: idOf(s.invoice) } : {}),
           customerId: idOf(s.customer),
@@ -430,6 +440,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
         currentPeriodEnd: periodEnd,
         invoiceId: asString(inv.id),
         billingReason: asString((inv as unknown as { billing_reason?: unknown }).billing_reason),
+        ...((inv as unknown as { billing_reason?: unknown }).billing_reason === "subscription_create" ? joinMarketingOf(meta) : {}),
         amountPaidPennies: typeof inv.amount_paid === "number" ? inv.amount_paid : null,
         currency: asString(inv.currency),
         subscriptionOwedPennies: owedPenniesOf(meta),

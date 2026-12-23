@@ -31,7 +31,7 @@ export const POST: APIRoute = async ({ request, redirect }) => {
   // behind one address.
   const memberOk = await consume(`verify-resend:${lookup.member.id}`, 3, 24 * 60 * 60);
   const ipOk = await consume(`verify-resend-ip:${clientIp(request)}`, 60, 60 * 60);
-  const path = memberOk && ipOk ? await resendVerify(lookup.member.id, { baseUrl: baseUrl() }) : null;
+  const path = memberOk && ipOk ? await resendVerify(lookup.member.id, { baseUrl: baseUrl(), spentToken: token }) : null;
 
   // 🛑 NOT back to /verify-email/<token>: issuing the new link deleted the row
   // this token points at, so that page would answer "we don't recognise this

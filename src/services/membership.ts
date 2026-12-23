@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { SOURCE_UNPROVEN_JOIN } from "../lib/email-prefs.js";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, notExists, notInArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -444,7 +445,7 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
           //
           // As on every signed-out branch, NO PASSWORD IS TAKEN: the address
           // alone must not hand anybody the record. A paid join writes
-          // nothing at all here (`activate_membership` makes their first
+          // no credential or membership here (`activate_membership` makes their first
           // membership row on payment and files them a member), and the welcome
           // email's button sets their password (`accountPathFor`), which proves
           // the address. A free year writes its application below, as for
@@ -488,6 +489,10 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
       isNew = true;
     }
   }
+
+  // The marketing box, drawn only signed out (join.astro). A rejoin carries its
+  // own (`rejoin` below).
+  const joinMarketing = !actor?.id && !rejoin ? (input.marketingOptIn ?? false) : undefined;
 
   // ── Does this join owe money? ──────────────────────────────────────────────
   //
@@ -600,6 +605,9 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
         opened.sessionId = id;
       },
       ...(rejoin ? { rejoin: { marketingOptIn: input.marketingOptIn ?? false } } : {}),
+      // Any other signed-out join carries the box to the payment: nothing is
+      // recorded against an address nobody has proved.
+      ...(joinMarketing !== undefined ? { joinMarketing } : {}),
     });
     // 🛑 EVERY REFUSAL, NOT ONLY THE STRIPE ONE. The others (the tier row
     // vanishing between two reads, a Session with no URL) are races, and each
@@ -681,7 +689,7 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
   if (freeJoin) {
     const { issueVerifyLink, notifyStaffIfQueued } = await import("./free-year.js");
     const firstName = createNew?.firstName ?? (await firstNameOf(memberId));
-    const { path } = await issueVerifyLink({ memberId, email, firstName, tierName: tier.name }, { baseUrl: opts.baseUrl }, now);
+    const { path } = await issueVerifyLink({ memberId, email, firstName, tierName: tier.name, ...(joinMarketing !== undefined ? { joinMarketing } : {}) }, { baseUrl: opts.baseUrl }, now);
     // 🛑 An applicant whose address is ALREADY confirmed (a declined applicant
     // re-applying) is in the queue the moment this row is written, with no link
     // left to click, so the office is notified here. A no-op for everybody
@@ -949,10 +957,11 @@ async function createJoiner(args: {
     return await db.transaction(async (tx) => {
       // Marketing consent is explicit opt-in for self-serve joiners (the column
       // defaults true for migrated established members; a new joiner gets exactly
-      // what they ticked — PECR/GDPR: no pre-ticked consent).
+      // what they ticked — PECR/GDPR: no pre-ticked consent). A box left empty
+      // is recorded as a no only once paid or confirmed (`setJoinMarketing`).
       const [created] = await tx
         .insert(members)
-        .values({ id: args.id, email, firstName, lastName, slug, marketingOptIn: args.marketingOptIn, membershipCheckoutSessionId: args.checkoutSessionId })
+        .values({ id: args.id, email, firstName, lastName, slug, marketingOptIn: args.marketingOptIn, marketingOptInSource: args.marketingOptIn ? SOURCE_UNPROVEN_JOIN : null, membershipCheckoutSessionId: args.checkoutSessionId })
         .returning({ id: members.id });
       const id = created!.id;
       await tx.insert(memberships).values({

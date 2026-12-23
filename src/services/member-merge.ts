@@ -2,6 +2,7 @@ import { and, eq, exists, inArray, isNull, sql } from "drizzle-orm";
 
 import { db, type DbOrTx } from "../db/client.js";
 import { members, memberships, membershipTiers } from "../db/schema/index.js";
+import { SOURCE_UNDATED_UNSUBSCRIBE } from "../lib/email-prefs.js";
 import { deriveStatus } from "../lib/member-status.js";
 import { assertCan, assertSection, ServiceError, type Actor } from "./authz.js";
 import { MEMBER_LINKS, splitRef } from "./member-links.js";
@@ -284,12 +285,14 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
     //     binds the survivor unless the survivor consented after it. A bare
     //     `false` is not a refusal: a booking contact has one without being
     //     asked. The survivor's consent date stays, as the evidence it was.
+    //     An undated import's time stamp is not "after" anything.
     await tx.execute(sql`
       update members s
       set marketing_opt_in = false, unsubscribed_at = greatest(s.unsubscribed_at, m.unsubscribed_at)
       from members m
       where s.id = ${survivorId} and m.id = ${mergedId} and m.unsubscribed_at is not null
-        and (s.marketing_opt_in_at is null or m.unsubscribed_at > s.marketing_opt_in_at)`);
+        and (s.marketing_opt_in_at is null
+          or (m.marketing_opt_in_source is distinct from ${SOURCE_UNDATED_UNSUBSCRIBE} and m.unsubscribed_at > s.marketing_opt_in_at))`);
 
     // 1c. A person has at most one open period, and the one that stays open
     //     is the current membership's. The other side's ends now, before step

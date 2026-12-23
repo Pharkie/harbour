@@ -194,6 +194,15 @@ const CLEAR_PAYMENT_ACTION = { paymentActionRequiredAt: null, paymentActionInvoi
 /** `refused`: not settled, because the payment did not match what was owed. */
 type Applied = { applied: Settlement["kind"]; changed: number; refused?: "amount_mismatch" };
 
+/** The signed-out join form's box, now that the payment proves it. It never
+ *  overturns a recorded answer (`setJoinMarketing`). */
+async function recordJoinMarketing(applied: Applied, memberId: string | null | undefined, optIn: boolean | undefined): Promise<Applied> {
+  if (optIn === undefined || applied.refused || !memberId || !UUID_RE.test(memberId)) return applied;
+  const { setJoinMarketing } = await import("./email-prefs.js");
+  await setJoinMarketing(memberId, optIn, new Date());
+  return applied;
+}
+
 /** Apply a settlement to the DB. Idempotent: re-delivered events are safe. */
 export async function applySettlement(s: Settlement): Promise<Applied> {
   switch (s.kind) {
@@ -205,13 +214,13 @@ export async function applySettlement(s: Settlement): Promise<Applied> {
       return applied;
     }
     case "activate_membership":
-      return applyActivateMembership(s);
+      return recordJoinMarketing(await applyActivateMembership(s), s.memberId, s.joinMarketing);
     case "start_autorenewal":
       return applyStartAutorenewal(s);
     case "renew_membership": {
       const applied = await applyRenewMembership(s);
       if (s.invoiceId) await reconcileInvoiceRefund(s.invoiceId, applied.changed);
-      return applied;
+      return recordJoinMarketing(applied, s.subscriptionMemberId, s.joinMarketing);
     }
     case "cancel_membership":
       return applyCancelMembership(s);

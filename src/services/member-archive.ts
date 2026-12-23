@@ -179,7 +179,9 @@ async function applyArchive(memberId: string, opts: { reason: string; by?: strin
 
   await recordAudit({ actor, action: "member.archived", subjectId: memberId, detail: { reason: opts.reason } });
   // The opt-out above is SQL only: tell Mailchimp now (best-effort, never throws).
-  await (await import("./mailchimp-sync.js")).syncMailchimpMember(memberId);
+  // Staff archiving one person only. The scheduled job (no actor) leaves its
+  // records to the nightly sweep, which limits how many it takes at once.
+  if (actor) await (await import("./mailchimp-sync.js")).syncMailchimpMember(memberId);
   if (droppedRoles.length > 0) {
     await recordAudit({ actor, action: "member.role_changed", subjectId: memberId, detail: { from: droppedRoles.map((r) => r.role), to: "member" } });
   }
