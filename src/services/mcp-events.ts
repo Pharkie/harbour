@@ -15,8 +15,10 @@ import { CALL_OFFSETS } from "../lib/scheduled-emails.js";
 import { RECORDING_VISIBILITIES } from "../lib/recordings.js";
 import { REMINDER_OFFSET_DAYS } from "../lib/event-reminders.js";
 import { certificateOwed } from "../lib/event-attendance.js";
+import { EVENT_UPLOADS } from "./agent-uploads.js";
 import { ServiceError } from "./authz.js";
-import { changesOf, countPeople, day, DRAFT_NOTE, EVENT_TITLE_NOTE, localTime, READ_ONLY, screened, UNTRUSTED, untrusted, UNTRUSTED_NOTE, uuid, WRITE_ARGS, type McpCaller } from "./mcp-shared.js";
+import { MAX_EVENT_ATTACHMENT_BYTES } from "./events-fields.js";
+import { changesOf, countPeople, day, DRAFT_NOTE, EVENT_TITLE_NOTE, localTime, READ_ONLY, screened, UNTRUSTED, untrusted, UNTRUSTED_NOTE, uuid, WRITE_ARGS, type McpCaller, INLINE_BASE64_MAX, INLINE_NOTE } from "./mcp-shared.js";
 
 // THE MCP ENDPOINT'S EVENT TOOLS (services/mcp.ts): events and their booked
 // places, draft events and venues, proposals, the catering list, and
@@ -38,6 +40,8 @@ const EVENT_ARGS = {
   cpd_hours: z.number().min(0).max(100).optional(),
   contact_form_enabled: z.boolean().optional(),
 };
+/** The whole list of speakers, on a draft or a live event. */
+const SPEAKERS_ARG = z.array(z.strictObject({ person_id: uuid, role: z.enum(EVENT_PERSON_ROLES) })).max(100).optional();
 /** The event tools' arguments, by the `EventUpdate` field each sets. */
 const EVENT_FIELD: Record<keyof typeof EVENT_ARGS, string> = {
   title: "title",
@@ -57,7 +61,7 @@ const EVENT_FIELD: Record<keyof typeof EVENT_ARGS, string> = {
 };
 const eventFieldsOf = (args: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(Object.entries(EVENT_FIELD).flatMap(([arg, field]) => (args[arg] !== undefined ? [[field, args[arg]]] : [])));
-const EVENT_FIELDS_NOTE = `Dates are London time, YYYY-MM-DDTHH:mm. Category is one of ${Object.keys(EVENT_CATEGORY_LABEL).join(", ")}. Tickets, prices, pictures, files, speakers and organisers are set in Harbour, signed in. The answer carries the draft's Harbour link and what is still to do there: pass both on to the person.`;
+const EVENT_FIELDS_NOTE = `Dates are London time, YYYY-MM-DDTHH:mm. Category is one of ${Object.keys(EVENT_CATEGORY_LABEL).join(", ")}. Tickets, prices, guest speakers and organisers are set in Harbour, signed in; a picture or a file is put on with upload_event_file. The answer carries the draft's Harbour link and what is still to do there: pass both on to the person.`;
 /** The events tool's default length, said in its description. */
 const EVENTS_DEFAULT = 10;
 
@@ -111,6 +115,8 @@ async function auditKeyWrite(actor: McpCaller["actor"], action: "event.attendanc
  *  tool that answers one, so "booked" means one thing to an agent. */
 const BOOKED_WITH_WP = "every place held, those booked in Harbour and those sold on the old WordPress site; wordpress_places is the old site's share";
 const BOOKED_IN_HARBOUR = "the places booked in Harbour only, which event_attendees lists; wordpress_places counts those sold on the old WordPress site, which list_events's booked includes";
+
+/** The largest event file (15 MB) as base64. */
 
 export function registerEventTools(server: McpServer, caller: McpCaller): void {
   const { actor } = caller;
@@ -411,23 +417,28 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
   server.registerTool(
     "update_event_draft",
     {
-      description: `Change a draft event's own details by id: give only the fields to change. An event on the website, cancelled, or with bookings or proposals is refused: change it in Harbour. ${EVENT_FIELDS_NOTE}`,
+      description: `Change a draft event's own details and speakers by id: give only what to change. speakers is the whole list, in order, each a person_id from search_people and the role speaker (someone not on file is added with create_person first; hosts and guest speakers are set in Harbour). An event on the website, cancelled, or with bookings or proposals is refused: change it in Harbour. ${EVENT_FIELDS_NOTE}`,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-      inputSchema: { event_id: uuid, ...EVENT_ARGS, ...WRITE_ARGS },
+      inputSchema: { event_id: uuid, ...EVENT_ARGS, speakers: SPEAKERS_ARG, ...WRITE_ARGS },
     },
     (args) =>
       screened(caller, "update_event_draft", args, async () => {
         const { updateDraftEvent } = await import("./agent-drafts.js");
-        const saved = await updateDraftEvent(actor, args.event_id, eventFieldsOf(args));
+        const saved = await updateDraftEvent(actor, args.event_id, { ...eventFieldsOf(args), speakers: args.speakers });
         const { EVENT_STILL_TO_DO, eventInHarbour } = await import("./agent-drafts.js");
-        return { updated: true, id: saved.id, title: untrusted(saved.title), published: false, harbour_link: eventInHarbour(saved.id), still_to_do_in_harbour: EVENT_STILL_TO_DO };
+        const still = args.speakers?.length ? EVENT_STILL_TO_DO.filter((s) => s !== "Speakers") : EVENT_STILL_TO_DO;
+        return { updated: true, id: saved.id, title: untrusted(saved.title), published: false, harbour_link: eventInHarbour(saved.id), still_to_do_in_harbour: still };
       }, async () => {
         const { assertDraftEvent } = await import("./agent-drafts.js");
         await assertDraftEvent(actor, args.event_id);
         const { getEventForAdmin } = await import("./events.js");
         const now = await getEventForAdmin(actor, args.event_id);
         if (!now) throw new ServiceError("not_found", "No such event.");
-        return { id: args.event_id, changes: changesOf(now, args, EVENT_FIELD) };
+        const { planSpeakers } = await import("./agent-events-changes.js");
+        const speakers = await planSpeakers(actor, args.event_id, args);
+        // Ids only: this tool names nobody in its answers.
+        const ids = (list: { memberId: string }[]) => list.map((s) => ({ person_id: s.memberId }));
+        return { id: args.event_id, changes: [...changesOf(now, args, EVENT_FIELD), ...(speakers?.changed ? [{ field: "speakers", from: ids(speakers.before), to: ids(speakers.after) }] : [])] };
       }),
   );
 
@@ -605,7 +616,7 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
   server.registerTool(
     "change_live_event",
     {
-      description: `Change an event that is on the website, by id: give only what to change. Its own details (as update_event_draft takes them), booking_open (false closes booking, true opens it again), on_site false (takes it off the website; its bookings stay), organiser_ids (the whole list, in order: only taking organisers off or reordering them, since organisers are sent the public's enquiries, so a key never adds one) and speakers (the whole list of speakers, in order, each a person_id from search_people and the role speaker: hosts are organiser_ids, which a key never adds to). A change to the speakers or organisers sends their details at once to anyone on the event who has not had them, so while anybody has not, it is made in Harbour. Ticket types and prices, pictures, files, links, the join link, who may book and guest speakers are changed in Harbour. A draft is changed with update_event_draft; a cancelled event, or one taken off the site, in Harbour. Nobody booked is told of a change: message_attendees does that. A new start that brings one of its reminders within 24 hours is set in Harbour. Its title and description change in at most 10 places (changes closer than 40 characters are one place), each by at most 400 characters, and 2,000 in all. ${EVENT_TITLE_NOTE}`,
+      description: `Change an event that is on the website, by id: give only what to change. Its own details (as update_event_draft takes them), booking_open (false closes booking, true opens it again), on_site false (takes it off the website; its bookings stay), organiser_ids (the whole list, in order: only taking organisers off or reordering them, since organisers are sent the public's enquiries, so a key never adds one) and speakers (the whole list of speakers, in order, each a person_id from search_people and the role speaker: hosts are organiser_ids, which a key never adds to). A change to the speakers or organisers sends their details at once to anyone on the event who has not had them, so while anybody has not, it is made in Harbour. A picture or a file is put on with upload_event_file. Ticket types and prices, links, the join link, who may book and guest speakers are changed in Harbour. A draft is changed with update_event_draft; a cancelled event, or one taken off the site, in Harbour. Nobody booked is told of a change: message_attendees does that. A new start that brings one of its reminders within 24 hours is set in Harbour. Its title and description change in at most 10 places (changes closer than 40 characters are one place), each by at most 400 characters, and 2,000 in all. ${EVENT_TITLE_NOTE}`,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         event_id: uuid,
@@ -613,7 +624,7 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
         booking_open: z.boolean().optional(),
         on_site: z.literal(false).optional(),
         organiser_ids: z.array(uuid).max(20).optional(),
-        speakers: z.array(z.strictObject({ person_id: uuid, role: z.enum(EVENT_PERSON_ROLES) })).max(100).optional(),
+        speakers: SPEAKERS_ARG,
         ...WRITE_ARGS,
       },
     },
@@ -978,6 +989,33 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
           committee_free_ticket_applies_to: COMMITTEE_TICKET_SCOPE_LABEL[events.committeeTicketScope],
           harbour_link: `${baseUrl()}/admin/events/settings`,
         };
+      }),
+  );
+
+  server.registerTool(
+    "upload_event_file",
+    {
+      description: `Put a picture or a file on an event by event_id, as the event editor does, published or not: what is on a published event is public at once. as picture: the event's one picture, replacing the one it shows (the old one stays in the library); as file: one more download on the event page (10 at most). The bytes: upload_id, after upload_link with for event_picture or event_file and record_id the event, or content_base64 with content_type; with file_name. ${INLINE_NOTE} description is a new picture's alt text. file_id instead of bytes puts a picture already in the library on the event. A cancelled event is refused. The key's owner can undo it in Harbour: the earlier picture goes back, or the added file comes off and is deleted.`,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      inputSchema: {
+        event_id: uuid,
+        as: z.enum(EVENT_UPLOADS),
+        upload_id: uuid.optional(),
+        content_base64: z.string().min(1).max(INLINE_BASE64_MAX).optional(),
+        content_type: z.string().max(100).optional(),
+        file_name: z.string().min(1).max(200).optional(),
+        description: z.string().max(1_000).optional(),
+        file_id: uuid.optional(),
+        ...WRITE_ARGS,
+      },
+    },
+    (args) =>
+      screened(caller, "upload_event_file", args, async () => {
+        const { addEventUpload } = await import("./agent-uploads.js");
+        return addEventUpload(actor, caller.key.id, args);
+      }, async () => {
+        const { eventUploadCheck } = await import("./agent-uploads.js");
+        return eventUploadCheck(actor, caller.key.id, args);
       }),
   );
 }

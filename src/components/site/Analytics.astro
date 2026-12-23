@@ -9,11 +9,18 @@
 // and gets no tag → no tracking off the real hostnames. The website IDs are
 // public by design (they appear in the page HTML). The script's cross-origin
 // load is allowlisted in script-src via astro.config's csp.scriptDirective.
+import { mayBeCounted } from "../../lib/analytics-address.js";
 import { UMAMI } from "../../lib/org.js";
 
-const websiteId = UMAMI ? UMAMI.websiteIds[Astro.url.hostname] : undefined;
+// A page whose address holds a secret link gets no tag, and sends only the
+// site's origin on as a referrer, so the next page's record holds none of it.
+// Not `no-referrer`: that makes a form post's `Origin` null, which the
+// middleware refuses (lib/origin-check.ts).
+const counted = mayBeCounted(Astro.routePattern, Astro.url);
+const websiteId = UMAMI && counted ? UMAMI.websiteIds[Astro.url.hostname] : undefined;
 ---
 
+{!counted && <meta name="referrer" content="strict-origin" />}
 {
   UMAMI && websiteId && (
     <script is:inline defer src={UMAMI.umamiScriptUrl} data-website-id={websiteId}></script>

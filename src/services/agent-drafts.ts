@@ -27,8 +27,8 @@ import { createPage, publishPage, saveDraft } from "./site-pages.js";
 // as these tools are, though a person's own drafts are not.
 
 /** The event fields a key may set: the event's own details. Tickets and
- *  prices, pictures, files, speakers, people, organisers, the join link and
- *  publishing are a person's, signed in. */
+ *  prices, pictures, files, guest speakers, organisers, the join link and
+ *  publishing are a person's, signed in (speakers on file: `updateDraftEvent`). */
 export type EventDraftFields = Pick<
   EventUpdate,
   | "title"
@@ -110,13 +110,23 @@ export async function createDraftEvent(actor: Actor, input: Record<string, unkno
   return createEvent(actor, draftFieldsOf(input));
 }
 
-/** Change a draft event's own details: refused once it is published. */
-export async function updateDraftEvent(actor: Actor, id: string, input: Record<string, unknown>): Promise<{ id: string; title: string }> {
+/** Change a draft event's own details and its speakers (the whole list,
+ *  checked as `change_live_event` checks it): refused once it is published. */
+export async function updateDraftEvent(
+  actor: Actor,
+  id: string,
+  input: Record<string, unknown>,
+  // How speakers Undo puts back are billed: no argument of the tool.
+  billing?: { memberId: string; shownName: string }[],
+): Promise<{ id: string; title: string }> {
   await assertDraftEvent(actor, id);
   const fields = draftFieldsOf(input);
-  if (Object.keys(fields).length === 0) throw new ServiceError("invalid", "Name at least one field to change.");
+  const { planSpeakers } = await import("./agent-events-changes.js");
+  const speakers = await planSpeakers(actor, id, input);
+  if (Object.keys(fields).length === 0 && !speakers) throw new ServiceError("invalid", "Name at least one field to change.");
   // `updateEvent` files "Changed a draft event" for a key.
-  const saved = await updateEvent(actor, id, fields);
+  const people = speakers ? { people: speakers.after.map(({ memberId }) => ({ memberId, role: "speaker" as const })), ...(billing?.length ? { personCards: billing } : {}) } : {};
+  const saved = await updateEvent(actor, id, { ...fields, ...people }, { draftOnly: notADraftEvent(id) });
   if (!saved) throw new ServiceError("not_found", NO_EVENT);
   return { id, title: saved.title };
 }
@@ -125,7 +135,12 @@ export async function updateDraftEvent(actor: Actor, id: string, input: Record<s
  *  it). `updateEvent` files "Published an event" and schedules its reminders. */
 export async function publishDraftEvent(actor: Actor, id: string): Promise<{ id: string; title: string; published: boolean }> {
   await assertDraftEvent(actor, id);
-  const saved = await updateEvent(actor, id, { published: true });
+  // 🛑 A SPEAKER SAVED BETWEEN THE EMAIL CHECK AND THE PUBLISH would be
+  // emailed at once: the people are marked, checked, then held to the mark.
+  const [{ programmeMark }, { assertNoSoonEmail, briefingTimes }] = await Promise.all([import("./event-people.js"), import("./agent-soon-email.js")]);
+  const sameProgramme = await programmeMark(id);
+  assertNoSoonEmail(await briefingTimes(id, { publishing: true }), "Events, on the event");
+  const saved = await updateEvent(actor, id, { published: true }, { sameProgramme });
   if (!saved) throw new ServiceError("not_found", NO_EVENT);
   return { id, title: saved.title, published: true };
 }

@@ -7,8 +7,9 @@ import { ARTICLE_LIVE_FLAG, ARTICLES_LIVE_FLAG, AUTHOR_ACTIONS, ISSUE_ACTIONS, I
 import { CALL_OFFSETS } from "../lib/scheduled-emails.js";
 import { issueName, issueRef } from "../lib/issue-name.js";
 import { importedNote } from "../lib/journal-stats.js";
+import { PDF_UPLOADS } from "./agent-uploads.js";
 import { assertSection, ServiceError } from "./authz.js";
-import { day, READ_ONLY, screened, UNTRUSTED, untrusted, uuid, WRITE_ARGS, type McpCaller } from "./mcp-shared.js";
+import { day, READ_ONLY, screened, UNTRUSTED, untrusted, uuid, WRITE_ARGS, type McpCaller, INLINE_BASE64_MAX, INLINE_NOTE } from "./mcp-shared.js";
 
 // THE MCP ENDPOINT'S JOURNAL TOOLS (services/mcp.ts): the articles, issues
 // and authors as the Journal screens read them, DOIs and readership, and an
@@ -26,8 +27,38 @@ async function issueByNumber(actor: McpCaller["actor"], volume: number, number: 
   return found;
 }
 
+/** A small PDF inline; a larger one goes by upload_link. */
+
 export function registerJournalTools(server: McpServer, caller: McpCaller): void {
   const { actor } = caller;
+
+  server.registerTool(
+    "journal_build",
+    {
+      description: `A PDF build from upload_journal_pdf, with what its screen shows before publishing: with article_id, that article's new PDF (checks, refusals, before and after counts, what was read off it, renditions it would overwrite); without, the latest whole-issue build (status, contents, log, then its plan, warnings and findings). Reading starts nothing and changes nothing: when a stage is still to run it says so, and opening the page carries it on. Answers what is left to do and harbour_link, the page where a person does it: publishing is theirs. Text comes back as {"${UNTRUSTED}": ...}.`,
+      annotations: READ_ONLY,
+      inputSchema: { article_id: uuid.optional() },
+    },
+    (args) =>
+      screened(caller, "journal_build", args, async () => {
+        const { journalBuild } = await import("./agent-journal-build.js");
+        return journalBuild(actor, args.article_id);
+      }),
+  );
+
+  server.registerTool(
+    "publish_journal_build",
+    {
+      description: "Always refused: publishing a journal build registers DOIs at Crossref and can't be undone, so a person does it in Harbour. The refusal gives the page's address (article_id for an article's build; none for an issue's).",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+      inputSchema: { article_id: uuid.optional(), ...WRITE_ARGS },
+    },
+    (args) =>
+      screened(caller, "publish_journal_build", args, async () => {
+        const { refusePublish } = await import("./agent-journal-build.js");
+        return refusePublish(args.article_id);
+      }),
+  );
 
   server.registerTool(
     "journal_articles",
@@ -530,6 +561,33 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
           },
           harbour_link: `${baseUrl()}/admin/journal/settings`,
         };
+      }),
+  );
+
+  server.registerTool(
+    "upload_journal_pdf",
+    {
+      description: `Start what a journal screen starts from a PDF. as new_article: an article added to an issue (issue_id from journal_issues, section_id if wanted). as article: a new PDF for an article (article_id). as issue: a whole issue to publish. Harbour reads the PDF; a person then checks what was read and publishes it in Harbour (harbour_link; publishing deposits DOIs at Crossref), so pass the link on. One build runs at a time. The PDF: upload_id, after upload_link with for new_article_pdf, article_pdf or issue_pdf, or content_base64 with content_type application/pdf; with file_name. ${INLINE_NOTE} It has no undo: a build is taken back only by discarding it, which deletes what was read, so that is done in Harbour.`,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      inputSchema: {
+        as: z.enum(PDF_UPLOADS),
+        issue_id: uuid.optional(),
+        article_id: uuid.optional(),
+        section_id: uuid.optional(),
+        upload_id: uuid.optional(),
+        content_base64: z.string().min(1).max(INLINE_BASE64_MAX).optional(),
+        content_type: z.string().max(100).optional(),
+        file_name: z.string().min(1).max(200),
+        ...WRITE_ARGS,
+      },
+    },
+    (args) =>
+      screened(caller, "upload_journal_pdf", args, async () => {
+        const { uploadJournalPdf } = await import("./agent-uploads.js");
+        return uploadJournalPdf(actor, caller.key.id, args);
+      }, async () => {
+        const { journalPdfCheck } = await import("./agent-uploads.js");
+        return journalPdfCheck(actor, caller.key.id, args);
       }),
   );
 }

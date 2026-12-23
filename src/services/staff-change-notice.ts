@@ -6,6 +6,7 @@ import type { AuditAction } from "../lib/audit-actions.js";
 import { ROLE_LABELS, type StaffRole } from "../lib/capabilities.js";
 import { baseUrl } from "../lib/env.js";
 import { fullDateTime } from "../lib/format.js";
+import { MONITOR_LOGIN_EMAIL } from "../lib/monitor-login.js";
 import { nameOf } from "../lib/member-name.js";
 import { resolveActor } from "./audit.js";
 import { roleHolderRecipients } from "./staff-roles.js";
@@ -33,9 +34,8 @@ import { roleHolderRecipients } from "./staff-roles.js";
 // is using looks like the actor, and with one superadmin the copy is the only
 // alarm there is; the cost is one extra line in an inbox.
 //
-// Not covered: the monitor account's password, which a deploy script writes
-// straight into the audit table (services/monitor-login.ts) and would email on
-// every release.
+// The monitor account's password is news however it is set: nothing sets it
+// routinely (services/monitor-login.ts, run by hand, awaits the notice itself).
 
 /** The audit verbs that email the superadmins.
  *  Each is staff access changing or member data leaving: tests/unit/
@@ -163,11 +163,18 @@ export async function staffChangeWording(row: Row): Promise<Wording | null> {
         what: detail.emailed === true ? `${who} emailed a password link to ${name}.` : `${who} made a password link for ${name}.`,
       };
     }
-    case "auth.password_set":
+    case "auth.password_set": {
+      const s = await subjectOf(row.subjectId);
+      // The monitor's sign-in holds no staff role, and is told all the same.
+      if (detail.via === "monitor-login" || s.email === MONITOR_LOGIN_EMAIL) {
+        const how = detail.via === "monitor-login" ? "by the command-line script" : detail.via === "reset-link" ? "through a password link" : "from its own account";
+        return { headline: "Monitor password set", what: `The password of the monitor’s sign-in was set ${how}.` };
+      }
       // A person changing their own password from their account is not news.
-      if (detail.via === "account" || detail.via === "monitor-login") return null;
+      if (detail.via === "account") return null;
       if (!(await subjectIsStaff(row.subjectId))) return null;
-      return { headline: "Staff password set", what: `The password of ${(await subjectOf(row.subjectId)).name} was set${detail.via === "reset-link" ? " through a password link" : ` by ${who}`}.` };
+      return { headline: "Staff password set", what: `The password of ${s.name} was set${detail.via === "reset-link" ? " through a password link" : ` by ${who}`}.` };
+    }
     case "member.email_changed":
       // The old address is told too: the caller passes it as `alsoTo` (it is
       // never stored in the audit row).

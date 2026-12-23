@@ -1,10 +1,13 @@
 import { EventEmitter } from "node:events";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import astroConfig from "../../astro.config.mjs";
-import { parseNetstatListeners, readLsof } from "../../scripts/lib/lsof.mjs";
+import { parseNetstatListeners, readLsof, readNetstat, tcpListeners } from "../../scripts/lib/lsof.mjs";
 import { describeHolder, foreignHolder, parseLsofName, parsePids, portHolders, unaskedLine, workingIn, type PortHolder } from "../../scripts/lib/port-holder.mjs";
 
 /**
@@ -42,6 +45,38 @@ describe("asking lsof (scripts/lib/lsof.mjs)", () => {
     expect(ran({ error: timedOut, status: null, signal: "SIGKILL", stdout: "" })).toEqual({ ok: false, why: "lsof did not answer in 5 s" });
     expect(ran({ error: Object.assign(new Error("spawnSync lsof ENOENT"), { code: "ENOENT" }), status: null })).toEqual({ ok: false, why: "lsof is not installed" });
     expect(ran({ status: 2 })).toEqual({ ok: false, why: "lsof exited 2" });
+  });
+
+  it("🛑 never reads a netstat that printed nothing as an empty port", () => {
+    expect(readNetstat({ status: 0, signal: null, stdout: "" }, 5_000)).toEqual({ ok: false, why: "netstat printed nothing" });
+    expect(readNetstat({ status: 0, signal: null, stdout: "Active Internet connections\n" }, 5_000).ok).toBe(true);
+  });
+
+  describe.runIf(process.platform === "darwin")("on a Mac where netstat is blind", () => {
+    /** `tcpListeners` with a silent netstat and the given lsof first on PATH. */
+    function withLsof(script: string) {
+      const bin = mkdtempSync(join(tmpdir(), "blind-netstat-"));
+      const path = process.env.PATH;
+      try {
+        for (const [name, body] of [["netstat", "exit 0"], ["lsof", script]] as const) {
+          writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+          chmodSync(join(bin, name), 0o755);
+        }
+        process.env.PATH = bin;
+        return tcpListeners(4556);
+      } finally {
+        process.env.PATH = path;
+        rmSync(bin, { recursive: true, force: true });
+      }
+    }
+
+    it("asks lsof instead", () => {
+      expect(withLsof("printf 'p812\\ncnode\\n'")).toEqual({ ok: true, listeners: [{ pid: 812, command: "node" }] });
+    });
+
+    it("🛑 says it could not tell when lsof cannot answer either", () => {
+      expect(withLsof("exit 2")).toEqual({ ok: false, why: "netstat printed nothing; lsof exited 2" });
+    });
   });
 
   it("names a taken port it could not ask about", () => {

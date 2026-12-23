@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { and, asc, count, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { auditLog, eventPeople, events, eventTickets, eventTicketTypes, members, venues } from "../db/schema/index.js";
@@ -202,16 +202,16 @@ async function organisersOf(eventId: string): Promise<Named[]> {
   return rows.map((r) => ({ id: r.id, name: nameOf(r), email: r.email }));
 }
 
-async function peopleOn(eventId: string): Promise<(PersonOn & Named)[]> {
+export async function peopleOn(eventId: string): Promise<(PersonOn & Named & { shownName: string | null })[]> {
   const rows = await db
-    .select({ id: members.id, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, email: members.email, role: eventPeople.role })
+    .select({ id: members.id, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, email: members.email, role: eventPeople.role, shownName: eventPeople.shownName })
     .from(eventPeople)
     .innerJoin(members, and(eq(members.id, eventPeople.memberId), isNull(members.deletedAt)))
     // The member links only: a guest speaker with a person (`name` set) is
     // kept by the event's save whatever the list says (`setEventPeople`).
     .where(and(eq(eventPeople.eventId, eventId), isNull(eventPeople.name), eq(eventPeople.role, "speaker")))
     .orderBy(asc(eventPeople.position));
-  return rows.map((r) => ({ id: r.id, memberId: r.id, name: nameOf(r), email: r.email, role: r.role }));
+  return rows.map((r) => ({ id: r.id, memberId: r.id, name: nameOf(r), email: r.email, role: r.role, shownName: r.shownName }));
 }
 
 /** The people among `ids` linked to this event as guest speakers. */
@@ -264,6 +264,62 @@ function speakersOf(body: Record<string, unknown>): PersonOn[] | undefined {
     out.push({ memberId: s.person_id, role: "speaker" });
   }
   return out;
+}
+
+/**
+ * A dietary answer and an attendance mark sit on a person's row for the event,
+ * which goes when they are neither speaker nor host, and Undo could not put
+ * them back without copying a dietary answer into its record: a change that
+ * would delete either is refused. `speakers` and `hosts` are the lists as the
+ * change leaves them; one left out stays as it is.
+ *
+ * A host who doesn't speak and is left out of `hosts` loses the row even when
+ * `speakers` names them: the hosts are saved first, then the speakers make a
+ * blank one.
+ */
+async function assertKeepsAnswers(id: string, after: { speakers?: string[]; hosts?: string[] }): Promise<void> {
+  const rows = await db
+    .select({ memberId: eventPeople.memberId, role: eventPeople.role, billed: eventPeople.name, isHost: eventPeople.isHost })
+    .from(eventPeople)
+    .where(and(eq(eventPeople.eventId, id), or(isNotNull(eventPeople.dietaryRequirements), isNotNull(eventPeople.attended))));
+  const lost = rows.find((r) => {
+    const speaks = r.billed !== null || (after.speakers ? after.speakers.includes(r.memberId) : r.role === "speaker");
+    const hosts = after.hosts ? after.hosts.includes(r.memberId) : r.isHost || r.role === "host";
+    return (!speaks && !hosts) || (r.isHost && r.role === "host" && r.billed === null && !hosts);
+  });
+  if (lost) {
+    throw new ServiceError("invalid", `This would take off somebody (person_id ${lost.memberId}) who has a dietary answer or an attendance mark for this event, which would be deleted for good. Take them off on the event's page in Harbour: ${eventInHarbour(id)}`);
+  }
+}
+
+/**
+ * The speakers a call asks for, checked against the event as it is, or
+ * undefined when it names none: `change_live_event` and, on a draft,
+ * `update_event_draft`. People on file only, each once, no host and no guest
+ * speaker. Whoever is named counts toward the key's people for the hour.
+ */
+export async function planSpeakers(actor: Actor, id: string, body: Record<string, unknown>, hosts?: string[]): Promise<{ before: (PersonOn & Named)[]; after: PersonOn[]; added: string[]; changed: boolean } | undefined> {
+  await assertEventAccess(actor, id, "write");
+  const wanted = speakersOf(body);
+  if (!wanted) return undefined;
+  const { MAX_EVENT_PEOPLE } = await import("./event-people.js");
+  if (wanted.length > MAX_EVENT_PEOPLE) throw new ServiceError("invalid", `An event names at most ${MAX_EVENT_PEOPLE} speakers and hosts.`);
+  if (wanted.some((s) => !UUID_RE.test(s.memberId))) throw new ServiceError("not_found", "No such person.");
+  const known = await namedPeople(wanted.map((s) => s.memberId));
+  if (wanted.some((s) => !known.has(s.memberId))) throw new ServiceError("not_found", "One of the speakers isn't on file in Harbour: find them with search_people.");
+  if ((await guestsAmong(id, wanted.map((s) => s.memberId))).size > 0) {
+    throw new ServiceError("invalid", `One of them is on this event as a guest speaker. Guest speakers are changed on the event's page in Harbour: ${eventInHarbour(id)}`);
+  }
+  await assertKeepsAnswers(id, { speakers: wanted.map((s) => s.memberId), hosts });
+  const before = await peopleOn(id);
+  const had = new Set(before.map((p) => p.memberId));
+  const added = wanted.map((s) => s.memberId).filter((m) => !had.has(m));
+  const changed = !sameList(before.map((p) => ({ memberId: p.memberId, role: p.role })), wanted);
+  // Who they are is read: they count toward the key's people for the hour.
+  const { countPeopleRead } = await import("./api-key-guard.js");
+  const read = await countPeopleRead(actor, wanted.map((s) => s.memberId));
+  if (!read.ok) throw new ServiceError("rate_limited", read.error);
+  return { before, after: wanted, added, changed };
 }
 
 /** Whether the call takes the event off the site. */
@@ -377,29 +433,10 @@ export async function assertLiveEventChange(actor: Actor, id: string, body: Reco
     if (!sameList(before.map((o) => o.id), wantedOrganisers)) organisers = { before, after: wantedOrganisers };
   }
 
-  // Speakers: people on file, each once.
-  let speakers: LiveEventPlan["speakers"] = null;
-  let added: string[] = [];
-  const wantedSpeakers = speakersOf(body);
-  if (wantedSpeakers) {
-    const { MAX_EVENT_PEOPLE } = await import("./event-people.js");
-    if (wantedSpeakers.length > MAX_EVENT_PEOPLE) throw new ServiceError("invalid", `An event names at most ${MAX_EVENT_PEOPLE} speakers and hosts.`);
-    if (wantedSpeakers.some((s) => !UUID_RE.test(s.memberId))) throw new ServiceError("not_found", "No such person.");
-    const known = await namedPeople(wantedSpeakers.map((s) => s.memberId));
-    if (wantedSpeakers.some((s) => !known.has(s.memberId))) throw new ServiceError("not_found", "One of the speakers isn't on file in Harbour: find them with search_people.");
-    if ((await guestsAmong(id, wantedSpeakers.map((s) => s.memberId))).size > 0) {
-      throw new ServiceError("invalid", `One of them is on this event as a guest speaker. Guest speakers are changed on the event's page in Harbour: ${eventInHarbour(id)}`);
-    }
-    const before = await peopleOn(id);
-    const had = new Set(before.map((p) => p.memberId));
-    added = wantedSpeakers.map((s) => s.memberId).filter((m) => !had.has(m));
-    const now = before.map((p) => ({ memberId: p.memberId, role: p.role }));
-    if (!sameList(now, wantedSpeakers)) speakers = { before, after: wantedSpeakers };
-    // Who they are is read: they count toward the key's people for the hour.
-    const { countPeopleRead } = await import("./api-key-guard.js");
-    const read = await countPeopleRead(actor, wantedSpeakers.map((s) => s.memberId));
-    if (!read.ok) throw new ServiceError("rate_limited", read.error);
-  }
+  const programme = await planSpeakers(actor, id, body, wantedOrganisers);
+  if (!programme && wantedOrganisers) await assertKeepsAnswers(id, { hosts: wantedOrganisers });
+  const speakers: LiveEventPlan["speakers"] = programme?.changed ? { before: programme.before, after: programme.after } : null;
+  const added = programme?.added ?? [];
 
   // 🛑 A SAVE THAT CARRIES THE PROGRAMME SENDS THE BRIEFINGS of anyone on the
   // event who has not had theirs (an addition, or somebody a failed send

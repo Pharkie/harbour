@@ -4,6 +4,9 @@
 import { NOTHING, type Entry } from "./types.js";
 
 export const SHARED_ACTIONS: Record<string, Record<string, Entry>> = {
+  // A key's other uploads: each gates on the kind of upload it is asked for
+  // (`assertUploadTarget`), so no one need names them.
+  "agent-uploads": { assertUploadTarget: "none", personPhotoCheck: "none", addPersonPhoto: "none", eventUploadCheck: "none", addEventUpload: "none", journalPdfCheck: "none", uploadJournalPdf: "none" },
   "account": { changeOwnPassword: "self", getOwnProfile: "self", getOwnAccessNeeds: "self", getOwnLastDietary: "self", updateOwnProfile: "self", getAccountSummary: "self" },
   "agent-drafts": { assertDraftEvent: "event edit", createDraftEvent: "events part", updateDraftEvent: "event edit", publishDraftEvent: "event edit",
     assertDraftPage: "website edit", createDraftPage: "website edit", updateDraftPage: "website edit", publishDraftPage: "website edit" },

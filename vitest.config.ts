@@ -53,10 +53,10 @@ const UNIT_SERIAL = [
   'tests/unit/worktree-storage-isolation.test.ts',
 ];
 
-/** How many unit files run at once. The Mac is shared, ten cores between this
- *  fleet's two heavy places and another fleet's, so a unit run takes a share
- *  of them rather than every core. */
-const MAX_UNIT_WORKERS = 4;
+/** How many unit files run at once: the cores a machine's run queue lent this
+ *  run (QUEUE_CORES), else 4, a share of a shared machine rather than every
+ *  core. */
+const MAX_UNIT_WORKERS = Math.max(0, Number.parseInt(process.env.QUEUE_CORES ?? '', 10) || 0) || 4;
 
 /** What every project runs with. Spread into each one rather than inherited
  *  with `extends: true`, which CONCATENATES arrays: each project would include

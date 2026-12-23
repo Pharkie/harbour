@@ -1,6 +1,7 @@
 import { defineMiddleware } from "astro:middleware";
 
 import { resolveMove, resolveRedirect } from "./lib/redirects.js";
+import { mayBeCounted } from "./lib/analytics-address.js";
 import { parseOjsArticleAddress } from "./lib/ojs-article-urls.js";
 import { holdingPage, offlinePage, withSecurityHeaders } from "./lib/middleware-responses.js";
 import { apiRefusesSignedOut, bodyOverCap, publicFormBodyCap } from "./lib/public-api.js";
@@ -423,5 +424,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
     }
   }
 
-  return withSecurityHeaders(await next());
+  // A page whose address holds a secret link sends only the origin onwards
+  // (lib/analytics-address.ts).
+  return withSecurityHeaders(await next(), mayBeCounted(context.routePattern, context.url) ? undefined : "strict-origin");
 });
