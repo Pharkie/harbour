@@ -281,6 +281,54 @@ describe.skipIf(!hasDb)("MCP draft tools (integration)", () => {
       await Promise.all(Array.from({ length: 25 }, save));
     });
 
+    it("finds an erased person's words after the 30 days: a draft's speakers, a live event's, and attendance", async () => {
+      const made = await keyFor(ed);
+      const record = await import("../../src/services/agent-record.js");
+      const erase = await import("../../src/services/member-erase.js");
+      const people = await db
+        .insert(schema.members)
+        .values(["Ada Nkemelu", "Ruth Adebayo", "Tom Whitfield"].map((n) => ({ email: `${n.split(" ")[0]!.toLowerCase()}@example.com`, firstName: n.split(" ")[0]!, lastName: n.split(" ")[1]! })))
+        .returning();
+      const [ada, ruth, tom] = people;
+      const draft = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;
+      const [live, held] = await db
+        .insert(schema.events)
+        .values([
+          { slug: "live", title: "Live", startsAt: new Date("2026-03-13T10:00:00Z"), published: true },
+          { slug: "held", title: "Held", startsAt: new Date("2026-03-14T10:00:00Z"), published: true },
+        ])
+        .returning();
+      await db.insert(schema.eventPeople).values([
+        { eventId: draft, memberId: ada!.id, role: "speaker" },
+        { eventId: live!.id, memberId: ruth!.id, role: "speaker" },
+        { eventId: held!.id, memberId: tom!.id, role: "speaker" },
+      ]);
+      for (const [name, args] of [
+        ["update_event_draft", { event_id: draft, speakers: [], request: "Take Ada off" }],
+        ["change_live_event", { event_id: live!.id, speakers: [], request: "Take Ruth off" }],
+        ["mark_attendance", { event_id: held!.id, member_ids: [tom!.id], attended: true, request: "Tom came" }],
+      ] as const) {
+        const done = await call(made.secret, name, args);
+        expect(done.isError, done.text).toBe(false);
+      }
+      // One cleared before ids were kept: nobody can find it.
+      await db.insert(schema.agentChanges).values({ keyName: "Claude", ownerId: ed.id, tool: "mark_attendance", request: "An older ask" });
+      await db.update(schema.agentChanges).set({ at: new Date(Date.now() - 31 * 86_400_000) });
+      await record.pruneAgentUndo();
+
+      const asks = async () => (await db.select({ request: schema.agentChanges.request }).from(schema.agentChanges)).map((r) => r.request).filter(Boolean).sort();
+      expect(await asks()).toEqual(["Take Ada off", "Take Ruth off", "Tom came"]);
+      expect(JSON.stringify(await db.select().from(schema.agentChanges))).not.toMatch(/Nkemelu|Adebayo|Whitfield/);
+      for (const [who, name, left] of [
+        [ada!, "Ada Nkemelu", ["Take Ruth off", "Tom came"]],
+        [ruth!, "Ruth Adebayo", ["Tom came"]],
+        [tom!, "Tom Whitfield", []],
+      ] as const) {
+        expect(await erase.eraseMember(boss, who.id, name)).toEqual({ ok: true });
+        expect(await asks()).toEqual(left);
+      }
+    });
+
     it("a draft-only save writes nothing once the event is published", async () => {
       const { updateEvent } = await import("../../src/services/events.js");
       const [live] = await db.insert(schema.events).values({ slug: "live", title: "Live", startsAt: new Date("2027-03-13T10:00:00Z"), published: true }).returning();

@@ -413,9 +413,12 @@ committee appointment, a page published or changed, a draft made (`src/services/
 same services, as the owner, and is refused, naming what changed, once the
 record has changed since, or once 30 days have passed. **What the record
 keeps:** the request in the key's words and the record's name stay with the
-row until the person it acted on is erased, when both go; what Undo needs, its
+row until a person it touched is erased, when both go; what Undo needs, its
 values included, is kept 30 days and cleared by the nightly housekeeping, the
-row staying without them. A superadmin reads
+row staying without them but with the bare ids of the people it touched, so a
+later erasure still finds it. A row that kept no ids and acted on no one person
+(a refusal, or a change cleared before ids were kept) has its request cleared
+at 30 days too. A superadmin reads
 every key's. The owner's account page says how many changes their agents made
 since they last looked.
 

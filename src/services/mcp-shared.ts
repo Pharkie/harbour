@@ -279,11 +279,12 @@ export async function screened(caller: McpCaller, name: McpToolName, args: Recor
     const asked = request;
     // 🛑 EVERY WRITE IS RECORDED for its owner's "By an agent", with what Undo
     // needs read before it runs (services/agent-record.ts).
-    const { recordAgentChange, undoBefore } = await import("./agent-record.js");
+    const { peopleBefore, recordAgentChange, undoBefore } = await import("./agent-record.js");
     const records = method === "POST";
     const plan = records ? await undoBefore(caller.actor, name, args) : null;
+    const before = records ? await peopleBefore(name, args) : [];
     const out = asked ? await agentRequest.run(asked, run) : await run();
-    if (records) await recordAgentChange(caller.actor, caller.key, name, args, asked, out, plan);
+    if (records) await recordAgentChange(caller.actor, caller.key, name, args, asked, out, plan, before);
     if (!c.refused && c.peopleListed && !store?.peopleCounted) {
       console.error("[mcp] people not counted", name);
       return text(REFUSED, true);
