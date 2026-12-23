@@ -158,7 +158,7 @@ const faqs: Faq[] = [
   </PageHead>
 
   {/* ── Tiers ──────────────────────────────────────────────── */}
-  <section class="mx-auto w-full max-w-[1326px] px-5 py-9 md:px-8 lg:px-12 lg:py-12">
+  <section class="mx-auto w-full max-w-[1326px] px-(--page-px) py-9 md:px-8 lg:px-12 lg:py-12">
     {/* Every membership includes — the shared benefits, listed once, in the
         body: a list, not a box. */}
     <h2 class="kicker">Every membership includes</h2>
@@ -179,7 +179,7 @@ const faqs: Faq[] = [
     <div class={`mt-9 grid gap-6 ${cardGrid}`}>
       {
         cards.map((t) => (
-          <article data-tier-card={t.name} class="ground-sand flex flex-col p-6 lg:p-8">
+          <article data-tier-card={t.name} class="ground-sand flex flex-col p-6 px-(--panel-px) lg:p-8">
             <h3 class="text-subhead lg:text-[1.75rem]">{t.name}</h3>
             <div class="mt-4 flex flex-wrap items-baseline gap-2">
               <span class="font-serif text-title font-semibold">{tierPrice(t.pricePennies)}</span>

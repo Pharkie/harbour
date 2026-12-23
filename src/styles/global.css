@@ -834,7 +834,14 @@
      48px from the edge at desktop, 20px on a phone : a little
      more room at the sides; her pages measure 68px at 1366, which is the
      same column). */
-  .site-wrap { margin-inline: auto; width: 100%; max-width: 1326px; padding-inline: 20px; }
+  /* Side space on a phone. It gives way when the text is large for the screen
+     (100vw - 14rem runs out), so words get the width; at the usual text size it
+     is the full 20px, or 24px inside a panel. */
+  :root {
+    --page-px: clamp(8px, calc(100vw - 14rem), 20px);
+    --panel-px: clamp(8px, calc(100vw - 14rem), 1.5rem);
+  }
+  .site-wrap { margin-inline: auto; width: 100%; max-width: 1326px; padding-inline: var(--page-px); }
   @media (min-width: 768px) { .site-wrap { padding-inline: 32px; } }
   @media (min-width: 1024px) { .site-wrap { padding-inline: 48px; } }
   /* THE LINE RULE (ds/patterns.html, "Rule: a line earns its place"): bands
