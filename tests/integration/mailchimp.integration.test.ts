@@ -586,8 +586,8 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     });
 
     const saves = [
-      ["the email's preferences link", (id: string, optIn: boolean) => prefs.setMarketingByMember(id, optIn, {})],
-      ["the signed-in account page", (id: string, optIn: boolean) => prefs.setOwnMarketing({ id, role: "member" }, optIn, {})],
+      ["the email's preferences link", (id: string, optIn: boolean) => prefs.setMarketingByMember(id, optIn, { newsletter: true })],
+      ["the signed-in account page", (id: string, optIn: boolean) => prefs.setOwnMarketing({ id, role: "member" }, optIn, { newsletter: true })],
     ] as const;
 
     it.each(saves)("a full opt-out from %s while the run is writing them is archived at once, and stays archived", async (_route, save) => {
@@ -631,7 +631,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       holding = true;
       putTimesOut = true;
 
-      await prefs.setMarketingByMember(m.id, true, {});
+      await prefs.setMarketingByMember(m.id, true, { newsletter: true });
       await held.promise;
       // Queued before the write, so a restart from here still rechecks.
       expect(queued).toHaveBeenCalledWith(m.email);
@@ -701,7 +701,8 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       await db.insert(schema.members).values(Array.from({ length: 101 }, (_, i) => ({ email: `bulk-${i}@example.com`, firstName: "Bulk", lastName: "Add", marketingOptIn: true })));
 
       const result = await sync.syncMailchimpAudience();
-      expect(result).toMatchObject({ synced: 0, archived: 1, skipped: true });
+      // The acting admin has said no too.
+      expect(result).toMatchObject({ synced: 0, archived: 2, skipped: true });
       expect(audience.get(out.email)).toBe("archived");
       expect(audience.get(unasked.email)).toBe("subscribed");
     });
