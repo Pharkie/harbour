@@ -186,7 +186,7 @@ describe.skipIf(!hasDb)("the open welcome-link request (integration)", () => {
 
     it("keeps an unopened welcome link when the member asks again, and the new one works", async () => {
       const id = await person("migrated@example.org");
-      const first = (await resets.issueWelcomeToken(id)).split("/").pop()!;
+      const first = (await resets.issueWelcomeToken(id)).path.split("/").pop()!;
       await resets.requestWelcomeLink("migrated@example.org", { baseUrl: "https://example.test" });
       expect((await tokensOf(id)).filter((t) => t.purpose === "welcome")).toHaveLength(2);
       expect((await resets.lookupResetToken(first, ["welcome"])).state).toBe("live");

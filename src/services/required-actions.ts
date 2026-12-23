@@ -98,7 +98,7 @@ export async function requiredActionFor(actor: Actor, now: Date = new Date()): P
  *
  * The honest question is whether this member was MOVED ACROSS, and the row
  * already records it three ways: `invited_at` and `email_sent_at` are stamped by
- * the send (`markInvited`), `password_set_at` when a welcome token is consumed
+ * the send (`claimWelcome`), `password_set_at` when a welcome token is consumed
  * (`markPasswordSet`). Nobody in the real cohort lacks all three: the send
  * writes two of them before the member does anything, and the office's manual
  * link writes the third.
