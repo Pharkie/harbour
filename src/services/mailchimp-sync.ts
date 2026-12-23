@@ -319,8 +319,13 @@ export async function deleteFromMailchimpForErasure(emails: string[]): Promise<{
 }
 
 /** Sync one person immediately — for the moment their consent changes, so an
- *  opt-out reaches Mailchimp without waiting for the nightly run. */
-export async function syncMailchimpMember(memberId: string, opts: { confirmedLiveWrite?: boolean } = {}): Promise<void> {
+ *  opt-out reaches Mailchimp without waiting for the nightly run.
+ *
+ *  An archive takes no lock. Adding or updating a reachable person waits for the
+ *  addition lock, which a nightly run holds throughout: a caller saving
+ *  somebody's preferences passes `deferAdditions` to return without that wait.
+ *  The write still happens afterwards, and rereads consent first. */
+export async function syncMailchimpMember(memberId: string, opts: { confirmedLiveWrite?: boolean; deferAdditions?: boolean } = {}): Promise<void> {
   const state = await ready();
   if (!state.ok) return;
   // This fires from ordinary consent changes, so it's the path most likely to reach
@@ -339,18 +344,22 @@ export async function syncMailchimpMember(memberId: string, opts: { confirmedLiv
       await archiveMember(state.audienceId, m.email);
       return;
     }
-    const warning = await withAdditionLock(async () => {
-      const plan = await additionPlan(state.audienceId, [m.email]);
-      const [current] = await audienceForMembers([m.id], true);
-      if (!current || normalEmail(current.email) !== normalEmail(m.email)) return null;
-      const member = { email: current.email, firstName: current.first, lastName: current.last };
-      if (!plan.warning && !plan.present?.has(normalEmail(m.email))) {
-        const result = await upsertMember(state.audienceId, member);
-        if (result.ok && await shouldArchiveAddress(normalEmail(m.email))) await archiveMember(state.audienceId, m.email);
-      } else if (!plan.present || plan.present.has(normalEmail(m.email))) await upsertMember(state.audienceId, member, true);
-      return plan.warning;
-    });
-    if (warning) await reportAdditionPause(warning);
+    const add = async (): Promise<void> => {
+      const warning = await withAdditionLock(async () => {
+        const plan = await additionPlan(state.audienceId, [m.email]);
+        const [current] = await audienceForMembers([m.id], true);
+        if (!current || normalEmail(current.email) !== normalEmail(m.email)) return null;
+        const member = { email: current.email, firstName: current.first, lastName: current.last };
+        if (!plan.warning && !plan.present?.has(normalEmail(m.email))) {
+          const result = await upsertMember(state.audienceId, member);
+          if (result.ok && await shouldArchiveAddress(normalEmail(m.email))) await archiveMember(state.audienceId, m.email);
+        } else if (!plan.present || plan.present.has(normalEmail(m.email))) await upsertMember(state.audienceId, member, true);
+        return plan.warning;
+      });
+      if (warning) await reportAdditionPause(warning);
+    };
+    if (opts.deferAdditions) void add().catch(() => {});
+    else await add();
   } catch {
     // Best-effort: a Mailchimp problem must never break the Harbour action that
     // triggered it (saving a profile, clicking unsubscribe).
