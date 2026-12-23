@@ -3,11 +3,12 @@ import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { db, type DbOrTx } from "../db/client.js";
 import { journalArticles, sitePageRedirects, sitePages } from "../db/schema/index.js";
 import type { AddressChange } from "../lib/page-address.js";
-import { isValidSlug } from "../lib/site-blocks.js";
-import { isRequiredFooterPage } from "../lib/site-nav.js";
+import { pageMenuName, isRequiredFooterPage } from "../lib/site-nav.js";
+import { isUuid, isValidSlug, parsePageContent } from "../lib/site-blocks.js";
+import { roleCan } from "../lib/capabilities.js";
 import { isJournalPage, reservedAddressRefusal, sharedSlugOf } from "../lib/site-routes.js";
 import { recordAudit } from "./audit.js";
-import { assertSection, ServiceError, type Actor } from "./authz.js";
+import { sectionRefusal, ServiceError, type Actor } from "./authz.js";
 
 // Where a page may live, and what changes when it moves. Shared by the page's
 // own "Change" (`movePage` in site-pages.ts) and by Move to… in the menu tree
@@ -62,6 +63,21 @@ async function forwardOf(slug: string, exceptIds: readonly string[]): Promise<st
 }
 
 /**
+ * Refuse an act on one of the journal's own pages by someone who may not change
+ * them (`assertPageAccess`), so a Website editor cannot take one out of the
+ * Journal's reach or off the site with the page above it. The refusal names the
+ * page; a key is told the permission it lacks. `act` ends "Only Journal staff
+ * can …".
+ */
+export async function assertMayActOnJournalPage(actor: Actor, page: { id: string; slug: string }, act: string): Promise<void> {
+  if (!isJournalPage(page.slug) || roleCan(actor, "journal", "write")) return;
+  if (actor?.viaKey) throw sectionRefusal(actor, "journal", "write");
+  const [row] = isUuid(page.id) ? await db.select({ draft: sitePages.draft, published: sitePages.published }).from(sitePages).where(eq(sitePages.id, page.id)).limit(1) : [];
+  const words = row ? parsePageContent(row.published ?? row.draft) : null;
+  throw new ServiceError("forbidden", `${pageMenuName(words?.title, words?.heading, page.slug)} is one of the journal's own pages. Only Journal staff can ${act}.`);
+}
+
+/**
  * 🛑 A KEY NEVER TAKES AN ADDRESS THAT FORWARDS. Taking it stops the forward
  * (`writeAddresses`, `createPage`), and a draft there answers "not found", so a
  * key's draft or move would change what the site does. A person may: it is on
@@ -84,9 +100,7 @@ export async function assertAddressesFree(changes: readonly AddressChange[], act
     // footer and the footer's refusals all find them by it, so a move would
     // silently lift all three. Checked here because every act that changes an
     // address (Change, Move to…, Add to menu…) checks its plan here first.
-    // The journal's own pages move only for someone who may change them
-    // (`assertPageAccess`), so a Website editor cannot take one out of its reach.
-    if (isJournalPage(c.from)) assertSection(actor, "journal", "write");
+    await assertMayActOnJournalPage(actor, { id: c.pageId, slug: c.from }, "move it");
     if (isRequiredFooterPage(c.from)) throw new ServiceError("invalid", `/${c.from} keeps its address: every page's footer links to it.`);
     if (seen.has(c.to)) throw new ServiceError("invalid", `Two pages would both be at /${c.to}`);
     seen.add(c.to);

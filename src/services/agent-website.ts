@@ -9,7 +9,6 @@ import { hasUnpublishedChanges, isUuid, normaliseSlug, parseFields, parsePageCon
 import { fieldsOf, fieldText, isFieldPage } from "../lib/site-fields.js";
 import { pageIdsUnderSection } from "../lib/site-nav.js";
 import { APP_SECTION_KEYS_HERE, sectionInfo, type AppSectionKey } from "../lib/site-sections.js";
-import { isJournalPage } from "../lib/site-routes.js";
 import { assertNoNewLookalikes, assertShown, assertVisible, pageInHarbour } from "./agent-changes.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 
@@ -88,6 +87,8 @@ export async function assertPageUnpublish(actor: Actor, id: string): Promise<voi
   if (!row) throw new ServiceError("not_found", NO_PAGE);
   if (isFieldPage(row.slug)) throw new ServiceError("invalid", "The homepage is always on the site.");
   if (!row.published) throw new ServiceError("invalid", "That page is not on the site.");
+  const { assertCarriesOnlyWhatItMay, pagesUnderPage } = await import("./site-pages.js");
+  await assertCarriesOnlyWhatItMay(actor, (await pagesUnderPage(id)).filter((p) => p.published), "take it off the site");
 }
 
 /** Take it off, as the owner allowed (`unpublishPage`). */
@@ -105,7 +106,8 @@ export async function unpublishPageForKey(actor: Actor, id: string): Promise<{ i
  *  menu (`deletePage`'s own refusals). */
 export async function assertPageDelete(actor: Actor, id: string): Promise<void> {
   const row = await pageOrRefuse(actor, id);
-  if (isJournalPage(row.slug)) assertSection(actor, "journal", "write");
+  const { assertMayActOnJournalPage } = await import("./site-addresses.js");
+  await assertMayActOnJournalPage(actor, row, "delete it");
   if (isFieldPage(row.slug)) throw new ServiceError("invalid", "The homepage can't be deleted.");
   const { assertNotInNav } = await import("./site-nav.js");
   await assertNotInNav(id);
