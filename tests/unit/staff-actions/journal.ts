@@ -22,6 +22,8 @@ export const JOURNAL_ACTIONS: Record<string, Record<string, Entry>> = {
   "journal-calls": { listIssueCalls: "journal read", nextIssueNudge: "journal read", syncIssueCalls: "none", addIssueCall: "journal edit", updateIssueCall: "journal edit",
     removeIssueCall: "journal edit" },
   "journal-export": { crossrefUrlRows: "journal read", buildArchivePlan: "journal read", journalMetadataEntries: "superadmin" },
+  "agent-journal-build": { journalBuild: "journal edit" },
+  "journal-build-view": { issueBuildState: "journal read", issueBuildPlan: "journal read" },
   "journal-import": { importIssue: "journal edit" },
   "journal-retire": { retireJointReviews: "journal edit" },
   "journal-issue-upload": { startIssueBuildFromPdf: "journal edit" },

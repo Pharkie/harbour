@@ -33,6 +33,34 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
   const { actor } = caller;
 
   server.registerTool(
+    "journal_build",
+    {
+      description: `A PDF build from upload_journal_pdf, with what its screen shows before publishing: with article_id, that article's new PDF (checks, refusals, before and after counts, what was read off it, renditions it would overwrite); without, the latest whole-issue build (status, contents, log, then its plan, warnings and findings). Call again while it is still working: reading carries the build on, as the open screen does. Answers what is left to do and harbour_link, the page where a person does it: publishing is theirs. Text comes back as {"${UNTRUSTED}": ...}.`,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: { article_id: uuid.optional() },
+    },
+    (args) =>
+      screened(caller, "journal_build", args, async () => {
+        const { journalBuild } = await import("./agent-journal-build.js");
+        return journalBuild(actor, args.article_id);
+      }),
+  );
+
+  server.registerTool(
+    "publish_journal_build",
+    {
+      description: "Always refused: publishing a journal build registers DOIs at Crossref and can't be undone, so a person does it in Harbour. The refusal gives the page's address (article_id for an article's build; none for an issue's).",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+      inputSchema: { article_id: uuid.optional(), ...WRITE_ARGS },
+    },
+    (args) =>
+      screened(caller, "publish_journal_build", args, async () => {
+        const { refusePublish } = await import("./agent-journal-build.js");
+        return refusePublish(args.article_id);
+      }),
+  );
+
+  server.registerTool(
     "journal_articles",
     {
       description: `The journal's articles. With id, one article in full: title, subtitle, abstract, authors, issue, section, printed pages, DOI and where it stands, access, published date, its files, a reviewed book's details, and earlier versions. Otherwise the articles matching search (part of a title, an author, an issue or a DOI), issue (volume and number) and access, newest first, with how many match. Titles, abstracts and names come back as {"${UNTRUSTED}": ...}.`,

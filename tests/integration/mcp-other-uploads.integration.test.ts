@@ -254,6 +254,25 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
     expect(await db.select().from(schema.journalArticles)).toHaveLength(1);
   });
 
+  it("reads a journal build for a person to publish, and refuses to publish it", async () => {
+    const { secret } = await keyFor(boss);
+    const started = await call(secret, "upload_journal_pdf", { as: "issue", content_base64: b64(PDF), content_type: "application/pdf", file_name: "37-3.pdf" });
+    expect(started.isError, started.text).toBe(false);
+    const read = await call(secret, "journal_build", {});
+    expect(read.isError, read.text).toBe(false);
+    expect(read.json()).toMatchObject({ harbour_link: expect.objectContaining({}), plan: null });
+    expect(read.text).toContain("/admin/journal/add-issue");
+
+    for (const [args, page] of [[{}, "/admin/journal/add-issue"], [{ article_id: person }, `/admin/journal/${person}`]] as const) {
+      const refused = await call(secret, "publish_journal_build", args);
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain("Crossref");
+      expect(refused.text).toContain(page);
+    }
+    expect((await db.select().from(schema.journalIssueBuilds))[0]!.status).not.toBe("published");
+    expect((await call((await keyFor(web)).secret, "journal_build", {})).isError).toBe(true);
+  });
+
   const eventRow = async () => (await db.select().from(schema.events).where(eq(schema.events.id, event)))[0]!;
   const personRow = async () => (await db.select().from(schema.members).where(eq(schema.members.id, person)))[0]!;
   const blocks = async () => (await db.select().from(schema.emailCampaigns).where(eq(schema.emailCampaigns.id, campaign)))[0]!.blocks!;
