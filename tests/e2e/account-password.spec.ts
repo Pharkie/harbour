@@ -38,7 +38,13 @@ test("a signed-in person without a password can reach the emailed password link 
     await expect(page.locator("[data-password-dialog]")).toHaveCount(0);
     await page.getByRole("link", { name: "Set password…" }).click();
     await expect(page).toHaveURL(/\/forgot-password$/);
-    await expect(page.locator('form[action="/api/auth/forgot-password"]')).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Set a password" })).toBeVisible();
+    await expect(page.getByText(`We’ll email a link to ${email}.`)).toBeVisible();
+    const form = page.locator('form[action="/api/auth/forgot-password"]');
+    await expect(form.locator('input[name="email"]')).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /Back to sign in/ })).toHaveCount(0);
+    await form.getByRole("button", { name: "Send the link" }).click();
+    await expect(page.getByText(`We’re emailing a link to ${email}.`)).toBeVisible();
   } finally {
     await withDb((sql) => sql`delete from members where email = ${email}`);
   }
@@ -55,4 +61,8 @@ test("a signed-in person with a password can still open the change form", async 
   await expect(form.getByLabel("New password", { exact: true })).toBeVisible();
   await form.getByRole("button", { name: "Keep my password" }).click();
   await expect(form).not.toBeVisible();
+  await page.goto("/forgot-password");
+  await expect(page.getByRole("heading", { name: "Reset your password" })).toBeVisible();
+  await expect(page.getByLabel("Email")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Back to sign in/ })).toBeVisible();
 });

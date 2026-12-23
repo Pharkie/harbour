@@ -128,6 +128,17 @@ export async function hasPassword(memberId: string): Promise<boolean> {
 }
 
 /**
+ * The address on a person's record, while they have no password; null once they
+ * have one. What /forgot-password shows and sends to when they are signed in:
+ * read here, never from the request.
+ */
+export async function emailWithoutPassword(memberId: string): Promise<string | null> {
+  if (await hasPassword(memberId)) return null;
+  const [m] = await db.select({ email: members.email }).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt))).limit(1);
+  return m?.email ?? null;
+}
+
+/**
  * Where an email's "Go to your account" takes a member: the account, or, while
  * they have no password, a set-password link (anybody who joined signed out:
  * `startJoin` takes no password). `setsPassword` says which,
