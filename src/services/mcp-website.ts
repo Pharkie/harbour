@@ -378,8 +378,8 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
       if (!binned) throw new ServiceError("not_found", "That file is not in the bin");
       // What the restore itself would refuse a key, said at the dry run.
       if (binned.opensToEveryone || binned.needsFolder) {
-        const { refuseUnsaidOpening } = await import("./site-file-bin.js");
-        await refuseUnsaidOpening(actor, false);
+        const { refuseKeyOpening } = await import("./site-file-bin.js");
+        await refuseKeyOpening();
       }
       return { would_restore: { id: binned.id, name: binned.title, into: binned.folderName } };
     }

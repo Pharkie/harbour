@@ -171,13 +171,16 @@ const dateOr = (v: unknown, fallback: Date): Date => (typeof v === "string" || v
 const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const numOrNull = (v: unknown): number | null => (typeof v === "number" ? v : null);
 
+/** What a key is told of a restore that would open a members-only file. */
+export async function refuseKeyOpening(): Promise<never> {
+  const { FILES_LINK } = await import("./agent-website.js");
+  throw new ServiceError("invalid", `Restored there it would be open to everyone, not members only as it was, so it is restored in Harbour: ${FILES_LINK()}`);
+}
+
 /** Refuse a restore that would open a members-only file to everyone, unless a
  *  person at the screen has said it may. A key never may. */
-export async function refuseUnsaidOpening(actor: Actor, said: boolean | undefined): Promise<void> {
-  if (actor?.viaKey) {
-    const { FILES_LINK } = await import("./agent-website.js");
-    throw new ServiceError("invalid", `Restored there it would be open to everyone, not members only as it was, so it is restored in Harbour: ${FILES_LINK()}`);
-  }
+async function refuseUnsaidOpening(actor: Actor, said: boolean | undefined): Promise<void> {
+  if (actor?.viaKey) await refuseKeyOpening();
   if (!said) throw new ServiceError("invalid", "It was members only and would now be open to everyone: restore it from the bin to confirm that");
 }
 
