@@ -10,6 +10,8 @@ export const EVENTS_PARITY: AreaParity = {
     "GET /api/events": ["list_events"],
     "POST /api/events": ["create_event_draft"],
     // The editor's new speaker: the person, then their place on a live event.
+    // create_person needs People at Edit, so an events role's key cannot make
+    // the person yet, though its owner can on screen.
     "POST /api/events/speakers": ["create_person", "search_people", "change_live_event"],
     "GET /api/events/[id]/attendees": ["event_attendees"],
     "POST /api/events/[id]/attendees/export": ["export_attendees_csv"],

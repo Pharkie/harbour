@@ -3,13 +3,12 @@ import { eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { erasedPeople, members } from "../db/schema/index.js";
 import { forKey } from "../lib/api-key-grants.js";
-import { roleCan } from "../lib/capabilities.js";
 import { isEmailAddress } from "../lib/email-address.js";
 import { assertCan, ServiceError, type Actor } from "./authz.js";
 import { isUniqueViolation } from "./db-retry.js";
 import { assertEventsChange } from "./event-access.js";
 import { emailFingerprint } from "./member-erase.js";
-import { createMember } from "./members.js";
+import { createSpeakerContact } from "./members-create.js";
 import { countLookup, resolvePeople, type PersonHit } from "./people-lookup.js";
 
 // "ADD <NAME> AS A NEW SPEAKER", the one Speakers search's way to somebody who
@@ -17,17 +16,16 @@ import { countLookup, resolvePeople, type PersonHit } from "./people-lookup.js";
 // (a contact: no membership, no consent, no email sent), so they are found by
 // the next search. They stay whether or not the event edit is saved.
 //
-// 🛑 THE PERMISSION IS ADD PERSON'S (People at Edit), NOT THE EVENT'S. A role
-// that edits events without it gets `person: null`, and the editor keeps them
-// as a guest speaker row, whose person the event's save makes
-// (`saveGuestSpeakers`, services/events-booking.ts).
+// 🛑 THE PERMISSION IS THE EVENT'S: whoever may change events makes this
+// record, People at Edit or not (`createSpeakerContact`). A name and an email
+// is all it can make; adding people in general stays People at Edit.
 //
 // 🛑 EVERY CALL IS A SEARCH, hit or miss, counted with the pickers' own
-// (`countLookup`): otherwise a role that may not add people could try addresses
-// without limit.
+// (`countLookup`): otherwise addresses could be tried without limit.
 
 /** `made` false: the address is somebody already, offered instead. `person`
- *  null: no record is made now, and the editor keeps a guest row. */
+ *  null: an erased address, or one a deleted record holds. No record is made,
+ *  and the editor keeps a guest row. */
 export type NewSpeakerResult = { person: PersonHit; made: boolean } | { person: null };
 
 export async function addNewSpeaker(actor: Actor, input: { name?: unknown; email?: unknown }): Promise<NewSpeakerResult> {
@@ -43,14 +41,13 @@ export async function addNewSpeaker(actor: Actor, input: { name?: unknown; email
 
   const holder = await holderOf(email);
   if (holder) return offer(actor, holder);
-  if (!roleCan(actor, "people", "write")) return { person: null };
   // Somebody erased is not made again from here, as on a guest's save.
   const [erased] = await db.select({ id: erasedPeople.id }).from(erasedPeople).where(eq(erasedPeople.emailSha256, emailFingerprint(email))).limit(1);
   if (erased) return { person: null };
 
   let id: string;
   try {
-    ({ id } = await createMember(actor, { name, email }));
+    ({ id } = await createSpeakerContact(actor, { name, email }));
   } catch (err) {
     // Somebody else added the address since it was looked up: offer them.
     const raced = isUniqueViolation(err) || (err instanceof ServiceError && err.code === "invalid") ? await holderOf(email) : undefined;

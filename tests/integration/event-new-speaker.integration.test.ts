@@ -6,8 +6,8 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 const hasDb = await testDbAvailable();
 
 // "Add <name> as a new speaker" (services/event-new-speaker.ts): a person made
-// at once, only for a role that may add people; an address somebody has is
-// offered instead.
+// at once by whoever may change events, from a name and an email only; an
+// address somebody has is offered instead.
 describe.skipIf(!hasDb)("a new speaker from the event editor (integration)", () => {
   let db: Awaited<ReturnType<typeof getTestDb>>;
   let schema: typeof import("../../src/db/schema/index.js");
@@ -17,6 +17,7 @@ describe.skipIf(!hasDb)("a new speaker from the event editor (integration)", () 
   const adminId = "00000000-0000-0000-0000-0000000000a7";
   const admin = { id: adminId, role: "superadmin" as const };
   const organiser = { id: adminId, role: "events_admin" as const };
+  const conference = { id: adminId, role: "conference_organiser" as const };
 
   beforeAll(async () => {
     db = await getTestDb();
@@ -49,10 +50,34 @@ describe.skipIf(!hasDb)("a new speaker from the event editor (integration)", () 
     expect(await byEmail("ruth@example.org")).toHaveLength(1);
   });
 
-  it("🛑 makes nobody for a role that may not add people, and refuses one that may not change events", async () => {
-    expect(await speakers.addNewSpeaker(organiser, { name: "Ada Nkemelu", email: "ada@example.org" })).toEqual({ person: null });
-    await expect(speakers.addNewSpeaker({ id: adminId, role: "registration_admin" as const }, { name: "Ada Nkemelu", email: "ada@example.org" })).rejects.toMatchObject({ code: "forbidden" });
-    await expect(speakers.addNewSpeaker(null, { name: "Ada Nkemelu", email: "ada@example.org" })).rejects.toThrow();
+  it.each([
+    ["an Events admin", organiser],
+    ["a Conference organiser", conference],
+  ])("makes the person at once for %s, recorded as made by them", async (_who, actor) => {
+    const r = await speakers.addNewSpeaker(actor, { name: "Ada Nkemelu", email: "ada@example.org" });
+
+    const [made] = await byEmail("ada@example.org");
+    expect(r).toEqual({ made: true, person: { id: made!.id, name: "Ada Nkemelu", email: "ada@example.org", member: false } });
+    const [row] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.created"));
+    expect(row).toMatchObject({ actorId: adminId, subjectId: made!.id });
+  });
+
+  it("🛑 takes a name and an email only, and gives no way to add people otherwise", async () => {
+    const extra = { name: "Ada Nkemelu", email: "ada@example.org", phone: "07700 900000", town: "Leeds", tierSlug: "uk-member", roles: ["superadmin"], marketingOptIn: true };
+    await speakers.addNewSpeaker(organiser, extra);
+
+    const [made] = await byEmail("ada@example.org");
+    expect(made).toMatchObject({ phone: null, town: null, filingState: "contact", marketingOptIn: false });
+    expect(await db.select().from(schema.memberships)).toEqual([]);
+    expect(await db.select().from(schema.memberRoles).where(eq(schema.memberRoles.memberId, made!.id))).toEqual([]);
+    const { createMember } = await import("../../src/services/members.js");
+    await expect(createMember(organiser, { name: "Bo", email: "bo@example.org" })).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("refuses a role that may not change events, and nobody signed in", async () => {
+    for (const actor of [{ id: adminId, role: "treasurer" as const }, { id: adminId, role: "registration_admin" as const }, { id: adminId, role: "member" as const }, null]) {
+      await expect(speakers.addNewSpeaker(actor, { name: "Ada Nkemelu", email: "ada@example.org" })).rejects.toMatchObject({ code: "forbidden" });
+    }
     expect(await byEmail("ada@example.org")).toEqual([]);
   });
 

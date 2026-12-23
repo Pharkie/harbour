@@ -9,6 +9,7 @@ import { storedCountry } from "../lib/countries.js";
 import { members, membershipTiers, memberships } from "../db/schema/index.js";
 import { assertSection, assertSuperadmin, ServiceError, type Actor } from "./authz.js";
 import { withUniqueRetry } from "./db-retry.js";
+import { assertEventsChange } from "./event-access.js";
 import { setStaffRoles } from "./staff-roles.js";
 import { isStorablePostcode, normalisePostcode } from "../lib/work-locations.js";
 import { isStaffRole, OFFERED_STAFF_ROLES, type StaffRole } from "../lib/capabilities.js";
@@ -101,6 +102,20 @@ const MEMBERSHIP_STATUSES = ["pending", "active", "lapsed", "cancelled"] as cons
  *  People-write only. */
 export async function createMember(actor: Actor, input: NewMemberInput, opts: { id?: string } = {}): Promise<{ id: string }> {
   assertSection(actor, "people", "write");
+  return addPerson(actor, input, opts);
+}
+
+/** The event editor's new speaker (services/event-new-speaker.ts): Add person
+ *  with a name and an email and nothing else, for whoever may change events,
+ *  People at Edit or not. 🛑 It takes the two fields by name, so no tier, role
+ *  or contact detail can ride in on it. */
+export async function createSpeakerContact(actor: Actor, speaker: { name: string; email: string }): Promise<{ id: string }> {
+  assertEventsChange(actor);
+  return addPerson(actor, { name: speaker.name, email: speaker.email });
+}
+
+/** What both do once their own gate has passed. */
+async function addPerson(actor: Actor, input: NewMemberInput, opts: { id?: string } = {}): Promise<{ id: string }> {
   // No listing field on NewMemberInput: only the member opts in. A caller that
   // sends one anyway is refused rather than quietly ignored.
   if ((input as { directoryOptIn?: unknown }).directoryOptIn === true) throw new ServiceError("forbidden", STAFF_LISTING_REFUSED);

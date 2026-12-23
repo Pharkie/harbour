@@ -753,7 +753,7 @@ export function DetailsFields({
             Picked from their record, so the event names the person and their
             record names the event; somebody new is added from the same box.
             Below them, the guest rows (name, email, headshot): older events',
-            and new ones by a role that may not make a person. */}
+            and a new one whose address was erased or is on a deleted record. */}
         <div className="mt-1.5 flex flex-col gap-3">
           {draft.people.map((p) => (
             <PersonCard
