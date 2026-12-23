@@ -2,7 +2,7 @@ import type { APIRoute } from "astro";
 
 import { jsonRoute, ServiceError } from "../../../../services/authz.js";
 import { archiveMember, reinstateMember } from "../../../../services/member-archive.js";
-import { eraseInventory, eraseMember } from "../../../../services/member-erase.js";
+import { eraseInventory, eraseMember, paidMidEraseMessage } from "../../../../services/member-erase.js";
 
 // The record's FILING state: archive, reinstate, and the single-record erase.
 //
@@ -68,8 +68,7 @@ export const POST: APIRoute = jsonRoute(async ({ params, request, locals }) => {
         if (r.reason === "storage") {
           return Response.json({ error: "Their uploaded files couldn't be deleted, so the record hasn't been erased. Try again." }, { status: 503 });
         }
-        if (r.reason === "paid_mid_erase")
-          throw new ServiceError("invalid", "A card payment came in while they were being erased, so their membership has been cancelled and the record hasn't been erased. Refund that payment in Stripe.");
+        if (r.reason === "paid_mid_erase") throw new ServiceError("invalid", paidMidEraseMessage(r));
         if (r.reason === "stripe_off") {
           return Response.json({ error: "Stripe isn't connected, so their payments can't be ended and the record hasn't been erased." }, { status: 503 });
         }
