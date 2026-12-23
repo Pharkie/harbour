@@ -26,6 +26,14 @@ export const WELCOME_REMINDERS_FROM_DAY = "2027-01-01";
 /** How many one run sends, oldest welcome first; the rest wait for tomorrow. */
 export const WELCOME_REMINDER_BATCH = 200;
 
+/** How many failed sends in one run fail the job, so the usual alert fires. A
+ *  run where nothing went fails it too. */
+export const WELCOME_REMINDER_FAILURES_MAX = 3;
+
+/** The kept copy of a reminder until the send is known to have gone. A row still
+ *  holding it was never confirmed: it is not sent again, and not shown as sent. */
+export const WELCOME_REMINDER_UNCONFIRMED = "Not confirmed as sent.";
+
 export const welcomeReminderKind = (stage: number): string => `member-welcome-reminder-${stage}`;
 export const WELCOME_REMINDER_KINDS = WELCOME_REMINDER_DAYS.map((_, i) => welcomeReminderKind(i + 1));
 

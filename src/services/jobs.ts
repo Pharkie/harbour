@@ -504,13 +504,14 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
   // expiry, and reports what it did like the renewal reminders.
   await createBulkSendQueue(boss, WELCOME_REMINDERS_QUEUE);
   await boss.work(WELCOME_REMINDERS_QUEUE, async (jobs): Promise<SendJobOutput | undefined> => {
-    const { runWelcomeReminders } = await import("./welcome-reminders.js");
+    const { runWelcomeReminders, welcomeReminderRunFailed, welcomeReminderSummary } = await import("./welcome-reminders.js");
     let output: SendJobOutput | undefined;
     for (const _ of jobs) {
       const r = await runWelcomeReminders();
       if (!r.emailLive) continue;
-      const summary = `${r.due} due, ${r.sent} sent, ${r.failed} failed${r.firstError ? ` (${r.firstError})` : ""}`;
+      const summary = welcomeReminderSummary(r);
       console.log(`[welcome-reminders] ${summary}`);
+      if (welcomeReminderRunFailed(r)) throw new Error(`[welcome-reminders] ${summary}`);
       output = { summary };
     }
     return output;

@@ -170,10 +170,13 @@ export async function addWelcomeToken(tx: Pick<typeof db, "insert">, memberId: s
   return { id, token };
 }
 
-/** After the email carrying `keptId` was sent, every other link ends, as
- *  `issueWelcomeToken` ends them. Held back instead, the new one does. */
+/** After the email carrying `keptId` was sent, the welcome links made before it
+ *  end: never a password reset, nor a link asked for since. Held back instead,
+ *  the new one does. */
 export async function endWelcomeTokens(memberId: string, keptId: string, heldBack: boolean): Promise<void> {
-  await db.delete(passwordResetTokens).where(heldBack ? eq(passwordResetTokens.id, keptId) : and(eq(passwordResetTokens.memberId, memberId), ne(passwordResetTokens.id, keptId)));
+  // Compared in the database: a JavaScript date drops the microseconds.
+  const older = sql`${passwordResetTokens.createdAt} < (select created_at from password_reset_tokens where id = ${keptId})`;
+  await db.delete(passwordResetTokens).where(heldBack ? eq(passwordResetTokens.id, keptId) : and(eq(passwordResetTokens.memberId, memberId), eq(passwordResetTokens.purpose, "welcome"), older));
 }
 
 /** How many unexpired links of one kind a member can hold at once from the public doors. */

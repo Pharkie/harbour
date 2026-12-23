@@ -11,7 +11,7 @@ const hasDb = await testDbAvailable();
 
 type Sent = { to: string | string[]; subject: string; text: string };
 const sent: Sent[] = [];
-const ses = { fail: false };
+const ses: { fail: "rejected" | "transient" | null } = { fail: null };
 
 vi.mock("../../src/services/email.js", async (importActual) => {
   const actual = await importActual<typeof import("../../src/services/email.js")>();
@@ -19,7 +19,7 @@ vi.mock("../../src/services/email.js", async (importActual) => {
     ...actual,
     isEmailConfigured: () => true,
     sendEmail: async (msg: Sent) => {
-      if (ses.fail) return { ok: false, reason: "failed" };
+      if (ses.fail) return { ok: false, reason: "error", cause: ses.fail };
       sent.push({ to: msg.to, subject: msg.subject, text: msg.text });
       return { ok: true, id: `ses_${sent.length}` };
     },
@@ -46,7 +46,7 @@ describe.skipIf(!hasDb)("welcome reminders (integration)", () => {
   beforeEach(async () => {
     await resetDb();
     sent.length = 0;
-    ses.fail = false;
+    ses.fail = null;
     delete process.env.EMAIL_ONLY_TO;
     const [tier] = await db.insert(schema.membershipTiers).values({ slug: "uk", name: "UK", pricePennies: 5000, billingInterval: "year" }).returning({ id: schema.membershipTiers.id });
     tierId = tier!.id;
@@ -85,17 +85,48 @@ describe.skipIf(!hasDb)("welcome reminders (integration)", () => {
     expect(await reminders()).toHaveLength(1);
   });
 
-  it("records nothing and keeps the old link when the send fails, then retries", async () => {
+  it("records nothing and keeps the old link when the send is refused, then retries", async () => {
     const m = await welcomed();
     const { issueWelcomeToken } = await import("../../src/services/password-reset.js");
     await issueWelcomeToken(m.id);
     const [old] = await db.select().from(schema.passwordResetTokens);
-    ses.fail = true;
-    expect(await svc.runWelcomeReminders(day(14))).toMatchObject({ sent: 0, failed: 1 });
+    ses.fail = "rejected";
+    expect(await svc.runWelcomeReminders(day(14))).toMatchObject({ sent: 0, failed: 1, causes: { rejected: 1 }, unconfirmed: 0 });
     expect(await reminders()).toHaveLength(0);
     expect((await db.select().from(schema.passwordResetTokens)).map((t) => t.id)).toEqual([old!.id]);
-    ses.fail = false;
+    ses.fail = null;
     expect(await svc.runWelcomeReminders(day(15))).toMatchObject({ sent: 1 });
+  });
+
+  it("keeps the claim and both links when the send may have gone, and says so", async () => {
+    const m = await welcomed();
+    const { issueWelcomeToken } = await import("../../src/services/password-reset.js");
+    await issueWelcomeToken(m.id);
+    ses.fail = "transient";
+    expect(await svc.runWelcomeReminders(day(14))).toMatchObject({ sent: 0, failed: 1, causes: { transient: 1 }, unconfirmed: 1 });
+    ses.fail = null;
+    expect(await svc.runWelcomeReminders(day(15))).toMatchObject({ due: 0, sent: 0, unconfirmed: 1 });
+    expect(await db.select().from(schema.passwordResetTokens)).toHaveLength(2);
+    expect((await svc.welcomeFollowUps()).get(m.id)!.remindedAt).toEqual([]);
+  });
+
+  it("ends the older welcome link and leaves a password reset alone", async () => {
+    const m = await welcomed();
+    const { issueWelcomeToken } = await import("../../src/services/password-reset.js");
+    await issueWelcomeToken(m.id);
+    await db.insert(schema.passwordResetTokens).values({ id: "a-reset", memberId: m.id, purpose: "reset", expiresAt: day(30), createdAt: new Date("2027-01-01T00:00:00Z") });
+    await svc.runWelcomeReminders(day(14));
+    const left = await db.select().from(schema.passwordResetTokens);
+    expect(left.map((t) => t.purpose).sort()).toEqual(["reset", "welcome"]);
+  });
+
+  it("counts from the first welcome really sent, not one held back before it", async () => {
+    for (const held of ["2026-11-21T10:00:00Z", "2027-01-05T10:00:00Z"]) {
+      const m = await welcomed({ welcomedAt: new Date(held), stamp: "staff only" });
+      await db.insert(schema.memberCommunications).values({ memberId: m.id, kind: "member-welcome", subject: "Welcome", sentAt: new Date("2027-01-18T10:00:00Z") });
+    }
+    expect(await svc.runWelcomeReminders(new Date("2027-01-31T10:00:00Z"))).toMatchObject({ due: 0 });
+    expect(await svc.runWelcomeReminders(new Date("2027-02-01T10:00:00Z"))).toMatchObject({ sent: 2 });
   });
 
   it("stops once they have set up, between stages", async () => {

@@ -1,14 +1,15 @@
-import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { authCredentials, memberCommunications, memberOnboarding, members, memberships, passwordResetTokens } from "../db/schema/index.js";
+import { isDiverting } from "../lib/email-only-to.js";
 import { baseUrl } from "../lib/env.js";
-import { welcomeReminderDue, welcomeReminderKind, WELCOME_REMINDER_BATCH, WELCOME_REMINDER_KINDS, WELCOME_REMINDERS_FROM_DAY, type WelcomeFollowUp } from "../lib/welcome-reminders.js";
+import { welcomeReminderDue, welcomeReminderKind, WELCOME_REMINDER_BATCH, WELCOME_REMINDER_FAILURES_MAX, WELCOME_REMINDER_KINDS, WELCOME_REMINDER_LAST_DAY, WELCOME_REMINDER_UNCONFIRMED, WELCOME_REMINDERS_FROM_DAY, type WelcomeFollowUp } from "../lib/welcome-reminders.js";
 import { isEmailConfigured } from "./email.js";
 import { serviceBlockFor } from "./email-suppression.js";
 import { WELCOME_KIND, welcomeVars } from "./onboarding.js";
 import { addWelcomeToken, endWelcomeTokens } from "./password-reset.js";
-import { sentAmong } from "./renewal-reminders.js";
+import { reachedAmong } from "./renewal-reminders.js";
 import { resolveSystemEmail, sendSystemEmail } from "./system-emails.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
 
@@ -25,26 +26,28 @@ import { mustSetUpTwoFactor } from "./two-factor.js";
  * run that dies between the two leaves one reminder unsent, never one sent twice.
  */
 
-type Sent = { welcomedAt: Date; lastAt: Date; reminders: { stage: number; at: Date }[] };
+type Sent = { welcomedAt: Date; lastAt: Date; reminders: { stage: number; at: Date; went: boolean }[] };
 
-/** The welcome and reminders each person has had, for those who had the welcome.
- *  A row held back by EMAIL_ONLY_TO or a redirect counts only while that mode
- *  is on, as the welcome's own once-only check reads it. */
+/** The welcome and reminders of each person the welcome really reached: one held
+ *  back by EMAIL_ONLY_TO or a redirect never starts the clock. A held-back
+ *  REMINDER still takes its stage while the mode is on, as other once-only sends
+ *  do, so it is not tried again every day. */
 async function welcomeMail(memberIds?: readonly string[]): Promise<Map<string, Sent>> {
   if (memberIds && memberIds.length === 0) return new Map();
   const kinds = [WELCOME_KIND, ...WELCOME_REMINDER_KINDS];
   const rows = await db
-    .select({ memberId: memberCommunications.memberId, kind: memberCommunications.kind, sentAt: memberCommunications.sentAt })
+    .select({ memberId: memberCommunications.memberId, kind: memberCommunications.kind, sentAt: memberCommunications.sentAt, redirectedTo: memberCommunications.redirectedTo, body: memberCommunications.body })
     .from(memberCommunications)
     .where(and(inArray(memberCommunications.kind, kinds), memberIds ? inArray(memberCommunications.memberId, [...memberIds]) : undefined))
     .orderBy(asc(memberCommunications.sentAt));
-  const counts = await sentAmong(rows);
+  const reached = await reachedAmong(rows);
+  const diverting = isDiverting();
   const out = new Map<string, Sent>();
-  for (const r of rows) if (r.kind === WELCOME_KIND && counts(r) && !out.has(r.memberId)) out.set(r.memberId, { welcomedAt: r.sentAt, lastAt: r.sentAt, reminders: [] });
+  for (const r of rows) if (r.kind === WELCOME_KIND && reached(r) && !out.has(r.memberId)) out.set(r.memberId, { welcomedAt: r.sentAt, lastAt: r.sentAt, reminders: [] });
   for (const r of rows) {
     const s = out.get(r.memberId);
-    if (!s || r.kind === WELCOME_KIND || !counts(r)) continue;
-    s.reminders.push({ stage: WELCOME_REMINDER_KINDS.indexOf(r.kind) + 1, at: r.sentAt });
+    if (!s || r.kind === WELCOME_KIND || !(diverting || reached(r))) continue;
+    s.reminders.push({ stage: WELCOME_REMINDER_KINDS.indexOf(r.kind) + 1, at: r.sentAt, went: reached(r) && r.body !== WELCOME_REMINDER_UNCONFIRMED });
     if (r.sentAt > s.lastAt) s.lastAt = r.sentAt;
   }
   return out;
@@ -67,7 +70,7 @@ export async function welcomeFollowUps(memberIds?: readonly string[]): Promise<M
   const mail = await welcomeMail(memberIds);
   const setUp = await setUpAmong([...mail.keys()]);
   return new Map(
-    [...mail].map(([id, s]) => [id, { sentAt: s.welcomedAt.toISOString(), remindedAt: s.reminders.map((r) => r.at.toISOString()), setUp: setUp.has(id) }]),
+    [...mail].map(([id, s]) => [id, { sentAt: s.welcomedAt.toISOString(), remindedAt: s.reminders.filter((r) => r.went).map((r) => r.at.toISOString()), setUp: setUp.has(id) }]),
   );
 }
 
@@ -104,26 +107,52 @@ export async function collectDueWelcomeReminders(now: Date = new Date(), only?: 
   return due.sort((a, b) => a.welcomedAt.getTime() - b.welcomedAt.getTime() || a.memberId.localeCompare(b.memberId));
 }
 
-export type WelcomeReminderResult = { emailLive: boolean; due: number; sent: number; failed: number; firstError?: string };
+export type WelcomeReminderResult = {
+  emailLive: boolean;
+  due: number;
+  sent: number;
+  failed: number;
+  /** Failures counted by cause. Never SES's own words: they can hold an address. */
+  causes: Record<string, number>;
+  /** Claimed and never confirmed, within the reminder window: not sent again. */
+  unconfirmed: number;
+};
 
 /** Today's reminders, at most `WELCOME_REMINDER_BATCH`. */
 export async function runWelcomeReminders(now: Date = new Date()): Promise<WelcomeReminderResult> {
-  if (!isEmailConfigured()) return { emailLive: false, due: 0, sent: 0, failed: 0 };
+  const result: WelcomeReminderResult = { emailLive: isEmailConfigured(), due: 0, sent: 0, failed: 0, causes: {}, unconfirmed: 0 };
+  if (!result.emailLive) return result;
   const due = await collectDueWelcomeReminders(now);
-  const result: WelcomeReminderResult = { emailLive: true, due: due.length, sent: 0, failed: 0 };
-  if (due.length === 0) return result;
-  const vars = await welcomeVars(baseUrl());
+  result.due = due.length;
+  const vars = due.length ? await welcomeVars(baseUrl()) : {};
   for (const d of due.slice(0, WELCOME_REMINDER_BATCH)) {
     try {
       const outcome = await sendOne(d, vars, now);
       if (outcome === "sent") result.sent += 1;
     } catch (e) {
+      const cause = e instanceof SendFailed ? e.message : "error";
       result.failed += 1;
-      result.firstError ??= e instanceof Error ? e.message : String(e);
+      result.causes[cause] = (result.causes[cause] ?? 0) + 1;
     }
   }
+  result.unconfirmed = await db.$count(
+    memberCommunications,
+    and(inArray(memberCommunications.kind, WELCOME_REMINDER_KINDS), eq(memberCommunications.body, WELCOME_REMINDER_UNCONFIRMED), gte(memberCommunications.sentAt, new Date(now.getTime() - WELCOME_REMINDER_LAST_DAY * 86_400_000))),
+  );
   return result;
 }
+
+/** The run in one line, counts only. */
+export function welcomeReminderSummary(r: WelcomeReminderResult): string {
+  const causes = Object.entries(r.causes).map(([cause, n]) => `${cause} ${n}`).join(", ");
+  return `${r.due} due, ${r.sent} sent, ${r.failed} failed${causes ? ` (${causes})` : ""}, ${r.unconfirmed} not confirmed`;
+}
+
+/** Whether the run should fail its job: nothing went, or more than a few did not. */
+export const welcomeReminderRunFailed = (r: WelcomeReminderResult): boolean => r.failed > 0 && (r.sent === 0 || r.failed > WELCOME_REMINDER_FAILURES_MAX);
+
+/** A send that did not succeed; the message is its cause, never SES's text. */
+class SendFailed extends Error {}
 
 async function sendOne(d: Due, vars: Record<string, string>, now: Date): Promise<"sent" | "skipped"> {
   const needsTwoFactor = await mustSetUpTwoFactor(d.memberId);
@@ -136,25 +165,31 @@ async function sendOne(d: Due, vars: Record<string, string>, now: Date): Promise
     if (!still || still.stage !== d.stage) return null;
     const [row] = await tx
       .insert(memberCommunications)
-      .values({ memberId: d.memberId, subject, channel: "email", kind: welcomeReminderKind(d.stage), sentBy: "system", sentAt: now })
+      .values({ memberId: d.memberId, subject, body: WELCOME_REMINDER_UNCONFIRMED, channel: "email", kind: welcomeReminderKind(d.stage), sentBy: "system", sentAt: now })
       .returning({ id: memberCommunications.id });
-    return { rowId: row!.id, token: await addWelcomeToken(tx, d.memberId) };
+    return { rowId: row!.id, to: still, token: await addWelcomeToken(tx, d.memberId) };
   });
   if (!claim) return "skipped";
 
   const url = `${baseUrl()}/welcome/${claim.token.token}`;
-  let delivered: Awaited<ReturnType<typeof sendSystemEmail>>;
-  try {
-    delivered = await sendSystemEmail("member-welcome-reminder", d.email, { vars: { ...vars, first_name: d.firstName }, ctaUrl: url, needsTwoFactor });
-    if (!delivered.result.ok) throw new Error(delivered.result.detail ? `${delivered.result.reason}: ${delivered.result.detail}` : delivered.result.reason);
-  } catch (e) {
-    await db.delete(memberCommunications).where(eq(memberCommunications.id, claim.rowId));
-    await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, claim.token.id));
-    throw e;
+  // The address and name as read under the lock: either may have changed since
+  // the list was drawn.
+  const delivered = await sendSystemEmail("member-welcome-reminder", claim.to.email, { vars: { ...vars, first_name: claim.to.firstName }, ctaUrl: url, needsTwoFactor });
+  const { result } = delivered;
+  if (!result.ok) {
+    // 🛑 UNDONE ONLY WHEN IT CERTAINLY DID NOT GO. A reply that timed out may
+    // follow an accepted message, and undoing that would kill the link in their
+    // inbox and send the same stage again.
+    const notSent = result.reason === "not_configured" || result.reason === "no_recipients" || result.cause === "rejected" || result.cause === "throttled";
+    if (notSent) {
+      await db.delete(memberCommunications).where(eq(memberCommunications.id, claim.rowId));
+      await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, claim.token.id));
+    }
+    throw new SendFailed(result.cause ?? result.reason);
   }
   // 🛑 The older links die only once the new one has really left: one that was
   // held back must not take the link in their inbox with it.
-  await endWelcomeTokens(d.memberId, claim.token.id, delivered.result.ok && delivered.result.withheld === true);
+  await endWelcomeTokens(d.memberId, claim.token.id, result.withheld === true);
   // 🛑 THE KEPT COPY NEVER HOLDS THE LINK: staff read the timeline.
   await db.update(memberCommunications).set({ subject: delivered.subject, body: delivered.text.replaceAll(url, `${baseUrl()}/account`) }).where(eq(memberCommunications.id, claim.rowId));
   return "sent";
