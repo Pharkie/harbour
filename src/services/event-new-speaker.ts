@@ -4,9 +4,10 @@ import { db } from "../db/client.js";
 import { erasedPeople, members } from "../db/schema/index.js";
 import { forKey } from "../lib/api-key-grants.js";
 import { isEmailAddress } from "../lib/email-address.js";
+import { UUID_RE } from "../lib/ids.js";
 import { assertCan, ServiceError, type Actor } from "./authz.js";
 import { isUniqueViolation } from "./db-retry.js";
-import { assertEventsChange } from "./event-access.js";
+import { assertEventAccess, assertEventsChange } from "./event-access.js";
 import { emailFingerprint } from "./member-erase.js";
 import { createSpeakerContact } from "./members-create.js";
 import { countLookup, resolvePeople, type PersonHit } from "./people-lookup.js";
@@ -28,7 +29,7 @@ import { countLookup, resolvePeople, type PersonHit } from "./people-lookup.js";
  *  and the editor keeps a guest row. */
 export type NewSpeakerResult = { person: PersonHit; made: boolean } | { person: null };
 
-export async function addNewSpeaker(actor: Actor, input: { name?: unknown; email?: unknown }): Promise<NewSpeakerResult> {
+export async function addNewSpeaker(actor: Actor, input: { name?: unknown; email?: unknown; eventId?: unknown }): Promise<NewSpeakerResult> {
   assertEventsChange(actor);
   assertCan(actor, "person.basic", "read");
   const name = typeof input.name === "string" ? input.name.trim().replace(/\s+/g, " ") : "";
@@ -36,6 +37,10 @@ export async function addNewSpeaker(actor: Actor, input: { name?: unknown; email
   if (!name) throw new ServiceError("invalid", "A name is required.");
   if (name.length > 200) throw new ServiceError("invalid", "That name is too long.");
   if (!isEmailAddress(email)) throw new ServiceError("invalid", "A valid email address is required.");
+
+  // The event it is made for, for the record: one the actor may edit.
+  const eventId = typeof input.eventId === "string" && UUID_RE.test(input.eventId) ? input.eventId : null;
+  if (eventId) await assertEventAccess(actor, eventId, "write");
 
   await countLookup(actor?.id);
 
@@ -47,7 +52,7 @@ export async function addNewSpeaker(actor: Actor, input: { name?: unknown; email
 
   let id: string;
   try {
-    ({ id } = await createSpeakerContact(actor, { name, email }));
+    ({ id } = await createSpeakerContact(actor, { name, email }, eventId));
   } catch (err) {
     // Somebody else added the address since it was looked up: offer them.
     const raced = isUniqueViolation(err) || (err instanceof ServiceError && err.code === "invalid") ? await holderOf(email) : undefined;

@@ -109,15 +109,15 @@ export async function createMember(actor: Actor, input: NewMemberInput, opts: { 
  *  with a name and an email and nothing else, for whoever may change events,
  *  People at Edit or not. 🛑 It takes the two fields by name, so no tier, role
  *  or contact detail can ride in on it. */
-export async function createSpeakerContact(actor: Actor, speaker: { name: string; email: string }): Promise<{ id: string }> {
+export async function createSpeakerContact(actor: Actor, speaker: { name: string; email: string }, eventId?: string | null): Promise<{ id: string }> {
   assertEventsChange(actor);
   // An address's longest, as a guest speaker's is held to (events-fields.ts).
   if (speaker.email.trim().length > 254) throw new ServiceError("invalid", "That email address is too long.");
-  return addPerson(actor, { name: speaker.name, email: speaker.email });
+  return addPerson(actor, { name: speaker.name, email: speaker.email }, { eventId });
 }
 
 /** What both do once their own gate has passed. */
-async function addPerson(actor: Actor, input: NewMemberInput, opts: { id?: string } = {}): Promise<{ id: string }> {
+async function addPerson(actor: Actor, input: NewMemberInput, opts: { id?: string; eventId?: string | null } = {}): Promise<{ id: string }> {
   // No listing field on NewMemberInput: only the member opts in. A caller that
   // sends one anyway is refused rather than quietly ignored.
   if ((input as { directoryOptIn?: unknown }).directoryOptIn === true) throw new ServiceError("forbidden", STAFF_LISTING_REFUSED);
@@ -256,7 +256,7 @@ async function addPerson(actor: Actor, input: NewMemberInput, opts: { id?: strin
     });
   });
   const { recordAudit } = await import("./audit.js");
-  await recordAudit({ actor, action: "member.created", subjectId: id, subjectLabel: name, detail: tier ? { membership: membershipStatus } : undefined });
+  await recordAudit({ actor, action: "member.created", subjectId: id, subjectLabel: name, detail: tier ? { membership: membershipStatus } : opts.eventId ? { eventId: opts.eventId } : undefined });
   // A grant at creation is recorded as the record's own grant is
   // (`setMemberRoles`): it hands someone access to every member's data.
   if (roles.length > 0) await recordAudit({ actor, action: "member.role_changed", subjectId: id, subjectLabel: name, detail: { from: "member", to: roles } });
