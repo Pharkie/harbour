@@ -9,8 +9,13 @@
  * SIGKILL cannot reach it (4 Nov). An empty stdout from the killed call then
  * read as "nothing listens". So:
  *   - which pid listens on a port comes from `netstat -anv` on the Mac, which
- *     reads the kernel's socket table and opens no process at all; lsof is
- *     for elsewhere (Linux has no such hang, and the CI image reads /proc);
+ *     reads the kernel's socket table and opens no process at all. But
+ *     macOS 27 hands an EMPTY table, exit 0, to a netstat with an ad-hoc
+ *     signed ancestor (Homebrew's node and python; bun is Developer ID
+ *     signed): netstat always prints its headers, so no output at all is
+ *     "could not ask", and lsof is asked instead (it sees this user's
+ *     processes only). Elsewhere it is lsof (Linux has no such hang, and the
+ *     CI image reads /proc);
  *   - lsof is asked about named pids only (`-p`), with `-b` (avoid kernel
  *     calls that might block) and `-w` (no warnings);
  *   - every call stops after a few seconds and says so: `{ ok: false }` is
@@ -89,6 +94,21 @@ export function parseNetstatListeners(text, port) {
 }
 
 /**
+ * Read one `netstat -anv` run. No output at all is a netstat that was not
+ * shown the socket table, never an idle machine. Pure.
+ * @param {{ error?: Error, status: number | null, signal: NodeJS.Signals | null, stdout?: string | null }} r
+ * @param {number} timeoutMs
+ * @returns {LsofAnswer}
+ */
+export function readNetstat(r, timeoutMs) {
+  const code = /** @type {NodeJS.ErrnoException | undefined} */ (r.error)?.code;
+  if (code === "ETIMEDOUT" || r.signal) return { ok: false, why: `netstat did not answer in ${timeoutMs / 1000} s` };
+  if (r.error || r.status !== 0) return { ok: false, why: `netstat could not run${r.error ? `: ${r.error.message}` : ` (exit ${r.status})`}` };
+  if (!r.stdout?.trim()) return { ok: false, why: "netstat printed nothing" };
+  return { ok: true, stdout: r.stdout };
+}
+
+/**
  * Every process LISTENing on TCP `port`, or `{ ok: false }` when that could
  * not be asked. The command is the kernel's short name (`bun`, `node`).
  * @param {number} port
@@ -96,15 +116,15 @@ export function parseNetstatListeners(text, port) {
  * @returns {{ readonly ok: true, readonly listeners: Listener[] } | { readonly ok: false, readonly why: string }}
  */
 export function tcpListeners(port, timeoutMs = LSOF_TIMEOUT_MS) {
+  /** Why netstat could not be asked, on a Mac. */
+  let netstatWhy = "";
   if (process.platform === "darwin") {
-    const r = spawnSync("netstat", ["-anv", "-p", "tcp"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: timeoutMs, killSignal: "SIGKILL" });
-    const code = /** @type {NodeJS.ErrnoException | undefined} */ (r.error)?.code;
-    if (code === "ETIMEDOUT" || r.signal) return { ok: false, why: `netstat did not answer in ${timeoutMs / 1000} s` };
-    if (r.error || r.status !== 0) return { ok: false, why: `netstat could not run${r.error ? `: ${r.error.message}` : ` (exit ${r.status})`}` };
-    return { ok: true, listeners: parseNetstatListeners(r.stdout ?? "", port) };
+    const r = readNetstat(spawnSync("netstat", ["-anv", "-p", "tcp"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: timeoutMs, killSignal: "SIGKILL" }), timeoutMs);
+    if (r.ok) return { ok: true, listeners: parseNetstatListeners(r.stdout, port) };
+    netstatWhy = `${r.why}; `;
   }
   const r = askLsof(["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpc"], timeoutMs);
-  if (!r.ok) return r;
+  if (!r.ok) return { ok: false, why: netstatWhy + r.why };
   /** @type {Listener[]} */
   const listeners = [];
   let pid = 0;
