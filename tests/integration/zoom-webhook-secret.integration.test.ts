@@ -31,7 +31,7 @@ describe.skipIf(!hasDb)("the Zoom webhook secret (integration)", () => {
   const ON_THE_BOX = "secret-token-from-the-box-env";
 
   beforeAll(async () => {
-    process.env["EXTENSION_SECRETS_KEY"] ??= "11".repeat(32);
+    process.env["EXTENSION_SECRETS_KEY"] ||= "11".repeat(32);
     db = await getTestDb();
     ext = await import("../../src/services/extensions.js");
     route = await import("../../src/pages/api/zoom/events.js");

@@ -4,6 +4,8 @@ import { join } from "node:path";
 
 import postgres from "postgres";
 
+import { isDevDatabase } from "../lib/journal-target.js";
+
 // Repair the drizzle bookkeeping table (drizzle.__drizzle_migrations) so it lines up
 // with src/db/migrations/meta/_journal.json, entry for entry.
 //
@@ -32,7 +34,9 @@ import postgres from "postgres";
 // SAFE BY DESIGN: it touches ONLY the bookkeeping table, never the schema; it proves it
 // computes hashes the way drizzle does before changing anything; it records only what
 // drizzle ALREADY treats as applied and leaves anything above the high-water mark for
-// `db:migrate` to apply properly; and it refuses a non-local DATABASE_URL without --force.
+// `db:migrate` to apply properly; and without --force it refuses a DATABASE_URL that is
+// not the dev server HARBOUR_PG_SERVER names, or, with none named, on this machine
+// (lib/journal-target.ts).
 //
 // Run: bun run db:repair-journal        (--dry-run diagnoses and writes nothing)
 
@@ -47,8 +51,8 @@ if (!url) {
   console.error("DATABASE_URL not set");
   process.exit(1);
 }
-if (!/@(localhost|127\.0\.0\.1)[:/]/.test(url) && !force) {
-  console.error(`Refusing to run against a non-local DB without --force: ${url.replace(/\/\/[^@]*@/, "//***@")}`);
+if (!isDevDatabase(url, process.env.HARBOUR_PG_SERVER) && !force) {
+  console.error(`Refusing to run without --force against a DB that is not HARBOUR_PG_SERVER (or, when that is unset, local): ${url.replace(/\/\/[^@]*@/, "//***@")}`);
   process.exit(1);
 }
 

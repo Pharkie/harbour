@@ -132,6 +132,8 @@ const SIGNED_IN_ONLY_API: readonly RegExp[] = [
   /^\/api\/events\/[^/]+\/(dietary|feedback\/answer)$/,
   // An API key's upload link, its token its authority (services/agent-links.ts).
   /^\/api\/agent-upload\/[^/]+$/,
+  // Its download link, the same way.
+  /^\/api\/agent-download\/[^/]+$/,
 ];
 
 /** An event's own emailed links: the feedback form and the speaker's dietary

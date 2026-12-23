@@ -11,8 +11,8 @@ import { shortDate } from "../lib/format";
 // again. A replace puts the bytes it took off a file here too, as an earlier
 // version, and Restore puts them back on the file. Each row says when it goes
 // for good. Deleting from here, one file or the lot, is permanent, so each
-// asks first. A members-only file whose folder has gone asks where it goes,
-// so a restore never opens it to everyone.
+// asks first. A members-only file whose folder has gone asks where it goes, and
+// a restore that would open one to everyone asks before it does.
 
 export type BinnedFile = {
   id: string;
@@ -25,6 +25,7 @@ export type BinnedFile = {
   goesAt: string;
   earlierVersionOf: string | null;
   needsFolder: boolean;
+  opensToEveryone: boolean;
 };
 
 /** The bin's count for the folder rail, kept fresh after every change here. */
@@ -51,15 +52,22 @@ export function WebsiteFilesBin({
   reload: () => Promise<void>;
   onRestored: () => Promise<void>;
   /** Where a members-only file whose folder has gone can go. */
-  folders: { id: string; label: string }[];
+  folders: { id: string; label: string; membersOnly: boolean }[];
 }) {
   const [error, setError] = useState<string | null>(null);
   const [purging, setPurging] = useState<BinnedFile | null>(null);
   const [emptying, setEmptying] = useState(false);
   const [placing, setPlacing] = useState<BinnedFile | null>(null);
   const [into, setInto] = useState("");
+  const [opening, setOpening] = useState<BinnedFile | null>(null);
+  const opensIt = folders.some((f) => f.id === into && !f.membersOnly);
   const count = files?.length ?? 0;
-  const restore = (f: BinnedFile, body?: { into: string }) => act(() => api("POST", `/api/website/bin/${f.id}`, body), onRestored);
+  // Whether a restore would open a file depends on its folder as it is now, and
+  // that can change while the screen is up: read the list again on opening.
+  useEffect(() => {
+    void reload().catch(() => {});
+  }, [reload]);
+  const restore = (f: BinnedFile, body?: { into?: string; openToEveryone?: boolean }) => act(() => api("POST", `/api/website/bin/${f.id}`, body), onRestored);
 
   const act = async (fn: () => Promise<unknown>, after?: () => Promise<void>) => {
     setError(null);
@@ -69,6 +77,11 @@ export function WebsiteFilesBin({
       if (after) await after();
     } catch (e) {
       setError((e as Error).message);
+      // Refused because the list is out of date: read it again, so the next
+      // press asks what it has to; the folders too, so one opened meanwhile
+      // isn't shown as members only.
+      await reload().catch(() => {});
+      await onRestored().catch(() => {});
     }
   };
 
@@ -105,6 +118,7 @@ export function WebsiteFilesBin({
                     type="button"
                     className="btn btn-secondary"
                     onClick={() => {
+                      if (f.opensToEveryone) return setOpening(f);
                       if (!f.needsFolder) return void restore(f);
                       setInto("");
                       setPlacing(f);
@@ -176,10 +190,37 @@ export function WebsiteFilesBin({
       </Dialog>
 
       <Dialog
+        open={!!opening}
+        onClose={() => setOpening(null)}
+        title={opening ? `Restore ${opening.title} for everyone?` : ""}
+        consequence="It was members only. Where it goes now, anyone can open it."
+        actions={
+          <>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                const f = opening;
+                setOpening(null);
+                if (f) void restore(f, { openToEveryone: true });
+              }}
+            >
+              Restore for everyone
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setOpening(null)}>
+              Keep it in the bin
+            </button>
+          </>
+        }
+      >
+        {null}
+      </Dialog>
+
+      <Dialog
         open={!!placing}
         onClose={() => setPlacing(null)}
         title={placing ? `Restore ${placing.title}` : ""}
-        consequence="Its members-only folder has gone. Choose a folder for it."
+        consequence={opensIt ? "Its members-only folder has gone. In this folder anyone can open it." : "Its members-only folder has gone. Choose a folder for it."}
         actions={
           <>
             <button
@@ -189,10 +230,10 @@ export function WebsiteFilesBin({
               onClick={() => {
                 const f = placing;
                 setPlacing(null);
-                if (f) void restore(f, { into });
+                if (f) void restore(f, { into, openToEveryone: opensIt });
               }}
             >
-              Restore
+              {opensIt ? "Restore for everyone" : "Restore"}
             </button>
             <button type="button" className="btn btn-ghost" onClick={() => setPlacing(null)}>
               Cancel

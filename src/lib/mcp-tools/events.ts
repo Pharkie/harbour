@@ -22,6 +22,8 @@ export const TRIAGE_ACTIONS = ["link_to_member", "add_to_speakers", "delete", "m
 const PROPOSAL_DELETE: KeyHold = { hold: "alone", what: "delete a proposal", risk: 3, where: "Events, on the event, Proposals", when: (body) => body.action === "delete" || body.action === "mark_spam" };
 
 export const EVENTS_TOOLS = {
+  // The event's picture or a file, from an upload (services/agent-uploads.ts).
+  upload_event_file: { method: "POST", route: "/api/mcp/tools/upload_event_file/[id]", id: "event_id" },
   list_events: { method: "GET", route: "/api/mcp/tools/list_events" },
   // One event in full, by sections; what it has taken; its waiting list.
   get_event: { method: "GET", route: "/api/mcp/tools/get_event" },
@@ -68,6 +70,7 @@ export const EVENTS_TOOLS = {
 } as const satisfies Record<string, McpToolRoute>;
 
 export const EVENTS_KEY_ROUTES: Record<string, KeyRouteEntry> = {
+  "/api/mcp/tools/upload_event_file/[id]": { POST: "ordinary" },
   "/api/mcp/tools/list_events": "ordinary",
   // The organisers and speakers it names, who paid, who is waiting: they count.
   "/api/mcp/tools/get_event": peopleListed,

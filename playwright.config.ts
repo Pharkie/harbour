@@ -110,8 +110,8 @@ const paymentsURL = `http://localhost:${PAYMENTS_PORT}`;
  * 🛑 THE PREVIEW IS STARTED BY ITS ABSOLUTE PATH SO THAT IT CAN BE FOUND AGAIN.
  *
  * `node scripts/dev/e2e-preview.ts --port N --out-dir dist` would carry NO
- * worktree path in its argv, so CLAUDE.md's scoped sweep (`pkill -f
- * "worktrees/<yours>"`, the one rule that stops a session killing another
+ * worktree path in its argv, so the scoped sweep (`pkill -f
+ * "<your worktree's path>"`, the one rule that stops a session killing another
  * session's run) would match nothing, report success, and leave the preview
  * running. That is not a tidy orphan: the previewed build is a PRODUCTION
  * build, `src/middleware.ts` starts pg-boss whenever `import.meta.env.PROD`,
