@@ -40,6 +40,8 @@ import { isCycleFinished, periodLabel, submittableRegistrationYear } from "./acc
 import { isEmailConfigured } from "./email.js";
 import { hasConfirmedThisCycle, renewalCycleEnd } from "./member-wizard.js";
 import { sendSystemEmail } from "./system-emails.js";
+import { type RefusedEmail, tellStaffRefused } from "./refused-email-notice.js";
+import { SUPPRESSED_DETAIL } from "./ses.js";
 import { isStaffMember } from "./staff-roles.js";
 import { canSeeUkcpRenewals, ukcpRenewalViewers } from "./settings.js";
 import { welcomeGate } from "./welcome-gate.js";
@@ -765,18 +767,24 @@ export async function unsent<T extends { memberId: string; kind: string }>(due: 
  *
  *  🛑 A failure returns its reason. A rejected send writes no communications row,
  *  so without it a run that was refused wholesale reads like a run with nothing
- *  to do. Callers count these and log ONE line per kind, not one per failure. */
+ *  to do. Callers count these and log ONE line per kind, not one per failure.
+ *
+ *  `refused`: the do-not-email list stopped it, so it will be refused again
+ *  tomorrow and the caller tells staff (`tellStaffRefused`). */
 export async function deliverReminder(
   to: { memberId: string; email: string; kind: string },
   mail: ReminderMail,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true } | { ok: false; error: string; refused?: RefusedEmail }> {
   const { result, subject, text } = await sendSystemEmail(mail.key, to.email, { vars: mail.vars, ctaUrl: mail.ctaUrl, needsTwoFactor: mail.needsTwoFactor });
   if (result.ok) {
     const body = mail.keptCtaUrl === undefined ? text : text.replaceAll(mail.ctaUrl, mail.keptCtaUrl);
     await db.insert(memberCommunications).values({ memberId: to.memberId, subject, body, channel: "email", kind: to.kind, sentBy: "system" });
   }
   if (result.ok) return { ok: true };
-  return { ok: false, error: result.detail ? `${result.reason}: ${result.detail}` : result.reason };
+  const error = result.detail ? `${result.reason}: ${result.detail}` : result.reason;
+  if (result.reason !== "error" || result.detail !== SUPPRESSED_DETAIL) return { ok: false, error };
+  // One renewal whichever of its reminders was due: the kind without its `T-n`.
+  return { ok: false, error, refused: { memberId: to.memberId, subject, once: to.kind.replace(/:T-\d+/, "") } };
 }
 
 // ── The run ──────────────────────────────────────────────────────────────────
@@ -821,7 +829,7 @@ type Recipient = { memberId: string; email: string; kind: string };
  *  something the member owns (`REMINDER_DATING`), and
  *  tests/integration/reminders-year.integration.test.ts holds every morning of
  *  a simulated year to those dates. */
-export async function sendReminderKind<T extends Recipient>(label: string, due: T[], toMail: (r: T) => ReminderMail): Promise<ReminderKindResult> {
+export async function sendReminderKind<T extends Recipient>(label: string, due: T[], toMail: (r: T) => ReminderMail, refused: RefusedEmail[] = []): Promise<ReminderKindResult> {
   let sent = 0;
   let failed = 0;
   let firstError: string | undefined;
@@ -831,6 +839,7 @@ export async function sendReminderKind<T extends Recipient>(label: string, due: 
     else {
       failed += 1;
       firstError ??= outcome.error;
+      if (outcome.refused) refused.push(outcome.refused);
     }
   }
   // One line for the whole kind, carrying the first cause: a line per failure
@@ -903,11 +912,14 @@ export async function runRenewalReminders(now: Date = new Date(), sources: Remin
     return { emailLive: false, membership: NOTHING_DUE, cardExpiry: NOTHING_DUE, registration: NOTHING_DUE, annualCheck: NOTHING_DUE, fiveYearHeadsUp: NOTHING_DUE };
   }
 
-  const membership = await sendReminderKind("membership", await sources.membership(now), membershipReminderMail);
-  const cardExpiry = await sendReminderKind("card-expiry", await sources.cardExpiry(now), cardExpiryMail);
-  const registration = await sendReminderKind("registration", await sources.registration(now), registrationReminderMail);
-  const annualCheck = await sendReminderKind("annual-check", await sources.annualCheck(now), annualCheckMail);
-  const fiveYearHeadsUp = await sendReminderKind("five-year-heads-up", await sources.fiveYearHeadsUp(now), headsUpMail);
+  // One notice to staff for the whole run.
+  const refused: RefusedEmail[] = [];
+  const membership = await sendReminderKind("membership", await sources.membership(now), membershipReminderMail, refused);
+  const cardExpiry = await sendReminderKind("card-expiry", await sources.cardExpiry(now), cardExpiryMail, refused);
+  const registration = await sendReminderKind("registration", await sources.registration(now), registrationReminderMail, refused);
+  const annualCheck = await sendReminderKind("annual-check", await sources.annualCheck(now), annualCheckMail, refused);
+  const fiveYearHeadsUp = await sendReminderKind("five-year-heads-up", await sources.fiveYearHeadsUp(now), headsUpMail, refused);
+  await tellStaffRefused({ one: "A renewal email couldn’t be sent", many: "Renewal emails couldn’t be sent" }, refused);
 
   return { emailLive: true, membership, cardExpiry, registration, annualCheck, fiveYearHeadsUp };
 }

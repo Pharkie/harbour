@@ -14,9 +14,10 @@ import { detailsEmail, type FooterLinks } from "./email-templates.js";
 import { bulkSend } from "./bulk-send.js";
 import { isEmailConfigured, sendEmail } from "./email.js";
 import { recordSystemEmailSend, sendWasHeld } from "./system-emails.js";
-import type { EmailAttachment } from "./ses.js";
+import { type EmailAttachment, SUPPRESSED_DETAIL } from "./ses.js";
 import { queueSend } from "./scheduled-emails.js";
 import { marketingFooterLinks } from "./unsubscribe.js";
+import { type RefusedEmail, tellStaffRefused } from "./refused-email-notice.js";
 
 // Automated event reminders. An event carries 0..n reminders to book (who = a
 // saved view, when = a fixed offset before the start); each is a
@@ -509,6 +510,8 @@ export async function deliverEventEmail<R extends { id: string | null; email: st
   onceKey?: string;
   /** Files sent with every message: the organisers' feedback report. */
   attachments?: EmailAttachment[];
+  /** Told of each recipient the do-not-email list refused. */
+  onRefused?: (m: R) => void;
 }): Promise<number> {
   // 🛑 THE KILL SWITCH, AS THE CAMPAIGN DRAIN HAS IT. Dormant, nothing can go,
   // so nothing is claimed, paced or attempted. Without this the sender paces
@@ -562,6 +565,7 @@ export async function deliverEventEmail<R extends { id: string | null; email: st
     onFailed: async (m, reason, detail) => {
       console.warn(`event email (${opts.kind}): send ${reason} for ${m.id ? `member ${m.id}` : "a guest speaker"}${detail ? ` — ${detail}` : ""}`);
       await release(m);
+      if (detail === SUPPRESSED_DETAIL) opts.onRefused?.(m);
     },
   });
   return report.sent;
@@ -603,14 +607,18 @@ export async function runEventReminder(reminderId: string, sendAtMs: number): Pr
     // Each person gets THEIR own Zoom link where we have one (the organiser/host
     // and pre-meeting bookings fall back to the shared link).
     const joinUrls = await personalJoinUrls(ev.id);
+    const subject = `You’re booked: ${ev.title}`;
+    const refused: RefusedEmail[] = [];
     const sent = await deliverEventEmail({
       recipients,
-      subject: `You’re booked: ${ev.title}`,
+      subject,
       render: (m) => renderAttendReminder(ev, joinUrls.get(m.id) ?? null),
       kind: "event-attend-reminder",
       sentBy: "system",
       onceKey: `event-attend-reminder:${reminderId}`,
+      onRefused: (m) => refused.push({ memberId: m.id, subject, once: `event-attend-reminder:${reminderId}` }),
     });
+    await tellStaffRefused({ one: "An event reminder couldn’t be sent", many: "Event reminders couldn’t be sent" }, refused);
     // The speakers and hosts' one email, the same day: its own ledger makes a
     // second run (or a person already sent it) a no-op.
     // Best-effort: a failure here must not stop the reminder being marked sent,

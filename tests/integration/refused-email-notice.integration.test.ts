@@ -1,0 +1,156 @@
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+
+// No live subscription lookup: the lapse sweep asks before it lapses.
+vi.mock("../../src/services/stripe-client.js", async (importActual) => ({
+  ...(await importActual<typeof import("../../src/services/stripe-client.js")>()),
+  isStripeConfigured: () => true,
+}));
+
+const hasDb = await testDbAvailable();
+
+/**
+ * A scheduled email the do-not-email list refuses is refused every day, so staff
+ * are told, once. Nothing reaches SES: the keys are strings and
+ * `globalThis.fetch` records. Set before the services are imported, because
+ * services/ses.ts reads them once.
+ */
+const ENV = {
+  AWS_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE",
+  AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+  AWS_REGION: "eu-west-2",
+  EMAIL_SENDING_ENABLED: "true",
+  EMAIL_ONLY_TO: "",
+  EMAIL_REDIRECT_TO: "",
+  EMAIL_DESPITE_SUPPRESSION: "",
+  UNSUBSCRIBE_SECRET: "test-unsubscribe-secret",
+} as const;
+
+const STAFF = "office@example.org";
+const LISTED = ["bella@example.org", "cara@example.org"];
+const OTHER = "dan@example.org";
+
+describe.skipIf(!hasDb)("telling staff what the do-not-email list refused (integration)", () => {
+  let db: Awaited<ReturnType<typeof getTestDb>>;
+  let schema: typeof import("../../src/db/schema/index.js");
+  const before: Record<string, string | undefined> = {};
+  let realFetch: typeof globalThis.fetch;
+  let sent: { to: string; subject: string; text: string }[] = [];
+  let outage = false;
+  let tierId: string;
+
+  const DAY = 86_400_000;
+  const NOW = new Date("2026-09-07T09:00:00Z");
+
+  beforeAll(async () => {
+    for (const [k, v] of Object.entries(ENV)) {
+      before[k] = process.env[k];
+      process.env[k] = v;
+    }
+    realFetch = globalThis.fetch;
+    db = await getTestDb();
+    schema = await import("../../src/db/schema/index.js");
+  });
+
+  afterAll(async () => {
+    globalThis.fetch = realFetch;
+    for (const k of Object.keys(ENV)) {
+      if (before[k] === undefined) delete process.env[k];
+      else process.env[k] = before[k];
+    }
+    await resetDb();
+  });
+
+  beforeEach(async () => {
+    await resetDb();
+    sent = [];
+    outage = false;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (!url.includes("amazonaws.com")) throw new Error(`unexpected fetch in this test: ${url}`);
+      if (url.endsWith("/account")) return new Response(JSON.stringify({ SendQuota: { MaxSendRate: 1000 } }), { status: 200 });
+      const raw = typeof input !== "string" && !(input instanceof URL) ? await input.text() : String(init?.body ?? "");
+      const body = JSON.parse(raw) as { Destination: { ToAddresses: string[] }; Content: { Simple: { Subject: { Data: string }; Body: { Text: { Data: string } } } } };
+      const to = body.Destination.ToAddresses[0]!;
+      if (outage && to !== STAFF) return new Response("{}", { status: 500 });
+      sent.push({ to, subject: body.Content.Simple.Subject.Data, text: body.Content.Simple.Body.Text.Data });
+      return new Response(JSON.stringify({ MessageId: "m-1" }), { status: 200 });
+    }) as typeof fetch;
+    const [tier] = await db.insert(schema.membershipTiers).values({ slug: "uk", name: "UK member", pricePennies: 5000, billingInterval: "year" }).returning({ id: schema.membershipTiers.id });
+    tierId = tier!.id;
+    const [office] = await db.insert(schema.members).values({ email: STAFF, firstName: "Olive", lastName: "Office" }).returning({ id: schema.members.id });
+    await db.insert(schema.memberRoles).values({ memberId: office!.id, role: "superadmin" });
+    await db.insert(schema.emailSuppressions).values(LISTED.map((email) => ({ email, reason: "bounce" as const })));
+  });
+
+  async function member(email: string, endsAt: Date): Promise<string> {
+    const [m] = await db.insert(schema.members).values({ email, firstName: email.split("@")[0]!, lastName: "Test" }).returning({ id: schema.members.id });
+    await db.insert(schema.memberships).values({ memberId: m!.id, tierId, status: "active", renewalType: "manual", currentPeriodEnd: endsAt });
+    return m!.id;
+  }
+  const toStaff = () => sent.filter((m) => m.to === STAFF);
+  const toListed = () => sent.filter((m) => LISTED.includes(m.to));
+
+  it("names everyone refused in one notice, and not again for the same renewal", async () => {
+    const { runRenewalReminders } = await import("../../src/services/renewal-reminders.js");
+    const { pruneExpiredLimits } = await import("../../src/services/rate-limit.js");
+    const end = new Date(NOW.getTime() + 20 * DAY);
+    for (const email of [...LISTED, OTHER]) await member(email, end);
+
+    await runRenewalReminders(NOW);
+
+    expect(toStaff()).toHaveLength(1);
+    expect(toStaff()[0]!.subject).toBe("Renewal emails couldn’t be sent");
+    expect(toStaff()[0]!.text).toContain("bella Test: “");
+    expect(toStaff()[0]!.text).toContain("cara Test: “");
+    expect(toStaff()[0]!.text).not.toContain("dan Test");
+
+    // Days later, at the next reminder of the same renewal, and after the
+    // housekeeping that clears old counters.
+    await db.update(schema.rateLimits).set({ windowStart: new Date(Date.now() - 10 * DAY) });
+    await pruneExpiredLimits();
+    await runRenewalReminders(new Date(end.getTime() - 3 * DAY));
+    expect(toStaff()).toHaveLength(1);
+    expect(toListed()).toEqual([]);
+  });
+
+  it("says nothing about a passing failure", async () => {
+    const { runRenewalReminders } = await import("../../src/services/renewal-reminders.js");
+    await member(OTHER, new Date(NOW.getTime() + 20 * DAY));
+    outage = true;
+
+    expect((await runRenewalReminders(NOW)).membership.failed).toBe(1);
+
+    expect(toStaff()).toEqual([]);
+  });
+
+  it("tells staff of a refused membership-ended notice, without failing the lapse job", async () => {
+    const { runLapseJob } = await import("../../src/services/lapse-memberships.js");
+    await member(LISTED[0]!, new Date(NOW.getTime() - 45 * DAY));
+
+    await expect(runLapseJob({ now: NOW, graceDaysOverride: 30, force: true })).resolves.toContain("1 lapsed");
+    await runLapseJob({ now: new Date(NOW.getTime() + DAY), graceDaysOverride: 30, force: true });
+
+    expect(toStaff()).toHaveLength(1);
+    expect(toStaff()[0]!.subject).toBe("A renewal email couldn’t be sent");
+    expect(toStaff()[0]!.text).toContain("couldn’t be emailed to bella Test: their address is on the do-not-email list.");
+    expect(toListed()).toEqual([]);
+  });
+
+  it("tells staff when someone booked cannot be sent the event reminder", async () => {
+    const svc = await import("../../src/services/event-reminders.js");
+    const [ev] = await db.insert(schema.events).values({ title: "Workshop", slug: "workshop", startsAt: new Date(Date.now() + 30 * DAY), published: true }).returning();
+    const booked = await member(LISTED[0]!, new Date(Date.now() + 200 * DAY));
+    await db.insert(schema.eventTickets).values({ eventId: ev!.id, memberId: booked });
+    await svc.setAttendReminder({ id: booked, role: "superadmin" }, ev!.id, true);
+    const [row] = await db.select().from(schema.eventReminders).where(eq(schema.eventReminders.eventId, ev!.id));
+
+    await svc.runEventReminder(row!.id, row!.sendAt.getTime());
+
+    expect(toStaff()).toHaveLength(1);
+    expect(toStaff()[0]!.subject).toBe("An event reminder couldn’t be sent");
+    expect(toStaff()[0]!.text).toContain("“You’re booked: Workshop” couldn’t be emailed to bella Test");
+  });
+});
