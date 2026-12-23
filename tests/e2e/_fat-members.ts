@@ -20,6 +20,9 @@
  */
 
 export type FatMember = {
+  /** Fixed where a test compares this person's map pin with another's: the pin
+   *  is placed from the record's id, so random ids can land two on one spot. */
+  id?: string;
   key: string;
   first: string;
   last: string;
@@ -39,8 +42,8 @@ export const FAT_MEMBERS = {
   // London, inside Greater London's shape.
   imogenIreland: { key: "imogen-ireland", first: "Imogen", last: "Ireland", town: "Hendon, Middlesex", country: "United Kingdom", postcode: "NW4 4BT", lat: 51.5865, lng: -0.2297, accreditation: "UKCP", languages: "English", bio: "I trained at Middlesex University and work with adults." },
   hesterHayes: { key: "hester-hayes", first: "Hester", last: "Hayes", town: "Islington", country: "United Kingdom", postcode: "N1 2AA", lat: 51.545, lng: -0.095, accreditation: "UKCP", languages: "English", bio: "I work with grief, loss, anxiety and questions of sexuality." },
-  annaKnowles: { key: "anna-knowles", first: "Anna", last: "Knowles", town: "Highbury", country: "United Kingdom", postcode: "N5 2TX", lat: 51.558946, lng: -0.092603, accreditation: "UKCP", languages: "English, Italian", bio: "Existential therapy for LGBT adults and couples." },
-  tamsinHarrow: { key: "tamsin-harrow", first: "Tamsin", last: "Harrow", town: "Highbury", country: "United Kingdom", postcode: "N5 2TX", lat: 51.558946, lng: -0.092603, accreditation: "BACP", languages: "English", bio: "Supervision for trainee therapists; UKCP-registered supervisor." },
+  annaKnowles: { id: "00000000-0000-4000-8000-00000000fa01", key: "anna-knowles", first: "Anna", last: "Knowles", town: "Highbury", country: "United Kingdom", postcode: "N5 2TX", lat: 51.558946, lng: -0.092603, accreditation: "UKCP", languages: "English, Italian", bio: "Existential therapy for LGBT adults and couples." },
+  tamsinHarrow: { id: "00000000-0000-4000-8000-00000000fa02", key: "tamsin-harrow", first: "Tamsin", last: "Harrow", town: "Highbury", country: "United Kingdom", postcode: "N5 2TX", lat: 51.558946, lng: -0.092603, accreditation: "BACP", languages: "English", bio: "Supervision for trainee therapists; UKCP-registered supervisor." },
   marcusMilton: { key: "marcus-milton", first: "Marcus", last: "Milton", town: "Wimbledon", country: "United Kingdom", postcode: "SW19 4AA", lat: 51.4214, lng: -0.2064, accreditation: "UKCP", languages: "English", bio: "Couples therapy, sexual orientation and identity." },
   dafyddLewis: { key: "dafydd-lewis", first: "Dafydd", last: "Lewis", town: "Richmond", country: "United Kingdom", postcode: "TW9 1AA", lat: 51.4613, lng: -0.3037, accreditation: "UKCP", languages: "English", bio: "Anxiety, loss and life transitions." },
   bryonyAchebeLund: { key: "bryony-achebe-lund", first: "Bryony", last: "Achebe-Lund", town: "Kensington", country: "United Kingdom", postcode: "W8 5AA", lat: 51.494, lng: -0.193, accreditation: "UKCP", languages: "English", bio: "Anxiety and depression in working life." },
