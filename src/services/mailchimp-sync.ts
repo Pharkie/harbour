@@ -174,7 +174,7 @@ export type SyncOptions = {
 /** Who Mailchimp holds a copy of: everybody who may be sent the newsletter, as
  *  the composer reads it (marketing on, Newsletter on, not suppressed, not
  *  archived). */
-const subscribers = () => consentingPeople("newsletter");
+const newsletterAudience = () => consentingPeople("newsletter");
 
 /**
  * Push the current newsletter audience to Mailchimp, and tag each person with the
@@ -196,7 +196,7 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
   try {
     // The SAME audience rule the Harbour composer uses, so the two senders can
     // never disagree about who's reachable.
-    let people = await subscribers();
+    let people = await newsletterAudience();
     // A bounded first run against a REAL audience: prove the mechanics on a few
     // people before pushing everyone. `onlyEmails` beats a bare limit because you
     // choose exactly whose data moves — addresses you control.
@@ -746,7 +746,7 @@ export async function previewMailchimpSync(audienceIdOverride?: string): Promise
   const statusOf = new Map(existing.contacts.map((c) => [c.email, c.status]));
   const present = new Set(statusOf.keys());
 
-  const people = await subscribers();
+  const people = await newsletterAudience();
   const reachable = new Set(people.map((p) => normalEmail(p.email)));
   let alreadyPresent = 0;
   // The compliance check: someone Harbour thinks consents, who has actually opted
@@ -821,7 +821,7 @@ export async function reconcileMailchimpOptOuts(audienceId: string, opts: { comm
   // risk of being contacted against their wishes. An unsubscribe matters only
   // to somebody whose Newsletter is still on; a dead address to anybody.
   const byEmail = new Map((await consentingPeople()).map((p) => [p.email.toLowerCase(), p]));
-  const onNewsletter = new Set((await subscribers()).map((p) => p.email.toLowerCase()));
+  const onNewsletter = new Set((await newsletterAudience()).map((p) => p.email.toLowerCase()));
 
   const rows: ReconcileRow[] = [];
   for (const c of existing.contacts) {
