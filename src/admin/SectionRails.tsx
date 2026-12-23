@@ -19,7 +19,7 @@ import { useLoad } from "./useLoad";
  *  (the list, Duplicates itself) and passes their number, or `null` while they
  *  load; left out, the menu fetches the count itself. The count shows only
  *  when there is something to resolve. */
-export function PeopleSidebar({ dupCount }: { dupCount?: number | null }) {
+export function PeopleSidebar({ dupCount, addFromLg = false }: { dupCount?: number | null; addFromLg?: boolean }) {
   const me = useContext(MeContext);
   const roles = me?.roles ?? [];
   const ukcpRenewals = me?.ukcpRenewals ?? false;
@@ -30,7 +30,13 @@ export function PeopleSidebar({ dupCount }: { dupCount?: number | null }) {
     <SidebarTools>
       {/* Adding somebody is People write, as `createMember` and the route ask
           (the list's Edit, row 15, is part of it). */}
-      {roleCan(roles, "people", "write") && <SidebarButton to="/people/new" icon={<UserPlus />}>Add person</SidebarButton>}
+      {roleCan(roles, "people", "write") && (
+        // `addFromLg`: the list draws its own Add person above lg's rail, in
+        // the page header, so this copy stays out of the folded Tools there.
+        <div className={addFromLg ? "hidden lg:block" : undefined}>
+          <SidebarButton to="/people/new" icon={<UserPlus />}>Add person</SidebarButton>
+        </div>
+      )}
       {readsRecords && <SidebarButton to="/duplicates" icon={<Copy />}>Resolve duplicates{count ? ` (${count})` : ""}</SidebarButton>}
       {can(roles, "person.ukcp-file", "read") && ukcpRenewals && <SidebarButton to="/renewals" icon={<RefreshCw />}>UKCP renewals</SidebarButton>}
       {roleCan(roles, "people", "write") && <SidebarButton to="/committee" icon={<Users />}>Committee</SidebarButton>}

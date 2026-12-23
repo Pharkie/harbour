@@ -50,7 +50,9 @@ import { EMAIL_STATE_LABEL, emailState, optOutLabel, testersLabel, SENT_BY_LABEL
 
 describe("what triggers each email", () => {
   it("names the trigger of the ones that are easy to get wrong", () => {
-    expect(SENT_BY_LABEL[systemEmailSentBy("password-reset")]).toBe("Sent on user action");
+    expect(SENT_BY_LABEL[systemEmailSentBy("purchase-receipt")]).toBe("Sent on user action");
+    // Sent by a member's act AND by staff doing the same for them.
+    for (const key of ["password-reset", "membership-welcome", "waiting-list-place"]) expect(SENT_BY_LABEL[systemEmailSentBy(key)]).toBe("Sent on user or staff action");
     expect(SENT_BY_LABEL[systemEmailSentBy("membership-application-declined")]).toBe("Sent by staff");
     expect(SENT_BY_LABEL[systemEmailSentBy("event-feedback")]).toBe("Sent on dates staff set");
     expect(SENT_BY_LABEL[systemEmailSentBy("membership-lapsed")]).toBe("Sent on a schedule");
