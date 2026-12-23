@@ -238,12 +238,18 @@ describe.skipIf(!hasDb)("members-only folders (integration)", () => {
     await media.uploadFile(editor, { bytes: pdf("secret"), mime: "application/pdf", filename: "h.pdf", title: "April 2019", folderId: locked.id });
     await media.uploadFile(editor, { bytes: pdf("public"), mime: "application/pdf", filename: "i.pdf", title: "Code of Ethics", folderId: open.id });
 
+    const { Jimp } = await import("jimp");
+    const png = new Uint8Array(await new Jimp({ width: 4, height: 4, color: 0x000000ff }).getBuffer("image/png"));
+    await media.uploadFile(editor, { bytes: png, mime: "image/png", filename: "cover.png", title: "Members cover", folderId: locked.id });
+
     const zip = await exports_.exportWebsite(editor);
     // Filenames live uncompressed in a zip's central directory, so they are
     // readable in the raw bytes — the README is deflated and is not.
     const names = new TextDecoder().decode(zip.bytes);
     expect(names).toContain("code-of-ethics");
     expect(names).not.toContain("april-2019");
+    expect(names).not.toContain("images/cover");
+    expect(zip.counts.images).toBe(0);
     // The count the caller reports has to agree, or the screen would say it
     // exported two documents while the zip held one.
     expect(zip.counts.files).toBe(1);

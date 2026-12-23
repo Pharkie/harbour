@@ -24,6 +24,7 @@ export const JOURNAL_ACTIONS: Record<string, Record<string, Entry>> = {
   "journal-export": { crossrefUrlRows: "journal read", buildArchivePlan: "journal read", journalMetadataEntries: "superadmin" },
   "journal-import": { importIssue: "journal edit" },
   "journal-retire": { retireJointReviews: "journal edit" },
+  "journal-issue-upload": { startIssueBuildFromPdf: "journal edit" },
   "journal-issue-build": { startIssueBuild: "journal edit", latestIssueBuild: "journal read", getIssueBuild: "journal read", markPublished: "journal edit", discardIssueBuild: "journal edit" },
   "journal-stats": { shouldCountUsage: "none", recordUsageBeacon: "none",
     getJournalStats: "journal read", getArticleUsage: "journal read", getIssueUsage: "journal read", journalStatsCsv: "journal read" },

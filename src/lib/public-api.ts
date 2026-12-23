@@ -50,6 +50,8 @@ export const PUBLIC_API_ROUTES = [
   // An API key's upload link: an agent's shell sends a file's bytes with no
   // session, and the token is its authority (services/agent-links.ts).
   "POST /api/agent-upload/[token]",
+  // A key's download link (services/agent-links.ts), the same way.
+  "GET /api/agent-download/[token]",
 
   // The public site's forms.
   "POST /api/contact",

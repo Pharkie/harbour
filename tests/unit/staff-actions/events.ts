@@ -35,7 +35,7 @@ export const EVENTS_ACTIONS: Record<string, Record<string, Entry>> = {
   "event-waiting-list": { joinWaitingList: "self", listWaitingList: "event read", removeFromWaitingList: "event edit" },
   "events": { eventFormDefaults: "events part", createEvent: "events part", duplicateEvent: "event edit", updateEvent: "event edit",
     getEventForAdmin: "event read" },
-  "speaker-photo": { uploadSpeakerPhoto: "events part", copyProfileToSpeakerPhoto: "events part", removeSpeakerPhoto: "events part", getSpeakerPhoto: "none" },
+  "speaker-photo": { uploadSpeakerPhoto: "events part", copyProfileToSpeakerPhoto: "events part", removeSpeakerPhoto: "events part", getSpeakerPhoto: "none", assertMayChangePhoto: "none" },
   "events-booking": { bookEvent: "self", releaseUnpaidBooking: "self" },
   "events-cancel": { cancelTicket: "event edit", cancelOwnTicket: "self", deleteEvent: "event edit", cancelEvent: "event edit" },
   "events-fields": { uploadEventAttachment: "event edit" },
