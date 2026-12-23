@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { and, eq, isNull } from "drizzle-orm";
 
 import { db } from "../db/client.js";
@@ -316,6 +318,79 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
     await deleteDraftForKey(actor, id);
   }),
 
+  // The screens' uploads, each taken back the way the screen takes it off.
+  // A photo is only ever added where there was none, so Undo removes it, and
+  // its file with it, as Remove does on the screen.
+  add_person_photo: {
+    before: async (_actor, args) => (typeof args.person_id === "string" ? { kind: "photo", id: args.person_id, photo: args.kind } : null),
+    after: async (_actor, _args, _out, plan) => {
+      const stored = await storedPhoto(plan.id as string, plan.photo);
+      return stored ? { ...plan, stored } : null;
+    },
+    undo: async (actor, plan) => {
+      if ((await storedPhoto(plan.id as string, plan.photo)) !== plan.stored) throw changedSince("The photo");
+      const remove = plan.photo === "speaker" ? (await import("./speaker-photo.js")).removeSpeakerPhoto : (await import("./members-photo.js")).removeMemberPhoto;
+      if ((await remove(actor, plan.id as string)) !== "removed") throw new ServiceError("invalid", "The photo couldn't be removed. Try again.");
+    },
+  },
+  // A picture goes back to the one before it; the one uploaded stays in the
+  // library. A file is taken off the event, and deleted, as on the screen.
+  upload_event_file: {
+    before: async (_actor, args) => {
+      if (typeof args.event_id !== "string") return null;
+      if (args.as !== "picture") return { kind: "event_file", id: args.event_id };
+      const [e] = await db.select({ imageId: events.imageId }).from(events).where(eq(events.id, args.event_id)).limit(1);
+      if (!e) return null;
+      const { pictureName } = await import("./agent-uploads.js");
+      return { kind: "event_picture", id: args.event_id, from: e.imageId, fromName: e.imageId ? await pictureName(e.imageId) : null };
+    },
+    after: async (_actor, _args, out, plan) => {
+      const o = out as { file_id?: unknown; attachment_key?: unknown } | null;
+      if (plan.kind === "event_file") {
+        if (typeof o?.attachment_key !== "string") return null;
+        const file = (await eventFiles(plan.id as string)).find((a) => a.key === o.attachment_key);
+        return file ? { ...plan, key: file.key, name: file.name } : null;
+      }
+      if (typeof o?.file_id !== "string" || o.file_id === plan.from) return null;
+      const { pictureName } = await import("./agent-uploads.js");
+      return { ...plan, to: o.file_id, toName: await pictureName(o.file_id) };
+    },
+    undo: async (actor, plan) => {
+      const { updateEvent } = await import("./events.js");
+      if (plan.kind === "event_file") {
+        if (!(await eventFiles(plan.id as string)).some((a) => a.key === plan.key)) throw changedSince("The event's files");
+        await updateEvent(actor, plan.id as string, { attachmentsRemove: [plan.key as string] });
+        return;
+      }
+      const [e] = await db.select({ imageId: events.imageId }).from(events).where(eq(events.id, plan.id as string)).limit(1);
+      if (!e) throw notFound("event");
+      if (e.imageId !== plan.to) throw changedSince("The event's picture");
+      // The save drops a picture it no longer knows, which would leave the event with none.
+      if (plan.from) {
+        const { listImageRefs } = await import("./site-media.js");
+        if (!(await listImageRefs([plan.from as string])).size) throw new ServiceError("invalid", "The earlier picture has been deleted since, so this can't be undone here. Change it in Harbour.");
+      }
+      await updateEvent(actor, plan.id as string, { imageId: plan.from as string | null });
+    },
+  },
+  add_campaign_image: {
+    before: async (_actor, args) => (typeof args.campaign_id === "string" ? { kind: "campaign_image", id: args.campaign_id } : null),
+    after: async (_actor, _args, out, plan) => {
+      const url = (out as { image_address?: unknown } | null)?.image_address;
+      return typeof url === "string" ? { ...plan, url } : null;
+    },
+    // The block comes out of the draft; the picture stays stored, as when the
+    // composer's own block is removed.
+    undo: async (actor, plan) => {
+      const { changeDraftBlocks } = await import("./campaigns-drafts.js");
+      await changeDraftBlocks(actor, plan.id as string, (blocks) => {
+        const at = blocks.findIndex((b) => b.type === "image" && b.url === plan.url);
+        if (at < 0) throw changedSince("The draft");
+        return blocks.toSpliced(at, 1);
+      });
+    },
+  },
+
   set_membership_dates: {
     before: async (_actor, args) => {
       if (typeof args.person_id !== "string") return null;
@@ -469,6 +544,22 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
   },
 };
 
+/** A hash of the photo a person has now, of one kind; null when they have none.
+ *  By its bytes: a photo replaced since keeps the same storage key. */
+async function storedPhoto(memberId: string, kind: unknown): Promise<string | null> {
+  const [m] = await db.select({ avatar: members.avatarPath, speaker: members.speakerPhotoPath }).from(members).where(eq(members.id, memberId)).limit(1);
+  const key = kind === "speaker" ? m?.speaker : m?.avatar;
+  if (!key) return null;
+  const { getObject } = await import("./storage.js");
+  const bytes = await getObject(key);
+  return bytes ? createHash("sha256").update(bytes).digest("hex") : null;
+}
+
+async function eventFiles(eventId: string) {
+  const [e] = await db.select({ attachments: events.attachments }).from(events).where(eq(events.id, eventId)).limit(1);
+  return e?.attachments ?? [];
+}
+
 /** A membership status as the record names it. */
 const statusWord = (s: unknown): string => (typeof s === "string" && s in STORED_STATUS_LABEL ? STORED_STATUS_LABEL[s as keyof typeof STORED_STATUS_LABEL] : "none");
 
@@ -489,6 +580,14 @@ export function undoLine(plan: UndoPlan): string | null {
       const a = plan.after as typeof b;
       return `Term: ${b.termStart ?? "open"} to ${b.termEnd ?? "open"}, now ${a.termStart ?? "open"} to ${a.termEnd ?? "open"}`;
     }
+    case "photo":
+      return plan.photo === "speaker" ? "Speaker photo added" : "Profile photo added";
+    case "event_picture":
+      return `Picture: ${shown(plan.fromName)} to ${shown(plan.toName)}`;
+    case "event_file":
+      return `File added: ${shown(plan.name)}`;
+    case "campaign_image":
+      return "Image added to the draft";
     default:
       return null;
   }

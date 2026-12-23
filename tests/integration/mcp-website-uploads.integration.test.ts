@@ -337,9 +337,47 @@ describe.skipIf(!hasDb)("MCP website uploads, the bin and previews (integration)
     await expect(bin.restoreFile(web as never, paper)).rejects.toThrow(/choose a folder/);
     expect(await fileRow(paper)).toBeUndefined();
 
-    // The person chooses a folder: theirs to choose, an open one included.
-    await bin.restoreFile(web as never, paper, { into: open!.id });
+    // The person chooses a folder: an open one once they have said so.
+    await expect(bin.restoreFile(web as never, paper, { into: open!.id })).rejects.toThrow(/open to everyone/);
+    await bin.restoreFile(web as never, paper, { into: open!.id, openToEveryone: true });
     expect((await fileRow(paper))!.folderId).toBe(open!.id);
+  });
+
+  it("asks before a restore into a folder opened since, and refuses a key", async () => {
+    const media = await import("../../src/services/site-media.js");
+    const bin = await import("../../src/services/site-file-bin.js");
+    const [folder] = await db.insert(schema.siteFolders).values({ name: "Members", membersOnly: true }).returning();
+    await db.update(schema.siteFiles).set({ folderId: folder!.id }).where(eq(schema.siteFiles.id, paper));
+    await media.deleteFile(web as never, paper);
+    expect((await bin.listBin(web as never))[0]!.opensToEveryone).toBe(false);
+    await db.update(schema.siteFolders).set({ membersOnly: false }).where(eq(schema.siteFolders.id, folder!.id));
+    expect((await bin.listBin(web as never))[0]!.opensToEveryone).toBe(true);
+
+    const { secret } = await keyFor(web);
+    const r = await call(secret, "organise_files", { act: "restore_file", file_id: paper });
+    expect(r.text).toContain("restored in Harbour");
+    await expect(bin.restoreFile(web as never, paper)).rejects.toThrow(/open to everyone/);
+    expect(await fileRow(paper)).toBeUndefined();
+
+    await bin.restoreFile(web as never, paper, { openToEveryone: true });
+    expect((await fileRow(paper))!.folderId).toBe(folder!.id);
+  });
+
+  it("asks before an earlier members-only version goes back on a file that is public now", async () => {
+    const bin = await import("../../src/services/site-file-bin.js");
+    const media = await import("../../src/services/site-media.js");
+    const [folder] = await db.insert(schema.siteFolders).values({ name: "Members", membersOnly: true }).returning();
+    await db.update(schema.siteFiles).set({ folderId: folder!.id }).where(eq(schema.siteFiles.id, paper));
+    const { earlierVersionId } = await media.replaceFileKeeping(web as never, paper, { bytes: PDF, mime: "application/pdf", filename: "paper-v2.pdf" });
+    await db.update(schema.siteFiles).set({ folderId: null }).where(eq(schema.siteFiles.id, paper));
+
+    expect((await bin.listBin(web as never))[0]!.opensToEveryone).toBe(true);
+    const { secret } = await keyFor(web);
+    const r = await call(secret, "organise_files", { act: "restore_file", file_id: earlierVersionId! });
+    expect(r.text).toContain("restored in Harbour");
+    await expect(bin.restoreFile(web as never, earlierVersionId!)).rejects.toThrow(/open to everyone/);
+    await bin.restoreFile(web as never, earlierVersionId!, { openToEveryone: true });
+    expect((await bin.listBin(web as never)).map((f) => f.id)).not.toContain(earlierVersionId);
   });
 
   it("restores once: a second restore, or one after a purge, finds nothing and says so", async () => {
@@ -465,5 +503,68 @@ describe.skipIf(!hasDb)("MCP website uploads, the bin and previews (integration)
     await db.update(schema.agentLinks).set({ expiresAt: sql`now() - interval '1 second'` });
     expect(await previewPage(token)).toBeNull();
     expect((await send(up.upload_url as string, PDF, "application/pdf")).status).toBe(404);
+  });
+
+  it("says at a key's dry run that a restore which opens a file would be refused, and ignores a key's flag", async () => {
+    const media = await import("../../src/services/site-media.js");
+    const bin = await import("../../src/services/site-file-bin.js");
+    const [closed] = await db.insert(schema.siteFolders).values({ name: "Members", membersOnly: true }).returning();
+    await db.update(schema.siteFiles).set({ folderId: closed!.id }).where(eq(schema.siteFiles.id, paper));
+    await media.deleteFile(web as never, paper);
+    await db.update(schema.siteFolders).set({ membersOnly: false }).where(eq(schema.siteFolders.id, closed!.id));
+    const { secret } = await keyFor(web);
+
+    const dry = await call(secret, "organise_files", { act: "restore_file", file_id: paper, dry_run: true });
+    expect(dry.isError).toBe(true);
+    expect(dry.text).toContain("restored in Harbour");
+    // The tool takes no such argument, and the service would not listen to one.
+    const flagged = await call(secret, "organise_files", { act: "restore_file", file_id: paper, openToEveryone: true });
+    expect(flagged.isError).toBe(true);
+    expect(flagged.text).toContain("Input validation");
+    await expect(bin.restoreFile({ ...web, viaKey: { id: "k", name: "Claude", grants: { website: "edit" } } } as never, paper, { openToEveryone: true })).rejects.toThrow(/restored in Harbour/);
+    expect(await fileRow(paper)).toBeUndefined();
+  });
+
+  it("lets a key make a restore that narrows who may open the file", async () => {
+    const media = await import("../../src/services/site-media.js");
+    await media.deleteFile(web as never, paper);
+    await db.update(schema.siteFolders).set({ membersOnly: true }).where(eq(schema.siteFolders.id, folder));
+    const { secret } = await keyFor(web);
+    const r = await call(secret, "organise_files", { act: "restore_file", file_id: paper });
+    expect(r.isError, r.text).toBe(false);
+    expect((await fileRow(paper))!.folderId).toBe(folder);
+  });
+
+  it("opens a file from the screen's route only when the flag is true itself", async () => {
+    const media = await import("../../src/services/site-media.js");
+    const { POST: restore } = await import("../../src/pages/api/website/bin/[id].js");
+    await db.update(schema.siteFolders).set({ membersOnly: true }).where(eq(schema.siteFolders.id, folder));
+    await media.deleteFile(web as never, paper);
+    await db.update(schema.siteFolders).set({ membersOnly: false }).where(eq(schema.siteFolders.id, folder));
+    const press = (body: unknown) =>
+      restore({ params: { id: paper }, locals: { actor: web }, request: new Request("http://localhost/api", { method: "POST", body: JSON.stringify(body) }) } as never) as Promise<Response>;
+
+    for (const body of [{}, { openToEveryone: "true" }, { openToEveryone: 1 }]) expect((await press(body)).status).toBe(400);
+    expect(await fileRow(paper)).toBeUndefined();
+    expect((await press({ openToEveryone: true })).status).toBe(200);
+    expect(await fileRow(paper)).toBeDefined();
+  });
+
+  it("sees a folder opened while the restore was on its way, and opens nothing", async () => {
+    const media = await import("../../src/services/site-media.js");
+    const bin = await import("../../src/services/site-file-bin.js");
+    await db.update(schema.siteFolders).set({ membersOnly: true }).where(eq(schema.siteFolders.id, folder));
+    await media.deleteFile(web as never, paper);
+
+    let restoring: Promise<unknown> | undefined;
+    await db.transaction(async (tx) => {
+      await tx.update(schema.siteFolders).set({ membersOnly: false }).where(eq(schema.siteFolders.id, folder));
+      // Its first check still reads the folder as members only; the second waits for this commit.
+      restoring = bin.restoreFile(web as never, paper).catch((e: unknown) => e);
+      await new Promise((done) => setTimeout(done, 500));
+    });
+    expect(String(await restoring)).toMatch(/open to everyone/);
+    expect(await fileRow(paper)).toBeUndefined();
+    expect(await binRow(paper)).toBeDefined();
   });
 });

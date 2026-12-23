@@ -440,6 +440,11 @@ export type EventUpdate = {
   }[];
   links?: EventLink[];
   attachments?: EventAttachment[];
+  /** Files to add to, and keys to take off, the list as it stands when the
+   *  save writes: a whole list made earlier would drop, and delete, a file
+   *  added meanwhile. */
+  attachmentsAdd?: EventAttachment[];
+  attachmentsRemove?: string[];
   /** A picture id from the file library, or null/"" to take the picture off. */
   imageId?: string | null;
   speakers?: EventSpeaker[];
@@ -462,7 +467,6 @@ export async function updateEvent(actor: Actor, id: string, input: EventUpdate, 
   const [existing] = await db
     .select({
       id: events.id,
-      attachments: events.attachments,
       speakers: events.speakers,
       startsAt: events.startsAt,
       endsAt: events.endsAt,
@@ -546,12 +550,7 @@ export async function updateEvent(actor: Actor, id: string, input: EventUpdate, 
     if (nextSpeakers) patch.speakers = nextSpeakers.map((s) => ({ ...s, imageId: s.imageId && real.has(s.imageId) ? s.imageId : null }));
   }
   let removedAttachmentKeys: string[] = [];
-  if (input.attachments !== undefined) {
-    const next = cleanAttachments(input.attachments, existing.id);
-    patch.attachments = next;
-    const keep = new Set(next.map((a) => a.key));
-    removedAttachmentKeys = (existing.attachments ?? []).map((a) => a.key).filter((k) => !keep.has(k) && eventAttachmentMime(existing.id, k) !== null);
-  }
+  const filesChange = input.attachments !== undefined || input.attachmentsAdd !== undefined || input.attachmentsRemove !== undefined;
   if (input.title != null) patch.title = input.title.trim();
   if (input.category !== undefined) {
     // Validate against the fixed category list ("" → uncategorised). The key
@@ -678,6 +677,19 @@ export async function updateEvent(actor: Actor, id: string, input: EventUpdate, 
     // Taken explicitly rather than left to the UPDATE below, which happens only
     // when `patch` has something in it.
     if (input.tiers) await tx.select({ id: events.id }).from(events).where(eq(events.id, id)).for("update");
+    // 🛑 THE FILE LIST IS READ UNDER THE SAME LOCK IT IS WRITTEN UNDER: what is
+    // taken off it here is deleted for good once this commits.
+    if (filesChange) {
+      const [row] = await tx.select({ attachments: events.attachments }).from(events).where(eq(events.id, id)).for("update");
+      const had = row?.attachments ?? [];
+      const off = new Set(input.attachmentsRemove ?? []);
+      const listed = input.attachments !== undefined ? cleanAttachments(input.attachments, id) : had;
+      const next = cleanAttachments([...listed, ...(input.attachmentsAdd ?? [])].filter((a) => !off.has(a.key)), id);
+      if (input.attachmentsAdd?.some((a) => !next.some((n) => n.key === a.key))) throw new ServiceError("invalid", "An event holds at most 10 files.");
+      patch.attachments = next;
+      const keep = new Set(next.map((a) => a.key));
+      removedAttachmentKeys = had.map((a) => a.key).filter((k) => !keep.has(k) && eventAttachmentMime(id, k) !== null);
+    }
     // Each guest speaker with an email is a person, on the event's people list,
     // and only the rest stay in `speakers` (`saveGuestSpeakers`). In here so a
     // save that fails makes nobody.

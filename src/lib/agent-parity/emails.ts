@@ -5,6 +5,7 @@ import type { AreaParity } from "./types.js";
 
 export const EMAILS_PARITY: AreaParity = {
   agentTools: {
+    "POST /api/campaigns/images": ["add_campaign_image"],
     "POST /api/campaigns": ["create_campaign_draft"],
     "POST /api/campaigns/[id]/schedule": ["send_campaign"],
     "POST /api/campaigns/[id]/send": ["send_campaign"],
@@ -33,7 +34,6 @@ export const EMAILS_PARITY: AreaParity = {
     "DELETE /api/system-emails/[key]/copy": ["change_system_email"],
   },
   websiteOnly: {
-    "POST /api/campaigns/images": "Not planned: email images (Em12)",
     "POST /api/campaigns/preview": "The screen's own: the composer's preview",
   },
 };

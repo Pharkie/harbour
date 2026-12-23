@@ -20,7 +20,7 @@ export default tseslint.config(
       "dist*/**",
       "build/**",
       ".astro/**",
-      // Git worktrees live INSIDE the repo at .claude/worktrees/<name>. Without
+      // A git worktree made under .claude/worktrees/ sits INSIDE the repo. Without
       // this, `bun run lint` from the repo root lints every other session's
       // in-progress checkout too, and fails on their half-finished work — 28
       // errors from a neighbouring worktree on 2026-08-17, none of them in this

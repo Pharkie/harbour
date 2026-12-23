@@ -31,11 +31,18 @@ export function untrusted(text: string | null | undefined): { [UNTRUSTED]: strin
  * anyone thinks of them. A key here must never carry typed text, whichever
  * tool answers with it. Numbers and yes-or-no stay as they are.
  */
+/** What `content_base64` can carry: a key's whole request is 256 KB at most
+ *  (src/middleware.ts). */
+export const INLINE_BASE64_MAX = 256 * 1024;
+export const INLINE_NOTE = "content_base64 takes only a file under about 180 KB, as a whole request is 256 KB at most: send anything bigger to upload_link's address.";
+
 export const PLAIN_KEYS: ReadonlySet<string> = new Set([
   // ids Harbour makes
   "id",
   "ids",
   "person_id",
+  "attachment_key",
+  "image_address",
   "author_id",
   "renewal_ids",
   "email_key",
@@ -86,6 +93,9 @@ export const PLAIN_KEYS: ReadonlySet<string> = new Set([
   "harbour_link",
   "upload_url",
   "upload_id",
+  "download_url",
+  "build_id",
+  "file_id",
   "preview_url",
   "expires_at",
   // Harbour's own fixed sentences
