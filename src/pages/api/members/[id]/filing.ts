@@ -13,7 +13,7 @@ import { eraseInventory, eraseMember } from "../../../../services/member-erase.j
 // database with an Activity line after.
 export const prerender = false;
 
-const invoices = (ids: string[]): string => `invoice${ids.length === 1 ? "" : "s"} ${ids.join(", ")}`;
+const invoices = (found: string[]): string => `invoice${found.length === 1 ? "" : "s"} ${found.join(", ")}`;
 
 /** GET — the erase inventory: what goes today, what is kept and why. Reading it
  *  is a people:write action (the service asserts), because it is the first step
