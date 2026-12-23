@@ -40,13 +40,13 @@ import { sectionForPath, sectionInfo } from "./site-sections.js";
  */
 const STRIPE_HOSTED = "https://checkout.stripe.com https://billing.stripe.com";
 export const EXTRA_CSP = `style-src-attr 'unsafe-inline'; frame-ancestors 'self'; base-uri 'self'; form-action 'self' ${STRIPE_HOSTED}; object-src 'none'`;
-export function withSecurityHeaders(res: Response): Response {
+export function withSecurityHeaders(res: Response, referrerPolicy = "strict-origin-when-cross-origin"): Response {
   // Response.redirect()'s headers are immutable, so copy into a fresh Headers
   // and rebuild — works for every response shape (page, JSON, redirect, file).
   const h = new Headers(res.headers);
   h.set("X-Frame-Options", "SAMEORIGIN");
   h.set("X-Content-Type-Options", "nosniff");
-  h.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  h.set("Referrer-Policy", referrerPolicy);
   h.set("Permissions-Policy", "geolocation=(self), camera=(), microphone=(), payment=()");
   const astroCsp = h.get("Content-Security-Policy")?.replace(/;\s*$/, ""); // trim trailing ; to avoid ";;"
   h.set("Content-Security-Policy", astroCsp ? `${astroCsp}; ${EXTRA_CSP}` : EXTRA_CSP);

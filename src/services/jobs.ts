@@ -94,6 +94,11 @@ type ZoomAttendanceData = { eventId: string; occurrenceUuid?: string };
 // configured, so it's safe to schedule unconditionally — switching the add-on off
 // in the admin stops the work without touching the schedule.
 const MAILCHIMP_SYNC_QUEUE = "mailchimp-sync";
+// An opt-out Mailchimp may not have taken (services/mailchimp-sync.ts
+// `retryMailchimpArchive`). The address is in the job, so a finished one is
+// deleted after an hour.
+const MAILCHIMP_ARCHIVE_QUEUE = "mailchimp-archive";
+type MailchimpArchiveData = { email: string };
 
 // Monthly auto-archive: file away memberships that lapsed longer ago than the
 // configured period (design Rev B §29). Deliberately conservative — it refuses
@@ -441,9 +446,9 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
     for (const _ of jobs) await reconcileMembershipPeriods();
   });
   await boss.createQueue(PAYMENT_EMAIL_RETRY_QUEUE);
-  await boss.work<PaymentEmailRetryData>(PAYMENT_EMAIL_RETRY_QUEUE, async (jobs) => {
+  await boss.work<PaymentEmailRetryData, void, { includeMetadata: true }>(PAYMENT_EMAIL_RETRY_QUEUE, { includeMetadata: true }, async (jobs) => {
     const { runPaymentEmailRetry } = await import("./payment-emails.js");
-    for (const job of jobs) await runPaymentEmailRetry(job.data.retry);
+    for (const job of jobs) await runPaymentEmailRetry(job.data.retry, { lastAttempt: job.retryCount >= job.retryLimit });
   });
   await boss.createQueue(PROPOSAL_RECEIPT_QUEUE);
   await boss.work<ProposalReceiptData>(PROPOSAL_RECEIPT_QUEUE, async (jobs) => {
@@ -519,6 +524,11 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
       await nightlyReconcileOptOuts();
       await syncMailchimpAudience();
     }
+  });
+  await boss.createQueue(MAILCHIMP_ARCHIVE_QUEUE, { deleteAfterSeconds: 3600 });
+  await boss.work<MailchimpArchiveData, void, { includeMetadata: true }>(MAILCHIMP_ARCHIVE_QUEUE, { includeMetadata: true }, async (jobs) => {
+    const { retryMailchimpArchive } = await import("./mailchimp-sync.js");
+    for (const job of jobs) await retryMailchimpArchive(job.data.email, job.retryCount >= job.retryLimit);
   });
   await boss.createQueue(MERGE_MANDATE_QUEUE);
   await boss.work(MERGE_MANDATE_QUEUE, async () => {
@@ -784,6 +794,14 @@ export async function enqueueMailchimpSync(): Promise<void> {
   await boss.send(MAILCHIMP_SYNC_QUEUE, {});
 }
 
+/** Check in a minute that an address which may not be mailed is archived in
+ *  Mailchimp, and keep trying for about half an hour if it is not taken. */
+export async function enqueueMailchimpArchiveCheck(email: string): Promise<void> {
+  const boss = await ensureJobs();
+  if (!boss) return;
+  await boss.send(MAILCHIMP_ARCHIVE_QUEUE, { email }, { startAfter: 60, retryLimit: 5, retryBackoff: true, retryDelay: 60 });
+}
+
 /** Reconcile who actually attended an online event, a few minutes after its Zoom
  *  meeting ends (the participant report lags), for the occurrence that ended.
  *  Zoom retries `meeting.ended`, so one meeting can queue this more than once;
@@ -855,9 +873,10 @@ export async function placementRetryState(jobId: string): Promise<"queued" | "ru
 /**
  * Queue a re-send of a payment email whose send failed transiently.
  *
- * A second failure for the same row queues a second job, and that is
- * harmless: the send claims its log row before it goes (`sendOnce` in
- * services/payment-emails.ts), so whichever job runs second finds it sent.
+ * Two jobs for the same row are harmless: the send claims its log row before it
+ * goes (`sendOnce` in services/payment-emails.ts), so whichever runs second
+ * finds it sent. A failure inside the job throws, so this job is retried and no
+ * other is queued.
  * Retried with backoff for a couple of hours: an SES fault that outlasts that
  * is an outage somebody is already looking at.
  */

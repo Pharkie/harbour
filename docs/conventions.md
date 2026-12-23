@@ -79,7 +79,9 @@ been executed is fiction.
 
 So: **additive in one release; destructive split across two.** Add the new
 column and write to both, then read the new one, then drop the old one in a
-later release once nothing reads it. A destructive change is not forbidden, but
+later release once nothing reads it. "Later" means once the first release is the
+one running, not merely published, and a data move the previous version cannot
+read counts as destructive too. A destructive change is not forbidden, but
 it says why it is safe, in the file:
 
 ```sql

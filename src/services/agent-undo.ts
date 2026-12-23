@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
+
 import { and, eq, isNull } from "drizzle-orm";
 
+import { keyHides } from "../lib/api-key-grants.js";
 import { db } from "../db/client.js";
 import { committeeAppointments, committeePositions, emailCampaigns, events, members, memberships, membershipTiers, siteFiles, sitePages } from "../db/schema/index.js";
 import { CONTACT_ARGS, type McpToolName } from "../lib/mcp-tools.js";
@@ -9,6 +12,7 @@ import { STORED_STATUS_LABEL } from "../lib/member-status.js";
 import { parsePageContent } from "../lib/site-blocks.js";
 import { baseUrl } from "../lib/env.js";
 import { ServiceError, type Actor } from "./authz.js";
+import { UNTRUSTED } from "./mcp-shared.js";
 
 // UNDO FOR WHAT AN AGENT CHANGED (docs/agents.md §6, "By an agent"). Each tool
 // whose change Harbour can put back has an entry: `before` reads what Undo
@@ -34,7 +38,10 @@ type Undoable = {
 export const fieldLabel = (arg: string): string => (arg.charAt(0).toUpperCase() + arg.slice(1)).replace(/_/g, " ");
 
 const empty = (v: unknown): boolean => v === null || v === undefined || v === "";
-const same = (a: unknown, b: unknown): boolean => (empty(a) && empty(b)) || JSON.stringify(a) === JSON.stringify(b);
+/** A list of people is the same list when it holds the same ids in the same
+ *  order: the call gives ids, the record names them too. */
+const compared = (v: unknown): unknown => (Array.isArray(v) ? v.map((x: unknown) => (x as { person_id?: unknown } | null)?.person_id ?? x) : v);
+const same = (a: unknown, b: unknown): boolean => (empty(a) && empty(b)) || JSON.stringify(compared(a)) === JSON.stringify(compared(b));
 
 /** The words "changed since", naming what changed, the refusal Undo gives. */
 export const changedSince = (what: string): ServiceError => new ServiceError("invalid", `${what} changed since, so this can't be undone here. Change it in Harbour.`);
@@ -106,6 +113,8 @@ export const EVENT_UNDO_FIELDS: Record<string, string> = {
   asks_dietary: "asksDietary",
   cpd_hours: "cpdHours",
   contact_form_enabled: "contactFormEnabled",
+  // Not a column: the speakers as `update_event_draft`'s undo reads them.
+  speakers: "programme",
 };
 
 const PAGE_FIELDS = { heading: "heading", title: "title", description: "description", body: "body" };
@@ -249,11 +258,21 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
       const { getEventForAdmin } = await import("./events.js");
       const e = await getEventForAdmin(actor, id);
       if (!e) throw notFound("event");
-      return e as unknown as Record<string, unknown>;
+      const { peopleOn } = await import("./agent-events-changes.js");
+      const named = !keyHides(actor, "basic");
+      const programme = (await peopleOn(id)).map((p) => ({ person_id: p.memberId, role: p.role, ...(named ? { name: p.name } : {}), ...(p.shownName ? { shownName: p.shownName } : {}) }));
+      return { ...(e as unknown as Record<string, unknown>), programme };
     },
     write: async (actor, id, values) => {
       const { updateDraftEvent } = await import("./agent-drafts.js");
-      await updateDraftEvent(actor, id, Object.fromEntries(Object.entries(values).map(([arg, v]) => [EVENT_UNDO_FIELDS[arg]!, v])));
+      // The speakers go back under the tool's own name, the rest by field. One
+      // put back is billed as they were; one who never left keeps what they
+      // are billed as now.
+      const { peopleOn } = await import("./agent-events-changes.js");
+      const on = new Set((await peopleOn(id)).map((p) => p.memberId));
+      const back = (values.speakers as { person_id: string; shownName?: string }[] | undefined) ?? [];
+      const billing = back.flatMap((s) => (s.shownName && !on.has(s.person_id) ? [{ memberId: s.person_id, shownName: s.shownName }] : []));
+      await updateDraftEvent(actor, id, Object.fromEntries(Object.entries(values).map(([arg, v]) => [arg === "speakers" ? arg : EVENT_UNDO_FIELDS[arg]!, v])), billing);
     },
   }),
   update_page_draft: fieldEdit({
@@ -315,6 +334,103 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
     const { deleteDraftForKey } = await import("./agent-emails.js");
     await deleteDraftForKey(actor, id);
   }),
+
+  // The screens' uploads, each taken back the way the screen takes it off.
+  // A photo is only ever added where there was none, so Undo removes it, and
+  // its file with it, as Remove does on the screen.
+  add_person_photo: {
+    before: async (_actor, args) => (typeof args.person_id === "string" ? { kind: "photo", id: args.person_id, photo: args.kind } : null),
+    after: async (_actor, _args, _out, plan) => {
+      const stored = await storedPhoto(plan.id as string, plan.photo);
+      return stored ? { ...plan, stored } : null;
+    },
+    undo: async (actor, plan) => {
+      if ((await storedPhoto(plan.id as string, plan.photo)) !== plan.stored) throw changedSince("The photo");
+      const remove = plan.photo === "speaker" ? (await import("./speaker-photo.js")).removeSpeakerPhoto : (await import("./members-photo.js")).removeMemberPhoto;
+      if ((await remove(actor, plan.id as string)) !== "removed") throw new ServiceError("invalid", "The photo couldn't be removed. Try again.");
+    },
+  },
+  // A picture goes back to the one before it; the one uploaded stays in the
+  // library. A file is taken off the event, and deleted, as on the screen.
+  upload_event_file: {
+    before: async (_actor, args) => {
+      if (typeof args.event_id !== "string") return null;
+      if (args.as !== "picture") return { kind: "event_file", id: args.event_id };
+      const [e] = await db.select({ imageId: events.imageId }).from(events).where(eq(events.id, args.event_id)).limit(1);
+      if (!e) return null;
+      const { pictureName } = await import("./agent-uploads.js");
+      return { kind: "event_picture", id: args.event_id, from: e.imageId, fromName: e.imageId ? await pictureName(e.imageId) : null };
+    },
+    after: async (_actor, _args, out, plan) => {
+      const o = out as { file_id?: unknown; attachment_key?: unknown } | null;
+      if (plan.kind === "event_file") {
+        if (typeof o?.attachment_key !== "string") return null;
+        const file = (await eventFiles(plan.id as string)).find((a) => a.key === o.attachment_key);
+        return file ? { ...plan, key: file.key, name: file.name } : null;
+      }
+      if (typeof o?.file_id !== "string" || o.file_id === plan.from) return null;
+      const { pictureName } = await import("./agent-uploads.js");
+      return { ...plan, to: o.file_id, toName: await pictureName(o.file_id) };
+    },
+    undo: async (actor, plan) => {
+      const { updateEvent } = await import("./events.js");
+      if (plan.kind === "event_file") {
+        if (!(await eventFiles(plan.id as string)).some((a) => a.key === plan.key)) throw changedSince("The event's files");
+        await updateEvent(actor, plan.id as string, { attachmentsRemove: [plan.key as string] });
+        return;
+      }
+      const [e] = await db.select({ imageId: events.imageId }).from(events).where(eq(events.id, plan.id as string)).limit(1);
+      if (!e) throw notFound("event");
+      if (e.imageId !== plan.to) throw changedSince("The event's picture");
+      // The save drops a picture it no longer knows, which would leave the event with none.
+      if (plan.from) {
+        const { listImageRefs } = await import("./site-media.js");
+        if (!(await listImageRefs([plan.from as string])).size) throw new ServiceError("invalid", "The earlier picture has been deleted since, so this can't be undone here. Change it in Harbour.");
+      }
+      await updateEvent(actor, plan.id as string, { imageId: plan.from as string | null });
+    },
+  },
+  add_campaign_image: {
+    before: async (_actor, args) => (typeof args.campaign_id === "string" ? { kind: "campaign_image", id: args.campaign_id } : null),
+    after: async (_actor, _args, out, plan) => {
+      const url = (out as { image_address?: unknown } | null)?.image_address;
+      return typeof url === "string" ? { ...plan, url } : null;
+    },
+    // The block comes out of the draft; the picture stays stored, as when the
+    // composer's own block is removed.
+    undo: async (actor, plan) => {
+      const { changeDraftBlocks } = await import("./campaigns-drafts.js");
+      await changeDraftBlocks(actor, plan.id as string, (blocks) => {
+        const at = blocks.findIndex((b) => b.type === "image" && b.url === plan.url);
+        if (at < 0) throw changedSince("The draft");
+        return blocks.toSpliced(at, 1);
+      });
+    },
+  },
+
+  // One part of a draft, put back: what was edited or removed, or where it was.
+  change_campaign_block: {
+    before: async (_actor, args) => (typeof args.campaign_id === "string" ? { kind: "campaign_block", id: args.campaign_id } : null),
+    after: async (_actor, _args, out, plan) => {
+      const o = unmarked(out) as { action?: string; block_type?: string; was_at?: number; position?: number; block_ref?: string; was?: Record<string, unknown> } | null;
+      if (!o?.was || typeof o.was_at !== "number") return null;
+      const { block_type, ...fields } = o.was;
+      return { ...plan, action: o.action, from: o.was_at, to: o.position, ref: o.block_ref, was: { type: block_type, ...fields } };
+    },
+    undo: async (actor, plan) => {
+      const { changeDraftBlocks } = await import("./campaigns-drafts.js");
+      const { findBlock } = await import("./agent-campaign-blocks.js");
+      const { parseBlocks } = await import("./email-templates.js");
+      const was = parseBlocks([plan.was])[0]!;
+      await changeDraftBlocks(actor, plan.id as string, (blocks) => {
+        if (plan.action === "remove") return blocks.toSpliced(plan.from as number, 0, was);
+        const at = findBlock(blocks, plan.ref as string, plan.to as number);
+        if (at < 0) throw changedSince("That part of the email");
+        if (plan.action === "edit") return blocks.toSpliced(at, 1, was);
+        return blocks.toSpliced(at, 1).toSpliced(plan.from as number, 0, was);
+      });
+    },
+  },
 
   set_membership_dates: {
     before: async (_actor, args) => {
@@ -469,6 +585,30 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
   },
 };
 
+/** A hash of the photo a person has now, of one kind; null when they have none.
+ *  By its bytes: a photo replaced since keeps the same storage key. */
+async function storedPhoto(memberId: string, kind: unknown): Promise<string | null> {
+  const [m] = await db.select({ avatar: members.avatarPath, speaker: members.speakerPhotoPath }).from(members).where(eq(members.id, memberId)).limit(1);
+  const key = kind === "speaker" ? m?.speaker : m?.avatar;
+  if (!key) return null;
+  const { getObject } = await import("./storage.js");
+  const bytes = await getObject(key);
+  return bytes ? createHash("sha256").update(bytes).digest("hex") : null;
+}
+
+async function eventFiles(eventId: string) {
+  const [e] = await db.select({ attachments: events.attachments }).from(events).where(eq(events.id, eventId)).limit(1);
+  return e?.attachments ?? [];
+}
+
+/** A tool's answer with the marks on typed text taken off again. */
+function unmarked(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(unmarked);
+  if (!value || typeof value !== "object") return value;
+  if (UNTRUSTED in value) return (value as Record<string, unknown>)[UNTRUSTED];
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, unmarked(v)]));
+}
+
 /** A membership status as the record names it. */
 const statusWord = (s: unknown): string => (typeof s === "string" && s in STORED_STATUS_LABEL ? STORED_STATUS_LABEL[s as keyof typeof STORED_STATUS_LABEL] : "none");
 
@@ -489,6 +629,18 @@ export function undoLine(plan: UndoPlan): string | null {
       const a = plan.after as typeof b;
       return `Term: ${b.termStart ?? "open"} to ${b.termEnd ?? "open"}, now ${a.termStart ?? "open"} to ${a.termEnd ?? "open"}`;
     }
+    case "photo":
+      return plan.photo === "speaker" ? "Speaker photo added" : "Profile photo added";
+    case "event_picture":
+      return `Picture: ${shown(plan.fromName)} to ${shown(plan.toName)}`;
+    case "event_file":
+      return `File added: ${shown(plan.name)}`;
+    case "campaign_image":
+      return "Image added to the draft";
+    case "campaign_block": {
+      const part = (plan.was as { type: string }).type;
+      return `${part === "imageText" ? "Image with text" : fieldLabel(part)} ${plan.action === "edit" ? "edited" : plan.action === "move" ? "moved" : "removed"}`;
+    }
     default:
       return null;
   }
@@ -496,6 +648,7 @@ export function undoLine(plan: UndoPlan): string | null {
 
 /** A value as one short phrase: long text cut, empty as "empty". */
 function shown(v: unknown): string {
+  if (Array.isArray(v)) return v.length === 0 ? "nobody" : shown(v.map((x: unknown) => (x as { name?: string } | null)?.name ?? "a person").join(", "));
   if (empty(v)) return "empty";
   if (typeof v === "boolean") return v ? "yes" : "no";
   const s = typeof v === "string" ? v : JSON.stringify(v);

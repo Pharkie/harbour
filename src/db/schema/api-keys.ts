@@ -214,6 +214,9 @@ export const agentChangesSeen = pgTable("agent_changes_seen", {
   seenAt: timestamp("seen_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/** The uploads an upload link may be for (services/agent-links.ts `UPLOAD_KINDS`). */
+export type UploadFor = "website_file" | "person_photo" | "speaker_photo" | "event_picture" | "event_file" | "email_image" | "article_pdf" | "new_article_pdf" | "issue_pdf";
+
 /**
  * A key's short-lived links (services/agent-links.ts): an UPLOAD link an agent
  * sends a file's bytes to, for `upload_file` to add to the library, and a
@@ -224,7 +227,7 @@ export const agentLinks = pgTable(
   "agent_links",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    purpose: text("purpose").$type<"upload" | "preview">().notNull(),
+    purpose: text("purpose").$type<"upload" | "preview" | "download">().notNull(),
     tokenHash: text("token_hash").notNull(),
     keyId: uuid("key_id")
       .notNull()
@@ -232,6 +235,12 @@ export const agentLinks = pgTable(
     /** Preview: the page, and whether its draft or what the site shows. */
     pageId: uuid("page_id"),
     draft: boolean("draft"),
+    /** Preview: drawn as a signed-in member sees it (null: as a visitor). */
+    asMember: boolean("as_member"),
+    /** Upload: the kind of upload and the record it is for, both set when the
+     *  link is made (null on a link from before them: the library's). */
+    uploadFor: text("upload_for").$type<UploadFor>(),
+    recordId: uuid("record_id"),
     /** Upload: where the bytes wait, the type the sender gave, how many. */
     storageKey: text("storage_key"),
     contentType: text("content_type"),

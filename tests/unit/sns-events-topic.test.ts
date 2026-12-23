@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * notifications as Harbour's own, suppressing whichever member addresses they
  * named.
  *
- * So the handshake is refused outright with no ARN configured. The signature is
+ * So the handshake and every notification are refused with no ARN configured. The signature is
  * mocked here on purpose: what is under test is the route's decision about the
  * TOPIC, and `sns-verify.test.ts` is where the cryptography is tested.
  */
@@ -121,11 +121,20 @@ describe("/api/email/events — the subscription handshake", () => {
       post({
         Type: "Notification",
         TopicArn: OURS,
-        Message: JSON.stringify({ eventType: "Bounce", mail: { messageId: "abc" }, bounce: { bounceType: "Permanent" } }),
+        Message: JSON.stringify({ eventType: "Bounce", mail: { messageId: "abc", destination: ["a@example.org"] }, bounce: { bounceType: "Permanent", bouncedRecipients: [{ emailAddress: "a@example.org" }] } }),
       }),
     );
 
     expect(res.status).toBe(200);
-    expect(applySesEvent).toHaveBeenCalledWith({ eventType: "Bounce", messageId: "abc", bounceType: "Permanent" });
+    expect(applySesEvent).toHaveBeenCalledWith({ eventType: "Bounce", messageId: "abc", bounceType: "Permanent", destination: ["a@example.org"], recipients: ["a@example.org"] });
+  });
+
+  it("🛑 refuses a notification while SES_SNS_TOPIC_ARN is unset", async () => {
+    const route = await routeWith(undefined);
+
+    const res = await call(route, post({ Type: "Notification", TopicArn: THEIRS, Message: JSON.stringify({ eventType: "Complaint", mail: { messageId: "x", destination: ["a@example.org"] } }) }));
+
+    expect(res.status).toBe(403);
+    expect(applySesEvent).not.toHaveBeenCalled();
   });
 });

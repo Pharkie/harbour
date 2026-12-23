@@ -4,6 +4,10 @@ import type { HoldEntry } from "./agent-holds.js";
 // call and its dry run (services/agent-holds.ts).
 
 export const JOURNAL_HOLDS: Record<string, HoldEntry> = {
+  // Never runs: publishing is a person's (services/agent-journal-build.ts).
+  "/api/mcp/tools/publish_journal_build/[id]": {
+    check: async (_actor, id) => (await import("./agent-journal-build.js")).refusePublish(id === "none" ? null : id),
+  },
   // Phase B (services/agent-changes.ts).
   "/api/mcp/tools/rename_journal_author": {
     check: async (actor, _id, body) => (await import("./agent-changes.js")).assertAuthorRename(actor, body),

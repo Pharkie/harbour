@@ -8,7 +8,7 @@ export const EMAILS_ACTIONS: Record<string, Record<string, Entry>> = {
     assertSendCancel: "emails edit", cancelSendForKey: "emails edit", assertSendResume: "emails edit", resumeSendForKey: "emails edit", assertRecipientsCall: "emails read" },
   "campaigns-audience": { countPeopleByFilter: "people.list read", listAudiences: "emails read", listReminderAudiences: "events part + emails edit", listJournalCallAudiences: "journal edit" },
   "campaigns-read": { actorLabel: "none", listCampaigns: "emails read", getCampaign: "emails read", exportCampaignRecipients: "emails read" },
-  "campaigns-drafts": { uploadCampaignImage: "emails edit", saveDraft: "emails edit", getCampaignForEdit: "emails read" },
+  "campaigns-drafts": { uploadCampaignImage: "emails edit", saveDraft: "emails edit", changeDraftBlocks: "emails edit", getCampaignForEdit: "emails read" },
   "campaigns-templates": { listCampaignTemplates: "emails read", getCampaignTemplate: "emails read", saveCampaignTemplate: "emails edit", deleteCampaignTemplate: "emails edit" },
   "campaigns-schedule": { scheduleCampaign: "emails edit", deleteCampaign: "emails edit", unscheduleCampaign: "emails edit" },
   "campaigns-send": { sendCampaign: "emails edit", sendJournalCallCampaign: "journal edit", sendConferenceCallCampaign: "event edit", pauseCampaign: "emails edit", resumeCampaign: "emails edit",

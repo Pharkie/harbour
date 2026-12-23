@@ -1,6 +1,7 @@
 import type { APIRoute } from "astro";
 
 import { contactSender } from "../../../../lib/contact-sender.js";
+import { passEnquiryToOffice } from "../../../../services/directory-enquiries.js";
 import { sendEmail } from "../../../../services/email.js";
 import { relayEmail } from "../../../../services/email-templates.js";
 import { getEventOrganisers } from "../../../../services/events.js";
@@ -48,12 +49,19 @@ export const POST: APIRoute = async ({ params, request, redirect, clientAddress,
     message,
     note: "Reply to this email to answer them.",
   });
-  await sendEmail({
+  const result = await sendEmail({
     to: organisers.map((o) => o.email),
     replyTo: email,
     subject: `Event enquiry from ${name}`,
     text,
     html,
   });
+  // Any organiser the message did not reach: the office is sent it too.
+  const missed = result.ok ? (result.dropped ?? []) : result.cause === "rejected" ? organisers.map((o) => o.email.toLowerCase()) : [];
+  if (missed.length) {
+    const names = organisers.filter((o) => missed.includes(o.email.trim().toLowerCase())).map((o) => o.email).join(", ");
+    const passed = await passEnquiryToOffice({ meantFor: names, name, email, message });
+    if (!passed && !result.ok) return redirect(back("error"), 303);
+  }
   return redirect(back("sent"), 303);
 };

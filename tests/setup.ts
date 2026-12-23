@@ -2,7 +2,6 @@
 // modules doesn't throw. Unit tests exercise pure logic (e.g. authorization) and
 // never open a connection; integration tests that hit Postgres set a real URL.
 import { statSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 
 process.env.DATABASE_URL ||= "postgres://test:test@localhost:5432/harbour_test";
@@ -45,12 +44,3 @@ const isDirectory = (dir: string): boolean => {
 process.env.PATH = [...new Set((process.env.PATH ?? "").split(delimiter))]
   .filter((dir) => !isAbsolute(dir) || isDirectory(dir))
   .join(delimiter);
-
-// 🛑 NEVER THE MAC'S REAL LOAD BOARD. Every waiter the suite runs through
-// gate-queue.ts `waitTurn` writes a file in ~/.claude/machine-load/waiting/,
-// which the other fleet on this Mac reads and yields to
-// (scripts/lib/machine-waiting.ts): a fixture's made-up pid with an hour-old
-// `enqueuedAt` there would hold that fleet's queue. So the suite's board is a
-// directory of its own, made only when something writes to it. A test that
-// means a particular directory passes it.
-process.env.HARBOUR_MACHINE_LOAD_DIR ||= join(tmpdir(), `harbour-suite-machine-load-${process.pid}`);

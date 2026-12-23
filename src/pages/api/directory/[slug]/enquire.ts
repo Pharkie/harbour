@@ -5,7 +5,7 @@ import { getEnquiryRecipient } from "../../../../services/directory.js";
 import { sendEmail } from "../../../../services/email.js";
 import { relayEmail } from "../../../../services/email-templates.js";
 import { clientIp, consume } from "../../../../services/rate-limit.js";
-import { consumeGlobalAllowance, logEnquiry, PER_SENDER_HOURLY_LIMIT, PER_TARGET_HOURLY_LIMIT } from "../../../../services/directory-enquiries.js";
+import { consumeGlobalAllowance, logEnquiry, passEnquiryToOffice, PER_SENDER_HOURLY_LIMIT, PER_TARGET_HOURLY_LIMIT } from "../../../../services/directory-enquiries.js";
 
 // Public enquiry relay: a prospective client asks a listed therapist about
 // availability. We email the therapist with the enquirer as reply-to — their
@@ -91,7 +91,8 @@ export const POST: APIRoute = async ({ params, request, redirect, clientAddress,
   // "sent" here would inflate a member's own count and put deliveries that never
   // happened into the abuse record, which is the evidence the log exists for.
   const dormant = !result.ok && result.reason === "not_configured";
-  const ok = result.ok || dormant;
+  const refused = !result.ok && result.cause === "rejected";
+  const ok = result.ok || dormant || (refused && (await passEnquiryToOffice({ meantFor: `${recipient.first} ${recipient.last}`.trim(), name, email, message })));
   await log(result.ok ? "sent" : dormant ? "email_dormant" : "send_failed");
   return redirect(back(slug, ok ? "sent" : "error"), 303);
 };

@@ -5,6 +5,8 @@ import type { AreaParity } from "./types.js";
 
 export const PEOPLE_PARITY: AreaParity = {
   agentTools: {
+    "POST /api/members/[id]/photo": ["add_person_photo"],
+    "POST /api/members/[id]/speaker-photo": ["add_person_photo"],
     "GET /api/people/lookup": ["search_people"],
     "GET /api/members/[id]": ["get_person"],
     "GET /api/members/[id]/history": ["person_history"],
@@ -48,12 +50,10 @@ export const PEOPLE_PARITY: AreaParity = {
     "GET /api/members/map-place": "The screen's own: where a place typed into the People map is",
     "GET /api/members/[id]/filing": "Risk 3: the erase inventory, the first step of erasing a record, which can't be undone; erasing stays signed in (P30)",
     "POST /api/members/erasure-requests/[id]/discharge": "Risk 3: carrying out an erasure can't be undone; a key starts the request, staff carry it out (P30)",
-    "GET /api/members/[id]/photo": "Not planned: a person's photo (P17)",
-    "POST /api/members/[id]/photo": "Not planned: a person's photo (P17)",
-    "DELETE /api/members/[id]/photo": "Not planned: a person's photo (P17)",
-    "GET /api/members/[id]/speaker-photo": "Not planned: a person's photo (P17)",
-    "POST /api/members/[id]/speaker-photo": "Not planned: a person's photo (P17)",
-    "DELETE /api/members/[id]/speaker-photo": "Not planned: a person's photo (P17)",
+    "GET /api/members/[id]/photo": "The screen's own: the photo as the page draws it",
+    "DELETE /api/members/[id]/photo": "Risk 3: removing a photo deletes it for good",
+    "GET /api/members/[id]/speaker-photo": "The screen's own: the photo as the page draws it",
+    "DELETE /api/members/[id]/speaker-photo": "Risk 3: removing a photo deletes it for good",
     "GET /api/members/[id]/speaker-card": "The screen's own: the card the event editor starts a just-picked speaker or host from",
   },
 };

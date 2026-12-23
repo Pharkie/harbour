@@ -993,7 +993,7 @@ export function WebsiteFiles() {
       </ListSearchBar>
 
       {effectiveSel === BIN ? (
-        <WebsiteFilesBin files={bin.files} reload={bin.reload} onRestored={reload} folders={pickerItems.map((f) => ({ id: f.id, label: f.label }))} />
+        <WebsiteFilesBin files={bin.files} reload={bin.reload} onRestored={reload} folders={pickerItems.map((f) => ({ id: f.id, label: f.label, membersOnly: folders.some((x) => x.id === f.id && (x.membersOnly || x.membersOnlyInherited)) }))} />
       ) : (
       <>
       {/* The place being looked at, and everything you can do to it. This bar

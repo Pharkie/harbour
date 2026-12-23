@@ -54,6 +54,48 @@ describe.skipIf(!hasDb)("equality monitoring (integration)", () => {
   const cellFor = (agg: Awaited<ReturnType<typeof eq.equalityAggregate>>, key: string, value: string) =>
     agg.breakdowns.find((b) => b.key === key)?.cells.find((c) => c.value === value);
 
+  describe("the nightly shuffle", () => {
+    it("keeps an answer submitted while it runs", async () => {
+      const { vi } = await import("vitest");
+      const client = await import("../../src/db/client.js");
+      await eq.submitEqualityResponse(await person(), { ageBand: "25-34" });
+      const late = await person();
+
+      /** Another connection is waiting for a lock: the late answer is being held. */
+      const somebodyWaits = async (): Promise<boolean> =>
+        Number((await db.execute<{ n: string }>(drizzle.sql`select count(*) as n from pg_locks where not granted and relation = 'equality_responses'::regclass`))[0]!.n) > 0;
+
+      let submitted: Promise<void> | undefined;
+      let landed = false;
+      const real = client.db.transaction.bind(client.db);
+      const spy = vi.spyOn(client.db, "transaction").mockImplementationOnce(((work: (tx: object) => Promise<unknown>) =>
+        real(async (tx) => {
+          const execute = tx.execute.bind(tx);
+          vi.spyOn(tx, "execute").mockImplementation((async (query: Parameters<typeof execute>[0]) => {
+            const out = await execute(query);
+            // Right after the copy is taken, before anything is deleted.
+            if (!submitted && JSON.stringify(query).includes("create temporary table")) {
+              submitted = eq.submitEqualityResponse(late, { ageBand: "45-54" }).then(() => {
+                landed = true;
+              });
+              await vi.waitFor(async () => expect(landed || (await somebodyWaits())).toBe(true), { timeout: 5000 });
+            }
+            return out;
+          }) as typeof tx.execute);
+          return work(tx);
+        })) as typeof client.db.transaction);
+
+      try {
+        await eq.shuffleEqualityResponses();
+        await submitted;
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect((await db.select().from(schema.equalityResponses)).map((r) => r.ageBand).sort()).toEqual(["25-34", "45-54"]);
+    });
+  });
+
   describe("the separation", () => {
     it("writes the answers with nothing that points at the member", async () => {
       const memberId = await person();

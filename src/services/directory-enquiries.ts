@@ -4,6 +4,7 @@ import { db } from "../db/client.js";
 import { directoryEnquiries } from "../db/schema/index.js";
 import { consume } from "./rate-limit.js";
 import { sendEmail } from "./email.js";
+import { relayEmail } from "./email-templates.js";
 import { getOfficeEmail } from "./settings.js";
 import { ORG_SHORT_NAME } from "../lib/org.js";
 
@@ -98,4 +99,27 @@ export async function consumeGlobalAllowance(): Promise<boolean> {
     }
   }
   return false;
+}
+
+/**
+ * An enquiry that could not reach who it was for (their address is refused)
+ * goes to the office, so it is not lost and can be passed on. The visitor is
+ * answered as usual: a different answer would say whose address is refused.
+ * False when the office could not be sent it either.
+ */
+export async function passEnquiryToOffice(input: { meantFor: string; name: string; email: string; message: string }): Promise<boolean> {
+  try {
+    const { html, text } = relayEmail({
+      heading: "An enquiry to pass on",
+      facts: [{ label: "For", value: input.meantFor }, { label: "From", value: input.name }, { label: "Email", value: input.email }],
+      message: input.message,
+      note: "This did not reach them: their email address is refused. Please pass it on another way.",
+    });
+    const result = await sendEmail({ to: await getOfficeEmail(), replyTo: input.email, subject: `Enquiry to pass on from ${input.name}`, text, html });
+    if (!result.ok) console.error("[enquiry] could not pass an enquiry to the office", result.reason);
+    return result.ok;
+  } catch (err) {
+    console.error("[enquiry] could not pass an enquiry to the office", err);
+    return false;
+  }
 }

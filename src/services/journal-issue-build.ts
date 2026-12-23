@@ -246,12 +246,30 @@ export async function latestIssueBuild(actor: Actor, now: Date = new Date()): Pr
   return row ? toBuild(row, now) : null;
 }
 
+/** The article a build is for, or null for a whole issue's. */
+export async function buildArticle(actor: Actor, id: string): Promise<string | null> {
+  assertSection(actor, "journal", "read");
+  const [row] = await db.select({ articleId: journalIssueBuilds.articleId }).from(journalIssueBuilds).where(eq(journalIssueBuilds.id, id)).limit(1);
+  return row?.articleId ?? null;
+}
+
+/** The article's most recent build, whatever its state. */
+export async function latestArticleBuild(actor: Actor, articleId: string, now: Date = new Date()): Promise<IssueBuild | null> {
+  assertSection(actor, "journal", "read");
+  const [row] = await db.select().from(journalIssueBuilds).where(eq(journalIssueBuilds.articleId, articleId)).orderBy(desc(journalIssueBuilds.createdAt)).limit(1);
+  return row ? toBuild(row, now) : null;
+}
+
 export async function getIssueBuild(actor: Actor, id: string, now: Date = new Date()): Promise<IssueBuild> {
   assertSection(actor, "journal", "read");
   const [row] = await db.select().from(journalIssueBuilds).where(eq(journalIssueBuilds.id, id)).limit(1);
   if (!row) throw new ServiceError("not_found", "No such build.");
   return toBuild(row, now);
 }
+
+/** Where a build stands once `stage` has finished. */
+export const statusAfter = (stage: BuildStage, ok: boolean): BuildStatus =>
+  !ok ? "failed" : stage === "derive" || stage === "validate" ? "awaiting_review" : stage === "galleys" ? "awaiting_publish" : "building";
 
 /**
  * Record what a stage did.
@@ -273,13 +291,7 @@ export async function recordStageResult(
   const header = `\n===== ${stage} — ${result.ok ? "ok" : "FAILED"} at ${now.toISOString()} =====\n`;
   const log = `${row.log ?? ""}${header}${result.log}`.slice(-500_000);
 
-  const status: BuildStatus = !result.ok
-    ? "failed"
-    : stage === "derive" || stage === "validate"
-      ? "awaiting_review"
-      : stage === "galleys"
-        ? "awaiting_publish"
-        : "building";
+  const status = statusAfter(stage, result.ok);
 
   const [updated] = await db
     .update(journalIssueBuilds)

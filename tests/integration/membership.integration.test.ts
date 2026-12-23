@@ -14,7 +14,7 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 // module load, so this has to be set BEFORE the dynamic import below — nothing
 // here calls Stripe, it only gets past the guard so the atomicity these tests
 // exist for is still exercised. The refusal has its own test at the bottom.
-process.env["STRIPE_SECRET_KEY"] ??= "sk_test_not-a-real-key-for-the-guard-only";
+process.env["STRIPE_SECRET_KEY"] ||= "sk_test_not-a-real-key-for-the-guard-only";
 
 // 🛑 AND THE TIER NEEDS A PRICE ID, which is the second half of the same guard:
 // a keys-live join onto a tier whose Stripe Price was never pasted in would
