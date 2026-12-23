@@ -1,13 +1,13 @@
-# An example, not a live configuration: GitHub reads `.github/dependabot.yml`
-# and nothing else. To have Dependabot watch your own copy of Harbour, copy
-# this file to that name in your repository.
+# Routine version updates. Dependabot only PROPOSES them: nothing is merged on
+# the public repo. A maintainer makes the same bump as an ordinary change,
+# publishes it, and closes Dependabot's pull request.
 #
-# Weekly, grouped and capped, so that one maintainer can keep up: one grouped
-# pull request a week gets read, fifty do not. Security updates are not held
-# back by open-pull-requests-limit.
+# Grouped and capped, so that one maintainer can keep up: one grouped pull
+# request a week gets read, fifty do not.
 version: 2
 updates:
-  - package-ecosystem: npm
+  # `bun`, not `npm`: it is the npm packages, with bun.lock kept in step.
+  - package-ecosystem: bun
     directory: /
     schedule:
       interval: weekly
@@ -32,11 +32,14 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 2
+    groups:
+      actions:
+        patterns: ["*"]
     commit-message:
       prefix: ci
 
-  # The production image's base is pinned to one exact Bun. The workflow's
-  # `bun-version` must move with it in the same pull request.
+  # The production image's base is pinned to one exact Bun. Every workflow's
+  # `bun-version` must move with it in the same change.
   - package-ecosystem: docker
     directory: /
     schedule:
