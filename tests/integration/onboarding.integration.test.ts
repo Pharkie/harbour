@@ -183,7 +183,7 @@ describe.skipIf(!hasDb)("welcome send (integration)", () => {
 
     it("stores only a hash, and its purpose", async () => {
       const a = await member({ status: "active" });
-      const path = await tokens.issueWelcomeToken(a.id);
+      const path = (await tokens.issueWelcomeToken(a.id)).path;
       const raw = path.split("/").pop()!;
       const [row] = await db.select().from(schema.passwordResetTokens);
       expect(row!.purpose).toBe("welcome");
@@ -202,7 +202,7 @@ describe.skipIf(!hasDb)("welcome send (integration)", () => {
 
     it("answers every state with something the member can act on", async () => {
       const a = await member({ status: "active" });
-      const raw = (await tokens.issueWelcomeToken(a.id)).split("/").pop()!;
+      const raw = (await tokens.issueWelcomeToken(a.id)).path.split("/").pop()!;
 
       const live = await tokens.lookupResetToken(raw, ["welcome"]);
       expect(live.state).toBe("live");
@@ -221,7 +221,7 @@ describe.skipIf(!hasDb)("welcome send (integration)", () => {
 
     it("sets a FIRST password, because a migrated member has none", async () => {
       const a = await member({ status: "active" });
-      const raw = (await tokens.issueWelcomeToken(a.id)).split("/").pop()!;
+      const raw = (await tokens.issueWelcomeToken(a.id)).path.split("/").pop()!;
 
       const outcome = await tokens.resetPassword(raw, "a-good-enough-password");
       expect(outcome).toMatchObject({ result: "ok", memberId: a.id, purpose: "welcome" });

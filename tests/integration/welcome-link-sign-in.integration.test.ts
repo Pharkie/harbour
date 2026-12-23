@@ -36,7 +36,7 @@ describe.skipIf(!hasDb)("a welcome link's sign-in (integration)", () => {
   /** POST the set-password form for a fresh welcome link; what comes back is
    *  where it sends them and whether a session cookie was set. */
   const setPassword = async (memberId: string, kind: "welcome" | "set-password" = "welcome") => {
-    const path = kind === "welcome" ? await tokens.issueWelcomeToken(memberId) : await tokens.issueSetPasswordToken(memberId);
+    const path = kind === "welcome" ? (await tokens.issueWelcomeToken(memberId)).path : await tokens.issueSetPasswordToken(memberId);
     const token = path.split("/").pop()!;
     const body = new FormData();
     body.set("token", token);

@@ -1,16 +1,19 @@
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
-import { db } from "../db/client.js";
-import { authCredentials, memberOnboarding, members, memberships } from "../db/schema/index.js";
+import { db, tryDatabaseSessionLock } from "../db/client.js";
+import { authCredentials, memberCommunications, memberOnboarding, members, memberships } from "../db/schema/index.js";
 import { baseUrl } from "../lib/env.js";
 import { nameOf } from "../lib/member-name.js";
 import { isOnboardingStep, type OnboardingStepKey } from "../lib/onboarding-steps.js";
-import { isEmailConfigured } from "./email.js";
+import { WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
+import { ServiceError } from "./authz.js";
+import { isEmailConfigured, surelyNotSent } from "./email.js";
 import { serviceBlockFor } from "./email-suppression.js";
 import { renewalCycleEnd } from "./member-wizard.js";
-import { discardPasswordLink, issueWelcomeToken } from "./password-reset.js";
+import { discardPasswordLink, endWelcomeTokens, issueWelcomeToken } from "./password-reset.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
-import { alreadySent, deliverReminder } from "./renewal-reminders.js";
+import { alreadySent } from "./renewal-reminders.js";
+import { resolveSystemEmail, sendSystemEmail } from "./system-emails.js";
 
 /**
  * The cut-over welcome: one email, once, to every member who came across from
@@ -156,52 +159,98 @@ async function explainMisses(emails: string[]): Promise<WelcomeWaveMiss[]> {
  *  the mode is cleared. */
 const alreadyWelcomed = (memberId: string): Promise<boolean> => alreadySent(memberId, WELCOME_KIND);
 
-/** `unconfirmed`: SES did not answer, so the email may have gone. Logged as
- *  sent, so a re-run does not send a second one. */
-export type WelcomeSendResult = { emailLive: boolean; due: number; sent: number; unconfirmed: number; failed: number };
+/** `unconfirmed`: SES did not answer, so the email may have gone. It is not sent
+ *  again, and `unconfirmedWelcomes` names it for somebody to check. */
+export type WelcomeSendResult = { emailLive: boolean; due: number; sent: number; unconfirmed: number; failed: number; stopped: boolean };
+
+export type WelcomeOutcome = "sent" | "unconfirmed" | "failed";
+
+/** This many sends in a row that SES did not answer, or could not be reached,
+ *  stop the run: it is down, and the rest stay due. */
+const SEND_STOP_AFTER = 3;
 
 /**
  * Send the welcome to one wave (`welcomeWave`): everyone still due it, unless
- * the options narrow it.
+ * the options narrow it. One run at a time: a second is refused while the first
+ * holds the lock. `onOutcome` hears of each person as soon as SES has answered.
+ *
+ * 🛑 EACH PERSON IS CLAIMED BEFORE THEY ARE SENT: their `member_communications`
+ * row is written first and taken back only if the email certainly did not leave,
+ * so a run that dies, or cannot write after SES accepted, never mails them
+ * again. One claimed and never confirmed is in `unconfirmedWelcomes`.
  *
  * The token is minted per member immediately before their send, so a run that
  * stops halfway leaves no unused links behind for people who were never mailed.
  */
-export async function runWelcomeSend(opts: WelcomeWaveOptions = {}): Promise<WelcomeSendResult> {
-  const { wave: due } = await welcomeWave(opts);
-  if (!isEmailConfigured()) return { emailLive: false, due: due.length, sent: 0, unconfirmed: 0, failed: 0 };
+export async function runWelcomeSend(opts: WelcomeWaveOptions = {}, onOutcome: (email: string, outcome: WelcomeOutcome, error?: string) => void = () => {}): Promise<WelcomeSendResult> {
+  if (!isEmailConfigured()) return { emailLive: false, due: (await welcomeWave(opts)).wave.length, sent: 0, unconfirmed: 0, failed: 0, stopped: false };
+  const run = await tryDatabaseSessionLock("welcome-send", () => sendWave(opts, onOutcome));
+  if (!run.ran) throw new ServiceError("invalid", "Another welcome send is running. Nothing was sent by this one.");
+  return run.value;
+}
 
+async function sendWave(opts: WelcomeWaveOptions, onOutcome: (email: string, outcome: WelcomeOutcome, error?: string) => void): Promise<WelcomeSendResult> {
+  // Listed under the lock, so nobody another run has just sent is on it.
+  const { wave: due } = await welcomeWave(opts);
   const vars = await welcomeVars(baseUrl());
-  let sent = 0;
-  let unconfirmed = 0;
-  let failed = 0;
+  const result: WelcomeSendResult = { emailLive: true, due: due.length, sent: 0, unconfirmed: 0, failed: 0, stopped: false };
+  let unansweredInARow = 0;
   for (const c of due) {
-    const path = await issueWelcomeToken(c.memberId);
-    // deliverReminder writes the member_communications row only on a successful
-    // send, which is what makes a re-run resume rather than mail anyone twice.
+    if (unansweredInARow >= SEND_STOP_AFTER) {
+      result.stopped = true;
+      break;
+    }
+    const theirs = { ...vars, first_name: c.firstName };
+    const needsTwoFactor = await mustSetUpTwoFactor(c.memberId);
+    const { subject } = await resolveSystemEmail("member-welcome", { vars: theirs });
+    const link = await issueWelcomeToken(c.memberId);
+    const url = `${baseUrl()}${link.path}`;
+    const [claim] = await db
+      .insert(memberCommunications)
+      .values({ memberId: c.memberId, subject, body: WELCOME_UNCONFIRMED, channel: "email", kind: WELCOME_KIND, sentBy: "system" })
+      .returning({ id: memberCommunications.id });
+    const delivered = await sendSystemEmail("member-welcome", c.email, { vars: theirs, ctaUrl: url, needsTwoFactor });
+    const answer = delivered.result;
+    unansweredInARow = !answer.ok && answer.cause === "transient" ? unansweredInARow + 1 : 0;
+    const error = answer.ok ? undefined : answer.detail ? `${answer.reason}: ${answer.detail}` : answer.reason;
+
+    if (surelyNotSent(answer)) {
+      result.failed += 1;
+      onOutcome(c.email, "failed", error);
+      await db.delete(memberCommunications).where(eq(memberCommunications.id, claim!.id));
+      await discardPasswordLink(link.path);
+      continue;
+    }
+    result[answer.ok ? "sent" : "unconfirmed"] += 1;
+    onOutcome(c.email, answer.ok ? "sent" : "unconfirmed", error);
+    // 🛑 The older links die only once the new one has left or may have: one
+    // that was held back must not take the link in their inbox with it.
+    await endWelcomeTokens(c.memberId, link.id, answer.ok && answer.withheld === true);
     // 🛑 THE KEPT COPY NEVER HOLDS THE LINK: it sets the member's password for
     // ninety days, and staff read the timeline. It keeps the account's address.
-    const outcome = await deliverReminder(
-      { memberId: c.memberId, email: c.email, kind: WELCOME_KIND },
-      { key: WELCOME_KIND, vars: { ...vars, first_name: c.firstName }, ctaUrl: `${baseUrl()}${path}`, keptCtaUrl: `${baseUrl()}/account`, needsTwoFactor: await mustSetUpTwoFactor(c.memberId) },
-      { logUnconfirmed: true },
-    );
-    if (outcome.ok) {
-      await markInvited(c.memberId);
-      sent += 1;
-    } else if (outcome.unconfirmed) {
-      await markInvited(c.memberId);
-      console.error(`[welcome] ${c.email}: sent, unconfirmed (${outcome.error})`);
-      unconfirmed += 1;
-    } else {
-      await discardPasswordLink(path);
-      // A human is watching this one run (scripts/ops/send-welcome.ts), so the
-      // reason belongs on their terminal rather than in a per-kind summary.
-      console.error(`[welcome] ${c.email}: ${outcome.error}`);
-      failed += 1;
-    }
+    if (answer.ok) await db.update(memberCommunications).set({ subject: delivered.subject, body: delivered.text.replaceAll(url, `${baseUrl()}/account`) }).where(eq(memberCommunications.id, claim!.id));
+    await markInvited(c.memberId);
   }
-  return { emailLive: true, due: due.length, sent, unconfirmed, failed };
+  return result;
+}
+
+/** Everyone whose welcome was claimed and never confirmed, and who has not set a
+ *  password since: somebody has to ask them whether it arrived. */
+export async function unconfirmedWelcomes(): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ email: members.email })
+    .from(memberCommunications)
+    .innerJoin(members, eq(members.id, memberCommunications.memberId))
+    .where(
+      and(
+        eq(memberCommunications.kind, WELCOME_KIND),
+        eq(memberCommunications.body, WELCOME_UNCONFIRMED),
+        isNull(members.deletedAt),
+        sql`not exists (select 1 from ${authCredentials} where ${authCredentials.memberId} = ${members.id} and ${authCredentials.type} = 'password')`,
+      ),
+    )
+    .orderBy(asc(members.email));
+  return rows.map((r) => r.email);
 }
 
 /**

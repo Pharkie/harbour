@@ -87,6 +87,18 @@ export async function withDatabaseSessionLock<T>(key: string, run: () => Promise
   }
 }
 
+/** The same lock, not waited for: `ran` is false, and `run` is not called, while
+ * another session holds it. Postgres releases it if the process dies. */
+export async function tryDatabaseSessionLock<T>(key: string, run: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
+  const session = postgres(connectionString, { max: 1, max_lifetime: null });
+  try {
+    const [row] = await session<{ ok: boolean }[]>`select pg_try_advisory_lock(hashtext(${key})) as ok`;
+    return row?.ok ? { ran: true, value: await run() } : { ran: false };
+  } finally {
+    await session.end();
+  }
+}
+
 /**
  * The database, or a transaction on it.
  *
