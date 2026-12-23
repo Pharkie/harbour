@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import type { UploadFor } from "../db/schema/api-keys.js";
@@ -201,8 +201,8 @@ export async function takeUpload(keyId: string, uploadId: string, target: Upload
         await db.update(agentLinks).set({ storageKey: key }).where(eq(agentLinks.id, row.id));
         throw e;
       }
-      await db.delete(agentLinks).where(eq(agentLinks.id, row.id));
-      await deleteObject(key);
+      // The file first: a refused delete leaves the spent row for the prune.
+      if (await deleteObject(key, { everywhere: true })) await db.delete(agentLinks).where(eq(agentLinks.id, row.id));
       return out;
     },
   };
@@ -260,16 +260,20 @@ export async function sendDownload(token: string): Promise<Response> {
   }
 }
 
-/** The nightly housekeeping: expired links go, and any bytes still waiting. */
+/** The nightly housekeeping: expired links go, and any bytes still waiting. An
+ *  upload whose file storage refuses to delete keeps its row for the next
+ *  night, so no file is left with nothing naming it. */
 export async function pruneAgentLinks(): Promise<number> {
-  const gone = await db
-    .delete(agentLinks)
-    .where(or(lt(agentLinks.expiresAt, sql`now()`)))
-    .returning({ id: agentLinks.id, purpose: agentLinks.purpose });
+  const expired = await db
+    .select({ id: agentLinks.id, purpose: agentLinks.purpose })
+    .from(agentLinks)
+    .where(lt(agentLinks.expiresAt, sql`now()`));
+  const gone: string[] = [];
   // By the row's id, never its `storageKey`: a claimed upload has none, and a
   // restart during the save would leave the sent file (location data and all)
   // with nothing naming it, out of an erasure's reach.
-  for (const g of gone) if (g.purpose === "upload") await deleteObject(uploadKey(g.id));
+  for (const l of expired) if (l.purpose !== "upload" || (await deleteObject(uploadKey(l.id), { everywhere: true }))) gone.push(l.id);
+  if (gone.length) await db.delete(agentLinks).where(inArray(agentLinks.id, gone));
   return gone.length;
 }
 

@@ -16,6 +16,7 @@ vi.mock("astro:middleware", () => ({ defineMiddleware: (fn: unknown) => fn }));
 
 // The stored bytes, in memory.
 const stored = new Map<string, Uint8Array>();
+const refusing = new Set<string>();
 vi.mock("../../src/services/storage.js", async (importActual) => {
   const actual = await importActual<typeof import("../../src/services/storage.js")>();
   return {
@@ -26,7 +27,8 @@ vi.mock("../../src/services/storage.js", async (importActual) => {
       stored.set(key, body);
       return true;
     },
-    deleteObject: async (key: string) => stored.delete(key),
+    // As storage answers: true for a key never there, false when it refuses.
+    deleteObject: async (key: string) => (refusing.has(key) ? false : (stored.delete(key), true)),
   };
 });
 
@@ -129,6 +131,7 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
   beforeEach(async () => {
     await resetDb();
     stored.clear();
+    refusing.clear();
     stages.length = 0;
     const staff = [boss, web, ed, deputy];
     await db.insert(schema.members).values(staff.map((s, i) => ({ id: s.id, email: `staff${i}@example.com`, firstName: "Staff", lastName: s.role })));
@@ -391,6 +394,21 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
     expect(stored.has(`agent-uploads/${upload_id}`)).toBe(true);
     const { pruneAgentLinks } = await import("../../src/services/agent-links.js");
     await pruneAgentLinks();
+    expect(stored.has(`agent-uploads/${upload_id}`)).toBe(false);
+  });
+
+  it("keeps an expired upload for the next night when storage refuses the delete", async () => {
+    const { secret } = await keyFor(boss);
+    const upload_id = await sent(secret, { for: "person_photo", record_id: person }, PNG, "image/png");
+    await db.update(schema.agentLinks).set({ expiresAt: new Date(Date.now() - 1000) });
+    const { pruneAgentLinks } = await import("../../src/services/agent-links.js");
+    const left = async () => (await db.select({ id: schema.agentLinks.id }).from(schema.agentLinks)).map((l) => l.id);
+    refusing.add(`agent-uploads/${upload_id}`);
+    await pruneAgentLinks();
+    expect(await left()).toContain(upload_id);
+    refusing.clear();
+    await pruneAgentLinks();
+    expect(await left()).not.toContain(upload_id);
     expect(stored.has(`agent-uploads/${upload_id}`)).toBe(false);
   });
 
