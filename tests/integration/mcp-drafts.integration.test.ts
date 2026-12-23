@@ -234,6 +234,53 @@ describe.skipIf(!hasDb)("MCP draft tools (integration)", () => {
       expect(await record()).not.toContain("Adebayo");
     });
 
+    it("refuses to move a host with answers onto the speakers, which would delete their row", async () => {
+      const made = await keyFor(ed);
+      const [live] = await db.insert(schema.events).values({ slug: "live", title: "Live", startsAt: new Date("2027-03-13T10:00:00Z"), published: true }).returning();
+      const [bob] = await db.insert(schema.members).values({ email: "bob@example.com", firstName: "Bob", lastName: "Hale" }).returning();
+      await db.insert(schema.eventPeople).values({ eventId: live!.id, memberId: bob!.id, role: "host", isHost: true, dietaryRequirements: "No nuts" });
+      await db.insert(schema.eventSpeakerEmails).values({ eventId: live!.id, kind: "briefing", recipientKey: bob!.id });
+      const rows = () => db.select().from(schema.eventPeople).where(eq(schema.eventPeople.eventId, live!.id));
+      const speakers = [{ person_id: bob!.id, role: "speaker" }];
+
+      const moved = await call(made.secret, "change_live_event", { event_id: live!.id, organiser_ids: [], speakers });
+      expect(moved.text).toContain("dietary answer or an attendance mark");
+      expect(await rows()).toMatchObject([{ role: "host", dietaryRequirements: "No nuts" }]);
+
+      // Added to the speakers and still a host, the row stays. So it does
+      // when a speaker who hosts stops speaking.
+      expect((await call(made.secret, "change_live_event", { event_id: live!.id, speakers })).isError).toBe(false);
+      expect(await rows()).toMatchObject([{ role: "speaker", isHost: true, dietaryRequirements: "No nuts" }]);
+      expect((await call(made.secret, "change_live_event", { event_id: live!.id, speakers: [] })).isError).toBe(false);
+      expect(await rows()).toMatchObject([{ role: "host", dietaryRequirements: "No nuts" }]);
+    });
+
+    it("refuses to publish when a speaker lands after the briefing check", async () => {
+      const made = await keyFor(ed);
+      const id = (await call(made.secret, "create_event_draft", NEW_EVENT)).json().id as string;
+      const [ada] = await db.insert(schema.members).values({ email: "ada@example.com", firstName: "Ada", lastName: "Nkemelu" }).returning();
+      let publishing!: ReturnType<typeof call>;
+      // Hold the event's row as a draft save does, so the publish passes its
+      // checks and waits on the lock while the speaker is committed.
+      await db.transaction(async (tx) => {
+        await tx.select({ id: schema.events.id }).from(schema.events).where(eq(schema.events.id, id)).for("update");
+        publishing = call(made.secret, "publish_event", { event_id: id });
+        await new Promise((r) => setTimeout(r, 1_500));
+        await tx.insert(schema.eventPeople).values({ eventId: id, memberId: ada!.id, role: "speaker" });
+      });
+      expect((await publishing).text).toContain("changed while this was being published");
+      expect((await eventRow(id)).published).toBe(false);
+      expect(queued).toHaveLength(0);
+    });
+
+    it("saves many drafts' speakers at once without running out of connections", { timeout: 20_000 }, async () => {
+      const { updateEvent } = await import("../../src/services/events.js");
+      const [draft] = await db.insert(schema.events).values({ slug: "draft", title: "Draft", startsAt: new Date("2027-03-13T10:00:00Z") }).returning();
+      const [ada] = await db.insert(schema.members).values({ email: "ada@example.com", firstName: "Ada", lastName: "Nkemelu" }).returning();
+      const save = () => updateEvent(ed, draft!.id, { people: [{ memberId: ada!.id, role: "speaker" }] }, { draftOnly: "not a draft" });
+      await Promise.all(Array.from({ length: 25 }, save));
+    });
+
     it("a draft-only save writes nothing once the event is published", async () => {
       const { updateEvent } = await import("../../src/services/events.js");
       const [live] = await db.insert(schema.events).values({ slug: "live", title: "Live", startsAt: new Date("2027-03-13T10:00:00Z"), published: true }).returning();

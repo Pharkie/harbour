@@ -272,6 +272,10 @@ function speakersOf(body: Record<string, unknown>): PersonOn[] | undefined {
  * them back without copying a dietary answer into its record: a change that
  * would delete either is refused. `speakers` and `hosts` are the lists as the
  * change leaves them; one left out stays as it is.
+ *
+ * A host who doesn't speak and is left out of `hosts` loses the row even when
+ * `speakers` names them: the hosts are saved first, then the speakers make a
+ * blank one.
  */
 async function assertKeepsAnswers(id: string, after: { speakers?: string[]; hosts?: string[] }): Promise<void> {
   const rows = await db
@@ -281,7 +285,7 @@ async function assertKeepsAnswers(id: string, after: { speakers?: string[]; host
   const lost = rows.find((r) => {
     const speaks = r.billed !== null || (after.speakers ? after.speakers.includes(r.memberId) : r.role === "speaker");
     const hosts = after.hosts ? after.hosts.includes(r.memberId) : r.isHost || r.role === "host";
-    return !speaks && !hosts;
+    return (!speaks && !hosts) || (r.isHost && r.role === "host" && r.billed === null && !hosts);
   });
   if (lost) {
     throw new ServiceError("invalid", `This would take off somebody (person_id ${lost.memberId}) who has a dietary answer or an attendance mark for this event, which would be deleted for good. Take them off on the event's page in Harbour: ${eventInHarbour(id)}`);

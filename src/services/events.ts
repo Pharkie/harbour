@@ -13,7 +13,7 @@ import { listImageRefs } from "./site-media.js";
 import { recordAudit } from "./audit.js";
 import { cleanEventOrganisers, eventOrganisersForEditor, setEventOrganisers } from "./event-organisers.js";
 import { type PersonHit } from "./people-lookup.js";
-import { cleanEventPeople, cleanPersonCards, eventGuests, eventPeopleForEditor, eventPersonCardsForEditor, setEventPersonCards, type EventPersonCard, MAX_EVENT_PEOPLE, setEventGuests, setEventPeople, TOO_MANY_EVENT_PEOPLE, type EventPersonLink } from "./event-people.js";
+import { cleanEventPeople, cleanPersonCards, eventGuests, eventPeopleForEditor, eventPersonCardsForEditor, setEventPersonCards, type EventPersonCard, MAX_EVENT_PEOPLE, setEventGuests, programmeMark, setEventPeople, TOO_MANY_EVENT_PEOPLE, type EventPersonLink } from "./event-people.js";
 import { ServiceError, type Actor } from "./authz.js";
 import { forKey, keyHides } from "../lib/api-key-grants.js";
 import { assertEventAccess, assertEventsChange, assertEventsReach } from "./event-access.js";
@@ -456,7 +456,9 @@ export async function updateEvent(
   // `draftOnly`: save only while the event is still a draft, or refuse with
   // these words. Checked under the event row's lock, with the people written
   // inside it, so nobody can publish between the check and the write.
-  opts: { creating?: boolean; draftOnly?: string } = {},
+  // `sameProgramme`: save only if the speakers and hosts are still these
+  // (`programmeMark`), checked under the same lock.
+  opts: { creating?: boolean; draftOnly?: string; sameProgramme?: string } = {},
 ): Promise<AdminEventFull | null> {
   if (!UUID_RE.test(id)) return null;
   await assertEventAccess(actor, id, "write");
@@ -686,6 +688,10 @@ export async function updateEvent(
     // Taken explicitly rather than left to the UPDATE below, which happens only
     // when `patch` has something in it.
     if (input.tiers) await tx.select({ id: events.id }).from(events).where(eq(events.id, id)).for("update");
+    if (opts.sameProgramme !== undefined) {
+      await tx.select({ id: events.id }).from(events).where(eq(events.id, id)).for("update");
+      if ((await programmeMark(id, tx)) !== opts.sameProgramme) throw new ServiceError("invalid", "The speakers or hosts changed while this was being published: try again.");
+    }
     if (opts.draftOnly) {
       const [now] = await tx.select({ published: events.published, cancelledAt: events.cancelledAt }).from(events).where(eq(events.id, id)).for("update");
       const [booked] = await tx.select({ n: count() }).from(eventTickets).where(eq(eventTickets.eventId, id));

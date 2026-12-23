@@ -135,7 +135,12 @@ export async function updateDraftEvent(
  *  it). `updateEvent` files "Published an event" and schedules its reminders. */
 export async function publishDraftEvent(actor: Actor, id: string): Promise<{ id: string; title: string; published: boolean }> {
   await assertDraftEvent(actor, id);
-  const saved = await updateEvent(actor, id, { published: true });
+  // 🛑 A SPEAKER SAVED BETWEEN THE EMAIL CHECK AND THE PUBLISH would be
+  // emailed at once: the people are marked, checked, then held to the mark.
+  const [{ programmeMark }, { assertNoSoonEmail, briefingTimes }] = await Promise.all([import("./event-people.js"), import("./agent-soon-email.js")]);
+  const sameProgramme = await programmeMark(id);
+  assertNoSoonEmail(await briefingTimes(id, { publishing: true }), "Events, on the event");
+  const saved = await updateEvent(actor, id, { published: true }, { sameProgramme });
   if (!saved) throw new ServiceError("not_found", NO_EVENT);
   return { id, title: saved.title, published: true };
 }
