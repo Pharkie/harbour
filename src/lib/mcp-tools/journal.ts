@@ -37,6 +37,9 @@ const ARTICLE_CHANGE: KeyHold = { hold: "alone", what: "change a journal article
 export const JOURNAL_TOOLS = {
   // A PDF into the build its screen starts; checked and published in Harbour.
   upload_journal_pdf: { method: "POST", route: "/api/mcp/tools/upload_journal_pdf/[id]", id: ["article_id", "issue_id"] },
+  journal_build: { method: "GET", route: "/api/mcp/tools/journal_build" },
+  // Refused to every key, by its check (services/agent-journal-build.ts).
+  publish_journal_build: { method: "POST", route: "/api/mcp/tools/publish_journal_build/[id]", id: "article_id" },
   journal_articles: { method: "GET", route: "/api/mcp/tools/journal_articles" },
   journal_issues: { method: "GET", route: "/api/mcp/tools/journal_issues" },
   journal_authors: { method: "GET", route: "/api/mcp/tools/journal_authors" },
@@ -66,6 +69,8 @@ export const JOURNAL_KEY_ROUTES: Record<string, KeyRouteEntry> = {
   // The published journal as its screens read it. An author comes without a
   // member link (services/journal-authors.ts): no one's details.
   "/api/mcp/tools/journal_articles": "ordinary",
+  "/api/mcp/tools/journal_build": "ordinary",
+  "/api/mcp/tools/publish_journal_build/[id]": { POST: "ordinary" },
   "/api/mcp/tools/journal_issues": "ordinary",
   "/api/mcp/tools/journal_authors": "ordinary",
   "/api/mcp/tools/issue_articles_without_doi": "ordinary",
