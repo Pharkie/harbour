@@ -28,10 +28,12 @@ const file = (over: Partial<BinnedFile>): BinnedFile => ({
 
 const posts: { url: string; body: unknown }[] = [];
 const reload = vi.fn(async () => {});
+const onRestored = vi.fn(async () => {});
 
 async function show(files: BinnedFile[], status = 200) {
   posts.length = 0;
   reload.mockClear();
+  onRestored.mockClear();
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     posts.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     return new Response(JSON.stringify(status === 200 ? {} : { error: "It was members only" }), { status, headers: { "content-type": "application/json" } });
@@ -39,7 +41,7 @@ async function show(files: BinnedFile[], status = 200) {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  await act(async () => root!.render(<WebsiteFilesBin files={files} reload={reload} onRestored={async () => {}} folders={[]} />));
+  await act(async () => root!.render(<WebsiteFilesBin files={files} reload={reload} onRestored={onRestored} folders={[]} />));
 }
 
 const press = (name: string) =>
@@ -64,11 +66,12 @@ describe("the Files bin", () => {
     expect(posts).toEqual([{ url: "/api/website/bin/f1", body: { openToEveryone: true } }]);
   });
 
-  it("reads the list again after a refusal", async () => {
+  it("reads the list and the folders again after a refusal", async () => {
     await show([file({})], 400);
     reload.mockClear();
     await press("Restore");
     expect(reload).toHaveBeenCalledTimes(1);
+    expect(onRestored).toHaveBeenCalledTimes(1);
     expect(host!.textContent).toContain("It was members only");
   });
 });

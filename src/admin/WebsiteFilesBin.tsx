@@ -78,8 +78,10 @@ export function WebsiteFilesBin({
     } catch (e) {
       setError((e as Error).message);
       // Refused because the list is out of date: read it again, so the next
-      // press asks what it has to.
+      // press asks what it has to; the folders too, so one opened meanwhile
+      // isn't shown as members only.
       await reload().catch(() => {});
+      await onRestored().catch(() => {});
     }
   };
 
