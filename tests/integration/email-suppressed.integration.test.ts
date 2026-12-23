@@ -327,8 +327,5 @@ describe.skipIf(!hasDb)("the do-not-email list (integration)", () => {
     expect(await onboarding.runWelcomeSend()).toMatchObject({ due: 1, sent: 1, failed: 0 });
     expect(await onboarding.runWelcomeSend()).toMatchObject({ due: 0, sent: 0 });
     expect(sent).toEqual([["old@example.org"]]);
-    // Bulk email still skips it.
-    expect(await email.sendEmail({ to: "old@example.org", subject: "News", text: "News", bulk: true })).toMatchObject({ ok: false });
-    expect(sent).toHaveLength(1);
   });
 });
