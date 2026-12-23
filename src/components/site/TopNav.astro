@@ -383,6 +383,18 @@ const isActive = (i: number): boolean => i === activeIndex && activeIndex >= 0;
     .hdr .hdr-logo-full { display: block; }
     .hdr .hdr-row { padding-block: 24px; }
   }
+  /* The row's right padding is a box that only takes the room left over, so a
+     menu a few px too wide for its step (a scrollbar takes about 15px from the
+     page) borrows the padding and stays on one line. It grows from nothing:
+     a box that shrank would take the menu down with it by a fraction, which is
+     enough to wrap it. */
+  @media (min-width: 800px) {
+    .hdr .hdr-row:has(> .hdr-nav) { padding-right: 0; }
+    .hdr .hdr-row:has(> .hdr-nav)::after { content: ""; flex: 1 0 0px; max-width: calc(32px - var(--hdr-gap)); }
+  }
+  @media (min-width: 1024px) {
+    .hdr .hdr-row:has(> .hdr-nav)::after { max-width: calc(48px - var(--hdr-gap)); }
+  }
   @media (min-width: 800px) and (max-width: 1159.98px) {
     .hdr { --hdr-gap: 22px; --hdr-nav-gap: 22px; }
     .hdr .hdr-action { display: none; }
