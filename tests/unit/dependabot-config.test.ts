@@ -20,13 +20,19 @@ interface Update {
 const config = parse(readFileSync(join(process.cwd(), ".github/dependabot.yml"), "utf8")) as { updates: Update[]; [key: string]: unknown };
 
 describe("Dependabot's configuration", () => {
-  it("watches the packages weekly and grouped, the Docker base and the Actions monthly", () => {
+  it("watches the packages weekly and grouped, the Docker base, the Compose images and the Actions monthly", () => {
     expect(config.updates.map((u) => [u["package-ecosystem"], u.schedule.interval])).toEqual([
       ["bun", "weekly"],
       ["github-actions", "monthly"],
       ["docker", "monthly"],
+      ["docker-compose", "monthly"],
     ]);
     expect(Object.keys(config.updates[0]!.groups ?? {})).toEqual(["routine"]);
+  });
+
+  it("never proposes a major Postgres upgrade", () => {
+    const compose = config.updates.find((u) => u["package-ecosystem"] === "docker-compose");
+    expect(compose?.["ignore"]).toEqual([{ "dependency-name": "postgres", "update-types": ["version-update:semver-major"] }]);
   });
 
   it("keeps few pull requests open, holds no credentials and runs no dependency's code", () => {
