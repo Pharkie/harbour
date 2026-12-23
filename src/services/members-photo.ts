@@ -59,12 +59,12 @@ function assertPhotoManager(actor: Actor, memberId: string): void {
   assertSection(actor, "people", "write");
 }
 
-export type PhotoUploadResult = { ok: true } | { ok: false; reason: "not_found" | "bad_type" | "too_big" | "storage" };
+export type PhotoUploadResult = { ok: true } | { ok: false; reason: "not_found" | "bad_type" | "too_big" | "storage" | "has_photo" };
 
 /** Set or replace a member's headshot. Staff, or the member themself. The upload
  *  is downscaled to a directory-sized headshot (≤512px) and re-encoded (JPEG→JPEG,
  *  PNG/WebP→PNG) before storage, so we never serve a multi-megabyte phone photo. */
-export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: Uint8Array, mime: string): Promise<PhotoUploadResult> {
+export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: Uint8Array, mime: string, opts: { onlyIfNone?: boolean } = {}): Promise<PhotoUploadResult> {
   assertPhotoManager(actor, memberId);
   if (!PHOTO_EXT[mime]) return { ok: false, reason: "bad_type" };
   if (bytes.length === 0 || bytes.length > MAX_PHOTO_BYTES) return { ok: false, reason: "too_big" };
@@ -85,6 +85,8 @@ export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: U
     // current pointer read through replacement so the import cannot attach in between.
     const [current] = await tx.select({ avatarPath: members.avatarPath }).from(members).where(person).for("update");
     if (!current) return { ok: false, reason: "not_found" };
+    // Asked under the lock: a photo saved since the caller looked is not replaced.
+    if (opts.onlyIfNone && current.avatarPath) return { ok: false, reason: "has_photo" };
     if (!(await putObject(key, down.bytes, down.contentType))) return { ok: false, reason: "storage" };
     // If the superseded object cannot be deleted, keep its pointer so erasure can find it.
     if (current.avatarPath && current.avatarPath !== key && !(await deleteObject(current.avatarPath, { everywhere: true }))) {

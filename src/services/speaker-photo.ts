@@ -25,7 +25,7 @@ import { MAX_PHOTO_BYTES, PHOTO_TYPES } from "./members-photo.js";
 const EXT: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
 const MAX_WIDTH = 640;
 
-export type SpeakerPhotoResult = { ok: true } | { ok: false; reason: "not_found" | "bad_type" | "too_big" | "storage" | "no_profile_photo" | "no_permission" };
+export type SpeakerPhotoResult = { ok: true } | { ok: false; reason: "not_found" | "bad_type" | "too_big" | "storage" | "no_profile_photo" | "no_permission" | "has_photo" };
 
 /** Billed as a speaker or a host: the same test that makes the photo public. */
 const billed = or(eq(eventPeople.isHost, true), eq(eventPeople.role, "speaker"), eq(eventPeople.role, "host"));
@@ -54,13 +54,14 @@ export async function assertMayChangePhoto(actor: Actor, memberId: string): Prom
 }
 
 /** Staff who write events (an Events admin, a Conference organiser), for a person billed on an event they may edit. */
-export async function uploadSpeakerPhoto(actor: Actor, memberId: string, bytes: Uint8Array, mime: string): Promise<SpeakerPhotoResult> {
+export async function uploadSpeakerPhoto(actor: Actor, memberId: string, bytes: Uint8Array, mime: string, opts: { onlyIfNone?: boolean } = {}): Promise<SpeakerPhotoResult> {
   assertEventsChange(actor);
   if (!EXT[mime] || !PHOTO_TYPES.includes(mime)) return { ok: false, reason: "bad_type" };
   if (bytes.length === 0 || bytes.length > MAX_PHOTO_BYTES) return { ok: false, reason: "too_big" };
   if (!UUID_RE.test(memberId)) return { ok: false, reason: "not_found" };
-  const [m] = await db.select({ id: members.id, path: members.speakerPhotoPath }).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt))).limit(1);
-  if (!m) return { ok: false, reason: "not_found" };
+  const person = and(eq(members.id, memberId), isNull(members.deletedAt));
+  const [found] = await db.select({ id: members.id }).from(members).where(person).limit(1);
+  if (!found) return { ok: false, reason: "not_found" };
   await assertMayChangePhoto(actor, memberId);
   let down: Downscaled;
   try {
@@ -69,18 +70,25 @@ export async function uploadSpeakerPhoto(actor: Actor, memberId: string, bytes: 
     return { ok: false, reason: "bad_type" };
   }
   const key = `members/${memberId}/speaker.${down.ext}`;
-  if (!(await putObject(key, down.bytes, down.contentType))) return { ok: false, reason: "storage" };
-  // 🛑 An old object that will not delete is one no row names any more, which an
-  // erasure cannot find: the column stays on it, the new object goes, and the
-  // request fails.
-  if (m.path && m.path !== key && !(await deleteObject(m.path, { everywhere: true }))) {
-    if (!(await deleteObject(key, { everywhere: true }))) {
-      console.error(`[speaker-photo] Rollback failed; stranded storage key: ${key}`);
+  // The row is held from the current pointer's read through its replacement, as
+  // for a profile photo (services/members-photo.ts).
+  return db.transaction<SpeakerPhotoResult>(async (tx) => {
+    const [m] = await tx.select({ path: members.speakerPhotoPath }).from(members).where(person).for("update");
+    if (!m) return { ok: false, reason: "not_found" };
+    if (opts.onlyIfNone && m.path) return { ok: false, reason: "has_photo" };
+    if (!(await putObject(key, down.bytes, down.contentType))) return { ok: false, reason: "storage" };
+    // 🛑 An old object that will not delete is one no row names any more, which
+    // an erasure cannot find: the column stays on it, the new object goes, and
+    // the request fails.
+    if (m.path && m.path !== key && !(await deleteObject(m.path, { everywhere: true }))) {
+      if (!(await deleteObject(key, { everywhere: true }))) {
+        console.error(`[speaker-photo] Rollback failed; stranded storage key: ${key}`);
+      }
+      return { ok: false, reason: "storage" };
     }
-    return { ok: false, reason: "storage" };
-  }
-  await db.update(members).set({ speakerPhotoPath: key, speakerPhotoPermissionBy: null, speakerPhotoPermissionAt: null }).where(eq(members.id, memberId));
-  return { ok: true };
+    await tx.update(members).set({ speakerPhotoPath: key, speakerPhotoPermissionBy: null, speakerPhotoPermissionAt: null }).where(eq(members.id, memberId));
+    return { ok: true };
+  });
 }
 
 /**

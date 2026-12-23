@@ -83,19 +83,21 @@ export async function uploadForKey(actor: Actor, keyId: string, a: UploadArgs): 
   const media = await import("./site-media.js");
   const { baseUrl } = await import("../lib/env.js");
   const { isPictureType } = await import("../lib/site-files.js");
-  const kept = replacing ? await media.replaceFileKeeping(actor, replacing.id, { bytes: got.bytes, mime: got.mime, filename: a.file_name }) : null;
-  const saved = kept
-    ? kept.file
-    : await media.uploadFile(actor, {
-        bytes: got.bytes,
-        mime: got.mime,
-        filename: a.file_name,
-        ...(a.name !== undefined ? { title: a.name } : {}),
-        ...(a.description !== undefined ? { alt: a.description } : {}),
-        folderId: a.into ?? null,
-        year: a.year ?? null,
-      });
-  await got.done();
+  const { kept, saved } = await got.spend(async () => {
+    const kept = replacing ? await media.replaceFileKeeping(actor, replacing.id, { bytes: got.bytes, mime: got.mime, filename: a.file_name }) : null;
+    const saved = kept
+      ? kept.file
+      : await media.uploadFile(actor, {
+          bytes: got.bytes,
+          mime: got.mime,
+          filename: a.file_name,
+          ...(a.name !== undefined ? { title: a.name } : {}),
+          ...(a.description !== undefined ? { alt: a.description } : {}),
+          folderId: a.into ?? null,
+          year: a.year ?? null,
+        });
+    return { kept, saved };
+  });
   const picture = isPictureType(saved.contentType);
   return {
     [replacing ? "replaced" : "added"]: true,

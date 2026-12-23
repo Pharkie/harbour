@@ -145,7 +145,9 @@ export async function receiveUpload(token: string, request: Request): Promise<Re
   return Response.json({ received: true, upload_id: link.id, bytes: bytes.byteLength, content_type: type, next: "Call the upload's own tool with this upload_id." });
 }
 
-export type Bytes = { bytes: Uint8Array; mime: string; done: () => Promise<void> };
+/** `spend` does the work the bytes are for, once: a second call holding the
+ *  same upload is refused, and a failure leaves the upload to be used again. */
+export type Bytes = { bytes: Uint8Array; mime: string; spend: <T>(work: () => Promise<T>) => Promise<T> };
 export type UploadBytesArgs = { upload_id?: string; content_base64?: string; content_type?: string };
 
 /** An upload's bytes for `target`, from its link or inline; one way, not both. */
@@ -161,7 +163,7 @@ export async function bytesOf(keyId: string, a: UploadBytesArgs, target: UploadT
   const bytes = new Uint8Array(Buffer.from(clean, "base64"));
   if (bytes.byteLength > maxBytes) throw new ServiceError("invalid", tooLarge(maxBytes));
   if (bytes.byteLength === 0) throw new ServiceError("invalid", "That file is empty.");
-  return { bytes, mime, done: async () => {} };
+  return { bytes, mime, spend: (work) => work() };
 }
 
 /** The bytes waiting under an upload_id this key was given for `target`. */
@@ -171,6 +173,8 @@ export async function takeUpload(keyId: string, uploadId: string, target: Upload
   if ((row.uploadFor ?? "website_file") !== target.uploadFor || (row.recordId ?? null) !== (target.recordId?.toLowerCase() ?? null)) {
     throw new ServiceError("invalid", `That upload link was made for another upload. Ask upload_link for one with for: ${target.uploadFor}${target.recordId ? " and this record_id" : ""}.`);
   }
+  const used = () => new ServiceError("invalid", "That upload has been used. Ask upload_link for a new link and send the file again.");
+  if (row.receivedAt && !row.storageKey) throw used();
   if (!row.receivedAt || !row.storageKey) throw new ServiceError("invalid", "Nothing has been sent to that upload link yet: send the file to its upload_url first.");
   if (row.expiresAt.getTime() <= Date.now()) throw new ServiceError("invalid", "That upload has expired. Ask upload_link for a new link and send the file again.");
   const bytes = await getObject(row.storageKey);
@@ -179,9 +183,24 @@ export async function takeUpload(keyId: string, uploadId: string, target: Upload
   return {
     bytes,
     mime: row.contentType ?? "",
-    done: async () => {
+    spend: async (work) => {
+      // Claimed by taking the key off the row, in one statement.
+      const [claimed] = await db
+        .update(agentLinks)
+        .set({ storageKey: null })
+        .where(and(eq(agentLinks.id, row.id), eq(agentLinks.storageKey, key)))
+        .returning({ id: agentLinks.id });
+      if (!claimed) throw used();
+      let out;
+      try {
+        out = await work();
+      } catch (e) {
+        await db.update(agentLinks).set({ storageKey: key }).where(eq(agentLinks.id, row.id));
+        throw e;
+      }
       await db.delete(agentLinks).where(eq(agentLinks.id, row.id));
       await deleteObject(key);
+      return out;
     },
   };
 }
