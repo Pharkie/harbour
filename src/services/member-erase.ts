@@ -234,6 +234,16 @@ export type EraseResult =
   /** The invoices to look up in Stripe: not recorded here, or for a period still running. */
   | { ok: false; reason: "paid_mid_erase"; unrecorded: string[]; running: string[] };
 
+/** What staff are told when an erase stops for money, naming the invoices. */
+export function paidMidEraseMessage({ unrecorded, running }: { unrecorded: string[]; running: string[] }): string {
+  const named = (ids: string[]) => `invoice${ids.length === 1 ? "" : "s"} ${ids.join(", ")}`;
+  return [
+    unrecorded.length ? `Stripe has a payment from them that Harbour hadn't recorded (${named(unrecorded)}).` : "",
+    running.length ? `They've paid for a period that hasn't ended yet (${named(running)}).` : "",
+    "Their subscription has been cancelled and they haven't been erased. Check it in Stripe, refund it if it's owed, then erase again.",
+  ].filter(Boolean).join(" ");
+}
+
 /**
  * The one definition of an erased person's email fingerprint.
  *
