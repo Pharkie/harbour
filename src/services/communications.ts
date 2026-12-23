@@ -1,10 +1,12 @@
 import { eq } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { emailSuppressions, memberCommunications, members } from "../db/schema/index.js";
+import { memberCommunications, members } from "../db/schema/index.js";
 import { isAllowedSender, senderHeader } from "../lib/email-senders.js";
 import { UUID_RE } from "../lib/ids.js";
 import { ORG_NAME, ORG_SHORT_NAME } from "../lib/org.js";
+import { listedBecause } from "../lib/suppression.js";
+import { serviceBlockFor } from "./email-suppression.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 import { sendEmail } from "./email.js";
 import { noticeEmail } from "./email-templates.js";
@@ -61,15 +63,6 @@ async function loadRecipient(memberId: string) {
   return m;
 }
 
-async function suppressionFor(email: string) {
-  const [s] = await db
-    .select({ reason: emailSuppressions.reason, detail: emailSuppressions.detail })
-    .from(emailSuppressions)
-    .where(eq(emailSuppressions.email, email))
-    .limit(1);
-  return s ? { reason: s.reason, detail: s.detail } : null;
-}
-
 /** Who a direct message would go to, and whether the address is sendable.
  *  people:write — the same gate as the history above it. */
 export async function directMessageTarget(actor: Actor, memberId: string): Promise<DirectMessageTarget | null> {
@@ -80,7 +73,7 @@ export async function directMessageTarget(actor: Actor, memberId: string): Promi
   return {
     email: m.email,
     name: nameOf(m),
-    suppressed: await suppressionFor(m.email),
+    suppressed: await serviceBlockFor(m.email),
   };
 }
 
@@ -113,14 +106,9 @@ export async function sendDirectMessage(
   // and a record that can still be emailed from would make that untrue.
   if (m.filingState === "archived") throw new ServiceError("invalid", "This record is archived. Reinstate it before writing to them.");
 
-  const suppressed = await suppressionFor(m.email);
+  const suppressed = await serviceBlockFor(m.email);
   if (suppressed) {
-    throw new ServiceError(
-      "invalid",
-      suppressed.reason === "complaint"
-        ? `${m.email} reported ${ORG_SHORT_NAME} mail as spam, so nothing may be sent to it.`
-        : `${m.email} is bouncing, so nothing may be sent to it.`,
-    );
+    throw new ServiceError("invalid", `${m.email} ${listedBecause(suppressed.reason)}, so nothing may be sent to it.`);
   }
 
   // Signed by a PERSON, per the template's own rule (design Rev B §15): a note

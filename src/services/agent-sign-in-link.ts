@@ -1,11 +1,12 @@
 import { eq } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { emailSuppressions } from "../db/schema/index.js";
 import { baseUrl } from "../lib/env.js";
 import { holdsRole } from "../lib/capabilities.js";
 import { linkLifetime } from "../lib/reset-links.js";
 import { maskEmail } from "../lib/mask-email.js";
+import { listedBecause } from "../lib/suppression.js";
+import { serviceBlockFor } from "./email-suppression.js";
 import { assertMailable, onFile } from "./agent-member-changes.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 import { emailSignInLink, hasPassword } from "./password-reset.js";
@@ -47,8 +48,8 @@ export async function assertSignInLink(actor: Actor, memberId: string) {
   const person = await onFile(actor, memberId);
   if (person.filingState === "archived") throw new ServiceError("invalid", "This record is archived. Reinstate it before sending them a sign-in link.");
   if (!person.email) throw new ServiceError("invalid", "This person has no email address.");
-  const [suppressed] = await db.select({ reason: emailSuppressions.reason }).from(emailSuppressions).where(eq(emailSuppressions.email, person.email)).limit(1);
-  if (suppressed) throw new ServiceError("invalid", suppressed.reason === "complaint" ? "Their address reported the Society's mail as spam, so nothing may be sent to it." : "Their address is bouncing, so nothing may be sent to it.");
+  const suppressed = await serviceBlockFor(person.email);
+  if (suppressed) throw new ServiceError("invalid", `Their address ${listedBecause(suppressed.reason, "the Society's")}, so nothing may be sent to it.`);
   await assertMailable(memberId, "Send them a sign-in link");
   if (await isLimited(memberLimitKey(memberId), 1, MEMBER_WINDOW_SECONDS)) throw new ServiceError("rate_limited", MEMBER_LIMIT_LINE);
   if (actor?.viaKey && (await isLimited(keyLimitKey(actor.viaKey.id), KEY_LINKS_PER_DAY, DAY_SECONDS))) throw new ServiceError("rate_limited", KEY_LIMIT_LINE);

@@ -1,7 +1,8 @@
 import { eq } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { emailRecipients, emailSuppressions } from "../db/schema/index.js";
+import { emailRecipients } from "../db/schema/index.js";
+import { recordOwnFailure } from "./email-suppression.js";
 
 // SES delivery events → per-recipient status. Positive events upgrade only
 // (never downgrade clicked→delivered); bounce/complaint are terminal and also
@@ -51,12 +52,29 @@ export function mapSesEvent(eventType: string, bounceType?: string): { status: R
   }
 }
 
-export type SesEvent = { eventType: string; messageId?: string; bounceType?: string };
+/** `destination` is who the message was sent to (`mail.destination`);
+ *  `recipients` are the addresses SES names on a bounce or complaint. */
+export type SesEvent = { eventType: string; messageId?: string; bounceType?: string; complaintType?: string; recipients?: string[]; destination?: string[] };
+
+/**
+ * Whom a failed service email lists. Only an address the message was sent to:
+ * SES can name the address mail was forwarded on to. A complaint often names
+ * every recipient at that provider, so it lists someone only when the message
+ * had one recipient.
+ */
+function failedAddresses(ev: SesEvent, reason: "bounce" | "complaint"): string[] {
+  const sentTo = (ev.destination ?? []).map((a) => a.trim().toLowerCase());
+  if (reason === "complaint" && sentTo.length !== 1) return [];
+  const named = new Set((ev.recipients ?? []).map((a) => a.trim().toLowerCase()));
+  return sentTo.filter((a) => named.has(a));
+}
 
 /** Apply one SES event to the recipient(s) with that provider message id. */
 export async function applySesEvent(ev: SesEvent): Promise<{ updated: number }> {
   const m = mapSesEvent(ev.eventType, ev.bounceType);
   if (!m.status || !ev.messageId) return { updated: 0 };
+  // "Not spam" is someone taking the message out of their spam folder.
+  if (ev.eventType === "Complaint" && ev.complaintType === "not-spam") return { updated: 0 };
   const rows = await db
     .select({ id: emailRecipients.id, status: emailRecipients.status, email: emailRecipients.email })
     .from(emailRecipients)
@@ -70,8 +88,12 @@ export async function applySesEvent(ev: SesEvent): Promise<{ updated: number }> 
       .set({ status: next, lastEventAt: now, ...(m.status === "clicked" ? { clickedAt: now } : {}) })
       .where(eq(emailRecipients.id, r.id));
     updated += 1;
-    if (m.suppress) {
-      await db.insert(emailSuppressions).values({ email: r.email, reason: m.suppress }).onConflictDoNothing();
+  }
+  if (m.suppress) {
+    // A campaign's address is its recipient row's. A service email has no row,
+    // so it is read off the event.
+    for (const email of rows.length ? rows.map((r) => r.email) : failedAddresses(ev, m.suppress)) {
+      await recordOwnFailure(email, m.suppress);
     }
   }
   return { updated };
