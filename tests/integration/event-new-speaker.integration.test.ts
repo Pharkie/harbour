@@ -89,6 +89,12 @@ describe.skipIf(!hasDb)("a new speaker from the event editor (integration)", () 
     expect(await byEmail("gone@example.org")).toEqual([]);
   });
 
+  it("refuses an address longer than 254 characters", async () => {
+    const email = `${"a".repeat(250)}@example.org`;
+    await expect(speakers.addNewSpeaker(organiser, { name: "Ada Nkemelu", email })).rejects.toMatchObject({ code: "invalid" });
+    expect(await byEmail(email)).toEqual([]);
+  });
+
   it("counts every try, found or not, and over the limit answers a held address as an unknown one", async () => {
     const { LOOKUP_PER_HOUR } = await import("../../src/services/people-lookup.js");
     await db.insert(schema.members).values({ email: "ruth@example.org", firstName: "Ruth", lastName: "Adebayo" });
