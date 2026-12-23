@@ -11,6 +11,7 @@ import { ALL_REQUIRED_DETAIL_FIELDS, missingDetailsMessage, postcodeRequiredFor,
 import { ACCESS_NEEDS_PLACEHOLDER, ukcpRegistrationLabel } from "../../lib/member-options.js";
 import { TwoFactorSetup } from "../../components/TwoFactorSetup";
 import { getOwnProfile, MIN_PASSWORD_LENGTH, PASSWORD_MESSAGES } from "../../services/account.js";
+import { hasPassword } from "../../services/password-reset.js";
 import { photoRefusal } from "../../services/members.js";
 import { ownCommitteePhoto } from "../../services/committee.js";
 import { pendingEmailChange } from "../../services/email-change.js";
@@ -35,6 +36,7 @@ if (!profile) return Astro.redirect("/sign-in?next=/account/details");
 const countryValue = canonicalCountry(profile.country);
 const countryInList = countryValue !== "" && COUNTRIES.includes(countryValue);
 const memberId = Astro.locals.member.id;
+const passwordSet = await hasPassword(memberId);
 // A new sign-in email waiting for its link (services/email-change.ts). Read from
 // the record rather than carried on the redirect, so it is still said on the
 // next visit, and gone once the link is opened or runs out.
@@ -332,7 +334,11 @@ const prefsSaved = Astro.url.searchParams.get("prefs");
           <div>
             <span class="text-small font-medium text-foreground">Password</span>
           </div>
-          <button type="button" class="btn btn-secondary px-3 py-1.5 text-caption" data-open-password>Change password…</button>
+          {passwordSet ? (
+            <button type="button" class="btn btn-secondary px-3 py-1.5 text-caption" data-open-password>Change password…</button>
+          ) : (
+            <a href="/forgot-password" class="btn btn-secondary px-3 py-1.5 text-caption no-underline">Set password…</a>
+          )}
         </div>
         {pwOk && <p class="notice notice-success mt-3 text-caption">Your password has been changed.{pwSignedOut > 0 && ` You’ve been signed out on ${pwSignedOut === 1 ? "one other device" : `${pwSignedOut} other devices`}.`}</p>}
         {pwMessage && <p class="notice notice-danger mt-3 text-caption">{pwMessage}</p>}
@@ -407,7 +413,7 @@ const prefsSaved = Astro.url.searchParams.get("prefs");
     {/* m-auto because Tailwind's preflight zeroes the UA stylesheet's `margin:auto`
         on <dialog>, which is what centres a modal — without it the dialog pins to
         the top-left corner. */}
-    <dialog data-password-dialog class="m-auto w-[min(28rem,calc(100vw-2rem))] rounded border border-border bg-surface p-0 backdrop:bg-[rgb(0_0_0/0.4)]">
+    {passwordSet && (<dialog data-password-dialog class="m-auto w-[min(28rem,calc(100vw-2rem))] rounded border border-border bg-surface p-0 backdrop:bg-[rgb(0_0_0/0.4)]">
       <form method="POST" action="/api/account/password" class="flex flex-col gap-3 p-5">
         <h2 class="text-section">Change password</h2>
         <input type="hidden" name="returnTo" value="/account/details" />
@@ -419,7 +425,7 @@ const prefsSaved = Astro.url.searchParams.get("prefs");
           <button type="button" class="btn btn-ghost px-3 py-1.5 text-caption" data-close-password>Keep my password</button>
         </div>
       </form>
-    </dialog>
+    </dialog>)}
   </section>
 
   <script>
