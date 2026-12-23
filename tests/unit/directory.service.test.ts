@@ -3,6 +3,7 @@ import { ORG_NAME } from "../../src/lib/org.js";
 import { reg } from "./_registers";
 
 import { describeProfile, facetDirectory, memberSlugBase, normalizeLanguages, parsePlaceResult, publishedPoint, uniqueMemberSlug, type DirectoryEntry } from "../../src/services/directory.js";
+import { FAT_MEMBERS, type FatMember } from "../e2e/_fat-members.js";
 
 // facetDirectory is the pure core of the public directory: it search/facet/sort/
 // paginates an already-fetched opted-in population. These tests pin the faceting
@@ -616,6 +617,14 @@ describe("publishedPoint", () => {
     expect(a).not.toEqual(b);
     expect(cell(a)).toBe(cell(b));
     expect(publishedPoint(51.5531, -0.0981, "alex")).toEqual(a);
+  });
+
+  it("keeps the browser specs' two people at one postcode on two pins", () => {
+    // A random id each run would put them on one pin now and then: both fixed.
+    const pin = (m: FatMember) => publishedPoint(m.lat, m.lng, m.id!);
+    const { annaKnowles, tamsinHarrow } = FAT_MEMBERS;
+    expect(annaKnowles.id && tamsinHarrow.id).toBeTruthy();
+    expect(pin(annaKnowles)).not.toEqual(pin(tamsinHarrow));
   });
 
   it("says nothing about where in its square the address is", () => {

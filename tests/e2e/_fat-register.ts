@@ -28,9 +28,9 @@ export async function arrangeFatRegister(): Promise<void> {
     expect(tier, "the seeded uk-member tier").toBeTruthy();
     for (const m of Object.values(FAT_MEMBERS) as FatMember[]) {
       const [row] = await sql<{ id: string }[]>`
-        insert into members (email, first_name, last_name, full_name, slug, directory_opt_in, directory_use_home_address,
+        insert into members (id, email, first_name, last_name, full_name, slug, directory_opt_in, directory_use_home_address,
           accreditation, registered_with, bio, languages, town, country, postcode, latitude, longitude, placed_country)
-        values (${email(m)}, ${m.first}, ${m.last}, ${m.fullName ?? null}, ${`fat-${m.key}`}, true, true,
+        values (coalesce(${m.id ?? null}::uuid, gen_random_uuid()), ${email(m)}, ${m.first}, ${m.last}, ${m.fullName ?? null}, ${`fat-${m.key}`}, true, true,
           ${m.accreditation}, ${sql.json(m.accreditation === "Other" ? [{ body: "another", name: "" }] : [{ body: m.accreditation }])}, ${m.bio}, ${m.languages}, ${m.town}, ${m.country}, ${m.postcode ?? null}, ${m.lat}, ${m.lng}, ${m.country})
         returning id`;
       await sql`
