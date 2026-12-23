@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { SOURCE_UNPROVEN_JOIN } from "../lib/email-prefs.js";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, notExists, notInArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -960,7 +961,7 @@ async function createJoiner(args: {
       // is recorded as a no only once paid or confirmed (`setJoinMarketing`).
       const [created] = await tx
         .insert(members)
-        .values({ id: args.id, email, firstName, lastName, slug, marketingOptIn: args.marketingOptIn, membershipCheckoutSessionId: args.checkoutSessionId })
+        .values({ id: args.id, email, firstName, lastName, slug, marketingOptIn: args.marketingOptIn, marketingOptInSource: args.marketingOptIn ? SOURCE_UNPROVEN_JOIN : null, membershipCheckoutSessionId: args.checkoutSessionId })
         .returning({ id: members.id });
       const id = created!.id;
       await tx.insert(memberships).values({

@@ -42,6 +42,11 @@ export const WIZARD_ESSENTIAL_EMAILS_NOTE =
  *  `unsubscribed_at` is the import's time, so it never beats a dated yes. */
 export const SOURCE_UNDATED_UNSUBSCRIBE = "import:mailchimp-unsubscribed-undated";
 
+/** The consent source of a box ticked on a join that is not yet paid or
+ *  confirmed. That join's last submission may still overturn it, and nothing
+ *  else reads it as an answer. */
+export const SOURCE_UNPROVEN_JOIN = "join:unproven";
+
 export type EmailCategory = "newsletter" | "noticeboard" | "announcements" | "ad-hoc" | "event-reminders" | "journal";
 
 export type EmailCategoryDef = {
