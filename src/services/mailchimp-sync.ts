@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 
 import { db, withDatabaseSessionLock } from "../db/client.js";
 import { emailSuppressions, mailchimpCampaigns, memberCommunications, memberNotes, members } from "../db/schema/index.js";
@@ -80,8 +80,8 @@ async function additionPlan(audienceId: string, emails: string[]): Promise<{ pre
   return { present, newCount, warning: peak > MAILCHIMP_PLAN_LIMIT ? `Adding ${newCount} contact(s) to ${account.billable} across all audiences would exceed the ${MAILCHIMP_PLAN_LIMIT} contact plan limit.` : null };
 }
 
-async function reportAdditionPause(warning: string): Promise<void> {
-  const error = `Mailchimp additions paused. ${warning} Existing contacts can still be updated and opt-outs continue.`;
+async function reportAdditionPause(warning: string, unsent = ""): Promise<void> {
+  const error = `Mailchimp additions paused. ${warning} ${unsent || "Existing contacts can still be updated and opt-outs continue."}`;
   await recordExtensionSync(KEY, { ok: false, error });
   // The per-person path can run frequently. A continuing fault needs one notice,
   // rather than a separate email for every attempted addition.
@@ -121,7 +121,7 @@ export async function retryMailchimpArchive(email: string, lastAttempt: boolean)
   if (!(await shouldArchiveAddress(normalEmail(email)))) return;
   if ((await archiveMember(state.audienceId, email)).ok) return;
   if (lastAttempt) {
-    const error = "An opt-out has not reached Mailchimp after several tries. The next nightly sync will try again.";
+    const error = "An opt-out has not reached Mailchimp after several tries. Check the audience in Mailchimp.";
     console.error(`[mailchimp] ${error}`);
     await recordExtensionSync(KEY, { ok: false, error });
   }
@@ -266,21 +266,21 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
     //
     // A bounded run only writes the contacts the caller chose to sync.
     const bounded = Boolean(opts.onlyEmails?.length || opts.limit != null);
-    const archived = bounded ? 0 : await archiveNoLongerConsenting(audienceId);
-    // A refused run adds nobody, but its opt-outs are still sent (above).
+    // A refused run adds nobody, and archives only those who have said no.
+    const sweep = bounded ? { archived: 0, failed: 0 } : await archiveNoLongerConsenting(audienceId, Boolean(writes.refused));
+    const { archived } = sweep;
+    const unsent = sweep.failed ? `${sweep.failed} opt-out${sweep.failed === 1 ? "" : "s"} did not reach Mailchimp and will be retried.` : "";
     if (writes.refused) {
-      await recordExtensionSync(KEY, { ok: false, error: writes.refused });
-      return { synced: 0, archived, failed: 0, skipped: true };
+      await recordExtensionSync(KEY, { ok: false, error: [writes.refused, unsent].filter(Boolean).join(" ") });
+      return { synced: 0, archived, failed: sweep.failed, skipped: true };
     }
 
     // A run where contacts failed is not a clean run: recording ok regardless
     // would show a fresh green lastSyncAt on a night every upsert failed.
-    if (writes.warning) await reportAdditionPause(writes.warning);
-    else await recordExtensionSync(
-      KEY,
-      failed > 0 ? { ok: false, error: `${failed} of ${people.length} contacts failed to sync — they'll be retried on the next run.` } : { ok: true },
-    );
-    return { synced, archived, failed, skipped: false };
+    const errors = [failed > 0 ? `${failed} of ${people.length} contacts failed to sync — they'll be retried on the next run.` : "", unsent].filter(Boolean).join(" ");
+    if (writes.warning) await reportAdditionPause(writes.warning, unsent);
+    else await recordExtensionSync(KEY, errors ? { ok: false, error: errors } : { ok: true });
+    return { synced, archived, failed: failed + sweep.failed, skipped: false };
   } catch (e) {
     const error = e instanceof Error ? e.message : "Mailchimp sync failed";
     await recordExtensionSync(KEY, { ok: false, error });
@@ -288,7 +288,9 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
   }
 }
 
-/** An opt-out belongs to the current member. A suppression belongs to the address. */
+/** May this address stay in the audience? Only while somebody who consents
+ *  holds it and it is not suppressed. An address nobody holds any more (changed,
+ *  or erased) goes too. */
 async function shouldArchiveAddress(email: string): Promise<boolean> {
   // The member email key is case-sensitive. Consider any historical spelling
   // that Mailchimp maps to this same subscriber, in a single database snapshot.
@@ -301,26 +303,33 @@ async function shouldArchiveAddress(email: string): Promise<boolean> {
     .from(emailSuppressions)
     .where(sql`lower(trim(${emailSuppressions.email})) = ${email}`);
   const states = await holders.unionAll(suppression);
-  return states.some((state) => state.suppressed) || (states.length > 0 && states.every((state) => !state.optedIn));
+  return states.some((state) => state.suppressed) || !states.some((state) => state.optedIn);
 }
 
-async function archiveNoLongerConsenting(audienceId: string): Promise<number> {
+async function archiveNoLongerConsenting(audienceId: string, refusalsOnly: boolean): Promise<{ archived: number; failed: number }> {
+  // `refusalsOnly` leaves alone somebody never asked, and an address that only
+  // bounced: a recorded unsubscribe, a complaint or a staff suppression.
   const optedOut = db
     .select({ email: members.email })
     .from(members)
-    .where(and(eq(members.marketingOptIn, false), isNull(members.deletedAt)));
-  const suppressed = db.select({ email: emailSuppressions.email }).from(emailSuppressions);
+    .where(and(eq(members.marketingOptIn, false), isNull(members.deletedAt), refusalsOnly ? isNotNull(members.unsubscribedAt) : undefined));
+  const suppressed = db
+    .select({ email: emailSuppressions.email })
+    .from(emailSuppressions)
+    .where(refusalsOnly ? inArray(emailSuppressions.reason, ["complaint", "manual"]) : undefined);
   const candidates = await optedOut.unionAll(suppressed);
   const addresses = new Set(candidates.map(({ email }) => email.trim().toLowerCase()));
 
   let archived = 0;
+  let failed = 0;
   for (const email of addresses) {
     // Earlier requests may have taken long enough for this address to change
     // hands or for its consent or suppression to change. Check at each write.
     if (!(await shouldArchiveAddress(email))) continue;
     if (await archiveOrRetry(audienceId, email)) archived += 1;
+    else failed += 1;
   }
-  return archived;
+  return { archived, failed };
 }
 
 /** Whether erasing a person reaches Mailchimp (live extension, key, audience, and

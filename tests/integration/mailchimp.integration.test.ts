@@ -336,6 +336,16 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       }
     });
 
+    it.each([
+      ["archived", true],
+      ["unsubscribed", false],
+    ])("reads a 405 on archiving by the contact's status (%s)", async (status, ok) => {
+      const { archiveMember } = await import("../../src/services/mailchimp.js");
+      provider.mockImplementation(async (_url, init) => (init.method === "DELETE" ? new Response(null, { status: 405 }) : Response.json({ status })));
+
+      expect((await archiveMember(AUDIENCE, "gone@example.com")).ok).toBe(ok);
+    });
+
     it("fails closed for an individual addition and still archives an opt-out", async () => {
       const person = await aMember("new@example.com");
       const optedOut = await aMember("opted-out@example.com", false);
@@ -560,17 +570,48 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       expect(audience.get(m.email)).toBe("archived");
     });
 
-    it("a run refused for adding too many contacts still sends the opt-outs", async () => {
-      const out = await person("leaving@example.com");
-      audience.set(out.email, "subscribed");
-      await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, out.id));
-      await db.insert(schema.members).values(Array.from({ length: 101 }, (_, i) => ({ email: `bulk-${i}@example.com`, firstName: "Bulk", lastName: "Add", marketingOptIn: true })));
-      // The sweep also covers the opted-out acting admin.
+    it("a queued archive still happens once nobody holds the address, as after a change or an erasure", async () => {
+      const m = await person("before-the-change@example.com");
+      audience.set(m.email, "subscribed");
+      await db.update(schema.members).set({ marketingOptIn: false, email: "after-the-change@example.com" }).where(eq(schema.members.id, m.id));
+
+      await sync.retryMailchimpArchive(m.email, false);
+      expect(audience.get(m.email)).toBe("archived");
+    });
+
+    it("a queued archive leaves an address a consenting person holds", async () => {
+      const m = await person("came-back@example.com");
+      audience.set(m.email, "subscribed");
+
+      await sync.retryMailchimpArchive(m.email, false);
+      expect(audience.get(m.email)).toBe("subscribed");
+    });
+
+    it("a nightly run whose opt-outs Mailchimp refuses counts them and says so", async () => {
       emails.set(subscriberHash("ext-admin@example.com"), "ext-admin@example.com");
+      const m = await person("still-there@example.com");
+      await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, m.id));
+      archiveFails = true;
 
       const result = await sync.syncMailchimpAudience();
-      expect(result).toMatchObject({ synced: 0, skipped: true });
+      // The acting admin is opted out too.
+      expect(result).toMatchObject({ archived: 0, failed: 2 });
+      expect((await ext.extensionStatus("mailchimp"))?.lastError).toContain("2 opt-outs did not reach Mailchimp");
+    });
+
+    it("a run refused for adding too many contacts sends recorded refusals, and nobody never asked", async () => {
+      emails.set(subscriberHash("ext-admin@example.com"), "ext-admin@example.com");
+      const out = await person("leaving@example.com");
+      const unasked = await person("never-asked@example.com");
+      for (const m of [out, unasked]) audience.set(m.email, "subscribed");
+      await db.update(schema.members).set({ marketingOptIn: false, unsubscribedAt: new Date() }).where(eq(schema.members.id, out.id));
+      await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, unasked.id));
+      await db.insert(schema.members).values(Array.from({ length: 101 }, (_, i) => ({ email: `bulk-${i}@example.com`, firstName: "Bulk", lastName: "Add", marketingOptIn: true })));
+
+      const result = await sync.syncMailchimpAudience();
+      expect(result).toMatchObject({ synced: 0, archived: 1, skipped: true });
       expect(audience.get(out.email)).toBe("archived");
+      expect(audience.get(unasked.email)).toBe("subscribed");
     });
 
     it("an opt-out saved before the run reaches somebody keeps them out", async () => {
