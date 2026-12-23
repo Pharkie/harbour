@@ -5,6 +5,7 @@ import { emailSuppressions, memberCommunications, members } from "../db/schema/i
 import { isAllowedSender, senderHeader } from "../lib/email-senders.js";
 import { UUID_RE } from "../lib/ids.js";
 import { ORG_NAME, ORG_SHORT_NAME } from "../lib/org.js";
+import { listedBecause } from "../lib/suppression.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 import { sendEmail } from "./email.js";
 import { noticeEmail } from "./email-templates.js";
@@ -115,12 +116,7 @@ export async function sendDirectMessage(
 
   const suppressed = await suppressionFor(m.email);
   if (suppressed) {
-    throw new ServiceError(
-      "invalid",
-      suppressed.reason === "complaint"
-        ? `${m.email} reported ${ORG_SHORT_NAME} mail as spam, so nothing may be sent to it.`
-        : `${m.email} is bouncing, so nothing may be sent to it.`,
-    );
+    throw new ServiceError("invalid", `${m.email} ${listedBecause(suppressed.reason)}, so nothing may be sent to it.`);
   }
 
   // Signed by a PERSON, per the template's own rule (design Rev B §15): a note

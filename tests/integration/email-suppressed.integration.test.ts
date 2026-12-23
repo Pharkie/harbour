@@ -22,6 +22,7 @@ const ENV = {
   EMAIL_ONLY_TO: "",
   EMAIL_REDIRECT_TO: "",
   EMAIL_DESPITE_SUPPRESSION: createHash("sha256").update(ALLOWED).digest("hex"),
+  UNSUBSCRIBE_SECRET: "test-unsubscribe-secret",
 } as const;
 
 describe.skipIf(!hasDb)("the do-not-email list (integration)", () => {
@@ -33,6 +34,7 @@ describe.skipIf(!hasDb)("the do-not-email list (integration)", () => {
   const before: Record<string, string | undefined> = {};
   let realFetch: typeof globalThis.fetch;
   let sent: string[][] = [];
+  let bodies: string[] = [];
 
   const admin = { id: "00000000-0000-0000-0000-00000000f601", role: "superadmin" as const, roles: ["superadmin" as const] };
   const BOUNCING = "bella.byrne@example.org";
@@ -63,11 +65,14 @@ describe.skipIf(!hasDb)("the do-not-email list (integration)", () => {
   beforeEach(async () => {
     await resetDb();
     sent = [];
+    bodies = [];
+    process.env.EMAIL_DESPITE_SUPPRESSION = ENV.EMAIL_DESPITE_SUPPRESSION;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (!url.includes("amazonaws.com")) throw new Error(`unexpected fetch in this test: ${url}`);
       const raw = typeof input !== "string" && !(input instanceof URL) ? await input.text() : String(init?.body ?? "");
       sent.push((JSON.parse(raw) as { Destination: { ToAddresses: string[] } }).Destination.ToAddresses);
+      bodies.push(raw);
       return new Response(JSON.stringify({ MessageId: "m-1" }), { status: 200 });
     }) as typeof fetch;
     await db.insert(schema.members).values([
@@ -106,5 +111,121 @@ describe.skipIf(!hasDb)("the do-not-email list (integration)", () => {
     await reset.requestPasswordReset(ALLOWED, { baseUrl: "https://harbour.test" });
     // requestPasswordReset needs no password on file: the link is offered to any member.
     expect(sent).toEqual([[ALLOWED]]);
+  });
+
+  // ── the setting ───────────────────────────────────────────────────────────
+
+  it("reads several hashes and ignores a malformed entry", async () => {
+    const hash = (a: string) => createHash("sha256").update(a).digest("hex");
+    process.env.EMAIL_DESPITE_SUPPRESSION = `not-a-hash, ${hash(BOUNCING).toUpperCase()},${hash(ALLOWED)}`;
+    await email.sendEmail({ to: [BOUNCING, ALLOWED], subject: "Hello", text: "Hello" });
+    expect(sent).toEqual([[BOUNCING, ALLOWED]]);
+    sent = [];
+    process.env.EMAIL_DESPITE_SUPPRESSION = `not-a-hash,${BOUNCING}`;
+    expect(await email.sendEmail({ to: BOUNCING, subject: "Hello", text: "Hello" })).toMatchObject({ ok: false, cause: "rejected" });
+    expect(sent).toEqual([]);
+  });
+
+  it("sends nothing when the list cannot be read", async () => {
+    const { sql } = await import("drizzle-orm");
+    await db.execute(sql`alter table email_suppressions rename to email_suppressions_away`);
+    try {
+      expect(await email.sendEmail({ to: "other@example.org", subject: "Hello", text: "Hello" })).toMatchObject({ ok: false, cause: "transient" });
+    } finally {
+      await db.execute(sql`alter table email_suppressions_away rename to email_suppressions`);
+    }
+    expect(sent).toEqual([]);
+  });
+
+  // ── the other routes ──────────────────────────────────────────────────────
+
+  it("fails a campaign recipient listed after the send was queued, and sends the rest", async () => {
+    const campaigns = await import("../../src/services/campaigns.js");
+    const settings = await import("../../src/services/settings.js");
+    const { eq } = await import("drizzle-orm");
+    await db.insert(schema.members).values({ id: admin.id, email: "admin@example.org", firstName: "Ad", lastName: "Min" });
+    await settings.updateSettings(admin, { email: { bulkSendCountdownSeconds: 0 } });
+    await db.insert(schema.members).values(["kit@folk.test", "lou@folk.test"].map((address) => ({ email: address, firstName: "P", lastName: "Q", marketingOptIn: true })));
+    const [view] = await db.insert(schema.savedViews).values({ name: "Folk", scope: "shared", filter: { q: "@folk.test" } }).returning({ id: schema.savedViews.id });
+    const { id } = await campaigns.saveDraft(admin, { subject: "Hello", blocks: [{ type: "text", text: "Body" }], audienceKey: `view:${view!.id}` });
+    await campaigns.sendCampaign(admin, id);
+    await db.insert(schema.emailSuppressions).values({ email: "kit@folk.test", reason: "complaint" });
+
+    await campaigns.drainCampaign(id);
+
+    expect(sent).toEqual([["lou@folk.test"]]);
+    const rows = await db.select({ email: schema.emailRecipients.email, status: schema.emailRecipients.status }).from(schema.emailRecipients).where(eq(schema.emailRecipients.campaignId, id));
+    expect(rows.find((r) => r.email === "kit@folk.test")?.status).toBe("failed");
+    expect(rows.find((r) => r.email === "lou@folk.test")?.status).toBe("sent");
+  });
+
+  it("finishes a proposal's receipt and decision jobs without a retry", async () => {
+    const events = await import("../../src/services/events.js");
+    const proposals = await import("../../src/services/event-proposals.js");
+    await db.insert(schema.members).values({ id: admin.id, email: "admin@example.org", firstName: "Ad", lastName: "Min" });
+    const ev = await events.createEvent(admin, { title: "Conference" });
+    const { formId } = await proposals.ensureEventProposalForm(admin, ev.id);
+    const [submission] = await db.insert(schema.formSubmissions).values({ formId }).returning({ id: schema.formSubmissions.id });
+    const decidedAt = new Date("2027-01-02T10:00:00Z");
+    const [p] = await db
+      .insert(schema.eventProposals)
+      .values({ eventId: ev.id, submissionId: submission!.id, guestName: "Bella Byrne", guestEmail: BOUNCING, title: "Silence", summary: "Silence, read.", sessionKind: "workshop", decision: "accepted", decidedAt })
+      .returning({ id: schema.eventProposals.id });
+
+    await expect(proposals.sendProposalReceipt(p!.id)).resolves.toMatchObject({ sent: false });
+    await expect(proposals.sendProposalDecision(p!.id, decidedAt.toISOString())).resolves.toMatchObject({ sent: false });
+    expect(sent).toEqual([]);
+  });
+
+  const enquiry = (route: (context: never) => unknown, params: Record<string, string>) => {
+    const body = new FormData();
+    for (const [k, v] of Object.entries({ name: "A Visitor", email: "visitor@example.org", message: "Do you have room on Tuesdays?", slug: "conference" })) body.set(k, v);
+    return route({
+      params,
+      request: new Request("http://localhost/api", { method: "POST", body }),
+      redirect: (url: string, status?: number) => new Response(null, { status: status ?? 302, headers: { location: url } }),
+      clientAddress: "203.0.113.9",
+      locals: { member: null },
+    } as never) as Promise<Response>;
+  };
+
+  it("answers an enquiry to a listed therapist like any other, and sends it to the office", async () => {
+    const route = await import("../../src/pages/api/directory/[slug]/enquire.js");
+    const { OFFICE_EMAIL } = await import("../../src/lib/contact-topics.js");
+    const { eq } = await import("drizzle-orm");
+    const [tier] = await db.insert(schema.membershipTiers).values({ name: "UK member", slug: "uk-member", pricePennies: 9000 }).returning({ id: schema.membershipTiers.id });
+    await db.update(schema.members).set({ slug: "bella", directoryOptIn: true, postcode: "N5 1AA" }).where(eq(schema.members.id, bouncingId));
+    await db.insert(schema.memberships).values({ memberId: bouncingId, tierId: tier!.id, status: "active" });
+
+    const res = await enquiry(route.POST, { slug: "bella" });
+
+    expect(res.headers.get("location")).toContain("enquiry=sent");
+    expect(sent).toEqual([[OFFICE_EMAIL.toLowerCase()]]);
+    expect(bodies[0]).toContain("Do you have room on Tuesdays?");
+    expect(bodies[0]).toContain("Bella Byrne");
+    const [row] = await db.select({ outcome: schema.directoryEnquiries.outcome }).from(schema.directoryEnquiries);
+    expect(row!.outcome).toBe("send_failed");
+  });
+
+  it("sends an event enquiry to the office when an organiser cannot be reached", async () => {
+    const route = await import("../../src/pages/api/events/[id]/enquire.js");
+    const { OFFICE_EMAIL } = await import("../../src/lib/contact-topics.js");
+    const startsAt = new Date(Date.now() + 30 * 86_400_000);
+    const [ev] = await db
+      .insert(schema.events)
+      .values({ title: "Conference", slug: "conference", startsAt, endsAt: new Date(startsAt.getTime() + 3_600_000), published: true, contactFormEnabled: true })
+      .returning({ id: schema.events.id });
+    await db.insert(schema.eventPeople).values({ role: "host" as const, eventId: ev!.id, memberId: bouncingId, position: 0 });
+
+    const res = await enquiry(route.POST, { id: ev!.id });
+    expect(res.headers.get("location")).toContain("enquiry=sent");
+    expect(sent).toEqual([[OFFICE_EMAIL.toLowerCase()]]);
+
+    // Two organisers, one reached: the office still hears about the other.
+    sent = [];
+    const [other] = await db.insert(schema.members).values({ email: "orla@example.org", firstName: "Orla", lastName: "Ganiser" }).returning({ id: schema.members.id });
+    await db.insert(schema.eventPeople).values({ role: "host" as const, eventId: ev!.id, memberId: other!.id, position: 1 });
+    await enquiry(route.POST, { id: ev!.id });
+    expect(sent).toEqual([["orla@example.org"], [OFFICE_EMAIL.toLowerCase()]]);
   });
 });

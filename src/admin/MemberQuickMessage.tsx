@@ -4,6 +4,7 @@ import { EMAIL_SENDERS } from "../lib/email-senders";
 import { inputCls, lbl } from "./field-styles";
 import { loadJson, loadMessage } from "./useLoad";
 import { ORG_SHORT_NAME } from "../lib/org";
+import { listedBecause } from "../lib/suppression";
 
 // "Send a message" on the person record: one staff member writing to one member
 // without leaving Harbour, or opening Outlook, or copying an address out.
@@ -92,9 +93,7 @@ export function MemberQuickMessage({
       {!chromeless && <div className="kicker mb-3">Send a message</div>}
       {blocked ? (
         <p className="text-ui-sm text-danger">
-          {blocked.reason === "complaint"
-            ? `${target?.email} reported ${ORG_SHORT_NAME} mail as spam, so nothing can be sent to it.`
-            : `${target?.email} is bouncing, so nothing can be sent to it.`}
+          {`${target?.email} ${listedBecause(blocked.reason)}, so nothing can be sent to it.`}
         </p>
       ) : (
         <div className="flex flex-col gap-2">

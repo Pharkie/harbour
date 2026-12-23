@@ -437,7 +437,7 @@ export async function sendProposalReceipt(proposalId: string, now: Date = new Da
     const kind = `proposal-received:${p.id}`;
     await db.insert(memberCommunications).values({ memberId: recipientMemberId, channel: "email", kind, subject, body: text, sentBy: "system", externalRef: kind }).onConflictDoNothing();
   }
-  if (!result.ok && result.reason === "error") throw new Error(`proposal receipt ${p.id}: ${result.detail ?? "send failed"}`);
+  if (!result.ok && result.reason === "error" && result.cause !== "rejected") throw new Error(`proposal receipt ${p.id}: ${result.detail ?? "send failed"}`);
   return { key, to, subject, text, html, sent: result.ok, ...(claimUrl ? { claimUrl } : {}) };
 }
 
@@ -815,7 +815,7 @@ export async function sendProposalDecision(proposalId: string, decidedAt: string
     const kind = `${key}:${p.id}:${p.decidedAt.getTime()}`;
     await db.insert(memberCommunications).values({ memberId: p.memberId, channel: "email", kind, subject, body: text, sentBy: "system", externalRef: kind }).onConflictDoNothing();
   }
-  if (!result.ok && result.reason === "error") throw new Error(`proposal decision ${p.id}: ${result.detail ?? "send failed"}`);
+  if (!result.ok && result.reason === "error" && result.cause !== "rejected") throw new Error(`proposal decision ${p.id}: ${result.detail ?? "send failed"}`);
   return { key, to, subject, text, html, sent: result.ok };
 }
 

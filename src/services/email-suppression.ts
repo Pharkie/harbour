@@ -4,6 +4,7 @@ import { inArray, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { emailSuppressions } from "../db/schema/index.js";
+import { parseDespite } from "../lib/email-despite.js";
 import { env } from "../lib/env.js";
 
 // The do-not-email list (`email_suppressions`), as the transport asks it:
@@ -11,12 +12,11 @@ import { env } from "../lib/env.js";
 
 const clean = (address: string): string => address.trim().toLowerCase();
 
-/** EMAIL_DESPITE_SUPPRESSION: addresses Harbour still writes to although they
- *  are listed, each given as the SHA-256 (hex) of the lower-cased address,
- *  comma separated. Campaigns and the welcome leave listed addresses out of
- *  their audiences before this is asked, so it does not put anyone back there. */
+/** Addresses still written to although they are listed (lib/email-despite.ts).
+ *  Campaigns and the welcome leave listed addresses out of their audiences
+ *  before this is asked, so it does not put anyone back there. */
 function allowedAnyway(): Set<string> {
-  return new Set((env("EMAIL_DESPITE_SUPPRESSION") ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+  return new Set(parseDespite(env("EMAIL_DESPITE_SUPPRESSION")).hashes);
 }
 
 /** Of these addresses, the ones nothing may be sent to, lower-cased. */

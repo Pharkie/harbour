@@ -87,7 +87,9 @@ export type SesResult =
    *  list, and no recipient is on it), so
    *  SES was not called and `messageId` is empty. Still `ok`: the caller logs
    *  the send as usual, and the row's stamp says the member did not get it. */
-  | { ok: true; messageId: string; withheld?: true }
+  /** `dropped`: recipients left off because they are on the do-not-email list;
+   *  the rest were sent to. */
+  | { ok: true; messageId: string; withheld?: true; dropped?: string[] }
   | { ok: false; reason: SesFailure; detail?: string };
 
 /**
@@ -189,6 +191,7 @@ export async function sendSes(msg: SesMessage): Promise<SesResult> {
     // lookup: a database that cannot answer is never a send to everyone.
     const { blockedAmong } = await import("./email-suppression.js");
     const blocked = await blockedAmong(to);
+    const dropped = to.filter((a) => blocked.has(a.trim().toLowerCase()));
     if (blocked.size > 0) {
       to = to.filter((a) => !blocked.has(a.trim().toLowerCase()));
       if (to.length === 0) return { ok: false, reason: "rejected", detail: SUPPRESSED_DETAIL };
@@ -238,7 +241,7 @@ export async function sendSes(msg: SesMessage): Promise<SesResult> {
       return { ok: false, reason: classifySesFailure(res.status, errorTypeOf(res, body)), detail: `SES ${res.status}: ${body.slice(0, 300)}` };
     }
     const data = (await res.json().catch(() => ({}))) as { MessageId?: string };
-    return { ok: true, messageId: data.MessageId ?? "" };
+    return { ok: true, messageId: data.MessageId ?? "", ...(dropped.length ? { dropped } : {}) };
   } catch (e) {
     // A throw here is the connection, not the message: DNS, TLS, a timeout, a
     // reset socket. All worth trying again.

@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 
 import { rolesLabel, type StaffRole } from "../../lib/capabilities";
 import { asFullRecord, type AdminMemberRecord } from "../../lib/member-admin";
-import { ORG_SHORT_NAME } from "../../lib/org";
+import { listedBecause } from "../../lib/suppression";
 import { linkLifetime } from "../../lib/reset-links";
 import { CopyButton } from "../CopyButton";
 import type { AdminMemberFull, Me } from "../data";
@@ -64,7 +64,7 @@ export function useSignIn(id: string | undefined, setFull: SetFull, confirm: Con
       // A failed send must not read as sent: staff would leave the member on
       // the phone waiting for mail that never comes. The link was still
       // issued, so the copy control beside it is the way through.
-      const refused = d.suppressed === "complaint" ? `${d.email} reported ${ORG_SHORT_NAME} mail as spam, so nothing was sent to it.` : d.suppressed ? `${d.email} is bouncing, so nothing was sent to it.` : null;
+      const refused = d.suppressed ? `${d.email} ${listedBecause(d.suppressed)}, so nothing was sent to it.` : null;
       setPwMsg(refused ? `${refused} Use Copy password reset link instead.` : d.withheld ? "Email is limited to staff here, so nothing was sent. Use Copy password reset link instead." : d.emailed ? `✓ Reset link emailed to ${d.email}. Expires in ${linkLifetime(d.purpose ?? "reset")}.` : "Couldn’t send the link. Use Copy password reset link instead.");
     } catch (e) {
       setPwMsg(e instanceof Error ? e.message : "Couldn’t create a reset link.");

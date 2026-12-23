@@ -20,6 +20,7 @@ import { assertVisible, keyWords, linksIn, lookalikesIn, phonesIn, QUOTED } from
 import { countRead, personOf } from "./agent-people-changes.js";
 import { recordAudit } from "./audit.js";
 import { can } from "../lib/capabilities.js";
+import { listedBecause } from "../lib/suppression.js";
 import { assertCan, assertSection, ServiceError, type Actor } from "./authz.js";
 import { currentMembershipFirst } from "./membership-check.js";
 
@@ -519,7 +520,7 @@ export async function assertMessage(actor: Actor, memberId: string, body: Record
   if (person.filingState === "archived") throw new ServiceError("invalid", "This record is archived. Reinstate it before writing to them.");
   if (!person.email) throw new ServiceError("invalid", "This person has no email address.");
   const [suppressed] = await db.select({ reason: emailSuppressions.reason }).from(emailSuppressions).where(eq(emailSuppressions.email, person.email)).limit(1);
-  if (suppressed) throw new ServiceError("invalid", suppressed.reason === "complaint" ? "Their address reported the Society's mail as spam, so nothing may be sent to it." : "Their address is bouncing, so nothing may be sent to it.");
+  if (suppressed) throw new ServiceError("invalid", `Their address ${listedBecause(suppressed.reason, "the Society's")}, so nothing may be sent to it.`);
   await assertMailable(memberId);
   return { person, from, subject, message };
 }
