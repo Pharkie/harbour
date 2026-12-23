@@ -20,6 +20,7 @@ export const EVENTS_ACTIONS: Record<string, Record<string, Entry>> = {
   "event-attendees": { listAttendees: "event read", setTicketAttendance: "event edit", readZoomRecord: "event edit", exportEventAttendees: "event edit", cateringList: "event read", exportCateringList: "event edit" },
   "event-messages": { listEventMessages: "event read", sendEventMessage: "event edit", listSpeakerNoteRecipients: "event edit", eventAttendeeAudience: "event edit", sendSpeakerNote: "event edit" },
   "event-money": { getEventMoney: "event read" },
+  "event-new-speaker": { addNewSpeaker: ["events part", { name: "Ada Nkemelu", email: "ada.nkemelu@example.org" }] },
   "event-feedback": { ensureFeedbackForm: "event edit", getFeedbackAdmin: "event read", updateFeedbackSettings: "event edit", getFeedbackResults: "event read",
     exportFeedbackCsv: "event read", findFeedbackWriter: "superadmin", setFeedbackSessions: "event edit" },
   "event-proposals": { getEventProposalForm: "event read", ensureEventProposalForm: "event edit", copyEventProposalForm: "none", setProposalsCloseOn: "event edit", submitProposal: "none",

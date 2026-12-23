@@ -12,9 +12,8 @@ import { UUID_RE } from "../lib/ids.js";
 // therefore signs nobody in: it gives this browser a signed cookie naming the
 // purchases it paid for, and the journal's read checks (`hasReadAccess`) let it
 // read exactly those, the article or the issue bought. It opens no account,
-// shows no account page, and carries no name or address. The account itself is
-// reached only through the set-password link in the purchase email, which is
-// what proves the address.
+// shows no account page, and carries no name or address. Readers sign in with
+// their password or use a link sent to their email address to set one.
 //
 // The cookie names contribution ids only; whether one still reads anything is
 // asked of the database at read time, so a refund ends it.

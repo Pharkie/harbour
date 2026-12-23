@@ -66,6 +66,9 @@ export type PeopleFilters = {
   attendedWithin: string;
   /** UKCP status (`UKCP_STATUSES`, OR within it). */
   ukcp: string[];
+  /** Of those sent the welcome, who has set up (`WELCOME_STATES`,
+   *  lib/welcome-reminders.ts). */
+  welcome: string[];
   q: string;
   /** A PLACE IS A FILTER, not a text match: an area resolved once, when the
    *  search was looked up (`/api/members/map-place`), and stored as numbers so
@@ -106,6 +109,7 @@ export const EMPTY_PEOPLE_FILTERS: PeopleFilters = {
   attended: [],
   attendedWithin: "",
   ukcp: [],
+  welcome: [],
   q: "",
   place: null,
 };
@@ -130,6 +134,7 @@ export const PERSON_FACET_TITLE = {
   newsletter: "Newsletter subscriber",
   attended: "Attended",
   ukcp: "UKCP status",
+  welcome: "Welcome email",
 } as const;
 
 /**
@@ -201,11 +206,12 @@ export type StoredPeopleFilter = {
   attended?: string[];
   attendedWithin?: string;
   ukcp?: string[];
+  welcome?: string[];
   q?: string;
   place?: unknown;
 };
 
-const HANDLED_KEYS = new Set<string>(["status", "statuses", "categories", "tiers", "renewal", "directory", "countries", "nations", "filing", "approval", "spokeAt", "donated", "committee", "newsletter", "attended", "attendedWithin", "ukcp", "q", "place"]);
+const HANDLED_KEYS = new Set<string>(["status", "statuses", "categories", "tiers", "renewal", "directory", "countries", "nations", "filing", "approval", "spokeAt", "donated", "committee", "newsletter", "attended", "attendedWithin", "ukcp", "welcome", "q", "place"]);
 
 /** Does this stored filter contain ONLY keys the matcher understands? A key it
  *  doesn't is a promise it can't keep — the caller must refuse the audience
@@ -346,6 +352,8 @@ export type FilterablePerson = {
   lastAttended?: Partial<Record<string, string>>;
   ukcpRegistered?: boolean;
   ukcpRenewalOutstanding?: boolean;
+  /** Null when never sent the welcome. */
+  welcome?: { setUp: boolean } | null;
   /** Where a free-year application has got to — `freeYearStage` in
    *  lib/free-year.ts, resolved server-side so the browser gets a fact rather
    *  than three columns across two tables to re-derive. Null for everybody who
@@ -456,6 +464,11 @@ function ukcpOk(ticked: string[], m: FilterablePerson): boolean {
   );
 }
 
+function welcomeOk(ticked: string[], welcome: FilterablePerson["welcome"]): boolean {
+  if (ticked.length === 0) return true;
+  return welcome != null && ticked.includes(welcome.setUp ? "set_up" : "not_set_up");
+}
+
 /** One predicate for everything that filters: the People rows, the facet
  *  counts, the saved-view counts AND the campaign audiences all agree by
  *  construction. `hasOpenErasure` keeps a record with an open erasure request
@@ -510,6 +523,7 @@ export function matchesPeopleFilter(m: FilterablePerson, f: PeopleFilters, hasOp
     yesNoOk(f.newsletter, m.newsletter) &&
     attendedOk(f.attended, f.attendedWithin, m.lastAttended, now) &&
     ukcpOk(f.ukcp, m) &&
+    welcomeOk(f.welcome, m.welcome) &&
     matchesSearch(m, f, readsPlace)
   );
 }

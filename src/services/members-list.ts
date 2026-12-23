@@ -133,7 +133,10 @@ export async function queryPeople(now: Date = new Date()): Promise<MemberRecord[
     .orderBy(members.id, currentMembershipFirst(now));
 
   // The per-person facets, grouped — one query each, no row multiplication.
-  const [spokeAt, donatedYears, lastAttended, ukcpRenewed, practices, firstJoined, memberYears] = await Promise.all([spokeAtByPerson(), donatedYearsByPerson(), lastAttendedByPerson(now), ukcpRenewedIds(now), practicesByPerson(), firstJoinedByMember(), memberYearsByMember(now)]);
+  // Imported here: the reminders send mail, and a static import would close a
+  // cycle from the system emails back to this list.
+  const { welcomeFollowUps } = await import("./welcome-reminders.js");
+  const [spokeAt, donatedYears, lastAttended, ukcpRenewed, practices, firstJoined, memberYears, welcomes] = await Promise.all([spokeAtByPerson(), donatedYearsByPerson(), lastAttendedByPerson(now), ukcpRenewedIds(now), practicesByPerson(), firstJoinedByMember(), memberYearsByMember(now), welcomeFollowUps()]);
 
   return rows.map((r) => {
     const status = derivePersonStatus({ membershipStatus: r.status, hasTicket: r.hasTicket, cancelAt: r.cancelAt, currentPeriodEnd: r.currentPeriodEnd }, now);
@@ -152,6 +155,7 @@ export async function queryPeople(now: Date = new Date()): Promise<MemberRecord[
       spokeAt: spokeAt.get(r.id) ?? [],
       donatedYears: donatedYears.get(r.id) ?? [],
       onCommittee: r.onCommittee,
+      welcome: welcomes.get(r.id) ?? null,
       newsletter: r.newsletter,
       lastAttended: lastAttended.get(r.id) ?? {},
       ukcpRegistered: r.ukcpRegistered,

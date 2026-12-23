@@ -720,8 +720,7 @@ export async function updateSettings(actor: Actor, input: SettingsUpdate): Promi
 
   // Records and retention. Both are NOT NULL with column defaults, so unlike the
   // nullable money fields there is no "clear it" case — a blank or nonsense
-  // value keeps what is stored rather than writing null and breaking the erase
-  // dialog's copy, which interpolates retentionYears as a statement of fact.
+  // value keeps what is stored rather than writing null.
   const rec = input.records ?? {};
   if (rec.autoArchiveAfterMonths !== undefined && Number.isFinite(rec.autoArchiveAfterMonths)) {
     // A floor of 1 month. Zero would make every lapsed member instantly

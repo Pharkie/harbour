@@ -570,8 +570,8 @@ export async function claimCardSetupSession(sessionId: string, memberId: string)
  * (#818), and signing in an account this payment made would hand the payer a
  * record whose address they never proved, which the real owner's later
  * payments then land on. The payer reads what they bought by the browser's
- * purchase grant; the account is reached through the set-password link in the
- * purchase email. First claim only, so a shared or replayed success URL grants
+ * purchase grant; the account is reached by its password, or by a link sent to its
+ * address. First claim only, so a shared or replayed success URL grants
  * nothing.
  */
 export async function claimCheckoutSession(

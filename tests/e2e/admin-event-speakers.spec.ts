@@ -183,3 +183,60 @@ test("a guest speaker with an email opens their own person record", async ({ pag
     await removeGuestContacts([email]);
   }
 });
+
+// The one search's "Add <name> as a new speaker" (services/event-new-speaker.ts).
+test("a new speaker is made a person at once, a held address offers that person, and Cancel adds nobody", async ({ page }) => {
+  await loginAsAdmin(page);
+  const origin = adminOrigin(page);
+  const unique = Date.now().toString(36);
+  const email = `e2e-new-speaker-${unique}@example.org`;
+  const late = `e2e-late-speaker-${unique}@example.org`;
+  const name = `Nadia Okafor ${unique}`;
+  const event = await createFixtureEvent(page.request, origin, { title: `E2E new speaker ${unique}` });
+
+  try {
+    await page.goto(`/admin/events/${event.id}`);
+    await page.getByRole("button", { name: "Edit…" }).click();
+    const picker = page.getByRole("combobox", { name: "Add a speaker" });
+    const startNew = async (typed: string, address: string) => {
+      await picker.fill(typed);
+      await page.getByRole("option", { name: `Add ${typed} as a new speaker` }).click();
+      const dialog = page.getByRole("dialog", { name: "New speaker" });
+      await dialog.getByRole("textbox", { name: "New speaker email" }).fill(address);
+      return dialog;
+    };
+
+    await (await startNew(name, email)).getByRole("button", { name: "Add speaker" }).click();
+    await expect(page.getByRole("button", { name: `Remove ${name}` })).toBeVisible();
+    // Before the event is saved, the record is there.
+    const found = (await (await page.request.get(`/api/people/lookup?q=${encodeURIComponent(email)}`)).json()) as { total: number };
+    expect(found.total).toBe(1);
+
+    await page.getByRole("button", { name: `Remove ${name}` }).click();
+    await (await startNew("Someone Else", email)).getByRole("button", { name: "Add speaker" }).click();
+    const held = page.getByRole("dialog", { name: "Already in Harbour" });
+    await expect(held.getByRole("status")).toHaveText(`Already in Harbour: ${name}`);
+    await expect(held.getByRole("button", { name: "Add as speaker" })).toBeFocused();
+    await held.getByRole("button", { name: "Add as speaker" }).click();
+    await expect(page.getByRole("button", { name: `Remove ${name}` })).toBeVisible();
+
+    // Cancelled while the answer is on its way: nobody is added.
+    let release!: () => void;
+    const held_back = new Promise<void>((r) => (release = r));
+    await page.route("**/api/events/speakers", async (route) => {
+      await held_back;
+      await route.continue();
+    });
+    const dialog = await startNew("Too Late", late);
+    await dialog.getByRole("button", { name: "Add speaker" }).click();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    const answered = page.waitForResponse("**/api/events/speakers");
+    release();
+    await (await answered).finished();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Remove Too Late" })).toHaveCount(0);
+  } finally {
+    await deleteFixtureEvent(page.request, origin, event.id);
+    await removeGuestContacts([email, late]);
+  }
+});

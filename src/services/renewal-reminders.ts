@@ -39,6 +39,7 @@ import type { SystemEmailKey } from "../lib/system-email-templates.js";
 import { isCycleFinished, periodLabel, submittableRegistrationYear } from "./accreditation.js";
 import { isEmailConfigured } from "./email.js";
 import { hasConfirmedThisCycle, renewalCycleEnd } from "./member-wizard.js";
+import { surelyNotSent } from "./email.js";
 import { sendSystemEmail } from "./system-emails.js";
 import { isStaffMember } from "./staff-roles.js";
 import { canSeeUkcpRenewals, ukcpRenewalViewers } from "./settings.js";
@@ -735,6 +736,18 @@ async function alreadySentAll(pairs: readonly { memberId: string; kind: string }
   return sent;
 }
 
+/** For each of these rows, whether its member really had it: nothing held it
+ *  back or diverted it. `alreadySent` without its "while the mode is on". */
+export async function reachedAmong(rows: readonly { memberId: string; redirectedTo: string | null }[]): Promise<(r: { memberId: string; redirectedTo: string | null }) => boolean> {
+  const staff = new Set<string>();
+  const addresses = new Map<string, string | null>();
+  for (const r of rows) {
+    if (r.redirectedTo === STAFF_ONLY_STAMP && !staff.has(r.memberId) && (await isStaffMember(r.memberId))) staff.add(r.memberId);
+    if (onlyToStampAddresses(r.redirectedTo) && !addresses.has(r.memberId)) addresses.set(r.memberId, await signInAddress(r.memberId));
+  }
+  return (r) => reachedMember(r.redirectedTo, staff.has(r.memberId), addresses.get(r.memberId));
+}
+
 /** The member's sign-in address now, for reading a list-mode stamp. */
 async function signInAddress(memberId: string): Promise<string | null> {
   const [m] = await db.select({ email: members.email }).from(members).where(eq(members.id, memberId));
@@ -757,12 +770,17 @@ export async function unsent<T extends { memberId: string; kind: string }>(due: 
 export async function deliverReminder(
   to: { memberId: string; email: string; kind: string },
   mail: ReminderMail,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+  /** Log a send SES never confirmed as sent, so it is not repeated (`surelyNotSent`). */
+  opts: { logUnconfirmed?: boolean } = {},
+): Promise<{ ok: true } | { ok: false; error: string; unconfirmed?: true }> {
   const { result, subject, text } = await sendSystemEmail(mail.key, to.email, { vars: mail.vars, ctaUrl: mail.ctaUrl, needsTwoFactor: mail.needsTwoFactor });
-  if (!result.ok) return { ok: false, error: result.detail ? `${result.reason}: ${result.detail}` : result.reason };
-  const body = mail.keptCtaUrl === undefined ? text : text.replaceAll(mail.ctaUrl, mail.keptCtaUrl);
-  await db.insert(memberCommunications).values({ memberId: to.memberId, subject, body, channel: "email", kind: to.kind, sentBy: "system" });
-  return { ok: true };
+  const unconfirmed = !result.ok && opts.logUnconfirmed === true && !surelyNotSent(result);
+  if (result.ok || unconfirmed) {
+    const body = mail.keptCtaUrl === undefined ? text : text.replaceAll(mail.ctaUrl, mail.keptCtaUrl);
+    await db.insert(memberCommunications).values({ memberId: to.memberId, subject, body, channel: "email", kind: to.kind, sentBy: "system" });
+  }
+  if (result.ok) return { ok: true };
+  return { ok: false, error: result.detail ? `${result.reason}: ${result.detail}` : result.reason, ...(unconfirmed ? { unconfirmed: true as const } : {}) };
 }
 
 // ── The run ──────────────────────────────────────────────────────────────────

@@ -14,8 +14,8 @@ import { getTestDb, grantRoles, resetDb, testDbAvailable } from "./helpers.js";
 //
 // The rule: the success page signs nobody in, ever. The browser that paid gets
 // a grant to read the article or issue it bought, and nothing else
-// (services/purchase-grant.ts). The purchase email's link sets the account's
-// password, which is the only way into the account.
+// (services/purchase-grant.ts). The account requires a password, which a
+// first-time reader can set from the link in the purchase email.
 //
 // These drive the real route handlers against a real database. Nothing reaches
 // Stripe (`checkout.sessions.retrieve` answers from the map below) or SES
@@ -23,6 +23,8 @@ import { getTestDb, grantRoles, resetDb, testDbAvailable } from "./helpers.js";
 
 const sessionsById = new Map<string, Record<string, unknown>>();
 const sent: { to: string | string[]; text?: string; html?: string }[] = [];
+/** What the next sends answer instead of leaving. */
+let refusal: { ok: false; reason: "error"; cause: "rejected"; detail?: string } | { ok: true; id: string; withheld: true } | null = null;
 
 vi.mock("stripe", () => {
   class FakeStripe {
@@ -48,6 +50,7 @@ vi.mock("../../src/services/email.js", async (importActual) => {
     ...actual,
     isEmailConfigured: () => true,
     sendEmail: async (msg: { to: string | string[]; text?: string; html?: string }) => {
+      if (refusal) return refusal;
       sent.push(msg);
       return { ok: true, id: `ses_${sent.length}` };
     },
@@ -118,6 +121,7 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
     await resetDb();
     sessionsById.clear();
     sent.length = 0;
+    refusal = null;
     const published = new Date(Date.now() - 86_400_000);
     const [issue] = await db.insert(schema.journalIssues).values({ volume: 37, number: 2, title: "Existential Analysis", slug: "ea-37-2", publishedAt: published }).returning();
     const [other] = await db.insert(schema.journalIssues).values({ volume: 36, number: 1, title: "Existential Analysis", slug: "ea-36-1", publishedAt: published }).returning();
@@ -198,8 +202,13 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
     expect(await reads(browser, articleId, issueId)).toBe(true);
   });
 
-  it("an existing member's email: the purchase is theirs, nobody is signed in, and the paying browser reads it", async () => {
+  it("an existing member keeps their welcome and reset links when a guest purchase attaches to their account", async () => {
     const owner = await existing("member@example.org");
+    const expiresAt = new Date(Date.now() + 3_600_000);
+    const links = await db.insert(schema.passwordResetTokens).values([
+      { id: "held-welcome", memberId: owner, purpose: "welcome", expiresAt },
+      { id: "held-reset", memberId: owner, purpose: "reset", expiresAt },
+    ]).returning();
     const { sessionId, contributionId } = await paidGuest("member@example.org");
 
     const { res, browser } = await openSuccessPage(sessionId);
@@ -207,8 +216,87 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
     expect(res.headers.get("location")).toBe("/journal/bought?purchased=1");
     expect(browser.set).toEqual(["harbour_purchases"]);
     expect(await allSessions()).toHaveLength(0);
+    expect(await reads(browser, articleId, issueId)).toBe(true);
     const [c] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, contributionId));
     expect(c!.memberId).toBe(owner);
+    const held = await db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, owner));
+    expect(held).toHaveLength(links.length);
+    expect(held).toEqual(expect.arrayContaining(links));
+    expect(sent.some((m) => /\/reset-password\//.test(`${m.text ?? ""}${m.html ?? ""}`))).toBe(false);
+  });
+
+  it("a returning reader who can sign in gets no password link with their purchase", async () => {
+    const owner = await existing("returning-reader@example.org");
+    const { hashPassword } = await import("../../src/services/auth.js");
+    await db.insert(schema.authCredentials).values({ memberId: owner, type: "password", hashedPassword: hashPassword("a long enough passphrase 7") });
+    const { sessionId } = await paidGuest("returning-reader@example.org", "issue");
+
+    const { browser } = await openSuccessPage(sessionId);
+
+    expect(await reads(browser, null, issueId)).toBe(true);
+    expect(await journal.hasReadAccess({ id: owner, role: "member" }, null, issueId)).toBe(true);
+    expect(await db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, owner))).toHaveLength(0);
+  });
+
+  it("a buyer already on file can set a first password when they have no working link", async () => {
+    const email = "first-purchase@example.org";
+    const owner = await existing(email);
+    const { sessionId } = await paidGuest(email);
+
+    await openSuccessPage(sessionId);
+
+    const links = await db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, owner));
+    expect(links.map((l) => l.purpose)).toEqual(["set-password"]);
+    expect(sent.filter((m) => [m.to].flat().includes(email) && /\/reset-password\//.test(`${m.text ?? ""}${m.html ?? ""}`))).toHaveLength(1);
+  });
+
+  const accessEmails = () => sent.filter((m) => /\/reset-password\//.test(`${m.text ?? ""}${m.html ?? ""}`));
+  const linksOf = (memberId: string) => db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, memberId));
+  const buys = async (email: string, what: "article" | "issue" = "article") => openSuccessPage((await paidGuest(email, what)).sessionId);
+
+  it.each([
+    ["fails", { ok: false, reason: "error", cause: "rejected" }],
+    ["is withheld", { ok: true, id: "held", withheld: true }],
+    ["is refused by the do-not-email list", { ok: false, reason: "error", cause: "rejected", detail: "on the do-not-email list" }],
+  ] as const)("a purchase email that %s leaves no link behind, so the next purchase sends one", async (_how, answer) => {
+    const owner = await existing("unlucky@example.org");
+    refusal = answer;
+    await buys("unlucky@example.org");
+    expect(await linksOf(owner)).toHaveLength(0);
+
+    refusal = null;
+    await buys("unlucky@example.org", "issue");
+    expect(accessEmails()).toHaveLength(1);
+    expect(await linksOf(owner)).toHaveLength(1);
+  });
+
+  it("a second purchase sends no second link while the first is live, and does once it has expired", async () => {
+    const owner = await existing("twice@example.org");
+    await buys("twice@example.org");
+    await buys("twice@example.org", "issue");
+    expect(accessEmails()).toHaveLength(1);
+
+    await db.update(schema.passwordResetTokens).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(schema.passwordResetTokens.memberId, owner));
+    await db.delete(schema.contributions);
+    await buys("twice@example.org");
+    expect(accessEmails()).toHaveLength(2);
+    expect(await linksOf(owner)).toHaveLength(1);
+  });
+
+  it("two purchases settling at once give one link and one email", async () => {
+    const owner = await existing("both-at-once@example.org");
+    const [a, b] = [await paidGuest("both-at-once@example.org"), await paidGuest("both-at-once@example.org", "issue")];
+    await Promise.all([openSuccessPage(a.sessionId), openSuccessPage(b.sessionId)]);
+    expect(accessEmails()).toHaveLength(1);
+    expect(await linksOf(owner)).toHaveLength(1);
+  });
+
+  it.each(["verify", "reset"] as const)("a live %s link alone does not stop the purchase email, and keeps working", async (purpose) => {
+    const owner = await existing("other-link@example.org");
+    await db.insert(schema.passwordResetTokens).values({ id: "other-link", memberId: owner, purpose, expiresAt: new Date(Date.now() + 3_600_000) });
+    await buys("other-link@example.org");
+    expect(accessEmails()).toHaveLength(1);
+    expect((await linksOf(owner)).map((l) => l.purpose).sort()).toEqual([purpose, "set-password"].sort());
   });
 
   it("a staff member's email: no session, whatever the role", async () => {

@@ -12,9 +12,12 @@ import { MAX_WORK_LOCATIONS } from "../lib/work-locations.js";
 import { FILING_BUCKETS } from "../lib/filing.js";
 import { FREE_YEAR_STAGE_LABEL } from "../lib/free-year.js";
 import { ALL_MEMBER_STATUSES } from "../lib/member-status.js";
+import { londonDayKey } from "../lib/format.js";
+import { WELCOME_STATES } from "../lib/welcome-reminders.js";
 import { ATTENDED_KINDS, ATTENDED_WITHIN, NO, UKCP_STATUSES, YES } from "../lib/people-filter.js";
 import { NATION_BUCKETS } from "../lib/placed-country.js";
 import { baseUrl } from "../lib/env.js";
+import { can } from "../lib/capabilities.js";
 import { ARRIVAL_ROUTES } from "../lib/erasure.js";
 import { CONTACT_ARGS, contactUpdateOf, mcpToolRequest } from "../lib/mcp-tools.js";
 import { PERSON_ARGS, personUpdateOf, PUBLIC_ADDRESS_FLAG } from "../lib/mcp-tools/people.js";
@@ -41,7 +44,7 @@ import { moduleOn } from "../lib/modules.js";
 
 /** The People filter's list dimensions (lib/people-filter.ts `StoredPeopleFilter`):
  *  UKCP status only where the UKCP module is on (lib/modules.ts). */
-const LIST_FILTERS = (["statuses", "categories", "tiers", "renewal", "directory", "countries", "nations", "filing", "approval", "spokeAt", "donated", "committee", "newsletter", "attended", "ukcp"] as const).filter((k) => k !== "ukcp" || moduleOn("ukcp"));
+const LIST_FILTERS = (["statuses", "categories", "tiers", "renewal", "directory", "countries", "nations", "filing", "approval", "spokeAt", "donated", "committee", "newsletter", "attended", "ukcp", "welcome"] as const).filter((k) => k !== "ukcp" || moduleOn("ukcp"));
 
 /** The values each closed People filter dimension takes, as a saved view
  *  stores them. A value outside them is refused, naming these (a stored one
@@ -58,6 +61,7 @@ const FILTER_VALUES: Record<string, readonly string[]> = {
   committee: [YES, NO],
   newsletter: [YES, NO],
   attended: ATTENDED_KINDS,
+  welcome: WELCOME_STATES,
   ...(moduleOn("ukcp") ? { ukcp: UKCP_STATUSES } : {}),
 };
 
@@ -70,6 +74,13 @@ const PERSON_SECTIONS = ["payments", "staff_notes", "email_preferences", "listin
 type PersonSection = (typeof PERSON_SECTIONS)[number];
 
 /** A 5 MB photo as base64. */
+
+/** `get_person`'s welcome entry, for somebody who was sent it. */
+async function welcomeOf(memberId: string): Promise<Record<string, unknown>> {
+  const { welcomeFollowUps } = await import("./welcome-reminders.js");
+  const w = (await welcomeFollowUps([memberId])).get(memberId);
+  return w ? { welcome: { sent_on: londonDayKey(new Date(w.sentAt)), reminded_on: w.remindedAt.map((at) => londonDayKey(new Date(at))), set_up: w.setUp } } : {};
+}
 
 export function registerPeopleTools(server: McpServer, caller: McpCaller): void {
   const { actor } = caller;
@@ -148,7 +159,7 @@ export function registerPeopleTools(server: McpServer, caller: McpCaller): void 
   server.registerTool(
     "get_person",
     {
-      description: `One person's record by id: contact details, membership status (status, tier, renewal or end date, joined) and committee posts (one entry per post, with its group), as far as your role may read them. Ask only for the sections the request needs: payments (each payment, newest first), staff_notes, email_preferences, listing (their Find a therapist listing and its addresses, with the ids update_listing takes); one your role or key can't read refuses the call, naming the permission. ${UNTRUSTED_NOTE}`,
+      description: `One person's record by id: contact details, membership status (status, tier, renewal or end date, joined) and committee posts (one entry per post, with its group), and for somebody sent the welcome email when it went, when they were reminded and whether they have set up (count_people with welcome counts them), as far as your role may read them. Ask only for the sections the request needs: payments (each payment, newest first), staff_notes, email_preferences, listing (their Find a therapist listing and its addresses, with the ids update_listing takes); one your role or key can't read refuses the call, naming the permission. ${UNTRUSTED_NOTE}`,
       annotations: READ_ONLY,
       inputSchema: { person_id: uuid, sections: z.array(z.enum(PERSON_SECTIONS)).max(PERSON_SECTIONS.length).optional() },
     },
@@ -161,6 +172,7 @@ export function registerPeopleTools(server: McpServer, caller: McpCaller): void 
           ...pick(r, { id: "id", name: "name", email: "email", member: "member" }),
           membership: pick(r, { displayStatus: "status", tierSlug: "tier", renewalDate: "renewal_date", ends: "ends_on_renewal_date", joined: "joined", filingState: "filing" }),
           contact: contactOf(r),
+          ...(can(actor, "person.membership", "read") ? await welcomeOf(args.person_id) : {}),
           // One entry per post held; group is "exec" or "subcommittee".
           ...("committee" in r ? { committee: r.committee.map((c) => ({ post: c.title, group: c.grouping })) } : {}),
           ...("bio" in r ? { bio: untrusted(r.bio) } : {}),

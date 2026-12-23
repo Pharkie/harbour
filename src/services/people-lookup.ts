@@ -40,6 +40,15 @@ export type { LookupResult, PersonHit } from "../lib/people-lookup.js";
 /** Searches one person may run in an hour, across the pickers. */
 export const LOOKUP_PER_HOUR = 600;
 
+/** Count one search by `who` (a member's id), refusing past `LOOKUP_PER_HOUR`.
+ *  Call it after the gate and BEFORE the database is asked, so a refusal says
+ *  nothing about what was asked for. */
+export async function countLookup(who: string | undefined): Promise<void> {
+  if (!(await consume(`lookup:${who ?? "unknown"}`, LOOKUP_PER_HOUR, 60 * 60))) {
+    throw new ServiceError("rate_limited", "Too many searches in the last hour. Try again later.");
+  }
+}
+
 /** The name `nameOf` shows, in SQL, so a search matches what the picker draws:
  *  `full_name` where it has one, else the two halves joined by a space. */
 const displayName = sql<string>`coalesce(nullif(btrim(${members.fullName}), ''), concat_ws(' ', nullif(btrim(${members.firstName}), ''), nullif(btrim(${members.lastName}), '')))`;
@@ -65,9 +74,7 @@ export async function lookupPeople(actor: Actor, q: string, opts: { limit?: numb
   if (term.length < LOOKUP_MIN_CHARS) return { people: [], total: 0 };
   // Counted per person, after the gate and only for a search that runs. The
   // pickers wait for a pause in typing, so a day's work comes nowhere near it.
-  if (!(await consume(`lookup:${actor?.id ?? "unknown"}`, LOOKUP_PER_HOUR, 60 * 60))) {
-    throw new ServiceError("rate_limited", "Too many searches in the last hour. Try again later.");
-  }
+  await countLookup(actor?.id);
   const limit = Math.min(Math.max(1, Math.trunc(opts.limit ?? LOOKUP_DEFAULT_LIMIT)), LOOKUP_MAX_LIMIT);
   const pattern = `%${escapeLike(term)}%`;
   const where = and(isNull(members.deletedAt), or(ilike(displayName, pattern), ilike(members.email, pattern)));
@@ -87,9 +94,7 @@ export async function peopleByIds(actor: Actor, ids: readonly string[]): Promise
   // The search's own limit, from the same count: up to LOOKUP_MAX_IDS people
   // an answer, so without it ids gathered elsewhere would page out name and
   // email faster than any search.
-  if (!(await consume(`lookup:${actor?.id ?? "unknown"}`, LOOKUP_PER_HOUR, 60 * 60))) {
-    throw new ServiceError("rate_limited", "Too many searches in the last hour. Try again later.");
-  }
+  await countLookup(actor?.id);
   return forKey(actor, await resolvePeople(ids), { membership: ["member"] });
 }
 
