@@ -30,6 +30,7 @@ import { roleCan, type Section } from "../lib/capabilities.js";
 import { assertSection, type Actor } from "./authz.js";
 import { MEMBER_LINKS, splitRef } from "./member-links.js";
 import { recordAudit, recordAuditIn } from "./audit.js";
+import { isStripeConfigured } from "./stripe-client.js";
 import { deleteMemberProposals, memberProposalHoldings } from "./event-proposals.js";
 import { revokeTicketRegistration } from "./event-zoom.js";
 import { deleteObject } from "./storage.js";
@@ -358,12 +359,22 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   const scanKnownInvoices = Array.isArray(pendingInvoices) ? (pendingInvoices as string[]) : invoicesHeld;
   const told = await db.select({ detail: auditLog.detail }).from(auditLog)
     .where(and(eq(auditLog.subjectId, memberId), eq(auditLog.action, "membership.erase_refund_owed")));
-  const scanStarts = !pendingInvoices && (subs.length > 0 || customers.length > 0 || invoicesHeld.length > 0);
-  // Throws if it cannot be written, so nothing is cancelled without it.
-  if (scanStarts) await recordAuditIn(db, { actor, action: "membership.erase_scan_started", subjectId: memberId, subjectLabel: nameOf(person), detail: { paymentScanKnownInvoices: scanKnownInvoices } });
+  const toldInvoices = new Set(told.flatMap((r) => (r.detail?.invoices as string[] | undefined) ?? []));
+  const saved = await db.select({ detail: auditLog.detail }).from(auditLog)
+    .where(and(eq(auditLog.subjectId, memberId), eq(auditLog.action, "membership.erase_scan_started")));
+  const savedRunning = new Set(saved.map((r) => r.detail?.runningInvoice).filter((id): id is string => typeof id === "string" && !toldInvoices.has(id)));
+  // Both throw if they cannot be written, so nothing is cancelled without them.
+  const saveScan = (detail: Record<string, unknown>) =>
+    recordAuditIn(db, { actor, action: "membership.erase_scan_started", subjectId: memberId, subjectLabel: nameOf(person), detail: { paymentScanKnownInvoices: scanKnownInvoices, ...detail } });
+  // Whenever Stripe is connected: its search can find a subscription that no id
+  // held here names.
+  const scanStarts = !pendingInvoices && isStripeConfigured();
+  if (scanStarts) await saveScan({});
   const stripeEnded = await endStripeForErasure({
     memberIds: recordIds,
-    knownInvoices: new Set([...scanKnownInvoices, ...told.flatMap((r) => (r.detail?.invoices as string[] | undefined) ?? [])]),
+    knownInvoices: new Set([...scanKnownInvoices, ...toldInvoices]),
+    savedRunning,
+    saveRunning: async (runningInvoice) => void (await saveScan({ runningInvoice })),
     subscriptionIds: subs.map((s) => s.id).filter((id): id is string => Boolean(id)),
     customerIds: customers.map((c) => c.id).filter((id): id is string => Boolean(id)),
   });
@@ -466,7 +477,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     // told about stay in the log. Before the delete, which unlinks the entries.
     await tx
       .update(auditLog)
-      .set({ detail: sql`${auditLog.detail} - 'paymentScanKnownInvoices'` })
+      .set({ detail: sql`${auditLog.detail} - 'paymentScanKnownInvoices' - 'runningInvoice'` })
       .where(and(inArray(auditLog.subjectId, recordIds), inArray(auditLog.action, ["membership.erase_scan_started", "membership.erase_stripe"])));
     await tx.delete(members).where(inArray(members.id, records.map((r) => r.id)));
   });

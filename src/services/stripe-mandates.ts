@@ -132,7 +132,7 @@ export type StripeErasure = {
   paidMidErase: string[];
   /** Those paid invoices Harbour had not recorded. */
   unrecordedInvoices: string[];
-  /** Recorded ones whose paid period was still running. */
+  /** Invoices the ledger does hold, whose paid period is still running. */
   runningInvoices: string[];
   /** Ids Stripe said do not exist (`resource_missing`): nothing to end. That can
    *  mean the id is from the other Stripe mode (live against test), so the audit
@@ -174,7 +174,16 @@ const errText = (err: unknown): string => (err instanceof Error ? err.message : 
  * the customer again. Trying again is safe; a subscription or customer already
  * gone counts as done.
  */
-export async function endStripeForErasure(args: { memberIds: string[]; subscriptionIds: string[]; customerIds: string[]; knownInvoices: ReadonlySet<string> }): Promise<StripeErasure> {
+export async function endStripeForErasure(args: {
+  memberIds: string[];
+  subscriptionIds: string[];
+  customerIds: string[];
+  knownInvoices: ReadonlySet<string>;
+  /** Invoices an earlier attempt saw paying for a running period, not yet told. */
+  savedRunning: ReadonlySet<string>;
+  /** Keeps such an invoice's id; called before its subscription is cancelled. */
+  saveRunning: (invoiceId: string) => Promise<void>;
+}): Promise<StripeErasure> {
   const out: StripeErasure = { subscriptions: [], customers: [], notFound: [], paidMidErase: [], unrecordedInvoices: [], runningInvoices: [] };
   if (!isStripeConfigured()) {
     // Ids held with no Stripe to end them: erasing would lose the only way to
@@ -198,6 +207,15 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
       return { ...out, failed: { what: "search", id: memberId, error: errText(err) } };
     }
   }
+  // Puts one paid invoice in the list that is true of it now, asking the
+  // ledger again: the list this scan started from may be an old attempt's.
+  const name = async (subscriptionId: string, invoiceId: string, periodRunning: boolean): Promise<void> => {
+    if (out.unrecordedInvoices.includes(invoiceId) || out.runningInvoices.includes(invoiceId)) return;
+    const [held] = await db.select({ id: contributions.id }).from(contributions).where(eq(contributions.stripeInvoiceId, invoiceId)).limit(1);
+    if (held && !periodRunning) return;
+    (held ? out.runningInvoices : out.unrecordedInvoices).push(invoiceId);
+    if (!out.paidMidErase.includes(subscriptionId)) out.paidMidErase.push(subscriptionId);
+  };
   for (const id of subs) {
     // The status is read first to record it, and to see whether a retry has
     // just taken payment: the caller has already found no live membership, so a
@@ -224,15 +242,15 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
       // refused; trying again is safe.
       else return { ...out, failed: { what: "subscription", id, error: errText(err) } };
     }
+    // Saved first: Stripe can cancel and the reply still be lost, and the retry
+    // then finds a cancelled subscription.
+    if (running) await args.saveRunning(running);
     const outcome = await cancelOneMandate(id);
     if (outcome.kind === "failed") return { ...out, failed: { what: "subscription", id, error: outcome.detail } };
     if (outcome.kind === "cancelled") out.subscriptions.push({ id, status });
     // Named only once the cancel has worked, and before anything else can fail:
     // a retry skips a cancelled subscription.
-    if (running) {
-      (args.knownInvoices.has(running) ? out.runningInvoices : out.unrecordedInvoices).push(running);
-      out.paidMidErase.push(id);
-    }
+    if (running) await name(id, running, true);
     // Read AFTER cancellation: a retry may succeed in the gap between the
     // subscription read and the cancel, and it may pay an older invoice while
     // the latest one is still open. 🛑 NO TIMES ARE COMPARED: Harbour's clock
@@ -241,10 +259,9 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
     // already hold counts.
     try {
       for await (const invoice of stripe.invoices.list({ subscription: id, status: "paid", limit: 100 })) {
-        if (invoice.amount_paid > 0 && !(invoice.id && args.knownInvoices.has(invoice.id))) {
-          if (!out.paidMidErase.includes(id)) out.paidMidErase.push(id);
-          const invoiceId = invoice.id ?? id;
-          if (!out.unrecordedInvoices.includes(invoiceId)) out.unrecordedInvoices.push(invoiceId);
+        const invoiceId = invoice.id ?? id;
+        if (invoice.amount_paid > 0 && (!args.knownInvoices.has(invoiceId) || args.savedRunning.has(invoiceId))) {
+          await name(id, invoiceId, invoice.lines?.data.some((line) => line.period.end * 1000 > Date.now()) === true);
         }
       }
     } catch (err) {
