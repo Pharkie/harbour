@@ -348,7 +348,11 @@ describe.skipIf(!hasDb)("MCP website uploads, the bin and previews (integration)
     await media.deleteFile(web as never, paper);
     const both = await Promise.allSettled([bin.restoreFile(web as never, paper), bin.restoreFile(web as never, paper)]);
     expect(both.filter((b) => b.status === "fulfilled")).toHaveLength(1);
-    expect(String((both.find((b) => b.status === "rejected") as PromiseRejectedResult).reason)).toMatch(/not in the bin/);
+    // Which refusal the loser gets depends on when it looks: the bin row gone,
+    // or the winner's file already back.
+    expect(String((both.find((b) => b.status === "rejected") as PromiseRejectedResult).reason)).toMatch(/not in the bin|in the library again/);
+    const back = await db.select({ id: schema.siteFiles.id }).from(schema.siteFiles).where(eq(schema.siteFiles.contentHash, (await fileRow(paper))!.contentHash!));
+    expect(back).toEqual([{ id: paper }]);
     await media.deleteFile(web as never, paper);
     await bin.purgeFile(web as never, paper);
     await expect(bin.restoreFile(web as never, paper)).rejects.toThrow(/not in the bin/);
