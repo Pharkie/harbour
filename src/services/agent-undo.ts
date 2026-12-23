@@ -11,6 +11,7 @@ import { STORED_STATUS_LABEL } from "../lib/member-status.js";
 import { parsePageContent } from "../lib/site-blocks.js";
 import { baseUrl } from "../lib/env.js";
 import { ServiceError, type Actor } from "./authz.js";
+import { UNTRUSTED } from "./mcp-shared.js";
 
 // UNDO FOR WHAT AN AGENT CHANGED (docs/agents.md §6, "By an agent"). Each tool
 // whose change Harbour can put back has an entry: `before` reads what Undo
@@ -386,6 +387,30 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
     },
   },
 
+  // One part of a draft, put back: what was edited or removed, or where it was.
+  change_campaign_block: {
+    before: async (_actor, args) => (typeof args.campaign_id === "string" ? { kind: "campaign_block", id: args.campaign_id } : null),
+    after: async (_actor, _args, out, plan) => {
+      const o = unmarked(out) as { action?: string; block_type?: string; was_at?: number; position?: number; block_ref?: string; was?: Record<string, unknown> } | null;
+      if (!o?.was || typeof o.was_at !== "number") return null;
+      const { block_type, ...fields } = o.was;
+      return { ...plan, action: o.action, from: o.was_at, to: o.position, ref: o.block_ref, was: { type: block_type, ...fields } };
+    },
+    undo: async (actor, plan) => {
+      const { changeDraftBlocks } = await import("./campaigns-drafts.js");
+      const { findBlock } = await import("./agent-campaign-blocks.js");
+      const { parseBlocks } = await import("./email-templates.js");
+      const was = parseBlocks([plan.was])[0]!;
+      await changeDraftBlocks(actor, plan.id as string, (blocks) => {
+        if (plan.action === "remove") return blocks.toSpliced(plan.from as number, 0, was);
+        const at = findBlock(blocks, plan.ref as string, plan.to as number);
+        if (at < 0) throw changedSince("That part of the email");
+        if (plan.action === "edit") return blocks.toSpliced(at, 1, was);
+        return blocks.toSpliced(at, 1).toSpliced(plan.from as number, 0, was);
+      });
+    },
+  },
+
   set_membership_dates: {
     before: async (_actor, args) => {
       if (typeof args.person_id !== "string") return null;
@@ -555,6 +580,14 @@ async function eventFiles(eventId: string) {
   return e?.attachments ?? [];
 }
 
+/** A tool's answer with the marks on typed text taken off again. */
+function unmarked(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(unmarked);
+  if (!value || typeof value !== "object") return value;
+  if (UNTRUSTED in value) return (value as Record<string, unknown>)[UNTRUSTED];
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, unmarked(v)]));
+}
+
 /** A membership status as the record names it. */
 const statusWord = (s: unknown): string => (typeof s === "string" && s in STORED_STATUS_LABEL ? STORED_STATUS_LABEL[s as keyof typeof STORED_STATUS_LABEL] : "none");
 
@@ -583,6 +616,10 @@ export function undoLine(plan: UndoPlan): string | null {
       return `File added: ${shown(plan.name)}`;
     case "campaign_image":
       return "Image added to the draft";
+    case "campaign_block": {
+      const part = (plan.was as { type: string }).type;
+      return `${part === "imageText" ? "Image with text" : fieldLabel(part)} ${plan.action === "edit" ? "edited" : plan.action === "move" ? "moved" : "removed"}`;
+    }
     default:
       return null;
   }

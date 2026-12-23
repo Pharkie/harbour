@@ -45,6 +45,7 @@ const NOT_PEOPLE_TOOLS: Record<string, string> = {
   website_files: "the bin names the staff member who deleted each file, as the Files screen does; no member's record is read",
   create_campaign_draft: "answers with the draft's id, and the audiences by name (saved views, events) and size: no one's details",
   update_campaign_draft: "answers with the draft's id, and its audience by name and size: no one's details",
+  change_campaign_block: "answers with the draft's id and the part changed; the draft is saved as update_campaign_draft saves it",
   add_campaign_image: "answers with the draft's id only; the draft is saved as update_campaign_draft saves it",
   upload_event_file: "answers with the event's id and the file only; the editor read is not sent back",
   create_venue: "answers with the new venue's id only",

@@ -378,6 +378,58 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
     expect((await blocks()).map((b) => b.type)).toEqual(["text"]);
   });
 
+  it("edits, moves and removes a draft's parts, each undone from the record", async () => {
+    const { secret } = await keyFor(boss);
+    const { saveDraft } = await import("../../src/services/campaigns.js");
+    const start = [
+      { type: "heading" as const, text: "Autumn" },
+      { type: "image" as const, url: "https://example.com/hall.png", alt: "The hall" },
+      { type: "text" as const, text: "Hello" },
+      { type: "button" as const, label: "Book", url: "https://example.com/book" },
+    ];
+    await saveDraft(boss, { id: campaign, subject: "News", blocks: start, category: "newsletter" });
+    const listed = async () => ((await call(secret, "get_campaign", { campaign_id: campaign })).json().blocks as { position: number; block_ref: string; block_type: string }[]);
+    const change = async (position: number, args: Record<string, unknown>) => call(secret, "change_campaign_block", { campaign_id: campaign, position, block_ref: (await listed())[position]!.block_ref, ...args });
+
+    // A draft with an image is reworded part by part.
+    expect((await call(secret, "update_campaign_draft", { campaign_id: campaign, body: "New words" })).text).toContain("change_campaign_block");
+    const stale = (await listed())[2]!.block_ref;
+    expect((await change(2, { action: "edit", text: "Good evening" })).isError).toBe(false);
+    expect((await call(secret, "change_campaign_block", { campaign_id: campaign, position: 2, block_ref: stale, action: "remove" })).text).toContain("changed since");
+    expect((await change(3, { action: "edit", url: "javascript:alert(1)" })).isError).toBe(true);
+    expect((await change(1, { action: "edit", text: "No" })).isError).toBe(true);
+    expect((await change(1, { action: "move", to: 0 })).isError).toBe(false);
+    expect((await change(3, { action: "remove", dry_run: true })).isError).toBe(false);
+    expect((await change(3, { action: "remove" })).isError).toBe(false);
+    expect((await blocks()).map((b) => b.type)).toEqual(["image", "heading", "text"]);
+    expect(await rows("campaign.draft_changed")).toHaveLength(3);
+
+    await undo("change_campaign_block");
+    await undo("change_campaign_block");
+    await undo("change_campaign_block");
+    expect(await blocks()).toEqual(start);
+
+    expect((await call((await keyFor(ed)).secret, "change_campaign_block", { campaign_id: campaign, position: 0, block_ref: "x", action: "remove" })).isError).toBe(true);
+    const held = (await listed())[0]!.block_ref;
+    await db.update(schema.emailCampaigns).set({ scheduledAt: new Date(Date.now() + 86_400_000), scheduledDigest: "as-approved" });
+    expect((await call(secret, "change_campaign_block", { campaign_id: campaign, position: 0, block_ref: held, action: "remove" })).text).toContain("scheduled");
+    expect(await blocks()).toHaveLength(4);
+  });
+
+  it("previews a page as a member sees it only when asked, by a short link", async () => {
+    const { secret } = await keyFor(web);
+    const content = { title: "Archive", heading: "Archive", description: "", body: "<p>Back issues</p>" };
+    const [page] = await db.insert(schema.sitePages).values({ slug: "archive-test", draft: content }).returning({ id: schema.sitePages.id });
+    const { previewPage, PREVIEW_LINK_MINUTES } = await import("../../src/services/agent-links.js");
+    const open = async (args: Record<string, unknown>) => {
+      const out = (await call(secret, "page_preview", { page_id: page!.id, ...args })).json();
+      expect(new Date(String(out.expires_at)).getTime()).toBeLessThanOrEqual(Date.now() + PREVIEW_LINK_MINUTES * 60_000);
+      return previewPage(String(out.preview_url).split("/").pop()!);
+    };
+    expect(await open({})).toMatchObject({ asMember: false });
+    expect(await open({ as: "member" })).toMatchObject({ asMember: true });
+  });
+
   it("gives the website as a zip by a single-use link, audited", async () => {
     const { secret } = await keyFor(web);
     const fetchIt = (address: string) => {

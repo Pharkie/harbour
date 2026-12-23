@@ -17,7 +17,7 @@ export const EMAILS_PARITY: AreaParity = {
     "GET /api/system-emails": ["system_emails"],
     "GET /api/system-emails/[key]": ["system_emails"],
     "GET /api/system-emails/[key]/copy": ["system_emails"],
-    "PATCH /api/campaigns/[id]": ["update_campaign_draft"],
+    "PATCH /api/campaigns/[id]": ["update_campaign_draft", "change_campaign_block"],
     "DELETE /api/campaigns/[id]/schedule": ["stop_send"],
     "POST /api/campaigns/[id]/pause": ["stop_send"],
     "POST /api/campaigns/test": ["send_test_email"],

@@ -41,6 +41,8 @@ export const PLAIN_KEYS: ReadonlySet<string> = new Set([
   "id",
   "ids",
   "person_id",
+  "block_type",
+  "block_ref",
   "attachment_key",
   "image_address",
   "author_id",
