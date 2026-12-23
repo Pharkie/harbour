@@ -441,7 +441,7 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
     for (const _ of jobs) await reconcileMembershipPeriods();
   });
   await boss.createQueue(PAYMENT_EMAIL_RETRY_QUEUE);
-  await boss.work<PaymentEmailRetryData>(PAYMENT_EMAIL_RETRY_QUEUE, { includeMetadata: true }, async (jobs) => {
+  await boss.work<PaymentEmailRetryData, void, { includeMetadata: true }>(PAYMENT_EMAIL_RETRY_QUEUE, { includeMetadata: true }, async (jobs) => {
     const { runPaymentEmailRetry } = await import("./payment-emails.js");
     for (const job of jobs) await runPaymentEmailRetry(job.data.retry, { lastAttempt: job.retryCount >= job.retryLimit });
   });
