@@ -27,7 +27,7 @@ describe.skipIf(!hasDb)("the ExCo ticket comp (integration)", () => {
     // The paid bookings here have to reach the ledger, and a booking that owes
     // money is refused outright while Stripe is dormant. Same guard stub the
     // membership and donation suites use — it is never called, only tested for.
-    process.env["STRIPE_SECRET_KEY"] ??= "sk_test_not-a-real-key-for-the-guard-only";
+    process.env["STRIPE_SECRET_KEY"] ||= "sk_test_not-a-real-key-for-the-guard-only";
     db = await getTestDb();
     events = await import("../../src/services/events.js");
     schema = await import("../../src/db/schema/index.js");
