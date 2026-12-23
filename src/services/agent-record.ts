@@ -1,7 +1,7 @@
 import { and, count, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { agentChanges, agentChangesSeen, apiKeyHolds, apiKeyJobs, apiKeys, committeeAppointments, committeePositions, emailCampaigns, eventProposals, eventTickets, events, members, sitePages } from "../db/schema/index.js";
+import { accreditationSubmissions, agentChanges, agentChangesSeen, apiKeyHolds, apiKeyJobs, apiKeys, committeeAppointments, committeePositions, emailCampaigns, eventOrganisers, eventPeople, eventProposals, eventTickets, events, members, sitePages } from "../db/schema/index.js";
 import { holdsRole } from "../lib/capabilities.js";
 import { UUID_RE } from "../lib/ids.js";
 import { nameOf } from "../lib/member-name.js";
@@ -28,8 +28,13 @@ import { ServiceError, type Actor } from "./authz.js";
 //   the Society's evidence and keep `keyRequest` and `subject_label` through
 //   an erasure; this record is the owner's view, so a person leaves it.
 // Every tool that acts on one person sets `subject_id` (its `person_id`, or
-// `SUBJECT_OF`); a call on many people (attendance, proposals decided, UKCP
-// renewals approved) names its event or list, never a person.
+// `SUBJECT_OF`); a call on many people (speakers, attendance, proposals
+// decided, UKCP renewals approved) names its event or list, never a person.
+// Each change also keeps, in `undo.people`, the bare ids of everyone it
+// touched (`peopleTouched`), which outlive the 30 days, so an erasure still
+// finds the row. A row that kept no ids and acted on no one person, which an
+// erasure could never find (a refusal, or one cleared before ids were kept),
+// loses the key's words at 30 days.
 
 /** Writes by one key this close together are one run. */
 export const RUN_GAP_MS = 30 * 60_000;
@@ -99,6 +104,59 @@ async function proposer(id: string | null): Promise<string | null> {
   return row?.memberId ?? null;
 }
 
+/** Calls that reach people their arguments need not name: the programme of
+ *  their event, and for the last three its bookings too. */
+const PROGRAMME_TOOLS: ReadonlySet<McpToolName> = new Set<McpToolName>(["update_event_draft", "change_live_event", "delete_event_draft", "message_attendees", "cancel_event", "issue_cpd_certificates"]);
+const BOOKING_TOOLS: ReadonlySet<McpToolName> = new Set<McpToolName>(["message_attendees", "cancel_event", "issue_cpd_certificates"]);
+
+/** Who a call may touch that it won't name once it has run (a speaker taken
+ *  off), read before it runs. Never throws. */
+export async function peopleBefore(tool: McpToolName, args: Record<string, unknown>): Promise<string[]> {
+  const eventId = idIn(args, "event_id");
+  if (!eventId || !PROGRAMME_TOOLS.has(tool)) return [];
+  // A change to an event's words reaches nobody on it.
+  if ((tool === "update_event_draft" || tool === "change_live_event") && args.speakers === undefined && args.organiser_ids === undefined) return [];
+  try {
+    const rows = await Promise.all([
+      db.select({ id: eventPeople.memberId }).from(eventPeople).where(eq(eventPeople.eventId, eventId)),
+      db.select({ id: eventOrganisers.memberId }).from(eventOrganisers).where(eq(eventOrganisers.eventId, eventId)),
+      BOOKING_TOOLS.has(tool) ? db.select({ id: eventTickets.memberId }).from(eventTickets).where(eq(eventTickets.eventId, eventId)) : [],
+    ]);
+    return rows.flat().flatMap((r) => (r.id ? [r.id] : []));
+  } catch (e) {
+    console.error("[agent-record] people not read before", tool, e);
+    return [];
+  }
+}
+
+/** Every uuid anywhere in a value. */
+function uuidsIn(v: unknown, into: Set<string>): void {
+  if (typeof v === "string") {
+    if (UUID_RE.test(v)) into.add(v);
+  } else if (v && typeof v === "object") for (const x of Object.values(v)) uuidsIn(x, into);
+}
+
+/** The ids of the people a call touched: those it names, the holders of the
+ *  bookings, proposals, renewals and appointments it names, and `before`. */
+async function peopleTouched(args: unknown, out: unknown, plan: unknown, before: string[]): Promise<string[]> {
+  const named = new Set<string>();
+  uuidsIn([args, out, plan], named);
+  const ids = [...named];
+  const rows = ids.length
+    ? await Promise.all([
+        db.select({ id: members.id }).from(members).where(inArray(members.id, ids)),
+        db.select({ id: eventTickets.memberId }).from(eventTickets).where(inArray(eventTickets.id, ids)),
+        db.select({ id: eventProposals.memberId }).from(eventProposals).where(inArray(eventProposals.id, ids)),
+        db.select({ id: accreditationSubmissions.memberId }).from(accreditationSubmissions).where(inArray(accreditationSubmissions.id, ids)),
+        db.select({ id: committeeAppointments.memberId }).from(committeeAppointments).where(inArray(committeeAppointments.id, ids)),
+      ])
+    : [];
+  return [...new Set([...before, ...rows.flat().flatMap((r) => (r.id ? [r.id] : []))])];
+}
+
+/** A plan that puts something back, not only the ids of those touched. */
+const canPutBack = (plan: unknown): boolean => plan !== null && (plan as UndoPlan).kind !== "people";
+
 /** The record a call acted on, by name, and the person where it is one. */
 async function agentTargetOf(tool: McpToolName, args: Record<string, unknown>, out: unknown, plan: UndoPlan | null): Promise<{ target: string | null; subjectId: string | null }> {
   const id = (k: string): string | null => idIn(args, k);
@@ -146,12 +204,17 @@ export async function recordAgentChange(
   request: string | null,
   out: unknown,
   plan: UndoPlan | null,
+  before: string[] = [],
 ): Promise<void> {
   try {
     const u = UNDOABLE[tool];
     let undo: UndoPlan | null = plan;
     if (undo && u?.after) undo = await u.after(actor, args, out, undo).catch(() => null);
     const { target, subjectId } = await agentTargetOf(tool, args, out, plan);
+    // `others` is who else held a post when it was ended (agent-undo.ts):
+    // the call did not touch them.
+    const { others: _others, ...scanned } = (undo ?? plan ?? {}) as Record<string, unknown>;
+    const people = await peopleTouched(args, out, scanned, before).catch((e) => (console.error("[agent-record] people not kept", tool, e), null));
     await db.insert(agentChanges).values({
       kind: "change",
       keyId: key.id,
@@ -162,7 +225,8 @@ export async function recordAgentChange(
       target,
       subjectId,
       line: undo ? undoLine(undo) : null,
-      undo,
+      // `changes` is empty for the previous version, which reads it on Undo.
+      undo: people?.length ? { ...(undo ?? { kind: "people", changes: [] }), people } : undo,
     });
   } catch (e) {
     console.error("[agent-record] change not recorded", tool, e);
@@ -248,7 +312,7 @@ export async function agentRuns(actor: Actor): Promise<{ runs: AgentRun[]; every
       request: r.request,
       target: r.target,
       line: r.line,
-      undoable: r.kind === "change" && r.undo !== null && r.undoneAt === null && r.tool in UNDOABLE && Date.now() - r.at.getTime() <= UNDO_DAYS * 86_400_000,
+      undoable: r.kind === "change" && canPutBack(r.undo) && r.undoneAt === null && r.tool in UNDOABLE && Date.now() - r.at.getTime() <= UNDO_DAYS * 86_400_000,
       undoneAt: r.undoneAt?.toISOString() ?? null,
     };
     if (last && last.key === runKey && last.at - at <= RUN_GAP_MS) {
@@ -277,7 +341,7 @@ export async function undoAgentChange(actor: Actor, id: string): Promise<{ undon
   if (!row || (row.ownerId !== actor.id && !everyKey(actor))) throw new ServiceError("not_found", "That change is not in the record.");
   if (row.undoneAt) throw new ServiceError("invalid", "That change has been undone already.");
   const u = UNDOABLE[row.tool as McpToolName];
-  if (row.kind !== "change" || !u || !row.undo) throw new ServiceError("invalid", "Harbour can't undo that change here. Change it in Harbour.");
+  if (row.kind !== "change" || !u || !row.undo || !canPutBack(row.undo)) throw new ServiceError("invalid", "Harbour can't undo that change here. Change it in Harbour.");
   // The nightly housekeeping clears the plan after `UNDO_DAYS`; refused here
   // too, so a change it has not reached yet is no different.
   if (Date.now() - row.at.getTime() > UNDO_DAYS * 86_400_000) throw new ServiceError("invalid", "That change is too old to undo here. Change it in Harbour.");
@@ -298,13 +362,16 @@ export async function undoAgentChange(actor: Actor, id: string): Promise<{ undon
 }
 
 /** What Undo keeps goes `UNDO_DAYS` on (the nightly housekeeping,
- *  services/jobs.ts). The row stays, without its values. Answers how many. */
+ *  services/jobs.ts), all but the ids of the people touched. The row stays,
+ *  without its values. Answers how many. */
 export async function pruneAgentUndo(): Promise<number> {
+  const old = lt(agentChanges.at, sql`now() - (${UNDO_DAYS} * interval '1 day')`);
   const cleared = await db
     .update(agentChanges)
-    .set({ undo: null, line: null })
-    .where(and(isNotNull(agentChanges.undo), lt(agentChanges.at, sql`now() - (${UNDO_DAYS} * interval '1 day')`)))
+    .set({ undo: sql`CASE WHEN jsonb_array_length(${agentChanges.undo} -> 'people') > 0 THEN jsonb_build_object('kind', 'people', 'changes', '[]'::jsonb, 'people', ${agentChanges.undo} -> 'people') END`, line: null })
+    .where(and(isNotNull(agentChanges.undo), sql`(${agentChanges.undo} ->> 'kind' is distinct from 'people' or ${agentChanges.undo} -> 'people' = '[]'::jsonb)`, old))
     .returning({ id: agentChanges.id });
+  await db.update(agentChanges).set({ request: null }).where(and(isNull(agentChanges.undo), isNull(agentChanges.subjectId), isNotNull(agentChanges.request), old));
   return cleared.length;
 }
 
@@ -312,6 +379,12 @@ export async function pruneAgentUndo(): Promise<number> {
  *  them, and every value kept. */
 export async function eraseFromAgentRecord(memberId: string): Promise<void> {
   await db.update(agentChanges).set({ target: "An erased person", line: null, undo: null, request: null }).where(eq(agentChanges.subjectId, memberId));
+  // A change to several people acts on an event or a list: it keeps that name
+  // and loses the rest. One recorded before the ids were kept still has a
+  // speaker's in its values.
+  const held = (side: "from" | "to") => sql`${agentChanges.undo} @> ${JSON.stringify({ changes: [{ field: "speakers", [side]: [{ person_id: memberId }] }] })}::jsonb`;
+  const touched = sql`${agentChanges.undo} @> ${JSON.stringify({ people: [memberId] })}::jsonb`;
+  await db.update(agentChanges).set({ line: null, undo: null, request: null }).where(or(touched, held("from"), held("to")));
 }
 
 /** How many changes `actor`'s own keys made since they last read the record

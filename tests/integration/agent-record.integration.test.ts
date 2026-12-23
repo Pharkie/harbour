@@ -499,6 +499,20 @@ describe.skipIf(!hasDb)("By an agent: the record and Undo (integration)", () => 
       await expect(record.undoAgentChange(boss, change.id)).rejects.toThrow("Change it in Harbour");
     });
 
+    it("leaves an ended appointment's record alone when a co-holder is erased, and Undo still puts them back", async () => {
+      const [ben] = await db.insert(schema.members).values({ email: "ben@example.com", firstName: "Ben", lastName: "Okafor" }).returning();
+      await committee.addAppointment(boss, post, { memberId: ben!.id });
+      const change = await end();
+      const erase = await import("../../src/services/member-erase.js");
+      expect(await erase.eraseMember(boss, ben!.id, "Ben Okafor")).toEqual({ ok: true });
+      const [row] = await db.select().from(schema.agentChanges).where(eq(schema.agentChanges.id, change.id));
+      expect(row).toMatchObject({ target: "Patrick Doyle", request: "Patrick has stepped down" });
+      expect(row!.undo).not.toBeNull();
+      // Undo puts Patrick back, and nobody else.
+      await record.undoAgentChange(boss, change.id);
+      expect(await db.select().from(schema.committeeAppointments).where(eq(schema.committeeAppointments.memberId, PAT))).toHaveLength(1);
+    });
+
     it("🛑 refuses Undo of an ended appointment when they hold the post again, or their record has gone", async () => {
       const change = await end();
       const again = (await committee.addAppointment(boss, post, { memberId: PAT }))!.id;

@@ -36,7 +36,7 @@ describe.skipIf(!hasDb)("extension credentials (integration)", () => {
   beforeAll(async () => {
     // The box needs an at-rest key or the save path refuses — which is itself a
     // case below. 64 hex chars, the same shape as production's.
-    process.env["EXTENSION_SECRETS_KEY"] ??= "11".repeat(32);
+    process.env["EXTENSION_SECRETS_KEY"] ||= "11".repeat(32);
     db = await getTestDb();
     ext = await import("../../src/services/extensions.js");
     zoom = await import("../../src/services/zoom.js");

@@ -235,6 +235,8 @@ export const agentLinks = pgTable(
     /** Preview: the page, and whether its draft or what the site shows. */
     pageId: uuid("page_id"),
     draft: boolean("draft"),
+    /** Preview: drawn as a signed-in member sees it (null: as a visitor). */
+    asMember: boolean("as_member"),
     /** Upload: the kind of upload and the record it is for, both set when the
      *  link is made (null on a link from before them: the library's). */
     uploadFor: text("upload_for").$type<UploadFor>(),

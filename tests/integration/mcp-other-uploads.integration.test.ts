@@ -16,6 +16,9 @@ vi.mock("astro:middleware", () => ({ defineMiddleware: (fn: unknown) => fn }));
 
 // The stored bytes, in memory.
 const stored = new Map<string, Uint8Array>();
+// What the journal pipeline says about a build.
+const pipeline: { status: { stages?: Record<string, unknown> }; toc: unknown } = { status: {}, toc: null };
+const refusing = new Set<string>();
 vi.mock("../../src/services/storage.js", async (importActual) => {
   const actual = await importActual<typeof import("../../src/services/storage.js")>();
   return {
@@ -26,7 +29,8 @@ vi.mock("../../src/services/storage.js", async (importActual) => {
       stored.set(key, body);
       return true;
     },
-    deleteObject: async (key: string) => stored.delete(key),
+    // As storage answers: true for a key never there, false when it refuses.
+    deleteObject: async (key: string) => (refusing.has(key) ? false : (stored.delete(key), true)),
   };
 });
 
@@ -39,6 +43,8 @@ vi.mock("../../src/services/pipeline-client.js", async (importActual) => ({
   buildWorkDir: (id: string) => join(builds, id),
   prepareBuild: async (id: string) => void (await mkdir(join(builds, id, "input"), { recursive: true })),
   writeToc: async () => {},
+  buildStatus: async (id: string) => ({ build_id: id, ...pipeline.status }),
+  readToc: async () => pipeline.toc,
   startStage: async (_id: string, stage: string) => void stages.push(stage),
 }));
 
@@ -129,6 +135,9 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
   beforeEach(async () => {
     await resetDb();
     stored.clear();
+    refusing.clear();
+    pipeline.status = {};
+    pipeline.toc = null;
     stages.length = 0;
     const staff = [boss, web, ed, deputy];
     await db.insert(schema.members).values(staff.map((s, i) => ({ id: s.id, email: `staff${i}@example.com`, firstName: "Staff", lastName: s.role })));
@@ -249,6 +258,83 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
     const article = await call(secret, "upload_journal_pdf", { as: "new_article", issue_id: issue, content_base64: b64(PDF), content_type: "application/pdf", file_name: "Being.pdf" });
     expect(article.isError, article.text).toBe(false);
     expect(await db.select().from(schema.journalArticles)).toHaveLength(1);
+  });
+
+  it("reads a journal build for a person to publish, and refuses to publish it", async () => {
+    const { secret } = await keyFor(boss);
+    const started = await call(secret, "upload_journal_pdf", { as: "issue", content_base64: b64(PDF), content_type: "application/pdf", file_name: "37-3.pdf" });
+    expect(started.isError, started.text).toBe(false);
+    const read = await call(secret, "journal_build", {});
+    expect(read.isError, read.text).toBe(false);
+    expect(read.json()).toMatchObject({ plan: null });
+    expect(read.text).toContain("/admin/journal/add-issue");
+
+    for (const [args, page] of [[{}, "/admin/journal/add-issue"], [{ article_id: person }, `/admin/journal/${person}`]] as const) {
+      const refused = await call(secret, "publish_journal_build", args);
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain("Crossref");
+      expect(refused.text).toContain(page);
+    }
+    expect((await db.select().from(schema.journalIssueBuilds))[0]!.status).not.toBe("published");
+    expect((await call((await keyFor(web)).secret, "journal_build", {})).isError).toBe(true);
+  });
+
+  const buildRows = async () => db.select().from(schema.journalIssueBuilds);
+  const startArticle = async (secret: string) => {
+    const out = await call(secret, "upload_journal_pdf", { as: "new_article", issue_id: issue, content_base64: b64(PDF), content_type: "application/pdf", file_name: "Being.pdf" });
+    expect(out.isError, out.text).toBe(false);
+    stages.length = 0;
+    return (await db.select().from(schema.journalArticles))[0]!.id;
+  };
+
+  it("starts nothing when a journal build is read, and names the article's page", async () => {
+    const { secret } = await keyFor(boss);
+    const article = await startArticle(secret);
+    const before = await buildRows();
+    for (const args of [{ article_id: article }, {}]) {
+      const read = await call(secret, "journal_build", args);
+      expect(read.isError, read.text).toBe(false);
+      expect(read.json()).toMatchObject({ ready: false });
+      expect(read.text).toContain(`/admin/journal/${article}`);
+      expect(read.text).not.toContain("add-issue");
+    }
+    expect(stages).toEqual([]);
+    expect(await buildRows()).toEqual(before);
+  });
+
+  it("says nothing is in progress for a finished article build, even once retitled", async () => {
+    const { secret } = await keyFor(boss);
+    const article = await startArticle(secret);
+    await db.update(schema.journalIssueBuilds).set({ status: "discarded" });
+    await db.update(schema.journalArticles).set({ title: "Its real title" });
+    const read = await call(secret, "journal_build", { article_id: article });
+    expect(read.isError, read.text).toBe(true);
+    expect(read.text).toContain("no build in progress");
+    expect(stages).toEqual([]);
+    expect((await buildRows())[0]!.status).toBe("discarded");
+
+    await db.update(schema.journalIssueBuilds).set({ status: "failed", error: "Could not read /work/builds/x/input/Being.pdf" });
+    const failed = await call(secret, "journal_build", { article_id: article });
+    expect(failed.json()).toMatchObject({ ready: false, failed: true });
+    expect(failed.text).toContain("Being.pdf");
+    expect(failed.text).not.toContain("/work/");
+    expect(stages).toEqual([]);
+  });
+
+  it("reads an issue build without recording it, with no container paths", async () => {
+    const { secret } = await keyFor(boss);
+    await call(secret, "upload_journal_pdf", { as: "issue", content_base64: b64(PDF), content_type: "application/pdf", file_name: "37-3.pdf" });
+    stages.length = 0;
+    const before = await buildRows();
+    pipeline.status = { stages: { derive: { state: "ok", log: "read /work/builds/x/input/37-3.pdf, see https://example.com/a/b", finishedAt: new Date(Date.now() + 60_000).toISOString() } } };
+    pipeline.toc = { volume: 37, date: "July 2026", source_pdf: "/work/builds/x/input/37-3.pdf", articles: [] };
+    const read = await call(secret, "journal_build", {});
+    expect(read.isError, read.text).toBe(false);
+    expect(read.json()).toMatchObject({ build: { status: "awaiting_review" }, contents: { source_pdf: { untrusted_member_text: "37-3.pdf" }, date: { untrusted_member_text: "July 2026" } } });
+    expect(read.text).not.toContain("/work/");
+    expect(read.text).toContain("https://example.com/a/b");
+    expect(stages).toEqual([]);
+    expect(await buildRows()).toEqual(before);
   });
 
   const eventRow = async () => (await db.select().from(schema.events).where(eq(schema.events.id, event)))[0]!;
@@ -394,11 +480,78 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
     expect(stored.has(`agent-uploads/${upload_id}`)).toBe(false);
   });
 
+  it("keeps an expired upload for the next night when storage refuses the delete", async () => {
+    const { secret } = await keyFor(boss);
+    const upload_id = await sent(secret, { for: "person_photo", record_id: person }, PNG, "image/png");
+    await db.update(schema.agentLinks).set({ expiresAt: new Date(Date.now() - 1000) });
+    const { pruneAgentLinks } = await import("../../src/services/agent-links.js");
+    const left = async () => (await db.select({ id: schema.agentLinks.id }).from(schema.agentLinks)).map((l) => l.id);
+    refusing.add(`agent-uploads/${upload_id}`);
+    await pruneAgentLinks();
+    expect(await left()).toContain(upload_id);
+    refusing.clear();
+    await pruneAgentLinks();
+    expect(await left()).not.toContain(upload_id);
+    expect(stored.has(`agent-uploads/${upload_id}`)).toBe(false);
+  });
+
   it("undoes an image in a draft", async () => {
     const { secret } = await keyFor(boss);
     expect((await call(secret, "add_campaign_image", { campaign_id: campaign, alt: "a", ...png() })).isError).toBe(false);
     await undo("add_campaign_image");
     expect((await blocks()).map((b) => b.type)).toEqual(["text"]);
+  });
+
+  it("edits, moves and removes a draft's parts, each undone from the record", async () => {
+    const { secret } = await keyFor(boss);
+    const { saveDraft } = await import("../../src/services/campaigns.js");
+    const start = [
+      { type: "heading" as const, text: "Autumn" },
+      { type: "image" as const, url: "https://example.com/hall.png", alt: "The hall" },
+      { type: "text" as const, text: "Hello" },
+      { type: "button" as const, label: "Book", url: "https://example.com/book" },
+    ];
+    await saveDraft(boss, { id: campaign, subject: "News", blocks: start, category: "newsletter" });
+    const listed = async () => ((await call(secret, "get_campaign", { campaign_id: campaign })).json().blocks as { position: number; block_ref: string; block_type: string }[]);
+    const change = async (position: number, args: Record<string, unknown>) => call(secret, "change_campaign_block", { campaign_id: campaign, position, block_ref: (await listed())[position]!.block_ref, ...args });
+
+    // A draft with an image is reworded part by part.
+    expect((await call(secret, "update_campaign_draft", { campaign_id: campaign, body: "New words" })).text).toContain("change_campaign_block");
+    const stale = (await listed())[2]!.block_ref;
+    expect((await change(2, { action: "edit", text: "Good evening" })).isError).toBe(false);
+    expect((await call(secret, "change_campaign_block", { campaign_id: campaign, position: 2, block_ref: stale, action: "remove" })).text).toContain("changed since");
+    expect((await change(3, { action: "edit", url: "javascript:alert(1)" })).isError).toBe(true);
+    expect((await change(1, { action: "edit", text: "No" })).isError).toBe(true);
+    expect((await change(1, { action: "move", to: 0 })).isError).toBe(false);
+    expect((await change(3, { action: "remove", dry_run: true })).isError).toBe(false);
+    expect((await change(3, { action: "remove" })).isError).toBe(false);
+    expect((await blocks()).map((b) => b.type)).toEqual(["image", "heading", "text"]);
+    expect(await rows("campaign.draft_changed")).toHaveLength(3);
+
+    await undo("change_campaign_block");
+    await undo("change_campaign_block");
+    await undo("change_campaign_block");
+    expect(await blocks()).toEqual(start);
+
+    expect((await call((await keyFor(ed)).secret, "change_campaign_block", { campaign_id: campaign, position: 0, block_ref: "x", action: "remove" })).isError).toBe(true);
+    const held = (await listed())[0]!.block_ref;
+    await db.update(schema.emailCampaigns).set({ scheduledAt: new Date(Date.now() + 86_400_000), scheduledDigest: "as-approved" });
+    expect((await call(secret, "change_campaign_block", { campaign_id: campaign, position: 0, block_ref: held, action: "remove" })).text).toContain("scheduled");
+    expect(await blocks()).toHaveLength(4);
+  });
+
+  it("previews a page as a member sees it only when asked, by a short link", async () => {
+    const { secret } = await keyFor(web);
+    const content = { title: "Archive", heading: "Archive", description: "", body: "<p>Back issues</p>" };
+    const [page] = await db.insert(schema.sitePages).values({ slug: "archive-test", draft: content }).returning({ id: schema.sitePages.id });
+    const { previewPage, PREVIEW_LINK_MINUTES } = await import("../../src/services/agent-links.js");
+    const open = async (args: Record<string, unknown>) => {
+      const out = (await call(secret, "page_preview", { page_id: page!.id, ...args })).json();
+      expect(new Date(String(out.expires_at)).getTime()).toBeLessThanOrEqual(Date.now() + PREVIEW_LINK_MINUTES * 60_000);
+      return previewPage(String(out.preview_url).split("/").pop()!);
+    };
+    expect(await open({})).toMatchObject({ asMember: false });
+    expect(await open({ as: "member" })).toMatchObject({ asMember: true });
   });
 
   it("gives the website as a zip by a single-use link, audited", async () => {

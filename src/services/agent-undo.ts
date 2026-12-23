@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { and, eq, isNull } from "drizzle-orm";
 
+import { keyHides } from "../lib/api-key-grants.js";
 import { db } from "../db/client.js";
 import { committeeAppointments, committeePositions, emailCampaigns, events, members, memberships, membershipTiers, siteFiles, sitePages } from "../db/schema/index.js";
 import { CONTACT_ARGS, type McpToolName } from "../lib/mcp-tools.js";
@@ -11,6 +12,7 @@ import { STORED_STATUS_LABEL } from "../lib/member-status.js";
 import { parsePageContent } from "../lib/site-blocks.js";
 import { baseUrl } from "../lib/env.js";
 import { ServiceError, type Actor } from "./authz.js";
+import { UNTRUSTED } from "./mcp-shared.js";
 
 // UNDO FOR WHAT AN AGENT CHANGED (docs/agents.md §6, "By an agent"). Each tool
 // whose change Harbour can put back has an entry: `before` reads what Undo
@@ -36,7 +38,10 @@ type Undoable = {
 export const fieldLabel = (arg: string): string => (arg.charAt(0).toUpperCase() + arg.slice(1)).replace(/_/g, " ");
 
 const empty = (v: unknown): boolean => v === null || v === undefined || v === "";
-const same = (a: unknown, b: unknown): boolean => (empty(a) && empty(b)) || JSON.stringify(a) === JSON.stringify(b);
+/** A list of people is the same list when it holds the same ids in the same
+ *  order: the call gives ids, the record names them too. */
+const compared = (v: unknown): unknown => (Array.isArray(v) ? v.map((x: unknown) => (x as { person_id?: unknown } | null)?.person_id ?? x) : v);
+const same = (a: unknown, b: unknown): boolean => (empty(a) && empty(b)) || JSON.stringify(compared(a)) === JSON.stringify(compared(b));
 
 /** The words "changed since", naming what changed, the refusal Undo gives. */
 export const changedSince = (what: string): ServiceError => new ServiceError("invalid", `${what} changed since, so this can't be undone here. Change it in Harbour.`);
@@ -108,6 +113,8 @@ export const EVENT_UNDO_FIELDS: Record<string, string> = {
   asks_dietary: "asksDietary",
   cpd_hours: "cpdHours",
   contact_form_enabled: "contactFormEnabled",
+  // Not a column: the speakers as `update_event_draft`'s undo reads them.
+  speakers: "programme",
 };
 
 const PAGE_FIELDS = { heading: "heading", title: "title", description: "description", body: "body" };
@@ -251,11 +258,21 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
       const { getEventForAdmin } = await import("./events.js");
       const e = await getEventForAdmin(actor, id);
       if (!e) throw notFound("event");
-      return e as unknown as Record<string, unknown>;
+      const { peopleOn } = await import("./agent-events-changes.js");
+      const named = !keyHides(actor, "basic");
+      const programme = (await peopleOn(id)).map((p) => ({ person_id: p.memberId, role: p.role, ...(named ? { name: p.name } : {}), ...(p.shownName ? { shownName: p.shownName } : {}) }));
+      return { ...(e as unknown as Record<string, unknown>), programme };
     },
     write: async (actor, id, values) => {
       const { updateDraftEvent } = await import("./agent-drafts.js");
-      await updateDraftEvent(actor, id, Object.fromEntries(Object.entries(values).map(([arg, v]) => [EVENT_UNDO_FIELDS[arg]!, v])));
+      // The speakers go back under the tool's own name, the rest by field. One
+      // put back is billed as they were; one who never left keeps what they
+      // are billed as now.
+      const { peopleOn } = await import("./agent-events-changes.js");
+      const on = new Set((await peopleOn(id)).map((p) => p.memberId));
+      const back = (values.speakers as { person_id: string; shownName?: string }[] | undefined) ?? [];
+      const billing = back.flatMap((s) => (s.shownName && !on.has(s.person_id) ? [{ memberId: s.person_id, shownName: s.shownName }] : []));
+      await updateDraftEvent(actor, id, Object.fromEntries(Object.entries(values).map(([arg, v]) => [arg === "speakers" ? arg : EVENT_UNDO_FIELDS[arg]!, v])), billing);
     },
   }),
   update_page_draft: fieldEdit({
@@ -387,6 +404,30 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
         const at = blocks.findIndex((b) => b.type === "image" && b.url === plan.url);
         if (at < 0) throw changedSince("The draft");
         return blocks.toSpliced(at, 1);
+      });
+    },
+  },
+
+  // One part of a draft, put back: what was edited or removed, or where it was.
+  change_campaign_block: {
+    before: async (_actor, args) => (typeof args.campaign_id === "string" ? { kind: "campaign_block", id: args.campaign_id } : null),
+    after: async (_actor, _args, out, plan) => {
+      const o = unmarked(out) as { action?: string; block_type?: string; was_at?: number; position?: number; block_ref?: string; was?: Record<string, unknown> } | null;
+      if (!o?.was || typeof o.was_at !== "number") return null;
+      const { block_type, ...fields } = o.was;
+      return { ...plan, action: o.action, from: o.was_at, to: o.position, ref: o.block_ref, was: { type: block_type, ...fields } };
+    },
+    undo: async (actor, plan) => {
+      const { changeDraftBlocks } = await import("./campaigns-drafts.js");
+      const { findBlock } = await import("./agent-campaign-blocks.js");
+      const { parseBlocks } = await import("./email-templates.js");
+      const was = parseBlocks([plan.was])[0]!;
+      await changeDraftBlocks(actor, plan.id as string, (blocks) => {
+        if (plan.action === "remove") return blocks.toSpliced(plan.from as number, 0, was);
+        const at = findBlock(blocks, plan.ref as string, plan.to as number);
+        if (at < 0) throw changedSince("That part of the email");
+        if (plan.action === "edit") return blocks.toSpliced(at, 1, was);
+        return blocks.toSpliced(at, 1).toSpliced(plan.from as number, 0, was);
       });
     },
   },
@@ -560,6 +601,14 @@ async function eventFiles(eventId: string) {
   return e?.attachments ?? [];
 }
 
+/** A tool's answer with the marks on typed text taken off again. */
+function unmarked(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(unmarked);
+  if (!value || typeof value !== "object") return value;
+  if (UNTRUSTED in value) return (value as Record<string, unknown>)[UNTRUSTED];
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, unmarked(v)]));
+}
+
 /** A membership status as the record names it. */
 const statusWord = (s: unknown): string => (typeof s === "string" && s in STORED_STATUS_LABEL ? STORED_STATUS_LABEL[s as keyof typeof STORED_STATUS_LABEL] : "none");
 
@@ -588,6 +637,10 @@ export function undoLine(plan: UndoPlan): string | null {
       return `File added: ${shown(plan.name)}`;
     case "campaign_image":
       return "Image added to the draft";
+    case "campaign_block": {
+      const part = (plan.was as { type: string }).type;
+      return `${part === "imageText" ? "Image with text" : fieldLabel(part)} ${plan.action === "edit" ? "edited" : plan.action === "move" ? "moved" : "removed"}`;
+    }
     default:
       return null;
   }
@@ -595,6 +648,7 @@ export function undoLine(plan: UndoPlan): string | null {
 
 /** A value as one short phrase: long text cut, empty as "empty". */
 function shown(v: unknown): string {
+  if (Array.isArray(v)) return v.length === 0 ? "nobody" : shown(v.map((x: unknown) => (x as { name?: string } | null)?.name ?? "a person").join(", "));
   if (empty(v)) return "empty";
   if (typeof v === "boolean") return v ? "yes" : "no";
   const s = typeof v === "string" ? v : JSON.stringify(v);

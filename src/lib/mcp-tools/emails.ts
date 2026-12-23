@@ -7,6 +7,7 @@ import { aloneOf, peopleListed, type KeyRouteEntry, type McpToolRoute } from "..
 export const EMAILS_TOOLS = {
   // An image into a draft, from an upload.
   add_campaign_image: { method: "POST", route: "/api/mcp/tools/add_campaign_image/[id]", id: "campaign_id" },
+  change_campaign_block: { method: "POST", route: "/api/mcp/tools/change_campaign_block/[id]", id: "campaign_id" },
   email_audiences: { method: "GET", route: "/api/mcp/tools/email_audiences" },
   // Reads: the campaigns, one campaign, the saved templates.
   list_campaigns: { method: "GET", route: "/api/mcp/tools/list_campaigns" },
@@ -36,6 +37,7 @@ export const EMAILS_TOOLS = {
 
 export const EMAILS_KEY_ROUTES: Record<string, KeyRouteEntry> = {
   "/api/mcp/tools/add_campaign_image/[id]": { POST: "ordinary" },
+  "/api/mcp/tools/change_campaign_block/[id]": { POST: "ordinary" },
   // The audiences by name and size: no one's details.
   "/api/mcp/tools/email_audiences": "ordinary",
   // Campaigns by subject, audience and figures: who one went to is

@@ -204,11 +204,54 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
     return { build, jatsPath: join(dir, `${stem}.jats.xml`) };
   }
 
+  /** Publish as the check screen does: naming the build it showed. */
+  async function commit(articleId: string, opts: Omit<Parameters<typeof rebuild.commitArticleRebuild>[2], "buildId">) {
+    const live = await rebuild.liveRebuildFor(admin, articleId);
+    return rebuild.commitArticleRebuild(admin, articleId, { ...opts, buildId: live!.id });
+  }
+
+  it("publishes the second upload when the first was discarded", async () => {
+    const article = await seedArticle();
+    const first = await seedFinishedBuild(article.id);
+    await builds.discardIssueBuild(admin, first.build.id);
+    const second = await seedFinishedBuild(article.id, RICH_JATS);
+
+    expect((await rebuild.articleRebuildPlan(admin, article.id))!.buildId).toBe(second.build.id);
+    await commit(article.id, { reason: "Second upload." });
+    expect(await liveText(article.id, "jats")).toContain("Rahmanian");
+  });
+
+  it("publishes the second upload after the first was published", async () => {
+    const article = await seedArticle();
+    await seedFinishedBuild(article.id);
+    await commit(article.id, { reason: "First correction." });
+    await expect(rebuild.articleRebuildPlan(admin, article.id)).rejects.toThrow(/no rebuild in progress/);
+
+    const second = await seedFinishedBuild(article.id, RICH_JATS);
+    expect((await rebuild.articleRebuildPlan(admin, article.id))!.buildId).toBe(second.build.id);
+    await commit(article.id, { reason: "Second correction." });
+    expect(await liveText(article.id, "jats")).toContain("Rahmanian");
+  });
+
+  it("refuses to publish a PDF replaced since it was checked, and changes nothing", async () => {
+    const article = await seedArticle();
+    const first = await seedFinishedBuild(article.id);
+    const shown = (await rebuild.articleRebuildPlan(admin, article.id))!;
+    await builds.discardIssueBuild(admin, first.build.id);
+    await seedFinishedBuild(article.id, RICH_JATS);
+
+    await expect(rebuild.commitArticleRebuild(admin, article.id, { reason: "Checked.", buildId: shown.buildId })).rejects.toThrow(
+      "This article's PDF was replaced while you were checking it: check it again.",
+    );
+    expect(await liveText(article.id, "jats")).toContain("<ref-list/>");
+    expect(await bodyOf(article.id)).toBe("<p>The original text.</p>");
+  });
+
   it("replaces the citations rows with what the new JATS galley says", async () => {
     const article = await seedArticle();
     const { jatsPath } = await seedFinishedBuild(article.id);
 
-    await rebuild.commitArticleRebuild(admin, article.id, { reason: "References corrected." });
+    await commit(article.id, { reason: "References corrected." });
 
     const rows = await db
       .select({ position: schema.citations.position, rawText: schema.citations.rawText, doi: schema.citations.doi })
@@ -247,7 +290,7 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
     const [row1] = await db.select().from(schema.citations).where(eq(schema.citations.articleId, article.id)).orderBy(asc(schema.citations.position)).offset(1);
     await fields.setCitationFields(db, row1!.id, [{ field: "year", spanStart: row1!.rawText.indexOf("1991"), spanEnd: row1!.rawText.indexOf("1991") + 4, value: "1991", source: "parser" }], { kind: "book" });
 
-    await rebuild.commitArticleRebuild(admin, article.id, { reason: "References corrected." });
+    await commit(article.id, { reason: "References corrected." });
 
     const rows = await db.select().from(schema.citations).where(eq(schema.citations.articleId, article.id)).orderBy(asc(schema.citations.position));
     expect(rows).toHaveLength(2);
@@ -283,7 +326,7 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
     await seedFinishedBuild(article.id, RICH_JATS);
 
     // The office corrects the title and drops the second author.
-    const { revisionId } = await rebuild.commitArticleRebuild(admin, article.id, {
+    const { revisionId } = await commit(article.id, {
       reason: "",
       metadata: {
         title: "Psychophobia in practice, corrected",
@@ -462,7 +505,7 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
     await galleys.overrideHtmlGalley(admin, article.id, new TextEncoder().encode(HAND_FIXED));
     await seedFinishedBuild(article.id);
 
-    await rebuild.commitArticleRebuild(admin, article.id, {
+    await commit(article.id, {
       reason: "New PDF from the typesetter.",
       keepUploaded: ["html"],
     });
@@ -486,7 +529,7 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
     const article = await seedArticle();
     await seedFinishedBuild(article.id);
 
-    await expect(rebuild.commitArticleRebuild(admin, article.id, { reason: "  " })).rejects.toThrow(
+    await expect(commit(article.id, { reason: "  " })).rejects.toThrow(
       /Say why this article is being replaced/,
     );
 

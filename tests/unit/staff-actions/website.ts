@@ -16,7 +16,7 @@ export const WEBSITE_ACTIONS: Record<string, Record<string, Entry>> = {
     uploadForKey: ["website part or journal edit", NOTHING, { file_name: "x.csv", content_base64: "YQ==" }] },
   "site-file-bin": { listBin: "website edit", restoreFile: "website edit", purgeFile: "website edit", emptyBin: "website edit" },
   "content-links": { brokenLinkReport: "website read", brokenLinkCounts: "website read", markLink: "website edit" },
-  "site-addresses": { auditAddresses: "none", assertKeyKeepsForward: "none", assertAddressesFree: "none", auditDroppedForwards: "none" },
+  "site-addresses": { auditAddresses: "none", assertMayActOnJournalPage: "none", assertKeyKeepsForward: "none", assertAddressesFree: "none", auditDroppedForwards: "none" },
   "site-export": { exportWebsite: "website read" },
   "site-media": { listFolders: "website read", listFoldersWithLists: "website part or journal edit", listFilesWithLists: "website part or journal edit", assertLibraryUpload: "website part or journal edit", createFolder: "website edit", renameFolder: "website edit", setFolderMembersOnly: "website edit", moveFolder: "website edit",
     moveFolderTo: "website edit", deleteFolder: "website edit", ensureFolder: "website edit", ensureFolderById: "website edit", listFiles: "website read", uploadFile: "website part or journal edit", checkUpload: ["website part or journal edit", { bytes: new Uint8Array(), mime: "text/csv" }],
@@ -31,6 +31,6 @@ export const WEBSITE_ACTIONS: Record<string, Record<string, Entry>> = {
   "site-pages": { listPages: "website part", getPage: "website read", createPage: "website edit", saveDraft: "website edit", movePage: "website edit", publishPage: "website edit",
     unpublishPage: "website edit", setSectionsOffline: "website edit", deletePage: "website edit", ensureFieldPage: "website edit", getDraftPageFields: "none",
     getDraftPage: "website read", listVersions: "website read", restoreVersion: "website edit", pagesLinkingTo: "website read", listLinkablePages: "website part",
-    listLinkablePagesForJournal: "journal edit", listJournalPages: "journal read", findablePages: "website part or journal read", assertPageAccess: "none", listRedirects: "website read",
+    listLinkablePagesForJournal: "journal edit", listJournalPages: "journal read", findablePages: "website part or journal read", assertPageAccess: "none", assertCarriesOnlyWhatItMay: "none", listRedirects: "website read",
     listAllRedirects: "website read", deleteRedirect: "website edit", editablePageFor: "none" },
 };

@@ -8,6 +8,7 @@ import { mcpToolRequest } from "../lib/mcp-tools.js";
 import { ServiceError } from "./authz.js";
 import { changesOf, countPeople, localTime, READ_ONLY, screened, UNTRUSTED, UNTRUSTED_NOTE, untrusted, uuid, WRITE_ARGS, type McpCaller, INLINE_BASE64_MAX, INLINE_NOTE } from "./mcp-shared.js";
 import type { EmailBlock } from "./email-templates.js";
+import { BLOCK_ACTIONS, blockRef, changedBlocks } from "./agent-campaign-blocks.js";
 
 // THE MCP ENDPOINT'S EMAIL TOOLS (services/mcp.ts): audiences and campaign
 // drafts, sending one, and the wording of the emails Harbour
@@ -35,7 +36,10 @@ const paragraphs = (body: string): EmailBlock[] =>
 /** 🛑 WORDS REPLACE WORDS ONLY: a body sent as text would drop a heading, an
  *  image, a button or a divider without a word said. */
 function assertWordsOnly(blocks: EmailBlock[], what: string): void {
-  if (blocks.some((b) => b.type !== "text")) throw new ServiceError("invalid", `This ${what} has headings, images, buttons or other parts besides paragraphs: change its words in Harbour. Nothing was changed.`);
+  if (blocks.some((b) => b.type !== "text")) {
+    const where = what === "draft" ? "change its words part by part, with change_campaign_block" : "change its words in Harbour";
+    throw new ServiceError("invalid", `This ${what} has headings, images, buttons or other parts besides paragraphs: ${where}. Nothing was changed.`);
+  }
 }
 
 /** Why a test did not leave, in plain words. */
@@ -47,6 +51,11 @@ function testRefusal(reason: string | undefined): string {
 }
 
 /** An 8 MB image as base64. */
+
+/** A part of an email as an agent reads it: its kind, and what was typed into it. */
+function shownBlock({ type, ...fields }: EmailBlock): Record<string, unknown> {
+  return { block_type: type, ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined).map(([k, v]) => [k, untrusted(v as string)])) };
+}
 
 export function registerEmailTools(server: McpServer, caller: McpCaller): void {
   const { actor } = caller;
@@ -127,6 +136,8 @@ export function registerEmailTools(server: McpServer, caller: McpCaller): void {
           category: draft.category,
           from_address: draft.fromAddress ?? DEFAULT_SENDER.address,
           words: untrusted(view.messageText),
+          // Each part, as change_campaign_block names it.
+          blocks: draft.blocks.map((b, position) => ({ position, block_ref: blockRef(b), ...shownBlock(b) })),
           audience: untrusted(view.segment),
           audience_key: draft.audienceKey,
           people_picked_by_hand: draft.audienceMemberIds.length,
@@ -354,7 +365,7 @@ export function registerEmailTools(server: McpServer, caller: McpCaller): void {
   server.registerTool(
     "update_campaign_draft",
     {
-      description: `Change a draft email campaign by id, from list_campaigns: give only what changes. The subject, the body (paragraphs separated by a blank line, replacing the words in full), the category by key (${CATEGORY_LIST}), the address it comes from (${EMAIL_SENDERS.map((e) => e.address).join(", ")}) and its audience by key, from email_audiences. A draft with headings, images or buttons has its words changed in Harbour; a scheduled one is taken off its schedule first (stop_send). Nothing is sent: a person sends or schedules it in Harbour (harbour_link).`,
+      description: `Change a draft email campaign by id, from list_campaigns: give only what changes. The subject, the body (paragraphs separated by a blank line, replacing the words in full), the category by key (${CATEGORY_LIST}), the address it comes from (${EMAIL_SENDERS.map((e) => e.address).join(", ")}) and its audience by key, from email_audiences. A draft with headings, images or buttons is changed part by part, with change_campaign_block; a scheduled one is taken off its schedule first (stop_send). Nothing is sent: a person sends or schedules it in Harbour (harbour_link).`,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         campaign_id: uuid,
@@ -678,7 +689,7 @@ export function registerEmailTools(server: McpServer, caller: McpCaller): void {
   server.registerTool(
     "add_campaign_image",
     {
-      description: `Put an image into a draft email campaign by campaign_id, as the composer's image block: at the end, or after the first after parts of it (0 puts it first). alt describes it; caption shows under it. The image: upload_id, after upload_link with for email_image and record_id the campaign, or content_base64 with content_type. ${INLINE_NOTE} JPEG, PNG, WebP or GIF, 8 MB and 50 megapixels at most. A draft with an image has its words changed in Harbour, so write them first. A scheduled email is refused. The key's owner can undo it in Harbour; moving the image is done in the composer. Nothing is sent.`,
+      description: `Put an image into a draft email campaign by campaign_id, as the composer's image block: at the end, or after the first after parts of it (0 puts it first). alt describes it; caption shows under it. The image: upload_id, after upload_link with for email_image and record_id the campaign, or content_base64 with content_type. ${INLINE_NOTE} JPEG, PNG, WebP or GIF, 8 MB and 50 megapixels at most. A scheduled email is refused. The key's owner can undo it in Harbour; change_campaign_block edits, moves or removes it. Nothing is sent.`,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         campaign_id: uuid,
@@ -719,5 +730,51 @@ export function registerEmailTools(server: McpServer, caller: McpCaller): void {
         return { would_add: { campaign_id: args.campaign_id, bytes: got.bytes.byteLength } };
       });
     },
+  );
+  server.registerTool(
+    "change_campaign_block",
+    {
+      description: `Edit, move or remove one part of a draft email, as the composer does: its paragraphs (text), headings, callouts, images, image-with-text parts, buttons and dividers. get_campaign lists them: give position and block_ref as it lists the part. action edit: give only what changes, in full, of what that kind takes: text, heading and callout: text; image: alt, caption, href (where it links; empty takes the link or caption off); imageText: alt, text; button: label, url. action move: to, its new position from 0. action remove: nothing more. Adding an image is add_campaign_image. A scheduled or sent email is refused. The key's owner can undo it in Harbour. Nothing is sent: a person sends or schedules it in Harbour.`,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      inputSchema: {
+        campaign_id: uuid,
+        position: z.number().int().min(0),
+        block_ref: z.string().min(1).max(40),
+        action: z.enum(BLOCK_ACTIONS),
+        to: z.number().int().min(0).optional(),
+        text: z.string().max(50_000).optional(),
+        alt: z.string().max(300).optional(),
+        caption: z.string().max(300).optional(),
+        href: z.string().max(2_000).optional(),
+        label: z.string().max(100).optional(),
+        url: z.string().max(2_000).optional(),
+        ...WRITE_ARGS,
+      },
+    },
+    (args) =>
+      screened(caller, "change_campaign_block", args, async () => {
+        const { input } = await draftChange({ campaign_id: args.campaign_id });
+        const { changeDraftBlocks } = await import("./campaigns.js");
+        let done!: ReturnType<typeof changedBlocks>;
+        // Made to the draft as it stands when saved, under its lock.
+        const { subject } = await changeDraftBlocks(actor, input.id!, (blocks) => (done = changedBlocks(blocks, args)).blocks);
+        const { recordAudit } = await import("./audit.js");
+        await recordAudit({ actor, action: "campaign.draft_changed", subjectLabel: subject, detail: { campaignId: input.id, block: done.was.type, change: args.action } });
+        return {
+          updated: true,
+          id: input.id,
+          action: args.action,
+          block_type: done.was.type,
+          was_at: done.from,
+          ...(done.now ? { position: done.to, block_ref: blockRef(done.now) } : {}),
+          was: shownBlock(done.was),
+          sent: false,
+          harbour_link: `${baseUrl()}/admin/emails/${input.id}`,
+        };
+      }, async () => {
+        const { draft } = await draftChange({ campaign_id: args.campaign_id });
+        const done = changedBlocks(draft.blocks, args);
+        return { id: args.campaign_id, action: args.action, was_at: done.from, was: shownBlock(done.was), ...(done.now ? { position: done.to, now: shownBlock(done.now) } : {}) };
+      }),
   );
 }
