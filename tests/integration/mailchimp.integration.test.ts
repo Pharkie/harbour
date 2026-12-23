@@ -419,7 +419,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     // and Mailchimp refuses every archive.
     let putTimesOut = false;
     let archiveFails = false;
-    let queued: ReturnType<typeof vi.spyOn<typeof import("../../src/services/jobs.js"), "enqueueMailchimpArchiveCheck">>;
+    let queued: { mockRestore(): void };
     let held: PromiseWithResolvers<void>;
     let release: PromiseWithResolvers<void>;
 

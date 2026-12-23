@@ -526,7 +526,7 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
     }
   });
   await boss.createQueue(MAILCHIMP_ARCHIVE_QUEUE, { deleteAfterSeconds: 3600 });
-  await boss.work<MailchimpArchiveData>(MAILCHIMP_ARCHIVE_QUEUE, { includeMetadata: true }, async (jobs) => {
+  await boss.work<MailchimpArchiveData, void, { includeMetadata: true }>(MAILCHIMP_ARCHIVE_QUEUE, { includeMetadata: true }, async (jobs) => {
     const { retryMailchimpArchive } = await import("./mailchimp-sync.js");
     for (const job of jobs) await retryMailchimpArchive(job.data.email, job.retryCount >= job.retryLimit);
   });
