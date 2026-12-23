@@ -323,7 +323,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
         ], total_items: 2 });
         return providerResponse(url, init);
       });
-      const notice = vi.spyOn(await import("../../src/services/staff-change-notice.js"), "sendStaffNotice").mockResolvedValue(undefined);
+      const notice = vi.spyOn(await import("../../src/services/staff-change-notice.js"), "sendStaffNotice").mockResolvedValue(true);
       try {
         const result = await sync.syncMailchimpAudience({ confirmedBulkAdd: true });
         expect(result).toMatchObject({ synced: 2, failed: 1, archived: 1, skipped: false });
@@ -354,7 +354,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
         if (!init.method && url.includes("/lists?")) return new Response(null, { status: 503 });
         return providerResponse(url, init);
       });
-      const notice = vi.spyOn(await import("../../src/services/staff-change-notice.js"), "sendStaffNotice").mockResolvedValue(undefined);
+      const notice = vi.spyOn(await import("../../src/services/staff-change-notice.js"), "sendStaffNotice").mockResolvedValue(true);
       try {
         await sync.syncMailchimpMember(person.id);
         await sync.syncMailchimpMember(optedOut.id);
@@ -387,7 +387,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
         if (!init.method && url.includes("/members?")) return new Response(null, { status: 503 });
         return providerResponse(url, init);
       });
-      const notice = vi.spyOn(await import("../../src/services/staff-change-notice.js"), "sendStaffNotice").mockResolvedValue(undefined);
+      const notice = vi.spyOn(await import("../../src/services/staff-change-notice.js"), "sendStaffNotice").mockResolvedValue(true);
       try {
         await sync.syncMailchimpMember(person.id);
         expect(requests("PUT")).toEqual([]);
