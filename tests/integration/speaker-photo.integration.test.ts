@@ -94,20 +94,20 @@ describe.skipIf(!hasDb)("speaker photo (integration)", () => {
   });
 
   it("lets an Events admin set and remove the photo of somebody billed on an event", async () => {
-    expect(await up(admin as never, onWorkshop)).toEqual({ ok: true });
+    expect(await up(admin as never, onWorkshop)).toMatchObject({ ok: true });
     expect(await path(onWorkshop)).toMatch(/speaker\./);
     expect(await photo.removeSpeakerPhoto(admin as never, onWorkshop)).toBe("removed");
     expect(await path(onWorkshop)).toBeNull();
   });
 
   it("lets a Conference organiser do it for somebody billed at a conference", async () => {
-    expect(await up(org as never, onConference)).toEqual({ ok: true });
+    expect(await up(org as never, onConference)).toMatchObject({ ok: true });
   });
 
   it("🛑 refuses a Conference organiser a photo of somebody billed only at an event they may not edit", async () => {
     await expect(up(org as never, onWorkshop)).rejects.toThrow(/not billed on an event you can edit/i);
     expect(await path(onWorkshop)).toBeNull();
-    expect(await up(admin as never, onWorkshop)).toEqual({ ok: true });
+    expect(await up(admin as never, onWorkshop)).toMatchObject({ ok: true });
     await expect(photo.removeSpeakerPhoto(org as never, onWorkshop)).rejects.toThrow(/not billed on an event you can edit/i);
     expect(await path(onWorkshop), "the organiser deleted a photo they had no event for").not.toBeNull();
   });
@@ -120,7 +120,7 @@ describe.skipIf(!hasDb)("speaker photo (integration)", () => {
   it("counts a host as billed", async () => {
     const host = await person("h@example.org", "Hal");
     await events.updateEvent(admin, workshopId, { organisers: [host] });
-    expect(await up(admin as never, host)).toEqual({ ok: true });
+    expect(await up(admin as never, host)).toMatchObject({ ok: true });
   });
 
   it("refuses a role with no Events access", async () => {
@@ -141,10 +141,10 @@ describe.skipIf(!hasDb)("speaker photo (integration)", () => {
       expect(await up(admin as never, onConference)).toEqual({ ok: false, reason: "storage" });
       expect(await path(onConference)).toBe(oldKey);
       expect(await store.getObject(newKey)).not.toBeNull();
-      expect(error).toHaveBeenCalledWith(`[speaker-photo] Rollback failed; stranded storage key: ${newKey}`);
+      expect(error).toHaveBeenCalledWith(`[photo-bin] Rollback failed; stranded storage key: ${newKey}`);
       error.mockClear();
       expect(await photo.copyProfileToSpeakerPhoto(admin as never, onConference, true, confId)).toEqual({ ok: false, reason: "storage" });
-      expect(error).toHaveBeenCalledWith(`[speaker-photo] Rollback failed; stranded storage key: ${newKey}`);
+      expect(error).toHaveBeenCalledWith(`[photo-bin] Rollback failed; stranded storage key: ${newKey}`);
       expect(await path(onConference)).toBe(oldKey);
       expect(await photo.removeSpeakerPhoto(admin as never, onConference)).toBe("storage");
       const { DELETE } = await import("../../src/pages/api/members/[id]/speaker-photo.js");
@@ -164,10 +164,10 @@ describe.skipIf(!hasDb)("speaker photo (integration)", () => {
     await db.update(schema.members).set({ avatarPath: `members/${onConference}/avatar.png` }).where(eq(schema.members.id, onConference));
     const { putObject } = await import("../../src/services/storage.js");
     await putObject(`members/${onConference}/avatar.png`, new Uint8Array(PNG), "image/png");
-    expect(await photo.copyProfileToSpeakerPhoto(org as never, onConference, true, confId)).toEqual({ ok: true });
+    expect(await photo.copyProfileToSpeakerPhoto(org as never, onConference, true, confId)).toMatchObject({ ok: true });
     expect(await photo.copyProfileToSpeakerPhoto(org as never, onConference, false, confId)).toEqual({ ok: false, reason: "no_permission" });
     // An upload clears the two columns: the record must outlive that.
-    expect(await up(admin as never, onConference)).toEqual({ ok: true });
+    expect(await up(admin as never, onConference)).toMatchObject({ ok: true });
     const lines = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "event.speaker_photo_from_profile"));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatchObject({ actorId: org.id, subjectId: onConference, subjectLabel: "Conference", detail: { eventId: confId } });
@@ -244,7 +244,7 @@ describe.skipIf(!hasDb)("speaker photo (integration)", () => {
     it("copies it, records who confirmed and when, and the editor's card says so", async () => {
       await giveProfilePhoto(onWorkshop);
       const before = Date.now();
-      expect(await photo.copyProfileToSpeakerPhoto(admin as never, onWorkshop, true)).toEqual({ ok: true });
+      expect(await photo.copyProfileToSpeakerPhoto(admin as never, onWorkshop, true)).toMatchObject({ ok: true });
       expect(await path(onWorkshop)).toBe(`members/${onWorkshop}/speaker.png`);
       expect(await storageApi.getObject(`members/${onWorkshop}/speaker.png`)).not.toBeNull();
       const p = await permission(onWorkshop);
@@ -262,7 +262,7 @@ describe.skipIf(!hasDb)("speaker photo (integration)", () => {
     it("an upload, or going back to initials, clears the permission record", async () => {
       await giveProfilePhoto(onWorkshop);
       await photo.copyProfileToSpeakerPhoto(admin as never, onWorkshop, true);
-      expect(await up(admin as never, onWorkshop)).toEqual({ ok: true });
+      expect(await up(admin as never, onWorkshop)).toMatchObject({ ok: true });
       expect((await permission(onWorkshop)).at).toBeNull();
       expect((await people.eventPersonCardsForEditor(workshopId))[0]).toMatchObject({ photoSource: "upload", permissionBy: null });
       await photo.copyProfileToSpeakerPhoto(admin as never, onWorkshop, true);
