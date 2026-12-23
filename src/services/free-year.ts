@@ -50,14 +50,17 @@ const tokenId = (token: string): string => createHash("sha256").update(token).di
  * /join/check-your-email.
  */
 export async function issueVerifyLink(
-  args: { memberId: string; email: string; firstName: string; tierName: string },
+  args: { memberId: string; email: string; firstName: string; tierName: string; joinMarketing?: boolean },
   opts: { baseUrl: string },
   // 🛑 The caller's clock, not `Date.now()`: the join that mints this token
   // already has an instant, and the seven days are measured from it.
   now: Date = new Date(),
 ): Promise<{ path: string; emailed: boolean }> {
   await db.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, args.memberId));
-  const token = randomBytes(32).toString("base64url");
+  // A signed-out applicant's marketing box rides in the token, recorded when the
+  // link is confirmed. The stored hash covers it, so it cannot be altered.
+  const suffix = args.joinMarketing === undefined ? "" : args.joinMarketing ? ".y" : ".n";
+  const token = randomBytes(32).toString("base64url") + suffix;
   await db.insert(passwordResetTokens).values({
     id: tokenId(token),
     memberId: args.memberId,
@@ -72,6 +75,8 @@ export async function issueVerifyLink(
   return { path, emailed: result.ok };
 }
 
+const joinMarketingIn = (token: string): boolean | undefined => (token.endsWith(".y") ? true : token.endsWith(".n") ? false : undefined);
+
 /**
  * Send a fresh confirmation link to the address a spent or expired token names.
  *
@@ -80,7 +85,7 @@ export async function issueVerifyLink(
  * Returns the new path, so the dormant-SES branch can show it exactly as the
  * join does.
  */
-export async function resendVerify(memberId: string, opts: { baseUrl: string }): Promise<string | null> {
+export async function resendVerify(memberId: string, opts: { baseUrl: string; spentToken?: string }): Promise<string | null> {
   const [m] = await db
     .select({ id: members.id, email: members.email, firstName: members.firstName, tierName: membershipTiers.name })
     .from(members)
@@ -89,7 +94,8 @@ export async function resendVerify(memberId: string, opts: { baseUrl: string }):
     .where(and(eq(members.id, memberId), isNull(members.deletedAt), isNotNull(memberships.introductoryAppliedAt), isNull(memberships.introductoryApprovedAt), isNull(memberships.introductoryDeclinedAt)))
     .limit(1);
   if (!m) return null;
-  const { path } = await issueVerifyLink({ memberId: m.id, email: m.email, firstName: m.firstName, tierName: m.tierName }, opts);
+  const joinMarketing = joinMarketingIn(opts.spentToken ?? "");
+  const { path } = await issueVerifyLink({ memberId: m.id, email: m.email, firstName: m.firstName, tierName: m.tierName, ...(joinMarketing !== undefined ? { joinMarketing } : {}) }, opts);
   return path;
 }
 
@@ -143,6 +149,12 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
     return true;
   });
   if (!claimed) return { ok: false, reason: "used" };
+
+  const joinMarketing = joinMarketingIn(token);
+  if (joinMarketing !== undefined) {
+    const { setJoinMarketing } = await import("./email-prefs.js");
+    await setJoinMarketing(row.memberId, joinMarketing, now);
+  }
 
   // The actor IS the subject, as it is for a password set by emailed link:
   // whoever held the link acted as them, and this row is what answers a member
