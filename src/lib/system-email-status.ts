@@ -105,6 +105,7 @@ const SENT_BY: Record<string, SentBy> = {
   "event-feedback-reminder": "staff-dates",
   "event-feedback-report": "staff-dates",
   // The clock: a daily job finds who is due.
+  "member-welcome-reminder": "schedule",
   "membership-card-expiring": "schedule",
   "membership-renewal-advance": "schedule",
   "membership-renewal-due": "schedule",

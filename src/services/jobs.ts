@@ -50,6 +50,7 @@ const WAITING_LIST_SWEEP_QUEUE = "event-waiting-list-sweep";
 // The service self-gates on email being live, so this fires harmlessly until the
 // SES keys are set (and starts reminding the moment they are — no deploy).
 const RENEWAL_REMINDERS_QUEUE = "renewal-reminders";
+const WELCOME_REMINDERS_QUEUE = "welcome-reminders";
 
 // Daily, the feedback email to the people who came to an event that ended the
 // day (or days) before, the one reminder before it closes, and the report to
@@ -499,6 +500,21 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
     }
     return output;
   });
+  // One run sends a batch (lib/welcome-reminders.ts), so it has a bulk send's
+  // expiry, and reports what it did like the renewal reminders.
+  await createBulkSendQueue(boss, WELCOME_REMINDERS_QUEUE);
+  await boss.work(WELCOME_REMINDERS_QUEUE, async (jobs): Promise<SendJobOutput | undefined> => {
+    const { runWelcomeReminders } = await import("./welcome-reminders.js");
+    let output: SendJobOutput | undefined;
+    for (const _ of jobs) {
+      const r = await runWelcomeReminders();
+      if (!r.emailLive) continue;
+      const summary = `${r.due} due, ${r.sent} sent, ${r.failed} failed${r.firstError ? ` (${r.firstError})` : ""}`;
+      console.log(`[welcome-reminders] ${summary}`);
+      output = { summary };
+    }
+    return output;
+  });
   for (const kind of SCHEDULED_EMAIL_KINDS.filter((k) => journal || k !== "journal-call")) {
     // An event reminder sends to its whole audience inside the job, so these
     // are bulk-send queues too.
@@ -596,6 +612,8 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
   await boss.schedule(WAITING_LIST_SWEEP_QUEUE, "20 3 * * *");
   // Daily at 08:00 UTC — a civil hour for member-facing reminder emails.
   await boss.schedule(RENEWAL_REMINDERS_QUEUE, "0 8 * * *");
+  // Daily at 10:00 UTC: a civil hour in London, winter and summer.
+  await boss.schedule(WELCOME_REMINDERS_QUEUE, "0 10 * * *");
   // Daily at 09:00 UTC: a civil hour in London, winter and summer.
   await boss.schedule(EVENT_FEEDBACK_QUEUE, dailyCron(FEEDBACK_RUN_UTC));
   // Daily at 07:00 UTC, an hour BEFORE the renewal reminders.

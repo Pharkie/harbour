@@ -735,6 +735,13 @@ async function alreadySentAll(pairs: readonly { memberId: string; kind: string }
   return sent;
 }
 
+/** `alreadySent`'s reading of a row, for a list of them: whether each member and
+ *  kind among `rows` counts as sent. */
+export async function sentAmong(rows: readonly { memberId: string; kind: string }[]): Promise<(r: { memberId: string; kind: string }) => boolean> {
+  const sent = await alreadySentAll(rows);
+  return (r) => sent.has(sentKey(r.memberId, r.kind));
+}
+
 /** The member's sign-in address now, for reading a list-mode stamp. */
 async function signInAddress(memberId: string): Promise<string | null> {
   const [m] = await db.select({ email: members.email }).from(members).where(eq(members.id, memberId));

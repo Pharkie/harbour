@@ -13,6 +13,7 @@ import { assertCan, ServiceError, type Actor } from "./authz.js";
 import { reaches } from "../lib/capabilities.js";
 import { listsArchived, rowFor, type MemberRecord, type PeopleRow } from "../lib/people-list.js";
 import { currentMembershipFirst, liveMembership } from "./membership-check.js";
+import { welcomeFollowUps } from "./welcome-reminders.js";
 import { donatedYearsByPerson, lastAttendedByPerson, newsletterSql, onCommitteeSql, spokeAtByPerson, ukcpRenewedIds } from "./people-facets.js";
 
 // The People list, its search rows and map pins, and the Society's member
@@ -133,7 +134,7 @@ export async function queryPeople(now: Date = new Date()): Promise<MemberRecord[
     .orderBy(members.id, currentMembershipFirst(now));
 
   // The per-person facets, grouped — one query each, no row multiplication.
-  const [spokeAt, donatedYears, lastAttended, ukcpRenewed, practices, firstJoined, memberYears] = await Promise.all([spokeAtByPerson(), donatedYearsByPerson(), lastAttendedByPerson(now), ukcpRenewedIds(now), practicesByPerson(), firstJoinedByMember(), memberYearsByMember(now)]);
+  const [spokeAt, donatedYears, lastAttended, ukcpRenewed, practices, firstJoined, memberYears, welcomes] = await Promise.all([spokeAtByPerson(), donatedYearsByPerson(), lastAttendedByPerson(now), ukcpRenewedIds(now), practicesByPerson(), firstJoinedByMember(), memberYearsByMember(now), welcomeFollowUps()]);
 
   return rows.map((r) => {
     const status = derivePersonStatus({ membershipStatus: r.status, hasTicket: r.hasTicket, cancelAt: r.cancelAt, currentPeriodEnd: r.currentPeriodEnd }, now);
@@ -152,6 +153,7 @@ export async function queryPeople(now: Date = new Date()): Promise<MemberRecord[
       spokeAt: spokeAt.get(r.id) ?? [],
       donatedYears: donatedYears.get(r.id) ?? [],
       onCommittee: r.onCommittee,
+      welcome: welcomes.get(r.id) ?? null,
       newsletter: r.newsletter,
       lastAttended: lastAttended.get(r.id) ?? {},
       ukcpRegistered: r.ukcpRegistered,

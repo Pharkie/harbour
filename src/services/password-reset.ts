@@ -161,6 +161,21 @@ export async function issueWelcomeToken(memberId: string): Promise<string> {
   return `/welcome/${token}`;
 }
 
+/** A fresh welcome link beside whatever the member holds, for a send that ends
+ *  the older ones only once it has gone (`endWelcomeTokens`). */
+export async function addWelcomeToken(tx: Pick<typeof db, "insert">, memberId: string): Promise<{ id: string; token: string }> {
+  const token = randomBytes(32).toString("base64url");
+  const id = tokenId(token);
+  await tx.insert(passwordResetTokens).values({ id, memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE.welcome), purpose: "welcome" });
+  return { id, token };
+}
+
+/** After the email carrying `keptId` was sent, every other link ends, as
+ *  `issueWelcomeToken` ends them. Held back instead, the new one does. */
+export async function endWelcomeTokens(memberId: string, keptId: string, heldBack: boolean): Promise<void> {
+  await db.delete(passwordResetTokens).where(heldBack ? eq(passwordResetTokens.id, keptId) : and(eq(passwordResetTokens.memberId, memberId), ne(passwordResetTokens.id, keptId)));
+}
+
 /** How many unexpired links of one kind a member can hold at once from the public doors. */
 const LIVE_LINKS_MAX = 5;
 

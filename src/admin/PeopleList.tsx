@@ -59,6 +59,7 @@ import {
   type PlaceFilter,
 } from "../lib/people-filter";
 import { UK_CANONICAL } from "../lib/countries";
+import { WELCOME_STATE_LABEL, WELCOME_STATES } from "../lib/welcome-reminders";
 import { NATION_BUCKETS, nationBucketOf } from "../lib/placed-country";
 import { useConfirm } from "./useConfirm";
 import { SortHeader as SortHead } from "./SortHeader";
@@ -191,6 +192,10 @@ const kickerOf = (p: Person, key: SortKey, tiers: MembershipTierOption[]): strin
   }
 };
 
+/** "Welcomed 5 Jan 2027 · reminded 19 Jan 2027, 2 Feb 2027". */
+const welcomeLine = (w: { sentAt: string; remindedAt: string[] }): string =>
+  [`Welcomed ${shortDate(new Date(w.sentAt))}`, ...(w.remindedAt.length ? [`reminded ${w.remindedAt.map((at) => shortDate(new Date(at))).join(", ")}`] : [])].join(" · ");
+
 // System views are seeded in the DB (migration 0043) and fetched like the rest.
 
 /**
@@ -251,6 +256,7 @@ const fkey = (f: Filters) =>
     [...f.attended].sort(),
     f.attended.length ? f.attendedWithin : "",
     [...f.ukcp].sort(),
+    [...f.welcome].sort(),
     f.place ? `${f.place.lat},${f.place.lng},${f.place.radiusMiles ?? ""},${f.place.box ? Object.values(f.place.box).join(",") : ""}` : "",
   ].join("|");
 
@@ -258,7 +264,7 @@ const fkey = (f: Filters) =>
  *  in them, so a view with no tick there carries no key an older reader would
  *  refuse as unknown (lib/people-filter.ts, `filterIsHandled`). */
 const storedFilter = (f: Filters): Partial<Filters> => {
-  const { spokeAt, donated, committee, newsletter, attended, attendedWithin, ukcp, place, ...rest } = f;
+  const { spokeAt, donated, committee, newsletter, attended, attendedWithin, ukcp, welcome, place, ...rest } = f;
   return {
     ...rest,
     ...(place ? { place } : {}),
@@ -266,6 +272,7 @@ const storedFilter = (f: Filters): Partial<Filters> => {
     ...(donated.length ? { donated } : {}),
     ...(committee.length ? { committee } : {}),
     ...(newsletter.length ? { newsletter } : {}),
+    ...(welcome.length ? { welcome } : {}),
     ...(attended.length ? { attended } : {}),
     ...(attended.length && attendedWithin ? { attendedWithin } : {}),
     ...(ukcp.length ? { ukcp } : {}),
@@ -314,6 +321,7 @@ function filtersFromUrl(params: URLSearchParams): Filters {
     attended,
     attendedWithin: attended.length && (ATTENDED_WITHIN as readonly string[]).includes(within) ? within : "",
     ukcp: params.getAll("ukcp").filter((v) => (UKCP_STATUSES as readonly string[]).includes(v)),
+    welcome: params.getAll("welcome").filter((v) => (WELCOME_STATES as readonly string[]).includes(v)),
     q: params.get("q") ?? "",
     place: placeFromUrl(params),
   };
@@ -568,6 +576,7 @@ export function PeopleList({
   const toggleDonated = (v: string) => setFilters((f) => ({ ...f, donated: flip(f.donated, v) }));
   const toggleCommittee = (v: string) => setFilters((f) => ({ ...f, committee: flip(f.committee, v) }));
   const toggleNewsletter = (v: string) => setFilters((f) => ({ ...f, newsletter: flip(f.newsletter, v) }));
+  const toggleWelcome = (v: string) => setFilters((f) => ({ ...f, welcome: flip(f.welcome, v) }));
   // The period belongs to the ticks: it goes when the last one does.
   const toggleAttended = (v: string) =>
     setFilters((f) => {
@@ -862,6 +871,7 @@ export function PeopleList({
         values: filters.attended.length ? [`${filters.attended.map((k) => ATTENDED_KIND_LABEL[k as keyof typeof ATTENDED_KIND_LABEL] ?? k).join(", ")}, ${(ATTENDED_WITHIN_LABEL[filters.attendedWithin] ?? filters.attendedWithin).toLowerCase()}`] : [],
       },
       { label: PERSON_FACET_TITLE.ukcp, values: filters.ukcp.map((v) => UKCP_STATUS_LABEL[v] ?? v) },
+      { label: PERSON_FACET_TITLE.welcome, values: filters.welcome.map((v) => WELCOME_STATE_LABEL[v] ?? v) },
       { label: "Membership tier", values: filters.tiers.map((t) => tierNameForSlug(tiers, t)) },
       { label: "Renewal", values: filters.renewal },
       { label: "Find a therapist", values: filters.directory },
@@ -1245,6 +1255,20 @@ export function PeopleList({
           onToggle: () => toggleUkcp(v),
         }))}
       />}
+      {/* Who was sent the welcome, and whether they have set up. Drawn once
+          somebody has been sent it. */}
+      {shows("welcome") && <FacetGroup
+        title={PERSON_FACET_TITLE.welcome}
+        // A work queue: one person not set up is the interesting number.
+        workQueue
+        items={WELCOME_STATES.map((v) => ({
+          id: v,
+          label: WELCOME_STATE_LABEL[v] ?? v,
+          checked: filters.welcome.includes(v),
+          count: facetCount({ welcome: [v] }, () => true),
+          onToggle: () => toggleWelcome(v),
+        }))}
+      />}
       {shows("renewal") && <FacetGroup
         title="Renewal"
         items={RENEWALS.map((r) => ({
@@ -1592,7 +1616,7 @@ export function PeopleList({
                     )}
                   </>
                 }
-                qualifiers={[p.email ?? "no email", ...(p.member.locality ? [p.member.locality] : [])]}
+                qualifiers={[p.email ?? "no email", ...(p.member.locality ? [p.member.locality] : []), ...(filters.welcome.length && p.member.welcome ? [welcomeLine(p.member.welcome)] : [])]}
                 // 🛑 NO FIGURES ROW FOR SOMEBODY WITH NO MEMBERSHIP. All three
                 // figures are membership facts, so a non-member (a partner
                 // organisation, an event attendee) would get a rule with "— — —"
@@ -1695,6 +1719,9 @@ export function PeopleList({
                           search matched them. */}
                       {p.member.locality && <span className="font-sans"> · {p.member.locality}</span>}
                     </span>
+                    {/* While Welcome email is ticked: when it went, and when
+                        they were reminded. */}
+                    {filters.welcome.length > 0 && p.member.welcome && <span className="block text-ui-xs text-foreground-muted">{welcomeLine(p.member.welcome)}</span>}
                     {/* THE DUE CHIP (design Rev B §30). It sits under the name
                         rather than beside the status tag, because filing state
                         and membership state must never read as two chips side by

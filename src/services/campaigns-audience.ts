@@ -345,7 +345,7 @@ export function notEmailableView(v: { scope: string; name: string; filter: Saved
 export function viewNarrowsNothing(filter: SavedViewFilter): boolean {
   const f = normaliseStoredFilter(filter);
   const narrows =
-    [f.statuses, f.tiers, f.renewal, f.directory, f.countries, f.nations, f.filing, f.approval, f.spokeAt, f.donated, f.committee, f.newsletter, f.attended, f.ukcp].some((xs) => (xs?.length ?? 0) > 0) ||
+    [f.statuses, f.tiers, f.renewal, f.directory, f.countries, f.nations, f.filing, f.approval, f.spokeAt, f.donated, f.committee, f.newsletter, f.attended, f.ukcp, f.welcome].some((xs) => (xs?.length ?? 0) > 0) ||
     Boolean(f.q?.trim()) ||
     (f.categories?.length ?? 0) > 0;
   return !narrows;

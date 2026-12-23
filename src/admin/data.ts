@@ -74,6 +74,8 @@ export interface Member {
   donatedYears: string[];
   onCommittee: boolean;
   newsletter: boolean;
+  /** Sent the welcome: see `MemberRecord.welcome` (lib/people-list.ts). */
+  welcome?: { sentAt: string; remindedAt: string[]; setUp: boolean } | null;
   /** The latest start of an attended event of each kind, and UKCP status —
    *  mirrors MemberRecord. Absent where the role's list does not carry them. */
   lastAttended?: Partial<Record<string, string>>;
