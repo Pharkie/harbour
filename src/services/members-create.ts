@@ -22,7 +22,7 @@ import { STAFF_LISTING_REFUSED, EMAIL_RE } from "./members-update.js";
  * Find a member by email, or create a minimal account (no credential, no
  * membership) — used when a guest purchase settles: the account materialises
  * from the payment so access can attach to it. A journal purchase offers
- * them a password link (purchaseAccessPath). Not an authz surface: internal to
+ * them a password link (sendPurchaseAccessLink). Not an authz surface: internal to
  * settlement flows.
  */
 export async function findOrCreateMemberByEmail(email: string, fullName?: string | null): Promise<{ id: string; created: boolean }> {

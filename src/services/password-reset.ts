@@ -186,8 +186,11 @@ async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome"
     const ofKind = and(eq(passwordResetTokens.memberId, memberId), eq(passwordResetTokens.purpose, purpose))!;
     const live = and(isNull(passwordResetTokens.usedAt), gt(passwordResetTokens.expiresAt, sql`now()`))!;
     if (purpose === "set-password") {
+      // A link they were sent to get in with. Not a `reset`: anybody can ask for
+      // one, or staff copy one, and it lasts an hour. Senders of these two drop
+      // the link when its email does not leave (`discardPasswordLink`).
       const [held] = await tx.select({ id: passwordResetTokens.id }).from(passwordResetTokens)
-        .where(and(eq(passwordResetTokens.memberId, memberId), inArray(passwordResetTokens.purpose, PASSWORD_PURPOSES), live)).limit(1);
+        .where(and(eq(passwordResetTokens.memberId, memberId), inArray(passwordResetTokens.purpose, ["welcome", "set-password"]), live)).limit(1);
       if (held) return null;
     }
     await tx.delete(passwordResetTokens).where(and(ofKind, not(live)));
@@ -199,10 +202,27 @@ async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome"
   });
 }
 
-/** A journal purchase offers account access when the buyer has no working way to sign in. */
-export async function purchaseAccessPath(memberId: string): Promise<string | null> {
+/** End the one link at `path` (`/reset-password/<token>`, `/welcome/<token>`): its email did not leave. */
+export async function discardPasswordLink(path: string): Promise<void> {
+  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, tokenId(path.slice(path.lastIndexOf("/") + 1))));
+}
+
+/**
+ * A journal purchase emails a password link to a buyer who has no password and
+ * holds no link already sent to them. A link whose email did not leave is
+ * dropped, so their next purchase sends one.
+ */
+export async function sendPurchaseAccessLink(memberId: string, email: string, opts: { baseUrl: string }): Promise<void> {
   const token = await addPublicLinkToken(memberId, "set-password");
-  return token ? `/reset-password/${token}` : null;
+  if (!token) return;
+  const path = `/reset-password/${token}`;
+  let left = false;
+  try {
+    const { result } = await sendSystemEmail("purchase-access", email, { ctaUrl: `${opts.baseUrl}${path}` });
+    left = result.ok && result.withheld !== true;
+  } finally {
+    if (!left) await discardPasswordLink(path);
+  }
 }
 
 /**
@@ -433,6 +453,8 @@ export async function resendWelcome(memberId: string, opts: { baseUrl: string })
     ctaUrl: `${opts.baseUrl}${path}`,
     needsTwoFactor: await mustSetUpTwoFactor(m.id),
   });
+  // `error` is a send tried and refused; with email off nothing was tried.
+  if (!result.ok && result.reason === "error") await discardPasswordLink(path);
   return result.ok;
 }
 

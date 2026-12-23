@@ -315,12 +315,8 @@ async function applySettleContribution(s: Extract<Settlement, { kind: "settle_co
     }
 
     if (invite) {
-      const { purchaseAccessPath } = await import("./password-reset.js");
-      const path = await purchaseAccessPath(invite.memberId);
-      if (path) {
-        const { sendSystemEmail } = await import("./system-emails.js");
-        await sendSystemEmail("purchase-access", invite.email, { ctaUrl: `${baseUrl()}${path}` });
-      }
+      const { sendPurchaseAccessLink } = await import("./password-reset.js");
+      await sendPurchaseAccessLink(invite.memberId, invite.email, { baseUrl: baseUrl() });
     }
 
     // A signed-out donor's Gift Aid declaration names the same person the

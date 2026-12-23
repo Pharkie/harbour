@@ -38,6 +38,10 @@ export async function sendMembershipWelcome(memberId: string | null): Promise<vo
     // staff, and the link opens the account. It keeps the account's address.
     const body = account.setsPassword ? text.replaceAll(ctaUrl, `${baseUrl()}/account`) : text;
     if (result.ok) await db.insert(memberCommunications).values({ memberId, channel: "email", kind: "membership-welcome", subject, body, sentBy: "system" });
+    else if (account.setsPassword && result.reason === "error") {
+      const { discardPasswordLink } = await import("./password-reset.js");
+      await discardPasswordLink(account.path);
+    }
   } catch {
     // Welcome is best-effort; never fail the webhook over it.
   }

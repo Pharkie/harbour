@@ -7,7 +7,7 @@ import { nameOf } from "../lib/member-name.js";
 import { isOnboardingStep, type OnboardingStepKey } from "../lib/onboarding-steps.js";
 import { isEmailConfigured } from "./email.js";
 import { renewalCycleEnd } from "./member-wizard.js";
-import { issueWelcomeToken } from "./password-reset.js";
+import { discardPasswordLink, issueWelcomeToken } from "./password-reset.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
 import { alreadySent, deliverReminder } from "./renewal-reminders.js";
 
@@ -188,6 +188,7 @@ export async function runWelcomeSend(opts: WelcomeWaveOptions = {}): Promise<Wel
       await markInvited(c.memberId);
       sent += 1;
     } else {
+      await discardPasswordLink(path);
       // A human is watching this one run (scripts/ops/send-welcome.ts), so the
       // reason belongs on their terminal rather than in a per-kind summary.
       console.error(`[welcome] ${c.email}: ${outcome.error}`);

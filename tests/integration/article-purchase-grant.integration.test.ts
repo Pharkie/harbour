@@ -23,6 +23,8 @@ import { getTestDb, grantRoles, resetDb, testDbAvailable } from "./helpers.js";
 
 const sessionsById = new Map<string, Record<string, unknown>>();
 const sent: { to: string | string[]; text?: string; html?: string }[] = [];
+/** What the next sends answer instead of leaving. */
+let refusal: { ok: false; reason: "error"; detail?: string } | { ok: true; id: string; withheld: true } | null = null;
 
 vi.mock("stripe", () => {
   class FakeStripe {
@@ -48,6 +50,7 @@ vi.mock("../../src/services/email.js", async (importActual) => {
     ...actual,
     isEmailConfigured: () => true,
     sendEmail: async (msg: { to: string | string[]; text?: string; html?: string }) => {
+      if (refusal) return refusal;
       sent.push(msg);
       return { ok: true, id: `ses_${sent.length}` };
     },
@@ -118,6 +121,7 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
     await resetDb();
     sessionsById.clear();
     sent.length = 0;
+    refusal = null;
     const published = new Date(Date.now() - 86_400_000);
     const [issue] = await db.insert(schema.journalIssues).values({ volume: 37, number: 2, title: "Existential Analysis", slug: "ea-37-2", publishedAt: published }).returning();
     const [other] = await db.insert(schema.journalIssues).values({ volume: 36, number: 1, title: "Existential Analysis", slug: "ea-36-1", publishedAt: published }).returning();
@@ -244,6 +248,55 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
     const links = await db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, owner));
     expect(links.map((l) => l.purpose)).toEqual(["set-password"]);
     expect(sent.filter((m) => [m.to].flat().includes(email) && /\/reset-password\//.test(`${m.text ?? ""}${m.html ?? ""}`))).toHaveLength(1);
+  });
+
+  const accessEmails = () => sent.filter((m) => /\/reset-password\//.test(`${m.text ?? ""}${m.html ?? ""}`));
+  const linksOf = (memberId: string) => db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, memberId));
+  const buys = async (email: string, what: "article" | "issue" = "article") => openSuccessPage((await paidGuest(email, what)).sessionId);
+
+  it.each([
+    ["fails", { ok: false, reason: "error" }],
+    ["is withheld", { ok: true, id: "held", withheld: true }],
+    ["is refused by the do-not-email list", { ok: false, reason: "error", detail: "on the do-not-email list" }],
+  ] as const)("a purchase email that %s leaves no link behind, so the next purchase sends one", async (_how, answer) => {
+    const owner = await existing("unlucky@example.org");
+    refusal = answer;
+    await buys("unlucky@example.org");
+    expect(await linksOf(owner)).toHaveLength(0);
+
+    refusal = null;
+    await buys("unlucky@example.org", "issue");
+    expect(accessEmails()).toHaveLength(1);
+    expect(await linksOf(owner)).toHaveLength(1);
+  });
+
+  it("a second purchase sends no second link while the first is live, and does once it has expired", async () => {
+    const owner = await existing("twice@example.org");
+    await buys("twice@example.org");
+    await buys("twice@example.org", "issue");
+    expect(accessEmails()).toHaveLength(1);
+
+    await db.update(schema.passwordResetTokens).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(schema.passwordResetTokens.memberId, owner));
+    await db.delete(schema.contributions);
+    await buys("twice@example.org");
+    expect(accessEmails()).toHaveLength(2);
+    expect(await linksOf(owner)).toHaveLength(1);
+  });
+
+  it("two purchases settling at once give one link and one email", async () => {
+    const owner = await existing("both-at-once@example.org");
+    const [a, b] = [await paidGuest("both-at-once@example.org"), await paidGuest("both-at-once@example.org", "issue")];
+    await Promise.all([openSuccessPage(a.sessionId), openSuccessPage(b.sessionId)]);
+    expect(accessEmails()).toHaveLength(1);
+    expect(await linksOf(owner)).toHaveLength(1);
+  });
+
+  it.each(["verify", "reset"] as const)("a live %s link alone does not stop the purchase email, and keeps working", async (purpose) => {
+    const owner = await existing("other-link@example.org");
+    await db.insert(schema.passwordResetTokens).values({ id: "other-link", memberId: owner, purpose, expiresAt: new Date(Date.now() + 3_600_000) });
+    await buys("other-link@example.org");
+    expect(accessEmails()).toHaveLength(1);
+    expect((await linksOf(owner)).map((l) => l.purpose).sort()).toEqual([purpose, "set-password"].sort());
   });
 
   it("a staff member's email: no session, whatever the role", async () => {
