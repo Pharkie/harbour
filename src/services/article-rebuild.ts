@@ -534,9 +534,14 @@ async function nextRebuildStage(paths: { post: string; jats: string; galley: str
 }
 
 /** What the rebuild produced, checked against what is there now. */
-export async function articleRebuildPlan(actor: Actor, articleId: string): Promise<RebuildPlan | null> {
+export async function articleRebuildPlan(
+  actor: Actor,
+  articleId: string,
+  /** A key's read: this build, and no stage of it is started. */
+  readOnly?: { build: NonNullable<Awaited<ReturnType<typeof liveRebuildFor>>> },
+): Promise<RebuildPlan | null> {
   assertSection(actor, "journal", "write");
-  const build = await activeRebuildFor(actor, articleId);
+  const build = readOnly?.build ?? (await activeRebuildFor(actor, articleId));
   if (!build) throw new ServiceError("not_found", "There is no rebuild in progress for this article.");
   const target = await rebuildTarget(actor, articleId);
   const paths = await artefactPaths(build, target);
@@ -561,7 +566,7 @@ export async function articleRebuildPlan(actor: Actor, articleId: string): Promi
   // runs gets a 409), so each poll of this route advances the chain by one.
   const stage = await nextRebuildStage(paths);
   if (stage) {
-    if (build.status !== "building" || build.stage !== stage) {
+    if (!readOnly && (build.status !== "building" || build.stage !== stage)) {
       await markBuilding(build.id, stage);
       await startStage(build.id, stage).catch(() => {});
     }

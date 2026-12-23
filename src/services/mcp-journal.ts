@@ -35,7 +35,7 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
   server.registerTool(
     "journal_build",
     {
-      description: `A PDF build from upload_journal_pdf, with what its screen shows before publishing: with article_id, that article's new PDF (checks, refusals, before and after counts, what was read off it, renditions it would overwrite); without, the latest whole-issue build (status, contents, log, then its plan, warnings and findings). Call again while it is still working: reading carries the build on, as the open screen does. Answers what is left to do and harbour_link, the page where a person does it: publishing is theirs. Text comes back as {"${UNTRUSTED}": ...}.`,
+      description: `A PDF build from upload_journal_pdf, with what its screen shows before publishing: with article_id, that article's new PDF (checks, refusals, before and after counts, what was read off it, renditions it would overwrite); without, the latest whole-issue build (status, contents, log, then its plan, warnings and findings). Reading starts nothing and changes nothing: when a stage is still to run it says so, and opening the page carries it on. Answers what is left to do and harbour_link, the page where a person does it: publishing is theirs. Text comes back as {"${UNTRUSTED}": ...}.`,
       annotations: READ_ONLY,
       inputSchema: { article_id: uuid.optional() },
     },

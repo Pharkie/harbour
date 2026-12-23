@@ -2,15 +2,17 @@ import { join } from "node:path";
 
 import { issueUploadFindings } from "./journal-upload-checks.js";
 import { readIssueFolder } from "./journal-import.js";
-import { getIssueBuild, recordStageResult, type BuildStage, type IssueBuild } from "./journal-issue-build.js";
+import { getIssueBuild, recordStageResult, statusAfter, type BuildStage, type IssueBuild } from "./journal-issue-build.js";
 import { buildStatus, buildWorkDir, isPipelineConfigured, readToc } from "./pipeline-client.js";
 import type { Actor } from "./authz.js";
 
 // AN ISSUE BUILD AS ITS SCREEN READS IT, for the screen's routes and for a
 // key's `journal_build` tool alike, so both are told the same things.
 
-/** The build brought up to date with the pipeline, and its contents. */
-export async function issueBuildState(actor: Actor, id: string): Promise<{ build: IssueBuild; toc: unknown }> {
+/** The build brought up to date with the pipeline, and its contents. With
+ *  `record` false (a key's read) the answer is brought up to date and the
+ *  build's row is left alone. */
+export async function issueBuildState(actor: Actor, id: string, { record = true } = {}): Promise<{ build: IssueBuild; toc: unknown }> {
   let build = await getIssueBuild(actor, id);
 
   let toc: unknown = null;
@@ -29,12 +31,11 @@ export async function issueBuildState(actor: Actor, id: string): Promise<{ build
 
       for (const [stage, result] of stages) {
         if (new Date(result.finishedAt!).getTime() <= build.updatedAt.getTime()) continue;
-        build = await recordStageResult(id, stage as BuildStage, {
-          ok: result.state === "ok",
-          log: result.log ?? "",
-          error: result.state === "ok" ? null : `The ${stage} stage failed.`,
-          volume: status.volume ?? null,
-        });
+        const ok = result.state === "ok";
+        const done = { log: result.log ?? "", error: ok ? null : `The ${stage} stage failed.`, volume: status.volume ?? null };
+        build = record
+          ? await recordStageResult(id, stage as BuildStage, { ok, ...done })
+          : { ...build, stage: stage as BuildStage, status: statusAfter(stage as BuildStage, ok), log: `${build.log ?? ""}\n${done.log}`, error: done.error, volume: done.volume ?? build.volume };
       }
       toc = await readToc(id);
     } catch {
@@ -49,10 +50,11 @@ export async function issueBuildState(actor: Actor, id: string): Promise<{ build
 
 /** The dry run: the plan and every warning, before anything is written. Null
  *  while the contents have not been read. */
-export async function issueBuildPlan(actor: Actor, id: string) {
+export async function issueBuildPlan(actor: Actor, id: string, readVolume?: string | null) {
   const build = await getIssueBuild(actor, id);
-  if (!build.volume) return null;
-  const plan = await readIssueFolder(join(buildWorkDir(build.id), "output", build.volume));
+  const volume = readVolume ?? build.volume;
+  if (!volume) return null;
+  const plan = await readIssueFolder(join(buildWorkDir(build.id), "output", volume));
   // The integrity sweep's per-article checks, as candidates beside the warnings.
   const findings = await issueUploadFindings(plan);
   return {
