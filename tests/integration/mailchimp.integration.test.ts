@@ -420,8 +420,9 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     const AUDIENCE = "offline-refusals";
     const EMAIL = "them@example.com";
     let held: string[];
+    let heldAs = "subscribed";
     const provider = vi.fn(async (url: string, init: RequestInit): Promise<Response> => {
-      if (!init.method && url.includes("/members?")) return Response.json({ members: held.map((email_address) => ({ email_address, status: "subscribed" })), total_items: held.length });
+      if (!init.method && url.includes("/members?")) return Response.json({ members: held.map((email_address) => ({ email_address, status: heldAs })), total_items: held.length });
       if (!init.method && url.includes("/lists?")) return Response.json({ lists: [{ stats: { member_count: 0, unsubscribe_count: 0 } }], total_items: 1 });
       if (!init.method) return Response.json({ name: "Test", stats: { member_count: held.length, unsubscribe_count: 0, cleaned_count: 0 } });
       return new Response(null, { status: 204 });
@@ -430,6 +431,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
 
     beforeEach(async () => {
       held = [EMAIL];
+      heldAs = "subscribed";
       provider.mockClear();
       vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
       vi.stubGlobal("fetch", provider);
@@ -501,6 +503,17 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       expect((await ext.extensionStatus("mailchimp"))?.lastError).toContain(`would archive ${count} Mailchimp contacts`);
 
       expect((await sync.syncMailchimpAudience({ confirmedBulkArchive: true })).archived).toBe(count);
+      // Once archived they no longer count, however many Mailchimp still lists.
+      heldAs = "archived";
+      expect((await sync.syncMailchimpAudience()).archived).toBe(count);
+    });
+
+    it("leaves what the nightly import brings in to the sweep, so the limit counts it", async () => {
+      heldAs = "unsubscribed";
+      await db.insert(schema.members).values({ email: EMAIL, firstName: "Test", lastName: "Person", marketingOptIn: true });
+      await sync.reconcileMailchimpOptOuts(AUDIENCE, { commit: true });
+      expect(await db.select().from(schema.memberEmailPrefs)).toHaveLength(1);
+      expect(archived()).toBe(0);
     });
 
     it("turning only Newsletter off archives at once, and turning it back on puts them back", async () => {

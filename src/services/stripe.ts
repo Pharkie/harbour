@@ -417,6 +417,8 @@ export async function createMembershipCheckout(args: {
   successUrl: string;
   cancelUrl: string;
   rejoin?: { marketingOptIn: boolean };
+  /** The box of a signed-out join on any other record, recorded once paid. */
+  joinMarketing?: boolean;
   /** Handed the Session's id once Stripe has opened it, for the caller to
    *  remember (`startJoin`, so a second press can close it). */
   onOpened?: (sessionId: string) => Promise<void> | void;
@@ -453,6 +455,7 @@ export async function createMembershipCheckout(args: {
     owedCurrency: tier.currency,
     ...(args.joinAttemptId ? { joinAttemptId: args.joinAttemptId } : {}),
     ...(args.rejoin ? { rejoinMemberId: args.memberId, rejoinMarketingOptIn: args.rejoin.marketingOptIn ? "1" : "0" } : {}),
+    ...(args.joinMarketing !== undefined ? { joinMarketingOptIn: args.joinMarketing ? "1" : "0" } : {}),
   };
   const open = (customer: string | null) =>
     openCheckoutSession(

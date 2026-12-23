@@ -38,6 +38,10 @@ export const ESSENTIAL_EMAILS_ALWAYS_SEND =
 export const WIZARD_ESSENTIAL_EMAILS_NOTE =
   "While you’re a member, platform emails such as renewals, receipts and password resets will always reach you, whatever you choose above.";
 
+/** The consent source of an imported unsubscribe Mailchimp gave no date for: its
+ *  `unsubscribed_at` is the import's time, so it never beats a dated yes. */
+export const SOURCE_UNDATED_UNSUBSCRIBE = "import:mailchimp-unsubscribed-undated";
+
 export type EmailCategory = "newsletter" | "noticeboard" | "announcements" | "ad-hoc" | "event-reminders" | "journal";
 
 export type EmailCategoryDef = {

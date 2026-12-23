@@ -123,8 +123,8 @@ describe.skipIf(!hasDb)("signing in after a signed-out join (integration)", () =
   it.each([false, true])("records the marketing box as the joiner left it (ticked: %s)", async (marketingOptIn) => {
     await membership.startJoin(null, { tierSlug: "uk-member", firstName: "Imogen", lastName: "Ashworth", email: ADDRESS, marketingOptIn }, { baseUrl: BASE });
     const m = await memberOf();
-    // A box left empty is a recorded no, not somebody never asked.
-    expect([m.marketingOptIn, m.unsubscribedAt === null]).toEqual([marketingOptIn, marketingOptIn]);
+    // An empty box is recorded as a no only once paid (contact-join).
+    expect([m.marketingOptIn, m.unsubscribedAt]).toEqual([marketingOptIn, null]);
   });
 
   it("🛑 a join nobody pays for leaves no way to sign in", async () => {

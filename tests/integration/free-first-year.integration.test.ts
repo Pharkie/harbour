@@ -259,6 +259,18 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
     expect(await membership.isFirstTimeMember(m!.id)).toBe(true);
   });
 
+  it("records a contact's marketing box on the confirmed link, a fresh one included, and not before", async () => {
+    const [c] = await db.insert(schema.members).values({ email: "quiet@example.org", firstName: "Ada", lastName: "Bell", filingState: "contact", marketingOptIn: false }).returning();
+    const optedIn = async () => (await db.select().from(schema.members).where(eq(schema.members.id, c!.id)))[0]!.marketingOptIn;
+    const res = await membership.startJoin(null, { ...joinInput("quiet@example.org", "student"), marketingOptIn: true }, OPTS);
+    if (!res.ok) throw new Error(res.reason);
+    expect(await optedIn()).toBe(false);
+
+    const fresh = await freeYear.resendVerify(c!.id, { ...OPTS, spentToken: tokenOf(res.verifyPath!) });
+    await freeYear.verifyEmailToken(tokenOf(fresh!));
+    expect(await optedIn()).toBe(true);
+  });
+
   it("confirms the address without making anybody a member, and puts them in the queue", async () => {
     const res = await apply("confirming@example.org");
     const at = new Date("2026-10-04T08:00:00Z");

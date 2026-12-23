@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, ne, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { members, memberEmailPrefs } from "../db/schema/index.js";
@@ -138,16 +138,17 @@ export async function setRejoinMarketing(memberId: string, optIn: boolean): Prom
 }
 
 /**
- * The join form's box, for somebody already on file (only a signed-out joiner is
- * shown it): recorded as for a new joiner, a tick as consent and an empty box as
- * a no. It never overturns a yes or a no already recorded, since the form proves
- * nothing about who typed the address.
+ * A signed-out joiner's marketing box, recorded only once the payment or the
+ * emailed link has proved it: a tick as consent, an empty box as a no. It never
+ * overturns a yes or a no already recorded.
  */
 export async function setJoinMarketing(memberId: string, optIn: boolean, now: Date): Promise<void> {
-  await db
+  const written = await db
     .update(members)
-    .set(optIn ? { marketingOptIn: true, marketingOptInAt: now, marketingOptInSource: "join:existing-record" } : { unsubscribedAt: now })
-    .where(and(eq(members.id, memberId), eq(members.marketingOptIn, false), isNull(members.unsubscribedAt)));
+    .set(optIn ? { marketingOptIn: true, marketingOptInAt: now, marketingOptInSource: "join" } : { unsubscribedAt: now })
+    .where(and(eq(members.id, memberId), isNull(members.deletedAt), ne(members.filingState, "archived"), eq(members.marketingOptIn, false), isNull(members.unsubscribedAt)))
+    .returning({ id: members.id });
+  if (written.length > 0) await mirrorConsent(memberId);
 }
 
 /** The public newsletter form, once confirmed, turns the Newsletter switch back on. */
@@ -286,11 +287,11 @@ export async function setMarketingByMember(memberId: string, optIn: boolean, cat
 /** Opt a member out of ONE category (a category-scoped unsubscribe link). The
  *  caller must have verified the HMAC token. Idempotent; returns the member's
  *  first name for the confirmation page. */
-export async function optOutCategory(memberId: string, category: EmailCategory): Promise<{ ok: boolean; name?: string }> {
+export async function optOutCategory(memberId: string, category: EmailCategory, opts: { mirror?: boolean } = {}): Promise<{ ok: boolean; name?: string }> {
   const [m] = await db.select({ first: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m) return { ok: false };
   await applyPref(memberId, category, false);
-  await mirrorConsent(memberId);
+  if (opts.mirror !== false) await mirrorConsent(memberId);
   return { ok: true, name: m.first };
 }
 

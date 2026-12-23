@@ -355,6 +355,10 @@ async function refusedAddresses(): Promise<Set<string>> {
   return new Set(rows.map(({ email }) => normalEmail(email)));
 }
 
+/** The addresses of a listing that are not already archived. */
+const unarchived = (contacts: { email: string; status: string }[]): Set<string> =>
+  new Set(contacts.filter((c) => c.status !== "archived").map((c) => normalEmail(c.email)));
+
 /** Every address the rule says must go. */
 async function addressesToArchive(): Promise<string[]> {
   const due: string[] = [];
@@ -364,10 +368,10 @@ async function addressesToArchive(): Promise<string[]> {
 
 async function archiveRefusals(audienceId: string, confirmed: boolean | undefined): Promise<{ archived: number; failed: number; refused?: string }> {
   const due = await addressesToArchive();
-  // The breaker counts those in the audience, as the preview does; without a
-  // list of it, every one of them.
+  // The breaker counts those still in the audience, as the preview does;
+  // without a list of it, every one of them.
   const listed = await listAudienceEmails(audienceId);
-  const present = listed.ok ? new Set(listed.contacts.map((c) => normalEmail(c.email))) : null;
+  const present = listed.ok ? unarchived(listed.contacts) : null;
   const held = present ? due.filter((email) => present.has(email)).length : due.length;
   if (!confirmed && held > MAX_UNCONFIRMED_ARCHIVES) {
     return { archived: 0, failed: 0, refused: `Refused: would archive ${held} Mailchimp contacts (limit ${MAX_UNCONFIRMED_ARCHIVES} without confirmation). Nobody was archived.` };
@@ -789,7 +793,8 @@ export async function previewMailchimpSync(audienceIdOverride?: string): Promise
   }
 
   // The real sync's rule, for those actually in the audience.
-  const wouldArchive = (await addressesToArchive()).filter((email) => present.has(email)).length;
+  const inAudience = unarchived(existing.contacts);
+  const wouldArchive = (await addressesToArchive()).filter((email) => inAudience.has(email)).length;
 
   const wouldAdd = [...reachable].filter((email) => !present.has(email)).length;
   return {
@@ -866,7 +871,8 @@ export async function reconcileMailchimpOptOuts(audienceId: string, opts: { comm
           .values({ email: r.email, reason: "bounce", detail: `${MAILCHIMP_CLEANED} (historical, imported at reconciliation)` })
           .onConflictDoNothing();
       } else {
-        await optOutCategory(person.id, "newsletter");
+        // Not archived here: the sync's sweep does that, under its limit.
+        await optOutCategory(person.id, "newsletter", { mirror: false });
       }
     }
   }

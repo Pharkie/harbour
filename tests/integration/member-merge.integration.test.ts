@@ -104,6 +104,15 @@ describe.skipIf(!hasDb)("member merge (integration)", () => {
   // the re-point list, so the merged record's bookings, and the CPD attendance
   // they carry, stayed on a deleted record: the survivor's certificate for a
   // day they were in the room was simply gone.
+  it("lets an imported unsubscribe with no date of its own bind nobody who said yes on a date", async () => {
+    const yes = new Date("2026-03-01T00:00:00Z");
+    const [keep] = await db.insert(schema.members).values({ email: "yes@example.com", firstName: "Sam", lastName: "Jones", marketingOptIn: true, marketingOptInAt: yes }).returning();
+    const [gone] = await db.insert(schema.members).values({ email: "undated@example.com", firstName: "Sam", lastName: "Jones", marketingOptIn: false, marketingOptInSource: "import:mailchimp-unsubscribed-undated", unsubscribedAt: new Date() }).returning();
+    await svc.mergeMembers(admin, keep!.id, gone!.id);
+    const [after] = await db.select().from(schema.members).where(eq(schema.members.id, keep!.id));
+    expect(after).toMatchObject({ marketingOptIn: true, unsubscribedAt: null });
+  });
+
   it("moves the merged record's places at events, and the CPD they carry", async () => {
     const cpd = await import("../../src/services/cpd-certificates.js");
     const [keep] = await db.insert(schema.members).values({ email: "keep3@example.com", firstName: "Ana", lastName: "Seat" }).returning();

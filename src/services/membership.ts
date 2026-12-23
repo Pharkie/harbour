@@ -489,6 +489,10 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
     }
   }
 
+  // The marketing box, drawn only signed out (join.astro). A rejoin carries its
+  // own (`rejoin` below).
+  const joinMarketing = !actor?.id && !rejoin ? (input.marketingOptIn ?? false) : undefined;
+
   // ── Does this join owe money? ──────────────────────────────────────────────
   //
   // 🛑 THE FREE YEAR IS FOR A FIRST-TIME MEMBER ONLY (decision 5), or a lapsed
@@ -600,6 +604,9 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
         opened.sessionId = id;
       },
       ...(rejoin ? { rejoin: { marketingOptIn: input.marketingOptIn ?? false } } : {}),
+      // Any other signed-out join carries the box to the payment: nothing is
+      // recorded against an address nobody has proved.
+      ...(joinMarketing !== undefined ? { joinMarketing } : {}),
     });
     // 🛑 EVERY REFUSAL, NOT ONLY THE STRIPE ONE. The others (the tier row
     // vanishing between two reads, a Session with no URL) are races, and each
@@ -654,11 +661,6 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
     });
     if (!memberId) return { ok: false, reason: "email_taken" };
   } else {
-    // The marketing box, shown only signed out (join.astro).
-    if (!actor?.id && !rejoin) {
-      const { setJoinMarketing } = await import("./email-prefs.js");
-      await setJoinMarketing(memberId, input.marketingOptIn ?? false, now);
-    }
     if (!rejoin && (!contact || freeJoin)) {
       // A signed-in member starting or renewing, somebody resuming an abandoned
       // join, or a contact applying for a free year. Either way the account
@@ -686,7 +688,7 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
   if (freeJoin) {
     const { issueVerifyLink, notifyStaffIfQueued } = await import("./free-year.js");
     const firstName = createNew?.firstName ?? (await firstNameOf(memberId));
-    const { path } = await issueVerifyLink({ memberId, email, firstName, tierName: tier.name }, { baseUrl: opts.baseUrl }, now);
+    const { path } = await issueVerifyLink({ memberId, email, firstName, tierName: tier.name, ...(joinMarketing !== undefined ? { joinMarketing } : {}) }, { baseUrl: opts.baseUrl }, now);
     // 🛑 An applicant whose address is ALREADY confirmed (a declined applicant
     // re-applying) is in the queue the moment this row is written, with no link
     // left to click, so the office is notified here. A no-op for everybody
@@ -955,11 +957,10 @@ async function createJoiner(args: {
       // Marketing consent is explicit opt-in for self-serve joiners (the column
       // defaults true for migrated established members; a new joiner gets exactly
       // what they ticked — PECR/GDPR: no pre-ticked consent). A box left empty
-      // is a recorded no (`unsubscribedAt`, as a rejoin records it), which
-      // tells it from somebody never asked.
+      // is recorded as a no only once paid or confirmed (`setJoinMarketing`).
       const [created] = await tx
         .insert(members)
-        .values({ id: args.id, email, firstName, lastName, slug, marketingOptIn: args.marketingOptIn, unsubscribedAt: args.marketingOptIn ? null : now, membershipCheckoutSessionId: args.checkoutSessionId })
+        .values({ id: args.id, email, firstName, lastName, slug, marketingOptIn: args.marketingOptIn, membershipCheckoutSessionId: args.checkoutSessionId })
         .returning({ id: members.id });
       const id = created!.id;
       await tx.insert(memberships).values({

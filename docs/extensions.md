@@ -255,12 +255,18 @@ office.
 - Somebody who has **said no** is **archived** in Mailchimp (not deleted —
   deletion is permanent and loses their unsubscribe history). No means: a recorded
   unsubscribe, the Newsletter switch off, an archived record, an address on the
-  failed list, or a join form with the box left empty.
+  failed list, or a join form with the box left empty once that join is paid for or
+  its address confirmed.
 - Somebody **never asked** (staff-added, a speaker, an event booker, an imported
   person the old site held no answer for) is left as Mailchimp has them. A
   Mailchimp signup is not copied into Harbour as consent.
-- A run that would archive more than 50 contacts archives nobody and says so
-  until a person runs it with `confirmedBulkArchive`.
+- A signed-out join writes its marketing box to nobody until the payment or the
+  emailed link proves it, and never over an answer already recorded.
+- A run that would archive more than 50 contacts archives nobody and says so,
+  every night, until a person confirms it:
+  `bun -e 'const m=await import("./src/services/mailchimp-sync.ts"); console.log(await m.syncMailchimpAudience({ confirmedBulkArchive: true }))'`.
+  Opt-outs the nightly import brings in are archived by that same run, so they
+  count; somebody's own opt-out goes through at once and does not.
 
 ## 🛑 The webhook NEVER changes a sign-in email
 
