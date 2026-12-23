@@ -8,7 +8,7 @@ import { assertEventAccess, assertEventsChange } from "./event-access.js";
 import { ServiceError } from "./authz.js";
 import { downscaleImage, type Downscaled } from "./image.js";
 import { getObject } from "./storage.js";
-import { binnedPhoto, dropBinnedPhoto, swapPhoto } from "./photo-bin.js";
+import { binnedPhoto, dropBinnedPhoto, isInBin, swapPhoto } from "./photo-bin.js";
 import { recordAudit } from "./audit.js";
 import { MAX_PHOTO_BYTES, PHOTO_TYPES } from "./members-photo.js";
 
@@ -148,6 +148,8 @@ export async function removeSpeakerPhoto(actor: Actor, memberId: string, opts: {
 export async function restoreSpeakerPhoto(actor: Actor, memberId: string, binId: string): Promise<"restored" | "gone" | "storage"> {
   assertEventsChange(actor);
   if (!UUID_RE.test(memberId) || !UUID_RE.test(binId)) return "gone";
+  // Nothing to put back is said before the person is asked about, as a removal is.
+  if (!(await isInBin(memberId, binId))) return "gone";
   await assertMayChangePhoto(actor, memberId);
   return db.transaction(async (tx) => {
     const [current] = await tx.select(HELD).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt))).for("update");

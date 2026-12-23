@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 
-import type { DbOrTx } from "../db/client.js";
+import { db, type DbOrTx } from "../db/client.js";
 import { members, siteFilesBin } from "../db/schema/index.js";
 import type { Actor } from "./authz.js";
 import { deleteObject, putObject, readObject } from "./storage.js";
@@ -117,6 +117,11 @@ export async function dropBinnedPhoto(tx: DbOrTx, binId: string, key: string): P
   if (!(await deleteObject(key, { everywhere: true }))) return false;
   await tx.delete(siteFilesBin).where(eq(siteFilesBin.id, binId));
   return true;
+}
+
+export async function isInBin(memberId: string, binId: string): Promise<boolean> {
+  const [row] = await db.select({ id: siteFilesBin.id }).from(siteFilesBin).where(and(eq(siteFilesBin.id, binId), sql`${siteFilesBin.row} ->> 'photoOf' = ${memberId}`)).limit(1);
+  return Boolean(row);
 }
 
 /** For erasure: every binned photo of these records. */
