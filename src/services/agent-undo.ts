@@ -336,8 +336,9 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
   }),
 
   // The screens' uploads, each taken back the way the screen takes it off.
-  // A photo is only ever added where there was none, so Undo removes it, and
-  // its file with it, as Remove does on the screen.
+  // A photo added where there was none: Undo removes it, as Remove does on the
+  // screen. One replaced or removed comes back out of the bin
+  // (services/photo-bin.ts).
   add_person_photo: {
     before: async (_actor, args) => (typeof args.person_id === "string" ? { kind: "photo", id: args.person_id, photo: args.kind } : null),
     after: async (_actor, _args, _out, plan) => {
@@ -348,6 +349,29 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
       if ((await storedPhoto(plan.id as string, plan.photo)) !== plan.stored) throw changedSince("The photo");
       const remove = plan.photo === "speaker" ? (await import("./speaker-photo.js")).removeSpeakerPhoto : (await import("./members-photo.js")).removeMemberPhoto;
       if ((await remove(actor, plan.id as string)) !== "removed") throw new ServiceError("invalid", "The photo couldn't be removed. Try again.");
+    },
+  },
+  replace_person_photo: {
+    before: async (_actor, args) => (typeof args.person_id === "string" ? { kind: "photo_replaced", id: args.person_id, photo: args.kind } : null),
+    after: async (_actor, _args, out, plan) => {
+      const binId = (out as { old_photo_in_bin?: { id?: unknown } | null } | null)?.old_photo_in_bin?.id;
+      const stored = await storedPhoto(plan.id as string, plan.photo);
+      return typeof binId === "string" && stored ? { ...plan, stored, binId } : null;
+    },
+    undo: async (actor, plan) => {
+      if ((await storedPhoto(plan.id as string, plan.photo)) !== plan.stored) throw changedSince("The photo");
+      await restorePhoto(actor, plan);
+    },
+  },
+  remove_person_photo: {
+    before: async (_actor, args) => (typeof args.person_id === "string" ? { kind: "photo_removed", id: args.person_id, photo: args.kind } : null),
+    after: async (_actor, _args, out, plan) => {
+      const binId = (out as { old_photo_in_bin?: { id?: unknown } | null } | null)?.old_photo_in_bin?.id;
+      return typeof binId === "string" ? { ...plan, binId } : null;
+    },
+    undo: async (actor, plan) => {
+      if ((await storedPhoto(plan.id as string, plan.photo)) !== null) throw changedSince("The photo");
+      await restorePhoto(actor, plan);
     },
   },
   // A picture goes back to the one before it; the one uploaded stays in the
@@ -587,6 +611,13 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
 
 /** A hash of the photo a person has now, of one kind; null when they have none.
  *  By its bytes: a photo replaced since keeps the same storage key. */
+async function restorePhoto(actor: Actor, plan: UndoPlan): Promise<void> {
+  const restore = plan.photo === "speaker" ? (await import("./speaker-photo.js")).restoreSpeakerPhoto : (await import("./members-photo.js")).restoreMemberPhoto;
+  const r = await restore(actor, plan.id as string, plan.binId as string);
+  if (r === "gone") throw new ServiceError("invalid", "The old photo is no longer in the bin, so this can't be undone.");
+  if (r === "storage") throw new ServiceError("invalid", "The photo couldn't be restored. Try again.");
+}
+
 async function storedPhoto(memberId: string, kind: unknown): Promise<string | null> {
   const [m] = await db.select({ avatar: members.avatarPath, speaker: members.speakerPhotoPath }).from(members).where(eq(members.id, memberId)).limit(1);
   const key = kind === "speaker" ? m?.speaker : m?.avatar;
@@ -631,6 +662,10 @@ export function undoLine(plan: UndoPlan): string | null {
     }
     case "photo":
       return plan.photo === "speaker" ? "Speaker photo added" : "Profile photo added";
+    case "photo_replaced":
+      return plan.photo === "speaker" ? "Speaker photo replaced" : "Profile photo replaced";
+    case "photo_removed":
+      return plan.photo === "speaker" ? "Speaker photo removed" : "Profile photo removed";
     case "event_picture":
       return `Picture: ${shown(plan.fromName)} to ${shown(plan.toName)}`;
     case "event_file":

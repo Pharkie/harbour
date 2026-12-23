@@ -8,6 +8,7 @@ import { UUID_RE } from "../lib/ids.js";
 import { bytesOf, type UploadBytesArgs } from "./agent-links.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 import { assertEventAccess, assertEventsChange } from "./event-access.js";
+import { BIN_DAYS } from "./site-file-bin.js";
 import { deleteObject } from "./storage.js";
 
 // THE SCREENS' OTHER UPLOADS, THROUGH A KEY (14 Dec 2026: uploads are parity):
@@ -46,10 +47,12 @@ async function assertPerson(id: string): Promise<{ avatar: string | null; speake
 
 const personLink = (id: string): string => `${baseUrl()}/admin/people/${id}`;
 
-/** 🛑 A PHOTO IS ADDED, NEVER REPLACED, THROUGH A KEY: replacing one deletes
- *  the old file for good (services/members-photo.ts), which no undo reaches. */
-function assertNoPhoto(has: string | null, what: string, link: string): void {
-  if (has) throw new ServiceError("invalid", `They already have a ${what}, and replacing it deletes the old one for good: change it in Harbour. ${link}`);
+function assertNoPhoto(has: string | null, what: string): void {
+  if (has) throw new ServiceError("invalid", `They already have a ${what}: replace_person_photo changes it, keeping the old one.`);
+}
+
+function assertHasPhoto(has: string | null, what: string): void {
+  if (!has) throw new ServiceError("invalid", `They have no ${what}: add_person_photo adds one.`);
 }
 
 /**
@@ -71,15 +74,14 @@ export async function assertUploadTarget(actor: Actor, uploadFor: UploadFor, rec
     }
     case "person_photo": {
       assertSection(actor, "people", "write");
-      assertNoPhoto((await assertPerson(id)).avatar, "profile photo", personLink(id));
+      await assertPerson(id);
       return;
     }
     case "speaker_photo": {
       assertEventsChange(actor);
-      const person = await assertPerson(id);
+      await assertPerson(id);
       const { assertMayChangePhoto } = await import("./speaker-photo.js");
       await assertMayChangePhoto(actor, id);
-      assertNoPhoto(person.speaker, "speaker photo", `${baseUrl()}/admin/events`);
       return;
     }
     case "event_picture":
@@ -109,31 +111,72 @@ export async function assertUploadTarget(actor: Actor, uploadFor: UploadFor, rec
 export const PHOTO_KINDS = ["profile", "speaker"] as const;
 export type PhotoArgs = UploadBytesArgs & { person_id: string; kind: (typeof PHOTO_KINDS)[number] };
 
-const photoTarget = (a: PhotoArgs) => ({ uploadFor: a.kind === "speaker" ? ("speaker_photo" as const) : ("person_photo" as const), recordId: a.person_id });
+const photoTarget = (a: { person_id: string; kind: PhotoArgs["kind"] }) => ({ uploadFor: a.kind === "speaker" ? ("speaker_photo" as const) : ("person_photo" as const), recordId: a.person_id });
 
-/** The dry run: every check, nothing stored, the bytes left waiting. */
-export async function personPhotoCheck(actor: Actor, keyId: string, a: PhotoArgs): Promise<Record<string, unknown>> {
+const photoWord = (kind: PhotoArgs["kind"]) => `${kind} photo`;
+
+/** The screen's gate, then that there is (or is not) a photo of that kind. */
+async function photoPlan(actor: Actor, a: { person_id: string; kind: PhotoArgs["kind"] }, want: "none" | "one") {
   const target = photoTarget(a);
   await assertUploadTarget(actor, target.uploadFor, target.recordId);
-  const got = await bytesOf(keyId, a, target);
-  return { would_add: { photo: a.kind, person_id: a.person_id, bytes: got.bytes.byteLength } };
+  const held = (await assertPerson(a.person_id))[a.kind === "speaker" ? "speaker" : "avatar"];
+  if (want === "none") assertNoPhoto(held, photoWord(a.kind));
+  else assertHasPhoto(held, photoWord(a.kind));
+  return target;
 }
 
-export async function addPersonPhoto(actor: Actor, keyId: string, a: PhotoArgs): Promise<Record<string, unknown>> {
-  const target = photoTarget(a);
-  await assertUploadTarget(actor, target.uploadFor, target.recordId);
-  const got = await bytesOf(keyId, a, target);
+/** The dry run: every check, nothing stored, the bytes left waiting. */
+export async function personPhotoCheck(actor: Actor, keyId: string, a: PhotoArgs, want: "none" | "one" = "none"): Promise<Record<string, unknown>> {
+  const got = await bytesOf(keyId, a, await photoPlan(actor, a, want));
+  const what = { photo: a.kind, person_id: a.person_id, bytes: got.bytes.byteLength };
+  return want === "none" ? { would_add: what } : { would_replace: what };
+}
+
+async function savePhoto(actor: Actor, keyId: string, a: PhotoArgs, want: "none" | "one"): Promise<{ binned: string | null }> {
+  const got = await bytesOf(keyId, a, await photoPlan(actor, a, want));
   const upload = a.kind === "speaker" ? (await import("./speaker-photo.js")).uploadSpeakerPhoto : (await import("./members-photo.js")).uploadMemberPhoto;
+  let binned: string | null = null;
   await got.spend(async () => {
-    // "No photo yet" is asked again under the lock the save takes.
-    const r = await upload(actor, a.person_id, got.bytes, got.mime, { onlyIfNone: true });
-    if (r.ok) return;
-    if (r.reason === "has_photo") await assertUploadTarget(actor, target.uploadFor, target.recordId);
+    // Whether there is a photo is asked again under the lock the save takes.
+    const r = await upload(actor, a.person_id, got.bytes, got.mime, want === "none" ? { onlyIfNone: true } : { onlyIfSome: true });
+    if (r.ok) {
+      binned = r.binned;
+      return;
+    }
+    if (r.reason === "has_photo" || r.reason === "no_photo") await photoPlan(actor, a, want);
     throw new ServiceError(r.reason === "not_found" ? "not_found" : "invalid", r.reason === "storage" ? "The photo couldn't be saved. Try again." : "That isn't a JPEG, PNG or WebP photo within 5 MB and 50 megapixels.");
   });
   const { recordAudit } = await import("./audit.js");
-  await recordAudit({ actor, action: "member.photo_added", subjectId: a.person_id, detail: { photo: a.kind } });
+  await recordAudit({ actor, action: want === "none" ? "member.photo_added" : "member.photo_replaced", subjectId: a.person_id, detail: { photo: a.kind } });
+  return { binned };
+}
+
+export async function addPersonPhoto(actor: Actor, keyId: string, a: PhotoArgs): Promise<Record<string, unknown>> {
+  await savePhoto(actor, keyId, a, "none");
   return { added: true, person_id: a.person_id, harbour_link: personLink(a.person_id) };
+}
+
+export async function replacePersonPhoto(actor: Actor, keyId: string, a: PhotoArgs): Promise<Record<string, unknown>> {
+  const { binned } = await savePhoto(actor, keyId, a, "one");
+  return { replaced: true, person_id: a.person_id, old_photo_in_bin: binned ? { id: binned, days: BIN_DAYS } : null, harbour_link: personLink(a.person_id) };
+}
+
+export type PhotoRemoveArgs = { person_id: string; kind: PhotoArgs["kind"] };
+
+export async function removePhotoCheck(actor: Actor, a: PhotoRemoveArgs): Promise<Record<string, unknown>> {
+  await photoPlan(actor, a, "one");
+  return { would_remove: { photo: a.kind, person_id: a.person_id } };
+}
+
+export async function removePersonPhoto(actor: Actor, a: PhotoRemoveArgs): Promise<Record<string, unknown>> {
+  await photoPlan(actor, a, "one");
+  const remove = a.kind === "speaker" ? (await import("./speaker-photo.js")).removeSpeakerPhoto : (await import("./members-photo.js")).removeMemberPhoto;
+  let binned: string | null = null;
+  const r = await remove(actor, a.person_id, { onBinned: (id) => void (binned = id) });
+  if (r !== "removed") throw new ServiceError("invalid", r === "storage" ? "The photo couldn't be removed. Try again." : "There is no photo to remove.");
+  const { recordAudit } = await import("./audit.js");
+  await recordAudit({ actor, action: "member.photo_removed", subjectId: a.person_id, detail: { photo: a.kind } });
+  return { removed: true, person_id: a.person_id, old_photo_in_bin: binned ? { id: binned, days: BIN_DAYS } : null, harbour_link: personLink(a.person_id) };
 }
 
 // ── An event's picture and files ─────────────────────────────────────────────

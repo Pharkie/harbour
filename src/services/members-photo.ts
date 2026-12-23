@@ -7,7 +7,7 @@ import { assertSection, isSelf, type Actor } from "./authz.js";
 import { downscaleImage, type Downscaled } from "./image.js";
 import { showsCommitteePhoto } from "./committee.js";
 import { can } from "../lib/capabilities.js";
-import { deleteObject, putObject } from "./storage.js";
+import { binnedPhoto, dropBinnedPhoto, swapPhoto } from "./photo-bin.js";
 
 // ── Member photos (headshots for the public directory + admin) ───────────
 //
@@ -59,12 +59,13 @@ function assertPhotoManager(actor: Actor, memberId: string): void {
   assertSection(actor, "people", "write");
 }
 
-export type PhotoUploadResult = { ok: true } | { ok: false; reason: "not_found" | "bad_type" | "too_big" | "storage" | "has_photo" };
+/** `binned`: the old photo's place in the bin (services/photo-bin.ts). */
+export type PhotoUploadResult = { ok: true; binned: string | null } | { ok: false; reason: "not_found" | "bad_type" | "too_big" | "storage" | "has_photo" | "no_photo" };
 
 /** Set or replace a member's headshot. Staff, or the member themself. The upload
  *  is downscaled to a directory-sized headshot (≤512px) and re-encoded (JPEG→JPEG,
  *  PNG/WebP→PNG) before storage, so we never serve a multi-megabyte phone photo. */
-export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: Uint8Array, mime: string, opts: { onlyIfNone?: boolean } = {}): Promise<PhotoUploadResult> {
+export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: Uint8Array, mime: string, opts: { onlyIfNone?: boolean; onlyIfSome?: boolean } = {}): Promise<PhotoUploadResult> {
   assertPhotoManager(actor, memberId);
   if (!PHOTO_EXT[mime]) return { ok: false, reason: "bad_type" };
   if (bytes.length === 0 || bytes.length > MAX_PHOTO_BYTES) return { ok: false, reason: "too_big" };
@@ -79,39 +80,46 @@ export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: U
   } catch {
     return { ok: false, reason: "bad_type" }; // unreadable / not a real image
   }
-  const key = `members/${memberId}/avatar.${down.ext}`;
   return db.transaction<PhotoUploadResult>(async (tx) => {
     // The import can attach a portrait during decoding. Hold the row from the
     // current pointer read through replacement so the import cannot attach in between.
-    const [current] = await tx.select({ avatarPath: members.avatarPath }).from(members).where(person).for("update");
+    const [current] = await tx.select({ path: members.avatarPath }).from(members).where(person).for("update");
     if (!current) return { ok: false, reason: "not_found" };
     // Asked under the lock: a photo saved since the caller looked is not replaced.
-    if (opts.onlyIfNone && current.avatarPath) return { ok: false, reason: "has_photo" };
-    if (!(await putObject(key, down.bytes, down.contentType))) return { ok: false, reason: "storage" };
-    // If the superseded object cannot be deleted, keep its pointer so erasure can find it.
-    if (current.avatarPath && current.avatarPath !== key && !(await deleteObject(current.avatarPath, { everywhere: true }))) {
-      if (!(await deleteObject(key, { everywhere: true }))) {
-        console.error(`[member-photo] Rollback failed; stranded storage key: ${key}`);
-      }
-      return { ok: false, reason: "storage" };
-    }
-    await tx.update(members).set({ avatarPath: key }).where(eq(members.id, memberId));
-    return { ok: true };
+    if (opts.onlyIfNone && current.path) return { ok: false, reason: "has_photo" };
+    if (opts.onlyIfSome && !current.path) return { ok: false, reason: "no_photo" };
+    const r = await swapPhoto(tx, { actor, memberId, kind: "profile", current, next: down });
+    return r === "storage" ? { ok: false, reason: "storage" } : { ok: true, binned: r.binned };
   });
 }
 
-/** Remove a member's headshot (storage object + pointer). Staff, or the member themself. */
-export async function removeMemberPhoto(actor: Actor, memberId: string): Promise<"removed" | "none" | "storage"> {
+/** Remove a member's headshot, into the bin. Staff, or the member themself. */
+export async function removeMemberPhoto(actor: Actor, memberId: string, opts: { onBinned?: (binId: string) => void } = {}): Promise<"removed" | "none" | "storage"> {
   assertPhotoManager(actor, memberId);
   if (!UUID_RE.test(memberId)) return "none";
   return db.transaction(async (tx) => {
     // The upload's lock, so a photo saved meanwhile is not left unnamed.
-    const [m] = await tx.select({ avatarPath: members.avatarPath }).from(members).where(eq(members.id, memberId)).for("update");
-    if (!m?.avatarPath) return "none" as const;
-    // A delete that fails leaves the column on the object, so erasure still finds it.
-    if (!(await deleteObject(m.avatarPath, { everywhere: true }))) return "storage" as const;
-    await tx.update(members).set({ avatarPath: null }).where(eq(members.id, memberId));
+    const [current] = await tx.select({ path: members.avatarPath }).from(members).where(eq(members.id, memberId)).for("update");
+    if (!current?.path) return "none" as const;
+    const r = await swapPhoto(tx, { actor, memberId, kind: "profile", current, next: null });
+    if (r === "storage") return "storage" as const;
+    if (r.binned) opts.onBinned?.(r.binned);
     return "removed" as const;
+  });
+}
+
+/** Put a binned headshot back (Undo). What they have now goes to the bin in its turn. */
+export async function restoreMemberPhoto(actor: Actor, memberId: string, binId: string): Promise<"restored" | "gone" | "storage"> {
+  assertPhotoManager(actor, memberId);
+  if (!UUID_RE.test(memberId) || !UUID_RE.test(binId)) return "gone";
+  return db.transaction(async (tx) => {
+    const [current] = await tx.select({ path: members.avatarPath }).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt))).for("update");
+    if (!current) return "gone" as const;
+    const binned = await binnedPhoto(tx, memberId, "profile", binId);
+    if (!binned || binned === "storage") return binned ?? ("gone" as const);
+    if ((await swapPhoto(tx, { actor, memberId, kind: "profile", current, next: binned.next })) === "storage") return "storage" as const;
+    await dropBinnedPhoto(tx, binId, binned.key);
+    return "restored" as const;
   });
 }
 

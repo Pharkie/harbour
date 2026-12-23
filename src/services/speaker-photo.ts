@@ -7,7 +7,8 @@ import type { Actor } from "./authz.js";
 import { assertEventAccess, assertEventsChange } from "./event-access.js";
 import { ServiceError } from "./authz.js";
 import { downscaleImage, type Downscaled } from "./image.js";
-import { deleteObject, getObject, putObject } from "./storage.js";
+import { getObject } from "./storage.js";
+import { binnedPhoto, dropBinnedPhoto, swapPhoto } from "./photo-bin.js";
 import { recordAudit } from "./audit.js";
 import { MAX_PHOTO_BYTES, PHOTO_TYPES } from "./members-photo.js";
 
@@ -25,7 +26,11 @@ import { MAX_PHOTO_BYTES, PHOTO_TYPES } from "./members-photo.js";
 const EXT: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
 const MAX_WIDTH = 640;
 
-export type SpeakerPhotoResult = { ok: true } | { ok: false; reason: "not_found" | "bad_type" | "too_big" | "storage" | "no_profile_photo" | "no_permission" | "has_photo" };
+/** `binned`: the old photo's place in the bin (services/photo-bin.ts). */
+export type SpeakerPhotoResult = { ok: true; binned: string | null } | { ok: false; reason: "not_found" | "bad_type" | "too_big" | "storage" | "no_profile_photo" | "no_permission" | "has_photo" | "no_photo" };
+
+/** The record's columns `swapPhoto` keeps with a speaker photo. */
+const HELD = { path: members.speakerPhotoPath, permissionBy: members.speakerPhotoPermissionBy, permissionAt: members.speakerPhotoPermissionAt };
 
 /** Billed as a speaker or a host: the same test that makes the photo public. */
 const billed = or(eq(eventPeople.isHost, true), eq(eventPeople.role, "speaker"), eq(eventPeople.role, "host"));
@@ -54,7 +59,7 @@ export async function assertMayChangePhoto(actor: Actor, memberId: string): Prom
 }
 
 /** Staff who write events (an Events admin, a Conference organiser), for a person billed on an event they may edit. */
-export async function uploadSpeakerPhoto(actor: Actor, memberId: string, bytes: Uint8Array, mime: string, opts: { onlyIfNone?: boolean } = {}): Promise<SpeakerPhotoResult> {
+export async function uploadSpeakerPhoto(actor: Actor, memberId: string, bytes: Uint8Array, mime: string, opts: { onlyIfNone?: boolean; onlyIfSome?: boolean } = {}): Promise<SpeakerPhotoResult> {
   assertEventsChange(actor);
   if (!EXT[mime] || !PHOTO_TYPES.includes(mime)) return { ok: false, reason: "bad_type" };
   if (bytes.length === 0 || bytes.length > MAX_PHOTO_BYTES) return { ok: false, reason: "too_big" };
@@ -69,25 +74,15 @@ export async function uploadSpeakerPhoto(actor: Actor, memberId: string, bytes: 
   } catch {
     return { ok: false, reason: "bad_type" };
   }
-  const key = `members/${memberId}/speaker.${down.ext}`;
   // The row is held from the current pointer's read through its replacement, as
   // for a profile photo (services/members-photo.ts).
   return db.transaction<SpeakerPhotoResult>(async (tx) => {
-    const [m] = await tx.select({ path: members.speakerPhotoPath }).from(members).where(person).for("update");
+    const [m] = await tx.select(HELD).from(members).where(person).for("update");
     if (!m) return { ok: false, reason: "not_found" };
     if (opts.onlyIfNone && m.path) return { ok: false, reason: "has_photo" };
-    if (!(await putObject(key, down.bytes, down.contentType))) return { ok: false, reason: "storage" };
-    // 🛑 An old object that will not delete is one no row names any more, which
-    // an erasure cannot find: the column stays on it, the new object goes, and
-    // the request fails.
-    if (m.path && m.path !== key && !(await deleteObject(m.path, { everywhere: true }))) {
-      if (!(await deleteObject(key, { everywhere: true }))) {
-        console.error(`[speaker-photo] Rollback failed; stranded storage key: ${key}`);
-      }
-      return { ok: false, reason: "storage" };
-    }
-    await tx.update(members).set({ speakerPhotoPath: key, speakerPhotoPermissionBy: null, speakerPhotoPermissionAt: null }).where(eq(members.id, memberId));
-    return { ok: true };
+    if (opts.onlyIfSome && !m.path) return { ok: false, reason: "no_photo" };
+    const r = await swapPhoto(tx, { actor, memberId, kind: "speaker", current: m, next: down });
+    return r === "storage" ? { ok: false, reason: "storage" } : { ok: true, binned: r.binned };
   });
 }
 
@@ -113,23 +108,16 @@ export async function copyProfileToSpeakerPhoto(actor: Actor, memberId: string, 
   // The upload's lock: what is copied and recorded as confirmed is what is
   // saved, never a photo another save put there meanwhile.
   const copied = await db.transaction<SpeakerPhotoResult>(async (tx) => {
-    const [m] = await tx.select({ path: members.speakerPhotoPath, avatar: members.avatarPath }).from(members).where(person).for("update");
+    const [m] = await tx.select({ ...HELD, avatar: members.avatarPath }).from(members).where(person).for("update");
     if (!m) return { ok: false, reason: "not_found" };
     if (!m.avatar) return { ok: false, reason: "no_profile_photo" };
     const ext = m.avatar.split(".").pop() ?? "";
     const mime = Object.entries(EXT).find(([, e]) => e === ext)?.[0];
     const bytes = await getObject(m.avatar);
     if (!bytes || !mime) return { ok: false, reason: "storage" };
-    const key = `members/${memberId}/speaker.${ext}`;
-    if (!(await putObject(key, bytes, mime))) return { ok: false, reason: "storage" };
-    if (m.path && m.path !== key && !(await deleteObject(m.path, { everywhere: true }))) {
-      if (!(await deleteObject(key, { everywhere: true }))) {
-        console.error(`[speaker-photo] Rollback failed; stranded storage key: ${key}`);
-      }
-      return { ok: false, reason: "storage" };
-    }
-    await tx.update(members).set({ speakerPhotoPath: key, speakerPhotoPermissionBy: actor?.id ?? null, speakerPhotoPermissionAt: new Date() }).where(eq(members.id, memberId));
-    return { ok: true };
+    const next = { bytes, contentType: mime, ext, permissionBy: actor?.id ?? null, permissionAt: new Date() };
+    const r = await swapPhoto(tx, { actor, memberId, kind: "speaker", current: m, next });
+    return r === "storage" ? { ok: false, reason: "storage" } : { ok: true, binned: r.binned };
   });
   if (!copied.ok) return copied;
   // 🛑 The columns above hold only the LATEST confirmation (an upload or Initials
@@ -137,22 +125,38 @@ export async function copyProfileToSpeakerPhoto(actor: Actor, memberId: string, 
   // whom, and at which event.
   const [ev] = eventId && UUID_RE.test(eventId) ? await db.select({ title: events.title }).from(events).where(eq(events.id, eventId)).limit(1) : [];
   await recordAudit({ actor, action: "event.speaker_photo_from_profile", subjectId: memberId, subjectLabel: ev?.title ?? null, detail: { eventId: ev ? eventId : null, permissionConfirmed: true } });
-  return { ok: true };
+  return copied;
 }
 
-export async function removeSpeakerPhoto(actor: Actor, memberId: string): Promise<"removed" | "none" | "storage"> {
+export async function removeSpeakerPhoto(actor: Actor, memberId: string, opts: { onBinned?: (binId: string) => void } = {}): Promise<"removed" | "none" | "storage"> {
   assertEventsChange(actor);
   if (!UUID_RE.test(memberId)) return "none";
   const [had] = await db.select({ path: members.speakerPhotoPath }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!had?.path) return "none";
   await assertMayChangePhoto(actor, memberId);
   return db.transaction(async (tx) => {
-    const [m] = await tx.select({ path: members.speakerPhotoPath }).from(members).where(eq(members.id, memberId)).for("update");
+    const [m] = await tx.select(HELD).from(members).where(eq(members.id, memberId)).for("update");
     if (!m?.path) return "none" as const;
-    // A delete that fails leaves the column on the object, so erasure still finds it.
-    if (!(await deleteObject(m.path, { everywhere: true }))) return "storage" as const;
-    await tx.update(members).set({ speakerPhotoPath: null, speakerPhotoPermissionBy: null, speakerPhotoPermissionAt: null }).where(eq(members.id, memberId));
+    const r = await swapPhoto(tx, { actor, memberId, kind: "speaker", current: m, next: null });
+    if (r === "storage") return "storage" as const;
+    if (r.binned) opts.onBinned?.(r.binned);
     return "removed" as const;
+  });
+}
+
+/** Put a binned speaker photo back (Undo), with the permission recorded beside it. */
+export async function restoreSpeakerPhoto(actor: Actor, memberId: string, binId: string): Promise<"restored" | "gone" | "storage"> {
+  assertEventsChange(actor);
+  if (!UUID_RE.test(memberId) || !UUID_RE.test(binId)) return "gone";
+  await assertMayChangePhoto(actor, memberId);
+  return db.transaction(async (tx) => {
+    const [current] = await tx.select(HELD).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt))).for("update");
+    if (!current) return "gone" as const;
+    const binned = await binnedPhoto(tx, memberId, "speaker", binId);
+    if (!binned || binned === "storage") return binned ?? ("gone" as const);
+    if ((await swapPhoto(tx, { actor, memberId, kind: "speaker", current, next: binned.next })) === "storage") return "storage" as const;
+    await dropBinnedPhoto(tx, binId, binned.key);
+    return "restored" as const;
   });
 }
 

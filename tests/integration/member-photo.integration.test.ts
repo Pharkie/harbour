@@ -54,7 +54,7 @@ describe.skipIf(!hasDb)("member profile photo: a failed storage delete (integrat
     storage.failKeys = [];
     expect(await store.getObject(oldKey)).not.toBeNull();
     expect(await store.getObject(`members/${id}/avatar.png`), "the new object was left behind").toBeNull();
-    expect(await photo.uploadMemberPhoto(self as never, id, new Uint8Array(PNG), "image/png")).toEqual({ ok: true });
+    expect(await photo.uploadMemberPhoto(self as never, id, new Uint8Array(PNG), "image/png")).toMatchObject({ ok: true });
     expect(await path()).toBe(`members/${id}/avatar.png`);
     expect(await store.getObject(oldKey)).toBeNull();
   });
@@ -70,7 +70,7 @@ describe.skipIf(!hasDb)("member profile photo: a failed storage delete (integrat
       expect(await photo.uploadMemberPhoto(self as never, id, new Uint8Array(PNG), "image/png")).toEqual({ ok: false, reason: "storage" });
       expect(await path()).toBe(oldKey);
       expect(await store.getObject(newKey)).not.toBeNull();
-      expect(error).toHaveBeenCalledWith(`[member-photo] Rollback failed; stranded storage key: ${newKey}`);
+      expect(error).toHaveBeenCalledWith(`[photo-bin] Rollback failed; stranded storage key: ${newKey}`);
     } finally {
       error.mockRestore();
       storage.failKeys = [];
@@ -80,7 +80,7 @@ describe.skipIf(!hasDb)("member profile photo: a failed storage delete (integrat
   });
 
   it("🛑 remove: reports storage and keeps the column when the delete fails", async () => {
-    expect(await photo.uploadMemberPhoto(self as never, id, new Uint8Array(PNG), "image/png")).toEqual({ ok: true });
+    expect(await photo.uploadMemberPhoto(self as never, id, new Uint8Array(PNG), "image/png")).toMatchObject({ ok: true });
     const key = await path();
     storage.failKeys = [key!];
     expect(await photo.removeMemberPhoto(self as never, id)).toBe("storage");

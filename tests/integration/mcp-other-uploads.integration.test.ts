@@ -434,6 +434,116 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
     expect(await personRow()).toMatchObject({ speakerPhotoPath: null });
   });
 
+  // A replaced or removed photo goes to the Files bin (services/photo-bin.ts).
+  const bin = () => db.select().from(schema.siteFilesBin);
+  const png2 = async () => new Uint8Array(await new Jimp({ width: 30, height: 10, color: 0xaa0000ff }).getBuffer("image/png"));
+  const held = () => [...stored.entries()].filter(([k]) => k.startsWith(`members/${person}/`)).map(([k]) => k);
+  const served = async (route: "photo" | "speaker-photo") => {
+    const { GET } = route === "photo" ? await import("../../src/pages/api/members/[id]/photo.js") : await import("../../src/pages/api/members/[id]/speaker-photo.js");
+    const url = new URL(`http://localhost/api/members/${person}/${route}`);
+    // Asked as a superadmin, who sees any photo there is: 404 is nothing to serve.
+    return (await GET({ params: { id: person }, locals: { actor: boss }, request: new Request(url), clientAddress: "203.0.113.9" } as never)).status;
+  };
+
+  it("replaces and removes a profile photo, keeping the old one for Undo and serving no removed one", async () => {
+    const { secret } = await keyFor(boss);
+    expect((await call(secret, "replace_person_photo", { person_id: person, kind: "profile", ...png() })).text).toContain("add_person_photo");
+    expect((await call(secret, "remove_person_photo", { person_id: person, kind: "profile" })).isError).toBe(true);
+    await call(secret, "add_person_photo", { person_id: person, kind: "profile", ...png() });
+    const { avatarPath: path } = await personRow();
+    const first = stored.get(path!)!;
+
+    expect((await call(secret, "replace_person_photo", { person_id: person, kind: "profile", ...png(), dry_run: true })).isError).toBe(false);
+    expect(await bin()).toHaveLength(0);
+    const done = await call(secret, "replace_person_photo", { person_id: person, kind: "profile", content_base64: b64(await png2()), content_type: "image/png" });
+    expect(done.isError, done.text).toBe(false);
+    const [kept] = await bin();
+    expect(kept!.storageKey).toMatch(new RegExp(`^members/${person}/bin/`));
+    expect(stored.get(kept!.storageKey)).toEqual(first);
+    expect(stored.get((await personRow()).avatarPath!)).not.toEqual(first);
+
+    // The Files screen never lists, restores or deletes a person's photo.
+    const files = await import("../../src/services/site-file-bin.js");
+    expect(await files.listBin(boss)).toEqual([]);
+    await expect(files.restoreFile(boss, kept!.id)).rejects.toThrow(/not in the bin/);
+    await expect(files.purgeFile(boss, kept!.id)).rejects.toThrow(/not in the bin/);
+    expect(await files.emptyBin(boss)).toEqual({ files: 0 });
+
+    await undo("replace_person_photo");
+    expect(stored.get((await personRow()).avatarPath!)).toEqual(first);
+
+    const gone = await call(secret, "remove_person_photo", { person_id: person, kind: "profile" });
+    expect(gone.isError, gone.text).toBe(false);
+    expect((await personRow()).avatarPath).toBeNull();
+    expect(stored.has(path!)).toBe(false);
+    expect(await served("photo")).toBe(404);
+    await undo("remove_person_photo");
+    expect(stored.get((await personRow()).avatarPath!)).toEqual(first);
+    expect(await served("photo")).toBe(200);
+  });
+
+  it("replaces and removes a speaker photo, and Undo brings its confirmed permission back", async () => {
+    const { secret } = await keyFor(boss);
+    await db.insert(schema.eventPeople).values({ eventId: event, memberId: person, role: "speaker" });
+    await call(secret, "add_person_photo", { person_id: person, kind: "speaker", ...png() });
+    const at = new Date("2026-12-01T10:00:00Z");
+    await db.update(schema.members).set({ speakerPhotoPermissionBy: boss.id, speakerPhotoPermissionAt: at }).where(eq(schema.members.id, person));
+    expect((await call(secret, "replace_person_photo", { person_id: person, kind: "speaker", ...png() })).isError).toBe(false);
+    expect((await personRow()).speakerPhotoPermissionBy).toBeNull();
+    await undo("replace_person_photo");
+    expect(await personRow()).toMatchObject({ speakerPhotoPermissionBy: boss.id, speakerPhotoPermissionAt: at });
+    expect((await call(secret, "remove_person_photo", { person_id: person, kind: "speaker" })).isError).toBe(false);
+    expect(await served("speaker-photo")).toBe(404);
+    await undo("remove_person_photo");
+    expect(await personRow()).toMatchObject({ speakerPhotoPermissionBy: boss.id });
+  });
+
+  it("refuses a key without the permission, and an Undo once another photo is there or the old one has gone", async () => {
+    const boss1 = await keyFor(boss);
+    await call(boss1.secret, "add_person_photo", { person_id: person, kind: "profile", ...png() });
+    const narrow = await keyFor(web);
+    expect((await call(narrow.secret, "remove_person_photo", { person_id: person, kind: "profile" })).isError).toBe(true);
+    expect((await call(narrow.secret, "replace_person_photo", { person_id: person, kind: "profile", ...png() })).isError).toBe(true);
+    expect((await personRow()).avatarPath).not.toBeNull();
+
+    await call(boss1.secret, "remove_person_photo", { person_id: person, kind: "profile" });
+    await call(boss1.secret, "add_person_photo", { person_id: person, kind: "profile", content_base64: b64(await png2()), content_type: "image/png" });
+    await expect(undo("remove_person_photo")).rejects.toThrow(/changed since/);
+
+    const { removeMemberPhoto } = await import("../../src/services/members.js");
+    await removeMemberPhoto(boss, person);
+    await db.delete(schema.siteFilesBin);
+    await expect(undo("remove_person_photo")).rejects.toThrow(/no longer in the bin/);
+  });
+
+  it("empties a photo from the bin after 30 days, and erases the binned photos of a merged record at once", async () => {
+    const { uploadMemberPhoto, removeMemberPhoto } = await import("../../src/services/members.js");
+    await uploadMemberPhoto(boss, person, PNG, "image/png");
+    await removeMemberPhoto(boss, person);
+    const { purgeExpiredBin } = await import("../../src/services/site-file-bin.js");
+    expect(await purgeExpiredBin()).toBe(0);
+    await db.update(schema.siteFilesBin).set({ deletedAt: new Date(Date.now() - 31 * 86_400_000) });
+    const [old] = await bin();
+    refusing.add(old!.storageKey);
+    expect(await purgeExpiredBin()).toBe(0);
+    expect(await bin()).toHaveLength(1);
+    refusing.clear();
+    expect(await purgeExpiredBin()).toBe(1);
+    expect(held()).toEqual([]);
+
+    // Binned on a record later merged away: the survivor's erasure takes it.
+    await uploadMemberPhoto(boss, person, PNG, "image/png");
+    await removeMemberPhoto(boss, person);
+    const [keep] = await db.insert(schema.members).values({ email: "jo2@example.com", firstName: "Jo", lastName: "Bell" }).returning({ id: schema.members.id });
+    const { mergeMembers } = await import("../../src/services/member-merge.js");
+    await mergeMembers(boss, keep!.id, person);
+    expect(await bin()).toHaveLength(1);
+    const { eraseMember } = await import("../../src/services/member-erase.js");
+    expect(await eraseMember(boss, keep!.id, "Jo Bell")).toMatchObject({ ok: true });
+    expect(await bin()).toEqual([]);
+    expect(held()).toEqual([]);
+  });
+
   it("undoes an event's file and picture, naming the picture replaced", async () => {
     const { secret } = await keyFor(boss);
     const hall = await call(secret, "upload_event_file", { event_id: event, as: "picture", file_name: "hall.png", description: "The hall", ...png() });
