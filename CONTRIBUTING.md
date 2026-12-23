@@ -34,6 +34,9 @@ bun run lint
 bun run test:e2e    # Playwright; for changes to screens or flows
 ```
 
+The integration tests need Postgres, and fail if they cannot reach it.
+`SKIP_DB_TESTS=1 bun run test` runs without them.
+
 Add a test for behaviour that matters (money, permissions, data
 handling, anything that was once a bug). A copy, colour or layout change needs
 a screenshot in the pull request instead.

@@ -13,8 +13,9 @@ import { auditLedger, type JournalEntry } from "../../src/db/migration-ledger.js
 // atomicity, unique-constraint races, cascade behaviour — are actually
 // exercised. The DB is migrated once; each test starts from emptied tables.
 //
-// Skipped automatically when no test DB is reachable (so `bun run test` stays
-// green on a machine without Postgres); CI provides the URL.
+// An unreachable test database FAILS the run, with the address in the message.
+// On a machine without Postgres, `SKIP_DB_TESTS=1 bun run test` skips the
+// integration files instead; CI and the gate never set it.
 //
 // ── ONE DATABASE PER CHECKOUT ────────────────────────────────────────────────
 // resetDb() empties every table. When two runs share a database — parallel
@@ -43,6 +44,11 @@ let ledgerCurrent: boolean | null = null;
 
 type Sql = import("postgres").Sql;
 
+/** Seconds to wait for a connection before calling the server unreachable. A
+ *  busy server or a slow link takes a few; a server that is not there refuses
+ *  at once. */
+const CONNECT_TIMEOUT_S = 10;
+
 const databaseName = (): string => new URL(TEST_DATABASE_URL).pathname.slice(1);
 
 /** Create the per-checkout database. Connects to the server's `postgres`
@@ -52,7 +58,7 @@ async function createDatabase(name: string): Promise<void> {
   const maintenance = new URL(TEST_DATABASE_URL);
   maintenance.pathname = "/postgres";
   const postgres = (await import("postgres")).default;
-  const admin = postgres(maintenance.toString(), { max: 1, connect_timeout: 2 });
+  const admin = postgres(maintenance.toString(), { max: 1, connect_timeout: CONNECT_TIMEOUT_S });
   try {
     // Identifier can't be parameterised, hence unsafe(); `name` is a sha1-derived
     // literal from this file, never user input.
@@ -71,7 +77,7 @@ async function createDatabase(name: string): Promise<void> {
  *  authentication, some 260 times a run. */
 async function openTestDb(): Promise<Sql> {
   const postgres = (await import("postgres")).default;
-  const open = () => postgres(TEST_DATABASE_URL, { max: 1, connect_timeout: 2, onnotice: () => {} });
+  const open = () => postgres(TEST_DATABASE_URL, { max: 1, connect_timeout: CONNECT_TIMEOUT_S, onnotice: () => {} });
   const first = open();
   try {
     await first`select 1`;
@@ -116,8 +122,9 @@ async function prepareTestDb(conn: Sql, name: string): Promise<void> {
   if (state?.sync !== "off") await conn.unsafe(`alter database "${name.replaceAll('"', '""')}" set synchronous_commit = off`).catch(() => {});
 }
 
-/** Is a test database reachable? Cached. Drives describe.skipIf so the suite is
- *  a no-op (not a failure) when Postgres isn't around. */
+/** Is a test database reachable? Cached. Drives describe.skipIf, which skips
+ *  only when somebody asked to (SKIP_DB_TESTS); otherwise unreachable throws,
+ *  because a run that skipped every integration test still exits 0. */
 export async function testDbAvailable(): Promise<boolean> {
   if (available !== null) return available;
   try {
@@ -131,12 +138,12 @@ export async function testDbAvailable(): Promise<boolean> {
     }
     available = true;
   } catch (err) {
-    // CI sets REQUIRE_TEST_DB so an unreachable database is a hard failure, not a
-    // silent skip — otherwise a broken Postgres service would let the whole
-    // integration layer (billing, renewal, auth, 2fa) skip green and hide
-    // regressions. Local runs without the var still skip gracefully.
-    if (process.env.REQUIRE_TEST_DB) {
-      throw new Error(`REQUIRE_TEST_DB is set but the test database at ${TEST_DATABASE_URL} is unreachable: ${(err as Error).message}`, { cause: err });
+    // Skipping is opt-in: a skip would let the whole integration layer (billing,
+    // renewal, auth, 2fa) pass green and hide regressions. REQUIRE_TEST_DB (CI
+    // and the gate) refuses even the opt-in.
+    if (process.env.REQUIRE_TEST_DB || !process.env.SKIP_DB_TESTS) {
+      const shown = TEST_DATABASE_URL.replace(/\/\/[^@/]*@/, "//");
+      throw new Error(`The test database at ${shown} is unreachable: ${(err as Error).message}. Start Postgres, or set SKIP_DB_TESTS=1 to run without the integration tests.`, { cause: err });
     }
     available = false;
   }
