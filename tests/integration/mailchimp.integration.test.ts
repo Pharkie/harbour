@@ -336,6 +336,16 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       }
     });
 
+    it.each([
+      ["archived", true],
+      ["unsubscribed", false],
+    ])("reads a 405 on archiving by the contact's status (%s)", async (status, ok) => {
+      const { archiveMember } = await import("../../src/services/mailchimp.js");
+      provider.mockImplementation(async (_url, init) => (init.method === "DELETE" ? new Response(null, { status: 405 }) : Response.json({ status })));
+
+      expect((await archiveMember(AUDIENCE, "gone@example.com")).ok).toBe(ok);
+    });
+
     it("fails closed for an individual addition and still archives an opt-out", async () => {
       const person = await aMember("new@example.com");
       const optedOut = await aMember("opted-out@example.com", false);
@@ -400,6 +410,220 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       const result = await sync.syncMailchimpAudience(selection);
       expect(result).toEqual({ synced: selection.limit === 0 ? 0 : 1, archived: 0, failed: 0, skipped: false });
       expect(requests("DELETE")).toEqual([]);
+    });
+  });
+
+  // A save must not wait for a nightly run that holds the addition lock, and the
+  // run must not undo an opt-out, whichever write reaches Mailchimp last.
+  describe("saving preferences during a nightly run", () => {
+    const AUDIENCE = "offline-held";
+    let prefs: typeof import("../../src/services/email-prefs.js");
+    let subscriberHash: typeof import("../../src/services/mailchimp.js").subscriberHash;
+    /** Address → status, as Mailchimp would hold it. */
+    const audience = new Map<string, "subscribed" | "archived">();
+    const emails = new Map<string, string>();
+    // Holds the next PUT, unapplied, until released: the run is mid-write and
+    // still has the lock.
+    let holding = false;
+    // Mailchimp takes the next PUT but the call reports failure, as on a timeout;
+    // and Mailchimp refuses every archive.
+    let putTimesOut = false;
+    let archiveFails = false;
+    let queued: { mockRestore(): void };
+    let held: PromiseWithResolvers<void>;
+    let release: PromiseWithResolvers<void>;
+
+    const provider = async (url: string, init: RequestInit): Promise<Response> => {
+      if (!init.method && url.includes("/members?")) {
+        const list = [...audience].filter(([, status]) => status === "subscribed").map(([email_address, status]) => ({ email_address, status }));
+        return Response.json({ members: list, total_items: list.length });
+      }
+      if (!init.method) return Response.json({ lists: [{ stats: { member_count: 0, unsubscribe_count: 0 } }], total_items: 1 });
+      const email = emails.get(url.split("/members/")[1]!.split("/")[0]!)!;
+      if (init.method === "PUT") {
+        if (holding) {
+          holding = false;
+          held.resolve();
+          await release.promise;
+        }
+        // The worst case: a PUT that lands after an archive puts the contact back.
+        audience.set(email, "subscribed");
+        if (putTimesOut) return new Response(null, { status: 504 });
+      }
+      if (init.method === "DELETE") {
+        if (archiveFails) return new Response(null, { status: 503 });
+        audience.set(email, "archived");
+      }
+      return new Response(null, { status: 204 });
+    };
+    const person = async (email: string) => {
+      emails.set(subscriberHash(email), email);
+      return aMember(email);
+    };
+    /** Start a run and stop it inside its first write. */
+    const runHeld = async () => {
+      holding = true;
+      const running = sync.syncMailchimpAudience();
+      await Promise.race([held.promise, running.then(() => { throw new Error("The run finished without writing."); })]);
+      return { running };
+    };
+
+    beforeEach(async () => {
+      ({ subscriberHash } = await import("../../src/services/mailchimp.js"));
+      prefs = await import("../../src/services/email-prefs.js");
+      audience.clear();
+      emails.clear();
+      holding = false;
+      putTimesOut = false;
+      archiveFails = false;
+      queued = vi.spyOn(await import("../../src/services/jobs.js"), "enqueueMailchimpArchiveCheck").mockResolvedValue(undefined);
+      held = Promise.withResolvers<void>();
+      release = Promise.withResolvers<void>();
+      vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
+      vi.stubGlobal("fetch", provider);
+      await db.insert(schema.extensionSettings).values({ key: "mailchimp", enabled: true, settings: { audienceId: AUDIENCE }, updatedBy: admin.id });
+      // The acting admin stays out of the run, so its first write is the test's.
+      await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, admin.id));
+    });
+
+    afterEach(() => {
+      release.resolve();
+      queued.mockRestore();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    const saves = [
+      ["the email's preferences link", (id: string, optIn: boolean) => prefs.setMarketingByMember(id, optIn, {})],
+      ["the signed-in account page", (id: string, optIn: boolean) => prefs.setOwnMarketing({ id, role: "member" }, optIn, {})],
+    ] as const;
+
+    it.each(saves)("a full opt-out from %s while the run is writing them is archived at once, and stays archived", async (_route, save) => {
+      const m = await person("in-flight@example.com");
+      const { running } = await runHeld();
+
+      await save(m.id, false);
+      expect(audience.get(m.email)).toBe("archived");
+
+      release.resolve();
+      await running;
+      expect(audience.get(m.email)).toBe("archived");
+    });
+
+    it.each(saves)("a full opt-out from %s after the run has finished is archived", async (_route, save) => {
+      const m = await person("afterwards@example.com");
+      await sync.syncMailchimpAudience();
+      expect(audience.get(m.email)).toBe("subscribed");
+
+      await save(m.id, false);
+      expect(audience.get(m.email)).toBe("archived");
+    });
+
+    it.each(saves)("a save from %s that stays opted in returns while the run holds the lock", async (_route, save) => {
+      const m = await person("still-in@example.com");
+      const { running } = await runHeld();
+
+      // Waiting on the lock here would time the test out: the release is below.
+      await save(m.id, true);
+
+      release.resolve();
+      await running;
+      // The deferred write follows the run through the same queue.
+      await sync.syncMailchimpMember(m.id);
+      expect(audience.get(m.email)).toBe("subscribed");
+    });
+
+    it("an opt-out while a deferred add is in flight holds, even when the add reports failure", async () => {
+      const m = await person("deferred@example.com");
+      const other = await person("behind-in-the-queue@example.com");
+      holding = true;
+      putTimesOut = true;
+
+      await prefs.setMarketingByMember(m.id, true, {});
+      await held.promise;
+      // Queued before the write, so a restart from here still rechecks.
+      expect(queued).toHaveBeenCalledWith(m.email);
+      await prefs.setMarketingByMember(m.id, false, {});
+      expect(audience.get(m.email)).toBe("archived");
+
+      release.resolve();
+      // Takes the lock after the deferred add has finished.
+      await sync.syncMailchimpMember(other.id);
+      expect(audience.get(m.email)).toBe("archived");
+    });
+
+    it("an archive Mailchimp refuses is queued, retried, and recorded when the tries run out", async () => {
+      const m = await person("refused@example.com");
+      audience.set(m.email, "subscribed");
+      archiveFails = true;
+
+      await prefs.setMarketingByMember(m.id, false, {});
+      expect(queued).toHaveBeenCalledWith(m.email);
+
+      await expect(sync.retryMailchimpArchive(m.email, false)).rejects.toThrow();
+      expect((await ext.extensionStatus("mailchimp"))?.lastError).toBeFalsy();
+      await expect(sync.retryMailchimpArchive(m.email, true)).rejects.toThrow();
+      expect((await ext.extensionStatus("mailchimp"))?.lastError).toContain("opt-out has not reached Mailchimp");
+
+      archiveFails = false;
+      await sync.retryMailchimpArchive(m.email, false);
+      expect(audience.get(m.email)).toBe("archived");
+    });
+
+    it("a queued archive still happens once nobody holds the address, as after a change or an erasure", async () => {
+      const m = await person("before-the-change@example.com");
+      audience.set(m.email, "subscribed");
+      await db.update(schema.members).set({ marketingOptIn: false, email: "after-the-change@example.com" }).where(eq(schema.members.id, m.id));
+
+      await sync.retryMailchimpArchive(m.email, false);
+      expect(audience.get(m.email)).toBe("archived");
+    });
+
+    it("a queued archive leaves an address a consenting person holds", async () => {
+      const m = await person("came-back@example.com");
+      audience.set(m.email, "subscribed");
+
+      await sync.retryMailchimpArchive(m.email, false);
+      expect(audience.get(m.email)).toBe("subscribed");
+    });
+
+    it("a nightly run whose opt-outs Mailchimp refuses counts them and says so", async () => {
+      emails.set(subscriberHash("ext-admin@example.com"), "ext-admin@example.com");
+      const m = await person("still-there@example.com");
+      await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, m.id));
+      archiveFails = true;
+
+      const result = await sync.syncMailchimpAudience();
+      // The acting admin is opted out too.
+      expect(result).toMatchObject({ archived: 0, failed: 2 });
+      expect((await ext.extensionStatus("mailchimp"))?.lastError).toContain("2 opt-outs did not reach Mailchimp");
+    });
+
+    it("a run refused for adding too many contacts sends recorded refusals, and nobody never asked", async () => {
+      emails.set(subscriberHash("ext-admin@example.com"), "ext-admin@example.com");
+      const out = await person("leaving@example.com");
+      const unasked = await person("never-asked@example.com");
+      for (const m of [out, unasked]) audience.set(m.email, "subscribed");
+      await db.update(schema.members).set({ marketingOptIn: false, unsubscribedAt: new Date() }).where(eq(schema.members.id, out.id));
+      await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, unasked.id));
+      await db.insert(schema.members).values(Array.from({ length: 101 }, (_, i) => ({ email: `bulk-${i}@example.com`, firstName: "Bulk", lastName: "Add", marketingOptIn: true })));
+
+      const result = await sync.syncMailchimpAudience();
+      expect(result).toMatchObject({ synced: 0, archived: 1, skipped: true });
+      expect(audience.get(out.email)).toBe("archived");
+      expect(audience.get(unasked.email)).toBe("subscribed");
+    });
+
+    it("an opt-out saved before the run reaches somebody keeps them out", async () => {
+      const both = [await person("first@example.com"), await person("second@example.com")];
+      const { running } = await runHeld();
+
+      // The run is mid-write on one of them and has not reached the other.
+      for (const m of both) await prefs.setMarketingByMember(m.id, false, {});
+
+      release.resolve();
+      await running;
+      for (const m of both) expect(audience.get(m.email)).toBe("archived");
     });
   });
 

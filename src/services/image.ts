@@ -1,5 +1,7 @@
 import { Buffer } from "node:buffer";
 
+import { IMAGE_MAX_PIXELS } from "../lib/site-blocks.js";
+
 // Shared server-only image downscaler. Lives in services/ (not lib/) because it
 // lazy-loads the heavy image lib (Jimp) and must never reach the client bundle.
 // Re-used by the newsletter image upload (cap 1200px) and the member headshot
@@ -45,8 +47,28 @@ export function readDimensions(bytes: Uint8Array): { width: number; height: numb
       at += 2 + length;
     }
   }
+  // GIF: the screen size, two little-endian uint16s after "GIF87a" / "GIF89a".
+  if (bytes.length > 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return { width: view.getUint16(6, true), height: view.getUint16(8, true) };
+  }
+
+  // WebP: a RIFF file whose first chunk carries the size, in one of three forms.
+  if (bytes.length >= 30 && ascii(bytes, 0) === "RIFF" && ascii(bytes, 8) === "WEBP") {
+    const chunk = ascii(bytes, 12);
+    if (chunk === "VP8 ") return { width: view.getUint16(26, true) & 0x3fff, height: view.getUint16(28, true) & 0x3fff };
+    if (chunk === "VP8L") {
+      const bits = view.getUint32(21, true);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+    }
+    if (chunk === "VP8X") {
+      const u24 = (at: number) => view.getUint16(at, true) + (bytes[at + 2]! << 16);
+      return { width: u24(24) + 1, height: u24(27) + 1 };
+    }
+  }
   return null;
 }
+
+const ascii = (bytes: Uint8Array, at: number): string => String.fromCharCode(...bytes.subarray(at, at + 4));
 
 /**
  * The PNG chunks that carry the PICTURE. Everything else is provenance —
@@ -134,6 +156,10 @@ export type Downscaled = {
  * that to a user-facing "couldn't process that image" error.
  */
 export async function downscaleImage(bytes: Uint8Array, contentType: string, maxWidth: number): Promise<Downscaled> {
+  // 🛑 BEFORE THE DECODE: the pixel cap the library's pictures have, for every
+  // upload that comes through here. A byte cap does not bound a decode.
+  const size = readDimensions(bytes);
+  if (!size || size.width * size.height > IMAGE_MAX_PIXELS) throw new Error("image unreadable or has too many pixels");
   const { Jimp } = await import("jimp"); // lazy — keeps the image lib off the hot path
   // 🛑 THE DECODE STAYS, ALWAYS. It is what proves the bytes really are a
   // readable image, and it is where the dimensions come from. Only the

@@ -8,12 +8,12 @@ import { eventHasPassed, eventSaleOver } from "../lib/event-attendance.js";
 import { isEventFormat, isOnlinePlatform } from "../lib/event-platforms.js";
 import { asRefundPolicy, isRefundPolicy, type RefundPolicy } from "../lib/event-refund.js";
 import { slugify } from "../lib/slug.js";
-import { eventTicketTypes, eventTickets, events, venues, type EventAttachment, type EventLink, type EventSpeaker } from "../db/schema/index.js";
+import { eventProposals, eventTicketTypes, eventTickets, events, venues, type EventAttachment, type EventLink, type EventSpeaker } from "../db/schema/index.js";
 import { listImageRefs } from "./site-media.js";
 import { recordAudit } from "./audit.js";
 import { cleanEventOrganisers, eventOrganisersForEditor, setEventOrganisers } from "./event-organisers.js";
 import { type PersonHit } from "./people-lookup.js";
-import { cleanEventPeople, cleanPersonCards, eventGuests, eventPeopleForEditor, eventPersonCardsForEditor, setEventPersonCards, type EventPersonCard, MAX_EVENT_PEOPLE, setEventGuests, setEventPeople, TOO_MANY_EVENT_PEOPLE, type EventPersonLink } from "./event-people.js";
+import { cleanEventPeople, cleanPersonCards, eventGuests, eventPeopleForEditor, eventPersonCardsForEditor, setEventPersonCards, type EventPersonCard, MAX_EVENT_PEOPLE, setEventGuests, programmeMark, setEventPeople, TOO_MANY_EVENT_PEOPLE, type EventPersonLink } from "./event-people.js";
 import { ServiceError, type Actor } from "./authz.js";
 import { forKey, keyHides } from "../lib/api-key-grants.js";
 import { assertEventAccess, assertEventsChange, assertEventsReach } from "./event-access.js";
@@ -440,6 +440,11 @@ export type EventUpdate = {
   }[];
   links?: EventLink[];
   attachments?: EventAttachment[];
+  /** Files to add to, and keys to take off, the list as it stands when the
+   *  save writes: a whole list made earlier would drop, and delete, a file
+   *  added meanwhile. */
+  attachmentsAdd?: EventAttachment[];
+  attachmentsRemove?: string[];
   /** A picture id from the file library, or null/"" to take the picture off. */
   imageId?: string | null;
   speakers?: EventSpeaker[];
@@ -449,7 +454,17 @@ export type EventUpdate = {
 };
 
 /** Update an event's fields and (if given) replace its ticket tiers. `assertEventAccess` decides who may. */
-export async function updateEvent(actor: Actor, id: string, input: EventUpdate, opts: { creating?: boolean } = {}): Promise<AdminEventFull | null> {
+export async function updateEvent(
+  actor: Actor,
+  id: string,
+  input: EventUpdate,
+  // `draftOnly`: save only while the event is still a draft, or refuse with
+  // these words. Checked under the event row's lock, with the people written
+  // inside it, so nobody can publish between the check and the write.
+  // `sameProgramme`: save only if the speakers and hosts are still these
+  // (`programmeMark`), checked under the same lock.
+  opts: { creating?: boolean; draftOnly?: string; sameProgramme?: string } = {},
+): Promise<AdminEventFull | null> {
   if (!UUID_RE.test(id)) return null;
   await assertEventAccess(actor, id, "write");
   // A key that reads no names reads the programme without them, so it may not
@@ -462,7 +477,6 @@ export async function updateEvent(actor: Actor, id: string, input: EventUpdate, 
   const [existing] = await db
     .select({
       id: events.id,
-      attachments: events.attachments,
       speakers: events.speakers,
       startsAt: events.startsAt,
       endsAt: events.endsAt,
@@ -546,12 +560,7 @@ export async function updateEvent(actor: Actor, id: string, input: EventUpdate, 
     if (nextSpeakers) patch.speakers = nextSpeakers.map((s) => ({ ...s, imageId: s.imageId && real.has(s.imageId) ? s.imageId : null }));
   }
   let removedAttachmentKeys: string[] = [];
-  if (input.attachments !== undefined) {
-    const next = cleanAttachments(input.attachments, existing.id);
-    patch.attachments = next;
-    const keep = new Set(next.map((a) => a.key));
-    removedAttachmentKeys = (existing.attachments ?? []).map((a) => a.key).filter((k) => !keep.has(k) && eventAttachmentMime(existing.id, k) !== null);
-  }
+  const filesChange = input.attachments !== undefined || input.attachmentsAdd !== undefined || input.attachmentsRemove !== undefined;
   if (input.title != null) patch.title = input.title.trim();
   if (input.category !== undefined) {
     // Validate against the fixed category list ("" → uncategorised). The key
@@ -678,6 +687,30 @@ export async function updateEvent(actor: Actor, id: string, input: EventUpdate, 
     // Taken explicitly rather than left to the UPDATE below, which happens only
     // when `patch` has something in it.
     if (input.tiers) await tx.select({ id: events.id }).from(events).where(eq(events.id, id)).for("update");
+    // 🛑 THE FILE LIST IS READ UNDER THE SAME LOCK IT IS WRITTEN UNDER: what is
+    // taken off it here is deleted for good once this commits.
+    if (filesChange) {
+      const [row] = await tx.select({ attachments: events.attachments }).from(events).where(eq(events.id, id)).for("update");
+      const had = row?.attachments ?? [];
+      const off = new Set(input.attachmentsRemove ?? []);
+      const listed = input.attachments !== undefined ? cleanAttachments(input.attachments, id) : had;
+      const next = cleanAttachments([...listed, ...(input.attachmentsAdd ?? [])].filter((a) => !off.has(a.key)), id);
+      if (input.attachmentsAdd?.some((a) => !next.some((n) => n.key === a.key))) throw new ServiceError("invalid", "An event holds at most 10 files.");
+      patch.attachments = next;
+      const keep = new Set(next.map((a) => a.key));
+      removedAttachmentKeys = had.map((a) => a.key).filter((k) => !keep.has(k) && eventAttachmentMime(id, k) !== null);
+    }
+    if (opts.sameProgramme !== undefined) {
+      await tx.select({ id: events.id }).from(events).where(eq(events.id, id)).for("update");
+      if ((await programmeMark(id, tx)) !== opts.sameProgramme) throw new ServiceError("invalid", "The speakers or hosts changed while this was being published: try again.");
+    }
+    if (opts.draftOnly) {
+      const [now] = await tx.select({ published: events.published, cancelledAt: events.cancelledAt }).from(events).where(eq(events.id, id)).for("update");
+      const [booked] = await tx.select({ n: count() }).from(eventTickets).where(eq(eventTickets.eventId, id));
+      const [proposed] = await tx.select({ n: count() }).from(eventProposals).where(eq(eventProposals.eventId, id));
+      if (!now || now.published || now.cancelledAt || (booked?.n ?? 0) > 0 || (proposed?.n ?? 0) > 0) throw new ServiceError("invalid", opts.draftOnly);
+      existing.published = false;
+    }
     // Each guest speaker with an email is a person, on the event's people list,
     // and only the rest stay in `speakers` (`saveGuestSpeakers`). In here so a
     // save that fails makes nobody.
@@ -723,6 +756,10 @@ export async function updateEvent(actor: Actor, id: string, input: EventUpdate, 
       const added = rows.filter((_, i) => kept[i] == null);
       if (added.length > 0) await tx.insert(eventTicketTypes).values(added);
     }
+    if (opts.draftOnly) {
+      if (nextPeople) await setEventPeople(id, nextPeople, tx);
+      if (input.personCards !== undefined) await setEventPersonCards(id, cleanPersonCards(input.personCards), tx);
+    }
   });
 
   // The linked members, in their own transaction rather than inside the one
@@ -733,8 +770,8 @@ export async function updateEvent(actor: Actor, id: string, input: EventUpdate, 
   // The hosts first, then the speakers: a person can be both, on one row
   // (services/event-organisers.ts).
   if (input.organisers !== undefined) await setEventOrganisers(id, cleanEventOrganisers(input.organisers));
-  if (nextPeople) await setEventPeople(id, nextPeople);
-  if (input.personCards !== undefined) await setEventPersonCards(id, cleanPersonCards(input.personCards));
+  if (nextPeople && !opts.draftOnly) await setEventPeople(id, nextPeople);
+  if (input.personCards !== undefined && !opts.draftOnly) await setEventPersonCards(id, cleanPersonCards(input.personCards));
 
   // The trail. AFTER the transaction, for the same reason the attachment bytes
   // are dropped after it: a save that rolled back did not happen, and an audit

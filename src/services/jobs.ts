@@ -94,6 +94,11 @@ type ZoomAttendanceData = { eventId: string; occurrenceUuid?: string };
 // configured, so it's safe to schedule unconditionally — switching the add-on off
 // in the admin stops the work without touching the schedule.
 const MAILCHIMP_SYNC_QUEUE = "mailchimp-sync";
+// An opt-out Mailchimp may not have taken (services/mailchimp-sync.ts
+// `retryMailchimpArchive`). The address is in the job, so a finished one is
+// deleted after an hour.
+const MAILCHIMP_ARCHIVE_QUEUE = "mailchimp-archive";
+type MailchimpArchiveData = { email: string };
 
 // Monthly auto-archive: file away memberships that lapsed longer ago than the
 // configured period (design Rev B §29). Deliberately conservative — it refuses
@@ -520,6 +525,11 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
       await syncMailchimpAudience();
     }
   });
+  await boss.createQueue(MAILCHIMP_ARCHIVE_QUEUE, { deleteAfterSeconds: 3600 });
+  await boss.work<MailchimpArchiveData, void, { includeMetadata: true }>(MAILCHIMP_ARCHIVE_QUEUE, { includeMetadata: true }, async (jobs) => {
+    const { retryMailchimpArchive } = await import("./mailchimp-sync.js");
+    for (const job of jobs) await retryMailchimpArchive(job.data.email, job.retryCount >= job.retryLimit);
+  });
   await boss.createQueue(MERGE_MANDATE_QUEUE);
   await boss.work(MERGE_MANDATE_QUEUE, async () => {
     const { sweepMergeMandates } = await import("./merge-mandates.js");
@@ -782,6 +792,14 @@ export async function enqueueMailchimpSync(): Promise<void> {
   const boss = await ensureJobs();
   if (!boss) return;
   await boss.send(MAILCHIMP_SYNC_QUEUE, {});
+}
+
+/** Check in a minute that an address which may not be mailed is archived in
+ *  Mailchimp, and keep trying for about half an hour if it is not taken. */
+export async function enqueueMailchimpArchiveCheck(email: string): Promise<void> {
+  const boss = await ensureJobs();
+  if (!boss) return;
+  await boss.send(MAILCHIMP_ARCHIVE_QUEUE, { email }, { startAfter: 60, retryLimit: 5, retryBackoff: true, retryDelay: 60 });
 }
 
 /** Reconcile who actually attended an online event, a few minutes after its Zoom

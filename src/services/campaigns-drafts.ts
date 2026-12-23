@@ -164,6 +164,33 @@ export async function saveDraft(actor: Actor, input: SaveDraftInput): Promise<{ 
 }
 
 
+/**
+ * One change to a draft's blocks, made to the blocks as they stand when it is
+ * written, with the row held: what somebody else saved meanwhile stays.
+ *
+ * 🛑 UNSCHEDULED DRAFTS ONLY, and the schedule's digest is never written. A
+ * schedule made while this waits carries the old blocks' digest, so it does not
+ * send (services/campaigns-send.ts `runScheduledSend`).
+ */
+export async function changeDraftBlocks(actor: Actor, id: string, change: (blocks: EmailBlock[]) => EmailBlock[]): Promise<{ subject: string }> {
+  assertSection(actor, "emails", "write");
+  if (!UUID_RE.test(id)) throw new ServiceError("not_found", "Unknown draft");
+  const call = await callCampaignOf(id);
+  if (call) throw new ServiceError("invalid", `This email's words come from its template, and its date from ${call.ownerLabel}.`);
+  return db.transaction(async (tx) => {
+    const [c] = await tx
+      .select({ subject: emailCampaigns.subject, status: emailCampaigns.status, scheduledAt: emailCampaigns.scheduledAt, blocks: emailCampaigns.blocks })
+      .from(emailCampaigns)
+      .where(eq(emailCampaigns.id, id))
+      .for("update");
+    if (!c) throw new ServiceError("not_found", "Unknown draft");
+    if (c.status !== "draft") throw new ServiceError("invalid", "This campaign has already been sent — it can't be edited.");
+    if (c.scheduledAt) throw new ServiceError("invalid", "This email is scheduled to send, so it can't be changed here.");
+    await tx.update(emailCampaigns).set({ blocks: change(c.blocks ?? []) }).where(eq(emailCampaigns.id, id));
+    return { subject: c.subject };
+  });
+}
+
 /** Load a campaign's editable state (drafts, for the composer). */
 export async function getCampaignForEdit(actor: Actor, id: string): Promise<CampaignDraft | null> {
   assertSection(actor, "emails", "read");

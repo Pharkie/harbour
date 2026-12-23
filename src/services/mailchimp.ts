@@ -132,8 +132,13 @@ export async function archiveMember(audienceId: string, email: string): Promise<
   if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
   const res = await api(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}`, { method: "DELETE" });
   // Already gone / never there is success — archiving is meant to be idempotent.
-  if (!res.ok && res.status !== 404) return { ok: false, reason: "error", detail: res.detail };
-  return { ok: true };
+  if (res.ok || res.status === 404) return { ok: true };
+  // A 405 may mean it is archived already, so ask.
+  if (res.status === 405) {
+    const contact = await api<{ status?: string }>(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}?fields=status`);
+    if (contact.ok && contact.data.status === "archived") return { ok: true };
+  }
+  return { ok: false, reason: "error", detail: res.detail };
 }
 
 /**

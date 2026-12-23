@@ -119,6 +119,7 @@ export async function setOnboardingMarketing(actor: Actor, optIn: boolean, categ
   const drawn = was?.optIn ? drawnPrefs : (Object.fromEntries(MEMBER_EMAIL_CATEGORY_KEYS.map((k) => [k, false])) as CategoryPrefs);
   await setMarketingMaster(actor.id, optIn, "onboarding:welcome", { restamp: true });
   await applyFormCategories(actor.id, categories, { touched, drawn });
+  if (!optIn) await mirrorConsent(actor.id);
 }
 
 /**
@@ -183,6 +184,7 @@ export async function setOwnMarketing(actor: Actor, optIn: boolean, categories: 
   if (!actor?.id) return null;
   await setMarketingMaster(actor.id, optIn, "account:email-preferences");
   await applyFormCategories(actor.id, categories, { touched });
+  await mirrorConsent(actor.id);
   return getOwnMarketing(actor);
 }
 
@@ -239,11 +241,12 @@ export async function getMarketingByMember(memberId: string): Promise<(OwnMarket
 
 /** Mirror a consent change out to any enabled extension (Mailchimp). Best-effort
  *  and a no-op when nothing is enabled — an integration must never be able to break
- *  a member saving their own preferences. */
+ *  a member saving their own preferences, or hold them behind a nightly run
+ *  (`deferAdditions`). An archive is still sent before this returns. */
 async function mirrorConsent(memberId: string): Promise<void> {
   try {
     const { syncMailchimpMember } = await import("./mailchimp-sync.js");
-    await syncMailchimpMember(memberId);
+    await syncMailchimpMember(memberId, { deferAdditions: true });
   } catch {
     /* best-effort */
   }
