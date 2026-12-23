@@ -167,26 +167,15 @@ export async function accountPathFor(memberId: string): Promise<{ path: string; 
  * `/welcome/<token>` rather than the reset screen, because what follows setting
  * the password is the wizard rather than a sign-in form.
  *
- * 🛑 Issuing REPLACES the member's outstanding tokens, so a second issue kills a
- * link already in somebody's inbox. The send loop skips anyone who already has a
- * `member_communications` row for the welcome kind, so a half-finished send
- * resumes rather than reissuing. The one deliberate re-issue is a member asking
- * for a fresh link from the expired page.
+ * It goes beside whatever the member holds. A send ends the older welcome links
+ * only once SES has confirmed its own email (`endWelcomeTokens`), keeps both
+ * while that is unanswered, and drops this one when it certainly has not left.
  */
-export async function issueWelcomeToken(memberId: string): Promise<string> {
-  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, memberId));
-  const token = randomBytes(32).toString("base64url");
-  await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE.welcome), purpose: "welcome" });
-  return `/welcome/${token}`;
-}
-
-/** A fresh welcome link beside whatever the member holds, for a send that ends
- *  the older ones only once it has gone (`endWelcomeTokens`). */
-export async function addWelcomeToken(tx: Pick<typeof db, "insert">, memberId: string): Promise<{ id: string; token: string }> {
+export async function issueWelcomeToken(memberId: string, tx: Pick<typeof db, "insert"> = db): Promise<{ id: string; path: string }> {
   const token = randomBytes(32).toString("base64url");
   const id = tokenId(token);
   await tx.insert(passwordResetTokens).values({ id, memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE.welcome), purpose: "welcome" });
-  return { id, token };
+  return { id, path: `/welcome/${token}` };
 }
 
 /** After the email carrying `keptId` was sent, the welcome links made before it
@@ -241,8 +230,8 @@ async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome"
 }
 
 /** End the one link at `path` (`/reset-password/<token>`, `/welcome/<token>`): its email did not leave. */
-export async function discardPasswordLink(path: string): Promise<void> {
-  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, tokenId(path.slice(path.lastIndexOf("/") + 1))));
+export async function discardPasswordLink(path: string, tx: Pick<typeof db, "delete"> = db): Promise<void> {
+  await tx.delete(passwordResetTokens).where(eq(passwordResetTokens.id, tokenId(path.slice(path.lastIndexOf("/") + 1))));
 }
 
 /**
@@ -338,7 +327,7 @@ export async function emailSignInLink(
   actor: Actor,
   memberId: string,
   opts: { baseUrl: string; /** The address the caller checked: refused if the record's has moved since. */ expectedEmail?: string },
-): Promise<{ emailed: boolean; withheld: boolean; suppressed: "bounce" | "complaint" | "manual" | null; email: string; expiresAt: Date; purpose: "reset" | "set-password" }> {
+): Promise<{ emailed: boolean; unconfirmed: boolean; withheld: boolean; suppressed: "bounce" | "complaint" | "manual" | null; email: string; expiresAt: Date; purpose: "reset" | "set-password" }> {
   const [m] = await db
     .select({ id: members.id, email: members.email, firstName: members.firstName })
     .from(members)
@@ -358,22 +347,24 @@ export async function emailSignInLink(
   });
   const withheld = result.ok && result.withheld === true;
   const emailed = result.ok && !withheld;
+  // SES did not answer: the person may hold it, so its link has to work.
+  const unconfirmed = !result.ok && !surelyNotSent(result);
   const suppressed = !result.ok && result.detail === SUPPRESSED_DETAIL ? (await serviceBlockFor(m.email))?.reason ?? null : null;
   // 🛑 The older links die only once a new one has really left: a failed or
   // withheld send must not destroy a live welcome link in the member's inbox,
   // and its own unsent token is no use to anyone.
   if (emailed) await db.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, m.id), ne(passwordResetTokens.id, tokenId(token))));
-  else await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, tokenId(token)));
+  else if (!unconfirmed) await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, tokenId(token)));
 
   await recordAudit({
     actor,
     action: "member.password_reset_link",
     subjectId: m.id,
-    subjectLabel: `${purpose === "reset" ? "reset" : "set-password"} link ${emailed ? "emailed to" : "not sent to"} ${m.email}`,
-    detail: { route: "send", emailed, ...(withheld ? { withheld: true } : {}), purpose },
+    subjectLabel: `${purpose === "reset" ? "reset" : "set-password"} link ${emailed ? "emailed to" : unconfirmed ? "possibly sent to" : "not sent to"} ${m.email}`,
+    detail: { route: "send", emailed, ...(unconfirmed ? { unconfirmed: true } : {}), ...(withheld ? { withheld: true } : {}), purpose },
   });
 
-  return { emailed, withheld, suppressed, email: m.email, expiresAt, purpose };
+  return { emailed, unconfirmed, withheld, suppressed, email: m.email, expiresAt, purpose };
 }
 
 export type ResetTokenState = "live" | "expired" | "used" | "unknown";

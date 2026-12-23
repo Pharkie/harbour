@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { SendResult } from "../../src/services/email.js";
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
-// Five emails carry a password link. A link whose email certainly did not leave
+// Six emails carry a password link. A link whose email certainly did not leave
 // is dropped, so it cannot stop a later one being sent. One SES may have
 // accepted (`transient`) is kept: the person may hold it.
 
@@ -21,7 +21,9 @@ const CAUSES = [
   { cause: "throttled", send: { ok: false, reason: "error", cause: "throttled" }, dropped: true },
   { cause: "do-not-email", send: { ok: false, reason: "error", cause: "rejected", detail: "on the do-not-email list" }, dropped: true },
   { cause: "not_configured", send: { ok: false, reason: "not_configured" }, dropped: true },
-  { cause: "transient", send: { ok: false, reason: "error", cause: "transient" }, dropped: false },
+  { cause: "transient", send: { ok: false, reason: "error", cause: "transient", detail: "The operation timed out." }, dropped: false },
+  { cause: "no such host", send: { ok: false, reason: "error", cause: "transient", detail: "getaddrinfo ENOTFOUND email.eu-west-2.amazonaws.com" }, dropped: true },
+  { cause: "connection refused", send: { ok: false, reason: "error", cause: "transient", detail: "Unable to connect. Is the computer able to access the url?" }, dropped: true },
 ] as const;
 
 describe.skipIf(!hasDb)("a password link whose email did not leave (integration)", () => {
@@ -59,6 +61,7 @@ describe.skipIf(!hasDb)("a password link whose email did not leave (integration)
       await db.insert(schema.memberships).values({ memberId: m.id, tierId, status: "active" });
       await (await import("../../src/services/onboarding.js")).runWelcomeSend();
     },
+    "a staff sign-in link": async (m) => (await import("../../src/services/password-reset.js")).emailSignInLink({ id: m.id, role: "superadmin" }, m.id, { baseUrl: "https://example.test" }),
     "a free-year approval": async (m) => {
       await db.insert(schema.memberships).values({ memberId: m.id, tierId, status: "pending", introductoryAppliedAt: new Date() });
       await (await import("../../src/services/free-year.js")).approveFreeYear({ id: m.id, role: "superadmin" }, m.id);

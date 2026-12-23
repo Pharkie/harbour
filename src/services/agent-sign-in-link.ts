@@ -75,10 +75,10 @@ export async function signInLinkForKey(actor: Actor, memberId: string): Promise<
   }
   const sent = await emailSignInLink(actor, memberId, { baseUrl: baseUrl(), expectedEmail: plan.person.email });
   if (!sent.emailed) {
-    // Nothing reached them, so it counts against neither limit.
+    // Nothing is known to have reached them, so it counts against neither limit.
     await refund(memberLimitKey(memberId));
     if (keyId) await refund(keyLimitKey(keyId));
-    throw new ServiceError("invalid", sent.withheld ? "Email is limited to staff addresses here, so nothing was sent to them." : "The send failed, so no link reached them. Send it from their record in Harbour, signed in.");
+    throw new ServiceError("invalid", sent.withheld ? "Email is limited to staff addresses here, so nothing was sent to them." : sent.unconfirmed ? "The email service did not answer, so the link may or may not have reached them. Ask them before sending another." : "The send failed, so no link reached them. Send it from their record in Harbour, signed in.");
   }
   return { person: plan.person, sentTo: plan.sentTo, expiresAt: sent.expiresAt };
 }
