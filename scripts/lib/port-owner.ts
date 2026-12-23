@@ -1,7 +1,7 @@
 /**
  * WHO IS LISTENING ON A TCP PORT: pid and command name, read from the OS.
  *
- * macOS asks `netstat -anv` (scripts/lib/lsof.mjs). Linux reads /proc directly, because the Playwright image
+ * macOS asks `netstat -anv`, or lsof where netstat is blind (scripts/lib/lsof.mjs). Linux reads /proc directly, because the Playwright image
  * CI runs in has no lsof, ss, netstat or fuser: a listening row in
  * /proc/net/tcp{,6} gives the socket's inode, the process holding
  * `socket:[inode]` in /proc/<pid>/fd owns it, and its argv[0] names it. Not
@@ -73,7 +73,7 @@ function linuxOwner(port: number): PortOwner | null {
 }
 
 function lsofOwner(port: number): PortOwner | null {
-  // netstat on the Mac (lsof.mjs): a hung network mount cannot block it.
+  // netstat on the Mac, else lsof (lsof.mjs).
   const r = tcpListeners(port);
   return r.ok ? (r.listeners[0] ?? null) : null;
 }
