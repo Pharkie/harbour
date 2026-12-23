@@ -290,14 +290,16 @@ async function claimWelcome(memberId: string, subject: string): Promise<WelcomeC
   });
 }
 
-/** Take a claim back: the email certainly did not leave. */
+/** Take a claim back, all of it or none: the email certainly did not leave. */
 async function releaseWelcome(memberId: string, claim: WelcomeClaim): Promise<void> {
-  await db.delete(memberCommunications).where(eq(memberCommunications.id, claim.rowId));
-  await db
-    .update(memberOnboarding)
-    .set({ invitedAt: claim.before?.invitedAt ?? null, emailSentAt: claim.before?.emailSentAt ?? null })
-    .where(eq(memberOnboarding.memberId, memberId));
-  await discardPasswordLink(claim.link.path);
+  await db.transaction(async (tx) => {
+    await tx.delete(memberCommunications).where(eq(memberCommunications.id, claim.rowId));
+    await tx
+      .update(memberOnboarding)
+      .set({ invitedAt: claim.before?.invitedAt ?? null, emailSentAt: claim.before?.emailSentAt ?? null })
+      .where(eq(memberOnboarding.memberId, memberId));
+    await discardPasswordLink(claim.link.path, tx);
+  });
 }
 
 /** Everyone whose welcome was claimed and never confirmed, and who has not set a

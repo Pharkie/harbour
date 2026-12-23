@@ -203,6 +203,19 @@ describe.skipIf(!hasDb)("the welcome goes once (integration)", () => {
     expect(await db.select().from(schema.passwordResetTokens)).toHaveLength(2);
   });
 
+  it("leaves the whole claim in place when taking it back fails part way", async () => {
+    const [id] = await members(1);
+    await db.execute(sql`create function refuse_link_delete() returns trigger language plpgsql as $$ begin raise exception 'write refused'; end $$`);
+    await db.execute(sql`create trigger refuse_link_delete before delete on password_reset_tokens for each row execute function refuse_link_delete()`);
+    onTestFinished(async () => void (await db.execute(sql`drop function if exists refuse_link_delete() cascade`)));
+    answers = [REFUSED];
+    expect(await onboarding.runWelcomeSend()).toMatchObject({ failed: 1, stopped: "error" });
+    expect(await db.select().from(schema.memberCommunications)).toHaveLength(1);
+    expect((await db.select().from(schema.memberOnboarding))[0]!.invitedAt).not.toBeNull();
+    expect(await linksOf(id!)).toHaveLength(1);
+    expect(await onboarding.unconfirmedWelcomes()).toEqual(["a@example.org"]);
+  });
+
   describe("a person's earlier welcome link", () => {
     it.each([
       { name: "keeps working when the send is refused", answer: REFUSED, survives: true },

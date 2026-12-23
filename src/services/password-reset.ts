@@ -168,8 +168,8 @@ export async function accountPathFor(memberId: string): Promise<{ path: string; 
  * the password is the wizard rather than a sign-in form.
  *
  * It goes beside whatever the member holds. A send ends the older welcome links
- * only once its own email has left or may have left (`endWelcomeTokens`), and
- * drops this one when it certainly has not.
+ * only once SES has confirmed its own email (`endWelcomeTokens`), keeps both
+ * while that is unanswered, and drops this one when it certainly has not left.
  */
 export async function issueWelcomeToken(memberId: string, tx: Pick<typeof db, "insert"> = db): Promise<{ id: string; path: string }> {
   const token = randomBytes(32).toString("base64url");
@@ -230,8 +230,8 @@ async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome"
 }
 
 /** End the one link at `path` (`/reset-password/<token>`, `/welcome/<token>`): its email did not leave. */
-export async function discardPasswordLink(path: string): Promise<void> {
-  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, tokenId(path.slice(path.lastIndexOf("/") + 1))));
+export async function discardPasswordLink(path: string, tx: Pick<typeof db, "delete"> = db): Promise<void> {
+  await tx.delete(passwordResetTokens).where(eq(passwordResetTokens.id, tokenId(path.slice(path.lastIndexOf("/") + 1))));
 }
 
 /**
