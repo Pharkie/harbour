@@ -6,6 +6,7 @@ import { memberCommunications, members, memberships, membershipTiers } from "../
 import { longDate, longDayKey, pounds } from "../lib/format.js";
 import { lastDayPaidKey } from "../lib/member-admin.js";
 
+import { surelyNotSent } from "./email.js";
 import { alreadySent } from "./renewal-reminders.js";
 
 // ── Settlement emails ────────────────────────────────────────────────────────
@@ -38,7 +39,7 @@ export async function sendMembershipWelcome(memberId: string | null): Promise<vo
     // staff, and the link opens the account. It keeps the account's address.
     const body = account.setsPassword ? text.replaceAll(ctaUrl, `${baseUrl()}/account`) : text;
     if (result.ok) await db.insert(memberCommunications).values({ memberId, channel: "email", kind: "membership-welcome", subject, body, sentBy: "system" });
-    else if (account.setsPassword && result.reason === "error") {
+    else if (account.setsPassword && surelyNotSent(result)) {
       const { discardPasswordLink } = await import("./password-reset.js");
       await discardPasswordLink(account.path);
     }

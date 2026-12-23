@@ -24,7 +24,7 @@ import { getTestDb, grantRoles, resetDb, testDbAvailable } from "./helpers.js";
 const sessionsById = new Map<string, Record<string, unknown>>();
 const sent: { to: string | string[]; text?: string; html?: string }[] = [];
 /** What the next sends answer instead of leaving. */
-let refusal: { ok: false; reason: "error"; detail?: string } | { ok: true; id: string; withheld: true } | null = null;
+let refusal: { ok: false; reason: "error"; cause: "rejected"; detail?: string } | { ok: true; id: string; withheld: true } | null = null;
 
 vi.mock("stripe", () => {
   class FakeStripe {
@@ -255,9 +255,9 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
   const buys = async (email: string, what: "article" | "issue" = "article") => openSuccessPage((await paidGuest(email, what)).sessionId);
 
   it.each([
-    ["fails", { ok: false, reason: "error" }],
+    ["fails", { ok: false, reason: "error", cause: "rejected" }],
     ["is withheld", { ok: true, id: "held", withheld: true }],
-    ["is refused by the do-not-email list", { ok: false, reason: "error", detail: "on the do-not-email list" }],
+    ["is refused by the do-not-email list", { ok: false, reason: "error", cause: "rejected", detail: "on the do-not-email list" }],
   ] as const)("a purchase email that %s leaves no link behind, so the next purchase sends one", async (_how, answer) => {
     const owner = await existing("unlucky@example.org");
     refusal = answer;

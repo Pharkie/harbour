@@ -15,6 +15,7 @@ import { hasCurrentMembership } from "./membership-check.js";
 import { clearAccountLimits, clearLimit, consume } from "./rate-limit.js";
 import { serviceBlockFor } from "./email-suppression.js";
 import { SUPPRESSED_DETAIL } from "./ses.js";
+import { surelyNotSent } from "./email.js";
 import { sendSystemEmail } from "./system-emails.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
 
@@ -219,7 +220,7 @@ export async function sendPurchaseAccessLink(memberId: string, email: string, op
   let left = false;
   try {
     const { result } = await sendSystemEmail("purchase-access", email, { ctaUrl: `${opts.baseUrl}${path}` });
-    left = result.ok && result.withheld !== true;
+    left = !surelyNotSent(result) && !(result.ok && result.withheld === true);
   } finally {
     if (!left) await discardPasswordLink(path);
   }
@@ -453,8 +454,7 @@ export async function resendWelcome(memberId: string, opts: { baseUrl: string })
     ctaUrl: `${opts.baseUrl}${path}`,
     needsTwoFactor: await mustSetUpTwoFactor(m.id),
   });
-  // `error` is a send tried and refused; with email off nothing was tried.
-  if (!result.ok && result.reason === "error") await discardPasswordLink(path);
+  if (surelyNotSent(result)) await discardPasswordLink(path);
   return result.ok;
 }
 
