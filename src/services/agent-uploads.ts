@@ -211,7 +211,7 @@ export async function addEventUpload(actor: Actor, keyId: string, a: EventUpload
   // a picture replaced is named either way.
   if (event.published || replaced) {
     const { recordAudit } = await import("./audit.js");
-    await recordAudit({ actor, action: "event.changed", subjectLabel: event.title, detail: { eventId: a.event_id, fields: [a.as], ...(replaced ? { replacedPicture: replaced.name } : {}) } });
+    await recordAudit({ actor, action: event.published ? "event.changed" : "event.draft_changed", subjectLabel: event.title, detail: { eventId: a.event_id, fields: [a.as], ...(replaced ? { replacedPicture: replaced.name } : {}) } });
   }
   return { added: true, event_id: a.event_id, ...added, ...(replaced ? { replaced_picture: replaced } : {}), on_site: event.published, harbour_link: `${baseUrl()}/admin/events/${a.event_id}` };
 }

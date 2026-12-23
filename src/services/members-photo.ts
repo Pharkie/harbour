@@ -104,12 +104,15 @@ export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: U
 export async function removeMemberPhoto(actor: Actor, memberId: string): Promise<"removed" | "none" | "storage"> {
   assertPhotoManager(actor, memberId);
   if (!UUID_RE.test(memberId)) return "none";
-  const [m] = await db.select({ avatarPath: members.avatarPath }).from(members).where(eq(members.id, memberId)).limit(1);
-  if (!m?.avatarPath) return "none";
-  // A delete that fails leaves the column on the object, so erasure still finds it.
-  if (!(await deleteObject(m.avatarPath, { everywhere: true }))) return "storage";
-  await db.update(members).set({ avatarPath: null }).where(eq(members.id, memberId));
-  return "removed";
+  return db.transaction(async (tx) => {
+    // The upload's lock, so a photo saved meanwhile is not left unnamed.
+    const [m] = await tx.select({ avatarPath: members.avatarPath }).from(members).where(eq(members.id, memberId)).for("update");
+    if (!m?.avatarPath) return "none" as const;
+    // A delete that fails leaves the column on the object, so erasure still finds it.
+    if (!(await deleteObject(m.avatarPath, { everywhere: true }))) return "storage" as const;
+    await tx.update(members).set({ avatarPath: null }).where(eq(members.id, memberId));
+    return "removed" as const;
+  });
 }
 
 /** Photo metadata for the serving endpoint, or null when there is no photo or

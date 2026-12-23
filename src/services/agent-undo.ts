@@ -366,6 +366,11 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
       const [e] = await db.select({ imageId: events.imageId }).from(events).where(eq(events.id, plan.id as string)).limit(1);
       if (!e) throw notFound("event");
       if (e.imageId !== plan.to) throw changedSince("The event's picture");
+      // The save drops a picture it no longer knows, which would leave the event with none.
+      if (plan.from) {
+        const { listImageRefs } = await import("./site-media.js");
+        if (!(await listImageRefs([plan.from as string])).size) throw new ServiceError("invalid", "The earlier picture has been deleted since, so this can't be undone here. Change it in Harbour.");
+      }
       await updateEvent(actor, plan.id as string, { imageId: plan.from as string | null });
     },
   },

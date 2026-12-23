@@ -355,7 +355,9 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
     const other = new Uint8Array(await new Jimp({ width: 30, height: 10, color: 0xaa0000ff }).getBuffer("image/png"));
     const garden = await call(secret, "upload_event_file", { event_id: event, as: "picture", file_name: "garden.png", content_base64: b64(other), content_type: "image/png" });
     expect(garden.text).toContain("replaced_picture");
-    expect((await rows("event.changed")).map((r) => (r.detail as Record<string, unknown>).replacedPicture)).toContain("hall");
+    // A draft's replaced picture is filed as a draft's change, never as one on the site.
+    expect((await rows("event.draft_changed")).map((r) => (r.detail as Record<string, unknown>).replacedPicture)).toContain("hall");
+    expect(await rows("event.changed")).toHaveLength(0);
     await undo("upload_event_file");
     expect((await eventRow()).imageId).toBe(hall.json().file_id);
     // The one taken off stays in the library.
@@ -369,6 +371,27 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
 
     await db.update(schema.events).set({ cancelledAt: new Date() }).where(eq(schema.events.id, event));
     expect((await call(secret, "upload_event_file", { ...pdf(), file_name: "late.pdf" })).text).toContain("cancelled");
+  });
+
+  it("refuses to undo to a picture since deleted, and leaves the event's picture", async () => {
+    const { secret } = await keyFor(boss);
+    const hall = await call(secret, "upload_event_file", { event_id: event, as: "picture", file_name: "hall.png", ...png() });
+    const other = new Uint8Array(await new Jimp({ width: 30, height: 10, color: 0xaa0000ff }).getBuffer("image/png"));
+    const garden = await call(secret, "upload_event_file", { event_id: event, as: "picture", file_name: "garden.png", content_base64: b64(other), content_type: "image/png" });
+    await db.delete(schema.siteFiles).where(eq(schema.siteFiles.id, String(hall.json().file_id)));
+    await expect(undo("upload_event_file")).rejects.toThrow(/deleted since/);
+    expect((await eventRow()).imageId).toBe(garden.json().file_id);
+  });
+
+  it("prunes an upload's bytes even when a save took them and never finished", async () => {
+    const { secret } = await keyFor(boss);
+    const upload_id = await sent(secret, { for: "person_photo", record_id: person }, PNG, "image/png");
+    // As a restart mid-save leaves it: claimed, the key off the row.
+    await db.update(schema.agentLinks).set({ storageKey: null, expiresAt: new Date(Date.now() - 1000) });
+    expect(stored.has(`agent-uploads/${upload_id}`)).toBe(true);
+    const { pruneAgentLinks } = await import("../../src/services/agent-links.js");
+    await pruneAgentLinks();
+    expect(stored.has(`agent-uploads/${upload_id}`)).toBe(false);
   });
 
   it("undoes an image in a draft", async () => {
