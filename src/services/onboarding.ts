@@ -1,11 +1,12 @@
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { authCredentials, emailSuppressions, memberOnboarding, members, memberships } from "../db/schema/index.js";
+import { authCredentials, memberOnboarding, members, memberships } from "../db/schema/index.js";
 import { baseUrl } from "../lib/env.js";
 import { nameOf } from "../lib/member-name.js";
 import { isOnboardingStep, type OnboardingStepKey } from "../lib/onboarding-steps.js";
 import { isEmailConfigured } from "./email.js";
+import { serviceBlockFor } from "./email-suppression.js";
 import { renewalCycleEnd } from "./member-wizard.js";
 import { issueWelcomeToken } from "./password-reset.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
@@ -22,9 +23,9 @@ import { alreadySent, deliverReminder } from "./renewal-reminders.js";
  * This is a service message about access to an existing membership.
  * `services/email.ts` does not read the marketing flag, and all of them get it.
  *
- * One suppression does still apply: a hard bounce or a complaint. Mailing a
- * known-dead address on the first day the sending domain is used spends
- * reputation the Society will need for the next twelve months.
+ * One suppression does still apply, the one every service email obeys
+ * (`stopsServiceEmail`): a permanent bounce or a complaint from our own sending.
+ * A failure that only Mailchimp recorded does not hold the welcome back.
  *
  * Dormancy-gated, so it reports rather than sends without SES; idempotent
  * through `member_communications`; and deliberately NOT on the daily job,
@@ -64,12 +65,12 @@ export async function collectWelcomeCandidates(now: Date = new Date()): Promise<
     })
     .from(members)
     .innerJoin(memberships, eq(memberships.memberId, members.id))
-    .leftJoin(emailSuppressions, eq(emailSuppressions.email, members.email))
-    .where(and(eq(memberships.status, "active"), isNull(members.deletedAt), isNull(emailSuppressions.email)));
+    .where(and(eq(memberships.status, "active"), isNull(members.deletedAt)));
 
   const due: WelcomeCandidate[] = [];
   for (const r of rows) {
     if (await alreadyWelcomed(r.memberId)) continue;
+    if (await serviceBlockFor(r.email)) continue;
     const renewsOn = await renewalCycleEnd(r.memberId, now);
     due.push({ memberId: r.memberId, email: r.email, name: nameOf(r), firstName: r.firstName, renewsOn });
   }
@@ -126,9 +127,6 @@ async function explainMisses(emails: string[]): Promise<WelcomeWaveMiss[]> {
     .from(members)
     .where(and(inArray(sql`lower(${members.email})`, emails), isNull(members.deletedAt)));
   const idByEmail = new Map(found.map((m) => [m.email, m.id]));
-  const suppressed = new Set(
-    (await db.select({ email: sql<string>`lower(${emailSuppressions.email})` }).from(emailSuppressions).where(inArray(sql`lower(${emailSuppressions.email})`, emails))).map((r) => r.email),
-  );
   const active = new Set(
     found.length === 0
       ? []
@@ -146,7 +144,7 @@ async function explainMisses(emails: string[]): Promise<WelcomeWaveMiss[]> {
     if (!id) misses.push({ email, reason: "no such member" });
     else if (!active.has(id)) misses.push({ email, reason: "not an active member" });
     else if (await alreadyWelcomed(id)) misses.push({ email, reason: "already sent" });
-    else if (suppressed.has(email)) misses.push({ email, reason: "suppressed" });
+    else if (await serviceBlockFor(email)) misses.push({ email, reason: "suppressed" });
     else misses.push({ email, reason: "not an active member" });
   }
   return misses;
