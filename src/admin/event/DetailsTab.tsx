@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type Ref } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type Ref } from "react";
 import { Link } from "react-router-dom";
 
 import { CATEGORY_LABEL, CPD_TYPE_OPTIONS, type AdminEventFull, type EventPersonCard, type EventAttachment, type EventLink, type EventPersonLink, type EventSpeaker } from "../data";
@@ -20,6 +20,7 @@ import { inputRowCls, lbl } from "../field-styles";
 import { PersonPicker } from "../PersonPicker";
 import { emptyCard, Face, GuestPhotoChoice, PersonCard, PersonRow, RemoveButton, shownPhoto } from "./SpeakerCards";
 import { fileDropRef } from "../../lib/file-drop";
+import { NewSpeakerDialog } from "./NewSpeakerDialog";
 import { PicturePicker, type EventImage } from "./PicturePicker";
 import { inputCls, Labelled, NotSet, RegionEditButton } from "./fields";
 
@@ -541,6 +542,23 @@ export function DetailsFields({
       return { personCards: [...dr.personCards.filter((c) => c.memberId !== memberId), merged] };
     });
   };
+  /** What was typed when "Add … as a new speaker" was chosen. */
+  const [newSpeaker, setNewSpeaker] = useState<string | null>(null);
+  /** A guest row to point to: the new speaker's address is on it already. */
+  const [pointAt, setPointAt] = useState<number | null>(null);
+  const guestRows = useRef<(HTMLInputElement | null)[]>([]);
+  // After the dialog has closed and handed focus back.
+  useEffect(() => {
+    if (pointAt === null) return;
+    guestRows.current[pointAt]?.focus();
+    setPointAt(null);
+  }, [pointAt]);
+  /** On Speakers already: by their record, or as a guest row that has one. */
+  const speaks = (id: string) => draft.people.some((p) => p.memberId === id) || draft.speakers.some((s) => s.personId === id);
+  const addSpeaker = (m: { id: string; name: string }) => {
+    set((d) => ({ people: d.people.some((p) => p.memberId === m.id) ? d.people : [...d.people, { memberId: m.id, name: m.name, role: "speaker" as const }] }));
+    void loadCard(m.id);
+  };
   /** Judged on the dates being typed, as the save will judge them. */
   const upcoming = !eventEndedLocal(draft);
   /**
@@ -729,12 +747,13 @@ export function DetailsFields({
       {/* `event-speakers`: where `?edit=speakers` lands (EventDetail). */}
       <div id="event-speakers" className="sm:col-span-2">
         <span className="kicker block">Speakers</span>
-        {/* 🛑 CHOSEN AND EDITED IN ONE PLACE (28 Nov 2026). Each person
-            picked is a card here at once, with their name for this event,
-            photo and paragraph; the bin on the card takes them off. Members
-            first, CHOSEN from People rather than typed, so the event names the
-            person and their record names the event; then guest speakers, who
-            have no record, with their own name, email and headshot. */}
+        {/* 🛑 CHOSEN AND EDITED IN ONE PLACE (28 Nov 2026), BY ONE SEARCH. Each
+            person picked is a card here at once, with their name for this
+            event, photo and paragraph; the bin on the card takes them off.
+            Picked from their record, so the event names the person and their
+            record names the event; somebody new is added from the same box.
+            Below them, the guest rows (name, email, headshot): older events',
+            and a new one whose address was erased or is on a deleted record. */}
         <div className="mt-1.5 flex flex-col gap-3">
           {draft.people.map((p) => (
             <PersonCard
@@ -752,6 +771,9 @@ export function DetailsFields({
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex w-full flex-wrap items-center gap-2">
                       <input
+                        ref={(el) => {
+                          guestRows.current[i] = el;
+                        }}
                         aria-label="Speaker name"
                         className={`${inputRowCls} max-w-[360px] text-ui-sm`}
                         value={s.name}
@@ -810,24 +832,35 @@ export function DetailsFields({
               ))}
             </div>
           )}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className={adderBoxCls}>
-              <PersonPicker
-                exclude={(m) => draft.people.some((p) => p.memberId === m.id)}
-                onPick={(m) => {
-                  set((d) => ({ people: [...d.people, { memberId: m.id, name: m.name, role: "speaker" as const }] }));
-                  void loadCard(m.id);
-                }}
-                clearOnPick
-                ariaLabel="Add a speaker"
-                placeholder="+ Add a speaker"
-                inputClassName={pickerInputCls}
-              />
-            </div>
-            <button type="button" className={adderBtnCls} onClick={() => set((d) => ({ speakers: [...d.speakers, { name: "", bio: "", imageId: null }] }))}>
-              + Add a guest speaker
-            </button>
+          <div className={adderBoxCls}>
+            <PersonPicker
+              exclude={(m) => speaks(m.id)}
+              onPick={addSpeaker}
+              onCreate={(typed) => setNewSpeaker(typed)}
+              createLabel={(typed) => `Add ${typed} as a new speaker`}
+              clearOnPick
+              ariaLabel="Add a speaker"
+              placeholder="+ Add a speaker"
+              inputClassName={pickerInputCls}
+            />
           </div>
+          {newSpeaker !== null && (
+            <NewSpeakerDialog
+              typed={newSpeaker}
+              isSpeaker={(m) => speaks(m.id)}
+              onClose={() => setNewSpeaker(null)}
+              onPerson={(m) => {
+                addSpeaker(m);
+                setNewSpeaker(null);
+              }}
+              onGuest={(g) => {
+                const at = draft.speakers.findIndex((s) => (s.email ?? "").trim().toLowerCase() === g.email.toLowerCase());
+                if (at >= 0) setPointAt(at);
+                else set((d) => ({ speakers: [...d.speakers, { name: g.name, email: g.email, bio: "", imageId: null }] }));
+                setNewSpeaker(null);
+              }}
+            />
+          )}
         </div>
       </div>
       </>

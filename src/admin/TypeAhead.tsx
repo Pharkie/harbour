@@ -70,6 +70,7 @@ export function TypeAhead({
   clearOnPick = false,
   initialValue = '',
   onCreate,
+  createLabel,
   onClear,
   menuClassName = 'max-h-[280px] w-[340px]',
   suggestOnEmpty = 0,
@@ -96,6 +97,9 @@ export function TypeAhead({
   initialValue?: string;
   /** Render a "+ Create “query”" row when no item's label matches the query exactly. */
   onCreate?: (name: string) => Promise<void> | void;
+  /** The words of that row, where "Create" is not the act. With it the row is
+   *  offered even when a label matches exactly: two people share a name. */
+  createLabel?: (name: string) => string;
   /** Single-value mode: called when the input is emptied (selection cleared). */
   onClear?: () => void;
   /** Focus the input on mount — for a picker that appears in response to a
@@ -221,7 +225,10 @@ export function TypeAhead({
   const canCreate =
     !!onCreate &&
     needle.length >= minChars &&
-    !matches.some((it) => it.label.toLowerCase() === needle);
+    // Never while an answer is on its way: Enter would take the new row before
+    // the person it names had arrived.
+    !pending &&
+    (!!createLabel || !matches.some((it) => it.label.toLowerCase() === needle));
   const rowCount = shown.length + (canCreate ? 1 : 0);
   const rowKeys = canCreate ? [...shown.map((it) => it.id), CREATE_ROW] : shown.map((it) => it.id);
   /** The highlighted row's index; -1 when its row has left the list. */
@@ -494,7 +501,7 @@ export function TypeAhead({
             active === shown.length ? 'bg-accent' : 'hover:bg-hover'
           }`}
         >
-          + Create “{term}”
+          {createLabel ? createLabel(term) : `+ Create “${term}”`}
         </button>
       )}
       {overflow > 0 && (
