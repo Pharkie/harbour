@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNotNull, isNull, lte } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, isNotNull, isNull, like, lte, or } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { accreditationSubmissions, memberCommunications, members, memberships, membershipTiers } from "../db/schema/index.js";
@@ -36,12 +36,12 @@ import {
   REGISTRATION_OFFSETS,
 } from "../lib/renewal-reminders.js";
 import type { SystemEmailKey } from "../lib/system-email-templates.js";
-import { WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
+import { WELCOME_REMINDER_TRANSIENT_STOP, WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 import { isCycleFinished, periodLabel, submittableRegistrationYear } from "./accreditation.js";
 import { isEmailConfigured, surelyNotSent } from "./email.js";
 import { hasConfirmedThisCycle, renewalCycleEnd } from "./member-wizard.js";
 import { sendSystemEmail } from "./system-emails.js";
-import { type RefusedEmail, refusedByList, tellStaffRefused } from "./refused-email-notice.js";
+import { type MissedEmail, refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 import { isStaffMember } from "./staff-roles.js";
 import { canSeeUkcpRenewals, ukcpRenewalViewers } from "./settings.js";
 import { welcomeGate } from "./welcome-gate.js";
@@ -762,6 +762,60 @@ export async function unsent<T extends { memberId: string; kind: string }>(due: 
   return due.filter((d) => !sent.has(sentKey(d.memberId, d.kind)));
 }
 
+export type ReminderOutcome = { ok: true } | { ok: false; error: string; refused?: MissedEmail; unanswered?: true };
+
+/** What the sends of one run have met, across every kind of it. */
+export type SendRun = {
+  refused: MissedEmail[];
+  unansweredInARow: number;
+  /** Given up: nothing more is tried, and the rest stay due. */
+  stopped: boolean;
+};
+
+export const newSendRun = (): SendRun => ({ refused: [], unansweredInARow: 0, stopped: false });
+
+/** The welcome reminders' guard: a few unanswered sends in a row mean the
+ *  service is down, and each further one could use up another member's
+ *  reminder. A refusal by the list never reached SES, so it says nothing. */
+export function noteOutcome(run: SendRun, outcome: ReminderOutcome): void {
+  if (!outcome.ok && outcome.refused) {
+    run.refused.push(outcome.refused);
+    return;
+  }
+  run.unansweredInARow = !outcome.ok && outcome.unanswered ? run.unansweredInARow + 1 : 0;
+  if (run.unansweredInARow >= WELCOME_REMINDER_TRANSIENT_STOP) run.stopped = true;
+}
+
+/** How far back a run looks for emails not confirmed as sent, so a notice that
+ *  could not be sent is tried again on later days. */
+const UNCONFIRMED_DAYS = 7;
+
+/** After a run: one notice of those the list refused, and one of those not
+ *  confirmed as sent, read from the log so none is lost with a run. Never
+ *  throws. */
+export async function tellStaffOfRun(run: SendRun): Promise<void> {
+  await tellStaffMissed("refused", { one: "A renewal email couldn’t be sent", many: "Renewal emails couldn’t be sent" }, run.refused);
+  try {
+    const rows = await db
+      .select({ memberId: memberCommunications.memberId, subject: memberCommunications.subject, kind: memberCommunications.kind })
+      .from(memberCommunications)
+      .where(
+        and(
+          eq(memberCommunications.body, WELCOME_UNCONFIRMED),
+          or(like(memberCommunications.kind, "renewal:%"), like(memberCommunications.kind, "card-expiry:%"), like(memberCommunications.kind, "membership-lapsed:%")),
+          gte(memberCommunications.sentAt, new Date(Date.now() - UNCONFIRMED_DAYS * 86_400_000)),
+        ),
+      );
+    const missed = rows.map((r) => ({ memberId: r.memberId, subject: r.subject, once: onceFor(r.kind) }));
+    await tellStaffMissed("unconfirmed", { one: "A renewal email is not confirmed as sent", many: "Renewal emails are not confirmed as sent" }, missed);
+  } catch (e) {
+    console.error(`[renewal-reminders] unconfirmed emails not read (${e instanceof Error ? e.message : String(e)})`);
+  }
+}
+
+/** One renewal whichever of its reminders was due: the kind without its `T-n`. */
+const onceFor = (kind: string): string => kind.replace(/:T-\d+/, "");
+
 /** Send one reminder through the system-email chokepoint and log it (the log row
  *  is the idempotency key). Exported for the integration test's delivery path.
  *
@@ -773,11 +827,12 @@ export async function unsent<T extends { memberId: string; kind: string }>(due: 
  *  to do. Callers count these and log ONE line per kind, not one per failure.
  *
  *  `refused`: the do-not-email list stopped it, so it will be refused again
- *  tomorrow and the caller tells staff (`tellStaffRefused`). */
+ *  tomorrow and the caller tells staff. `unanswered`: SES or the network
+ *  faltered, which counts towards stopping the run (`noteOutcome`). */
 export async function deliverReminder(
   to: { memberId: string; email: string; kind: string },
   mail: ReminderMail,
-): Promise<{ ok: true } | { ok: false; error: string; refused?: RefusedEmail }> {
+): Promise<ReminderOutcome> {
   const { result, subject, text } = await sendSystemEmail(mail.key, to.email, { vars: mail.vars, ctaUrl: mail.ctaUrl, needsTwoFactor: mail.needsTwoFactor });
   if (result.ok || !surelyNotSent(result)) {
     const kept = mail.keptCtaUrl === undefined ? text : text.replaceAll(mail.ctaUrl, mail.keptCtaUrl);
@@ -786,9 +841,8 @@ export async function deliverReminder(
   }
   if (result.ok) return { ok: true };
   const error = result.detail ? `${result.reason}: ${result.detail}` : result.reason;
-  if (!refusedByList(result)) return { ok: false, error };
-  // One renewal whichever of its reminders was due: the kind without its `T-n`.
-  return { ok: false, error, refused: { memberId: to.memberId, subject, once: to.kind.replace(/:T-\d+/, "") } };
+  if (!refusedByList(result)) return { ok: false, error, ...(result.reason === "error" && result.cause === "transient" ? { unanswered: true as const } : {}) };
+  return { ok: false, error, refused: { memberId: to.memberId, subject, once: onceFor(to.kind) } };
 }
 
 // ── The run ──────────────────────────────────────────────────────────────────
@@ -814,6 +868,8 @@ export type RenewalRemindersResult = {
   registration: ReminderKindResult;
   annualCheck: ReminderKindResult;
   fiveYearHeadsUp: ReminderKindResult;
+  /** Given up part way: SES was not answering. */
+  stopped?: true;
 };
 
 const NOTHING_DUE: ReminderKindResult = { due: 0, sent: 0, failed: 0 };
@@ -833,17 +889,18 @@ type Recipient = { memberId: string; email: string; kind: string };
  *  something the member owns (`REMINDER_DATING`), and
  *  tests/integration/reminders-year.integration.test.ts holds every morning of
  *  a simulated year to those dates. */
-export async function sendReminderKind<T extends Recipient>(label: string, due: T[], toMail: (r: T) => ReminderMail, refused: RefusedEmail[] = []): Promise<ReminderKindResult> {
+export async function sendReminderKind<T extends Recipient>(label: string, due: T[], toMail: (r: T) => ReminderMail, run: SendRun = newSendRun()): Promise<ReminderKindResult> {
   let sent = 0;
   let failed = 0;
   let firstError: string | undefined;
   for (const r of due) {
+    if (run.stopped) break;
     const outcome = await deliverReminder(r, toMail(r));
+    noteOutcome(run, outcome);
     if (outcome.ok) sent += 1;
     else {
       failed += 1;
       firstError ??= outcome.error;
-      if (outcome.refused) refused.push(outcome.refused);
     }
   }
   // One line for the whole kind, carrying the first cause: a line per failure
@@ -916,14 +973,34 @@ export async function runRenewalReminders(now: Date = new Date(), sources: Remin
     return { emailLive: false, membership: NOTHING_DUE, cardExpiry: NOTHING_DUE, registration: NOTHING_DUE, annualCheck: NOTHING_DUE, fiveYearHeadsUp: NOTHING_DUE };
   }
 
-  // One notice to staff for the whole run.
-  const refused: RefusedEmail[] = [];
-  const membership = await sendReminderKind("membership", await sources.membership(now), membershipReminderMail, refused);
-  const cardExpiry = await sendReminderKind("card-expiry", await sources.cardExpiry(now), cardExpiryMail, refused);
-  const registration = await sendReminderKind("registration", await sources.registration(now), registrationReminderMail, refused);
-  const annualCheck = await sendReminderKind("annual-check", await sources.annualCheck(now), annualCheckMail, refused);
-  const fiveYearHeadsUp = await sendReminderKind("five-year-heads-up", await sources.fiveYearHeadsUp(now), headsUpMail, refused);
-  await tellStaffRefused({ one: "A renewal email couldn’t be sent", many: "Renewal emails couldn’t be sent" }, refused);
+  // One run across the kinds: the stop counts them together.
+  const run = newSendRun();
+  const membership = await sendReminderKind("membership", await sources.membership(now), membershipReminderMail, run);
+  const cardExpiry = await sendReminderKind("card-expiry", await sources.cardExpiry(now), cardExpiryMail, run);
+  const registration = await sendReminderKind("registration", await sources.registration(now), registrationReminderMail, run);
+  const annualCheck = await sendReminderKind("annual-check", await sources.annualCheck(now), annualCheckMail, run);
+  const fiveYearHeadsUp = await sendReminderKind("five-year-heads-up", await sources.fiveYearHeadsUp(now), headsUpMail, run);
+  await tellStaffOfRun(run);
 
-  return { emailLive: true, membership, cardExpiry, registration, annualCheck, fiveYearHeadsUp };
+  return { emailLive: true, membership, cardExpiry, registration, annualCheck, fiveYearHeadsUp, ...(run.stopped ? { stopped: true as const } : {}) };
+}
+
+/**
+ * The daily job's run, for the queue: the counts in one line, or null while
+ * email is off. Throws when the run gave up, so the job ends `failed` and
+ * monitor-daily's nightly-jobs check pages; the queue has no retry (jobs.ts).
+ */
+export async function runRenewalReminderJob(now: Date = new Date()): Promise<string | null> {
+  const r = await runRenewalReminders(now);
+  if (!r.emailLive) return null;
+  const line = [
+    describeKind("membership", r.membership),
+    describeKind("card-expiry", r.cardExpiry),
+    describeKind("registration", r.registration),
+    describeKind("annual-check", r.annualCheck),
+    describeKind("five-year-heads-up", r.fiveYearHeadsUp),
+  ].join(" · ");
+  console.log(`[renewal-reminders] ${line}`);
+  if (r.stopped) throw new Error(`[renewal-reminders] stopped early, SES not answering: ${line}`);
+  return line;
 }

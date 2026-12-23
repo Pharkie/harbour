@@ -5,8 +5,7 @@ import { db } from "../db/client.js";
 import { auditLog, members, membershipTiers, memberships } from "../db/schema/index.js";
 import { recordAuditIn } from "./audit.js";
 import { isEmailConfigured } from "./email.js";
-import { type RefusedEmail, tellStaffRefused } from "./refused-email-notice.js";
-import { deliverReminder, unsent } from "./renewal-reminders.js";
+import { deliverReminder, newSendRun, noteOutcome, tellStaffOfRun, unsent } from "./renewal-reminders.js";
 import { cancelMandateForLapsedMembership, hasStripePaymentAhead } from "./stripe-mandates.js";
 import { isStripeConfigured } from "./stripe.js";
 import { baseUrl } from "../lib/env.js";
@@ -142,10 +141,13 @@ export type LapseNoticeResult = {
   due: number;
   /** Delivered and logged. */
   sent: number;
-  /** Attempted, and the sender rejected it. No row written for these. */
+  /** Attempted, and not sent or not confirmed. One SES did not answer is logged
+   *  as not confirmed and not sent again; the others have no row. */
   failed: number;
   /** Of those failed, how many the do-not-email list refused: staff are told. */
   refused?: number;
+  /** Given up part way: SES was not answering, and the rest are still owed. */
+  stopped?: true;
   /** Owed a notice but never attempted, because email is dormant. */
   skipped: number;
   /** The first sender error of the run, so a log line carries a cause and not
@@ -216,23 +218,25 @@ export async function notifyLapsed(lapsed: Candidate[]): Promise<LapseNoticeResu
   let sent = 0;
   let failed = 0;
   let firstError: string | undefined;
-  const refused: RefusedEmail[] = [];
+  const run = newSendRun();
   for (const d of due) {
-    // `deliverReminder` writes the row only on a successful send, so a row here
-    // is an email somebody received.
+    if (run.stopped) break;
+    // `deliverReminder` writes a row for an email somebody received, or one that
+    // may have left, which says so ("Not confirmed as sent.").
     const outcome = await deliverReminder(d, { key: "membership-lapsed", vars: d.vars, ctaUrl: `${baseUrl()}${LAPSE_CTA_PATH}` });
+    noteOutcome(run, outcome);
     if (outcome.ok) sent += 1;
     else {
       failed += 1;
-      if (outcome.refused) refused.push(outcome.refused);
-      else firstError ??= outcome.error;
+      if (!outcome.refused) firstError ??= outcome.error;
     }
   }
   // One line for the batch, carrying the first cause: a line per failure hides
   // the count in the noise.
   if (failed > 0) console.error(`[lapse] ${failed} of ${due.length} membership-ended notices were rejected by the sender — first was "${firstError ?? "on the do-not-email list"}"`);
-  await tellStaffRefused({ one: "A renewal email couldn’t be sent", many: "Renewal emails couldn’t be sent" }, refused);
-  return { emailLive: true, due: due.length, sent, failed, skipped: 0, ...(firstError ? { firstError } : {}), ...(refused.length ? { refused: refused.length } : {}) };
+  await tellStaffOfRun(run);
+  const refused = run.refused.length;
+  return { emailLive: true, due: due.length, sent, failed, skipped: 0, ...(firstError ? { firstError } : {}), ...(refused ? { refused } : {}), ...(run.stopped ? { stopped: true as const } : {}) };
 }
 
 /**
@@ -425,9 +429,11 @@ async function recentlyLapsed(now: Date, lapsedIds: string[]): Promise<Candidate
 
 /**
  * The lapse job's run, for the queue: throws when a notice failed, so the job
- * ends `failed` and monitor-daily's nightly-jobs check pages. That notice is
- * sent by the retry or the next night's run (`recentlyLapsed`). One the
- * do-not-email list refused does not fail the job: staff have been told.
+ * ends `failed` and monitor-daily's nightly-jobs check pages. The queue has no
+ * retry (jobs.ts): a notice that certainly did not leave, or was not tried, is
+ * sent by the next night's run (`recentlyLapsed`), and one that may have left
+ * is never sent again. One the do-not-email list refused does not fail the job:
+ * staff have been told.
  */
 export async function runLapseJob(opts: Parameters<typeof runLapseMemberships>[0] = {}): Promise<string> {
   // A paid renewal moves a waiting tier change before the lapse run looks at the
@@ -448,7 +454,7 @@ export async function runLapseJob(opts: Parameters<typeof runLapseMemberships>[0
 export function describeLapseNotices(n: LapseNoticeResult): string {
   if (!n.emailLive) return "notices dormant (email not configured)";
   const failed = n.failed ? `, ${n.failed} failed` : "";
-  return `notices ${n.sent}/${n.due}${failed}`;
+  return `notices ${n.sent}/${n.due}${failed}${n.stopped ? ", stopped early" : ""}`;
 }
 
 /** Memberships that WOULD lapse on the next run — for a preview before anyone

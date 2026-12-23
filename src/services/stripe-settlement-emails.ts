@@ -7,7 +7,7 @@ import { longDate, longDayKey, pounds } from "../lib/format.js";
 import { lastDayPaidKey } from "../lib/member-admin.js";
 
 import { surelyNotSent } from "./email.js";
-import { refusedByList, tellStaffRefused } from "./refused-email-notice.js";
+import { refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 import { alreadySent } from "./renewal-reminders.js";
 
 // ── Settlement emails ────────────────────────────────────────────────────────
@@ -15,7 +15,7 @@ import { alreadySent } from "./renewal-reminders.js";
 // the ask to confirm a renewal, and the card update reminder.
 //
 // One the do-not-email list refuses is told to staff, once per member and
-// renewal. `tellStaffRefused` never throws, so the webhook is not retried.
+// renewal. `tellStaffMissed` never throws, so the webhook is not retried.
 
 const PAYMENT_HEADLINE = { one: "A payment email couldn’t be sent", many: "Payment emails couldn’t be sent" };
 
@@ -50,7 +50,7 @@ export async function sendMembershipWelcome(memberId: string | null): Promise<vo
         const { discardPasswordLink } = await import("./password-reset.js");
         await discardPasswordLink(account.path);
       }
-      if (refusedByList(result)) await tellStaffRefused({ one: "A membership email couldn’t be sent", many: "Membership emails couldn’t be sent" }, [{ memberId, subject, once: "membership-welcome" }]);
+      if (refusedByList(result)) await tellStaffMissed("refused", { one: "A membership email couldn’t be sent", many: "Membership emails couldn’t be sent" }, [{ memberId, subject, once: "membership-welcome" }]);
     }
   } catch {
     // Welcome is best-effort; never fail the webhook over it.
@@ -79,7 +79,7 @@ export async function sendMembershipRenewalReceipt(subscriptionId: string, invoi
     const { sendSystemEmail } = await import("./system-emails.js");
     const { result, subject, text } = await sendSystemEmail("membership-renewed", row.email, { vars: { first_name: row.first, tier: row.tier ?? "Membership", date, price } });
     if (result.ok) await db.insert(memberCommunications).values({ memberId: row.memberId, channel: "email", kind, subject, body: text, sentBy: "system" });
-    else if (refusedByList(result)) await tellStaffRefused(PAYMENT_HEADLINE, [{ memberId: row.memberId, subject, once: kind }]);
+    else if (refusedByList(result)) await tellStaffMissed("refused", PAYMENT_HEADLINE, [{ memberId: row.memberId, subject, once: kind }]);
   } catch {
     // Receipt is best-effort; never fail the webhook over it.
   }
@@ -112,7 +112,7 @@ export async function sendRenewalConfirmationAsk(memberId: string | null, invoic
     // Stripe hosts it, and Harbour loads no Stripe.js (docs/stripe-go-live.md).
     const { result, subject, text } = await sendSystemEmail("membership-confirm-renewal", m.email, { vars: { first_name: m.first }, ctaUrl: hostedInvoiceUrl });
     if (result.ok) await db.insert(memberCommunications).values({ memberId, channel: "email", kind, subject, body: text, sentBy: "system" });
-    else if (refusedByList(result)) await tellStaffRefused(PAYMENT_HEADLINE, [{ memberId, subject, once: kind }]);
+    else if (refusedByList(result)) await tellStaffMissed("refused", PAYMENT_HEADLINE, [{ memberId, subject, once: kind }]);
   } catch {
     // Best-effort, like every other send here: the flag is written and the
     // office has the audit entry, so a mail fault never fails the webhook.
@@ -139,7 +139,7 @@ export async function sendCardUpdateReminder(memberId: string | null): Promise<v
     if (!m?.email) return;
     const { sendSystemEmail } = await import("./system-emails.js");
     const { result, subject } = await sendSystemEmail("payment-failed", m.email, { vars: { first_name: m.first }, ctaUrl: `${baseUrl()}/account` });
-    if (refusedByList(result)) await tellStaffRefused(PAYMENT_HEADLINE, [{ memberId, subject, once: `payment-failed:${m.paidTo?.toISOString().slice(0, 10) ?? ""}` }]);
+    if (refusedByList(result)) await tellStaffMissed("refused", PAYMENT_HEADLINE, [{ memberId, subject, once: `payment-failed:${m.paidTo?.toISOString().slice(0, 10) ?? ""}` }]);
   } catch {
     // Reminder is best-effort.
   }

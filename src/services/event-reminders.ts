@@ -17,7 +17,7 @@ import { recordSystemEmailSend, sendWasHeld } from "./system-emails.js";
 import { type EmailAttachment, SUPPRESSED_DETAIL } from "./ses.js";
 import { queueSend } from "./scheduled-emails.js";
 import { marketingFooterLinks } from "./unsubscribe.js";
-import { type RefusedEmail, tellStaffRefused } from "./refused-email-notice.js";
+import { type MissedEmail, tellStaffMissed } from "./refused-email-notice.js";
 
 // Automated event reminders. An event carries 0..n reminders to book (who = a
 // saved view, when = a fixed offset before the start); each is a
@@ -608,7 +608,7 @@ export async function runEventReminder(reminderId: string, sendAtMs: number): Pr
     // and pre-meeting bookings fall back to the shared link).
     const joinUrls = await personalJoinUrls(ev.id);
     const subject = `You’re booked: ${ev.title}`;
-    const refused: RefusedEmail[] = [];
+    const refused: MissedEmail[] = [];
     const sent = await deliverEventEmail({
       recipients,
       subject,
@@ -618,7 +618,7 @@ export async function runEventReminder(reminderId: string, sendAtMs: number): Pr
       onceKey: `event-attend-reminder:${reminderId}`,
       onRefused: (m) => refused.push({ memberId: m.id, subject, once: `event-attend-reminder:${reminderId}` }),
     });
-    await tellStaffRefused({ one: "An event reminder couldn’t be sent", many: "Event reminders couldn’t be sent" }, refused);
+    await tellStaffMissed("refused", { one: "An event reminder couldn’t be sent", many: "Event reminders couldn’t be sent" }, refused);
     // The speakers and hosts' one email, the same day: its own ledger makes a
     // second run (or a person already sent it) a no-op.
     // Best-effort: a failure here must not stop the reminder being marked sent,

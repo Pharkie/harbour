@@ -480,23 +480,18 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
   });
 
   await boss.createQueue(RENEWAL_REMINDERS_QUEUE);
+  // 🛑 No retries, as the welcome reminders below: a run that gave up must end
+  // failed, and an immediate second one would try more people into the same
+  // outage. Tomorrow's run takes the rest.
+  await boss.updateQueue(RENEWAL_REMINDERS_QUEUE, { retryLimit: 0 });
   // 🛑 THIS RUN REPORTS ITS COUNTS, ON EVERY LIVE RUN: a silent job and a job
   // with nothing to do are the two states that must not look alike here.
   await boss.work(RENEWAL_REMINDERS_QUEUE, async (jobs): Promise<SendJobOutput | undefined> => {
-    const { runRenewalReminders, describeKind } = await import("./renewal-reminders.js");
+    const { runRenewalReminderJob } = await import("./renewal-reminders.js");
     let output: SendJobOutput | undefined;
     for (const _ of jobs) {
-      const r = await runRenewalReminders();
-      if (!r.emailLive) continue; // dormant until the SES keys land — no counts to report
-      const line = [
-        describeKind("membership", r.membership),
-        describeKind("card-expiry", r.cardExpiry),
-        describeKind("registration", r.registration),
-        describeKind("annual-check", r.annualCheck),
-        describeKind("five-year-heads-up", r.fiveYearHeadsUp),
-      ].join(" · ");
-      console.log(`[renewal-reminders] ${line}`);
-      output = { summary: line };
+      const summary = await runRenewalReminderJob();
+      if (summary) output = { summary }; // null while dormant: no counts to report
     }
     return output;
   });
@@ -557,6 +552,9 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
     await sweepMergeMandates();
   });
   await boss.createQueue(LAPSE_QUEUE);
+  // No retries, for the reason on the renewal reminders: the notices it could
+  // not send go out on the next night's run.
+  await boss.updateQueue(LAPSE_QUEUE, { retryLimit: 0 });
   await boss.work(LAPSE_QUEUE, async (jobs): Promise<SendJobOutput> => {
     const { runLapseJob } = await import("./lapse-memberships.js");
     let output: SendJobOutput = { summary: "" };

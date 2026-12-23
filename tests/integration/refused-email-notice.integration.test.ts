@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
@@ -40,6 +40,8 @@ describe.skipIf(!hasDb)("telling staff what the do-not-email list refused (integ
   let sent: { to: string; subject: string; text: string }[] = [];
   /** The status SES answers a member's message with, while not 0. */
   let outage = 0;
+  /** The same for the office's own notice. */
+  let officeOutage = 0;
   let tierId: string;
 
   const DAY = 86_400_000;
@@ -68,6 +70,7 @@ describe.skipIf(!hasDb)("telling staff what the do-not-email list refused (integ
     await resetDb();
     sent = [];
     outage = 0;
+    officeOutage = 0;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (!url.includes("amazonaws.com")) throw new Error(`unexpected fetch in this test: ${url}`);
@@ -75,7 +78,8 @@ describe.skipIf(!hasDb)("telling staff what the do-not-email list refused (integ
       const raw = typeof input !== "string" && !(input instanceof URL) ? await input.text() : String(init?.body ?? "");
       const body = JSON.parse(raw) as { Destination: { ToAddresses: string[] }; Content: { Simple: { Subject: { Data: string }; Body: { Text: { Data: string } } } } };
       const to = body.Destination.ToAddresses[0]!;
-      if (outage && to !== STAFF) return new Response("{}", { status: outage });
+      const status = to === STAFF ? officeOutage : outage;
+      if (status) return new Response("{}", { status });
       sent.push({ to, subject: body.Content.Simple.Subject.Data, text: body.Content.Simple.Body.Text.Data });
       return new Response(JSON.stringify({ MessageId: "m-1" }), { status: 200 });
     }) as typeof fetch;
@@ -138,9 +142,85 @@ describe.skipIf(!hasDb)("telling staff what the do-not-email list refused (integ
     outage = 0;
     await runRenewalReminders(new Date(NOW.getTime() + DAY));
 
-    expect(sent).toEqual([]);
+    expect(sent.filter((m) => m.to === OTHER)).toEqual([]);
     const rows = await db.select({ body: schema.memberCommunications.body }).from(schema.memberCommunications).where(eq(schema.memberCommunications.memberId, id));
     expect(rows).toEqual([{ body: "Not confirmed as sent." }]);
+  });
+
+  const outbox = async () => db.select({ body: schema.memberCommunications.body }).from(schema.memberCommunications);
+  const several = async (endsAt: Date) => {
+    const ids: string[] = [];
+    for (let i = 1; i <= 5; i++) ids.push(await member(`m${i}@example.org`, endsAt));
+    return ids;
+  };
+
+  it("stops a reminder run after three unanswered sends, names them to staff, and fails its job", async () => {
+    const { runRenewalReminderJob } = await import("../../src/services/renewal-reminders.js");
+    await several(new Date(NOW.getTime() + 20 * DAY));
+    outage = 500;
+
+    await expect(runRenewalReminderJob(NOW)).rejects.toThrow(/stopped early/);
+
+    expect(await outbox()).toHaveLength(3);
+    expect(toStaff().map((m) => m.subject)).toEqual(["Renewal emails are not confirmed as sent"]);
+    expect(toStaff()[0]!.text.match(/ Test: “/g)).toHaveLength(3);
+
+    // The next day: the two not tried go, and nobody is sent a second.
+    outage = 0;
+    await expect(runRenewalReminderJob(new Date(NOW.getTime() + DAY))).resolves.toContain("membership 2/2");
+    expect(toStaff()).toHaveLength(1);
+  });
+
+  it("stops the lapse notices the same way, and the next night sends the rest", async () => {
+    const { runLapseJob } = await import("../../src/services/lapse-memberships.js");
+    await several(new Date(NOW.getTime() - 45 * DAY));
+    outage = 500;
+    const opts = { now: NOW, graceDaysOverride: 30, force: true };
+
+    await expect(runLapseJob(opts)).rejects.toThrow(/notices 0\/5, 3 failed, stopped early/);
+    expect(await outbox()).toHaveLength(3);
+    expect(toStaff()).toHaveLength(1);
+
+    outage = 0;
+    await expect(runLapseJob({ ...opts, now: new Date(NOW.getTime() + DAY) })).resolves.toContain("notices 2/2");
+  });
+
+  it("shows an unconfirmed email as such on the person's timeline", async () => {
+    const { runRenewalReminders } = await import("../../src/services/renewal-reminders.js");
+    const { getMemberHistory } = await import("../../src/services/members-history.js");
+    const id = await member(OTHER, new Date(NOW.getTime() + 20 * DAY));
+    outage = 500;
+    await runRenewalReminders(NOW);
+
+    const entries = await getMemberHistory({ id, role: "superadmin" }, id);
+
+    expect(entries.filter((e) => e.group === "emails").map((e) => e.detail)).toEqual([expect.stringMatching(/ · Not confirmed as sent\.$/)]);
+  });
+
+  it("tells staff the next day when the notice itself could not be sent", async () => {
+    const { runRenewalReminders } = await import("../../src/services/renewal-reminders.js");
+    await member(LISTED[0]!, new Date(NOW.getTime() + 20 * DAY));
+    officeOutage = 429;
+    await runRenewalReminders(NOW);
+    expect(toStaff()).toEqual([]);
+
+    officeOutage = 0;
+    await runRenewalReminders(new Date(NOW.getTime() + DAY));
+
+    expect(toStaff()).toHaveLength(1);
+  });
+
+  it("sends the next day a reminder whose do-not-email lookup failed", async () => {
+    const { runRenewalReminders } = await import("../../src/services/renewal-reminders.js");
+    await member(OTHER, new Date(NOW.getTime() + 20 * DAY));
+    await db.execute(sql`alter table email_suppressions rename to email_suppressions_away`);
+    try {
+      expect((await runRenewalReminders(NOW)).membership.failed).toBe(1);
+    } finally {
+      await db.execute(sql`alter table email_suppressions_away rename to email_suppressions`);
+    }
+
+    expect((await runRenewalReminders(new Date(NOW.getTime() + DAY))).membership.sent).toBe(1);
   });
 
   it("tells staff of each refused payment email once, and never throws at the webhook", async () => {

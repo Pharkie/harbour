@@ -37,9 +37,9 @@ vi.mock("../../src/db/client.js", () => ({
         inserted.push(row);
       },
     }),
-    select: () => {
-      throw new Error("the run read the database: the collectors are injected and should not run");
-    },
+    // Only the run's look for unconfirmed emails, which has no joins: a
+    // collector that ran would reach for one.
+    select: () => ({ from: () => ({ where: async () => [] }) }),
   },
 }));
 
