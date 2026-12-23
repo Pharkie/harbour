@@ -53,6 +53,7 @@ import { UUID_RE } from "../lib/ids.js";
 import { nameOf } from "../lib/member-name.js";
 import { ORG_NAME } from "../lib/org.js";
 import { isEventHost } from "./event-organisers.js";
+import { binnedPhotosOf } from "./photo-bin.js";
 
 // Exporting ONE person's record: everything the Society holds about them, in a
 // file the office can keep (design Rev B §24, §32). Erasure has no restore window, so the export taken
@@ -469,6 +470,8 @@ export async function memberRecord(memberId: string) {
       speakerPhotoPath: person.speakerPhotoPath,
       speakerPhotoPermissionBy: person.speakerPhotoPermissionBy,
       speakerPhotoPermissionAt: person.speakerPhotoPermissionAt,
+      // Replaced or removed, and still kept (services/photo-bin.ts).
+      photosInBin: await binnedPhotosOf(memberId),
       speakerBio: person.speakerBio,
       tradingName: person.tradingName,
       website: person.website,

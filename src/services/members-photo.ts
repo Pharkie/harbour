@@ -7,7 +7,7 @@ import { assertSection, isSelf, type Actor } from "./authz.js";
 import { downscaleImage, type Downscaled } from "./image.js";
 import { showsCommitteePhoto } from "./committee.js";
 import { can } from "../lib/capabilities.js";
-import { binnedPhoto, dropBinnedPhoto, swapPhoto } from "./photo-bin.js";
+import { binnedPhoto, dropBinnedPhoto, photoChanged, swapPhoto } from "./photo-bin.js";
 
 // ── Member photos (headshots for the public directory + admin) ───────────
 //
@@ -94,13 +94,14 @@ export async function uploadMemberPhoto(actor: Actor, memberId: string, bytes: U
 }
 
 /** Remove a member's headshot, into the bin. Staff, or the member themself. */
-export async function removeMemberPhoto(actor: Actor, memberId: string, opts: { onBinned?: (binId: string) => void } = {}): Promise<"removed" | "none" | "storage"> {
+export async function removeMemberPhoto(actor: Actor, memberId: string, opts: { onBinned?: (binId: string) => void; unchangedSince?: string } = {}): Promise<"removed" | "none" | "storage" | "changed"> {
   assertPhotoManager(actor, memberId);
   if (!UUID_RE.test(memberId)) return "none";
   return db.transaction(async (tx) => {
     // The upload's lock, so a photo saved meanwhile is not left unnamed.
     const [current] = await tx.select({ path: members.avatarPath }).from(members).where(eq(members.id, memberId)).for("update");
     if (!current?.path) return "none" as const;
+    if (opts.unchangedSince && (await photoChanged(tx, memberId, "profile", { since: opts.unchangedSince }))) return "changed" as const;
     const r = await swapPhoto(tx, { actor, memberId, kind: "profile", current, next: null });
     if (r === "storage") return "storage" as const;
     if (r.binned) opts.onBinned?.(r.binned);
@@ -108,8 +109,9 @@ export async function removeMemberPhoto(actor: Actor, memberId: string, opts: { 
   });
 }
 
-/** Put a binned headshot back (Undo). What they have now goes to the bin in its turn. */
-export async function restoreMemberPhoto(actor: Actor, memberId: string, binId: string): Promise<"restored" | "gone" | "storage"> {
+/** Put a binned headshot back (Undo), if nothing has changed since it was
+ *  binned: `expect` is what that change left. What they have now goes to the bin. */
+export async function restoreMemberPhoto(actor: Actor, memberId: string, binId: string, expect: "photo" | "none"): Promise<"restored" | "gone" | "changed" | "storage"> {
   assertPhotoManager(actor, memberId);
   if (!UUID_RE.test(memberId) || !UUID_RE.test(binId)) return "gone";
   return db.transaction(async (tx) => {
@@ -117,8 +119,10 @@ export async function restoreMemberPhoto(actor: Actor, memberId: string, binId: 
     if (!current) return "gone" as const;
     const binned = await binnedPhoto(tx, memberId, "profile", binId);
     if (!binned || binned === "storage") return binned ?? ("gone" as const);
+    if (!current.path !== (expect === "none") || (await photoChanged(tx, memberId, "profile", { binId }))) return "changed" as const;
     if ((await swapPhoto(tx, { actor, memberId, kind: "profile", current, next: binned.next })) === "storage") return "storage" as const;
-    await dropBinnedPhoto(tx, binId, binned.key);
+    // Left in the bin, it is both live and binned until the purge takes it.
+    if (!(await dropBinnedPhoto(tx, binId, binned.key))) console.error(`[photo-bin] Restored, but the bin's copy would not delete: ${binned.key}`);
     return "restored" as const;
   });
 }

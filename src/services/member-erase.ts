@@ -34,7 +34,7 @@ import { recordAudit, recordAuditIn } from "./audit.js";
 import { isStripeConfigured } from "./stripe-client.js";
 import { deleteMemberProposals, memberProposalHoldings } from "./event-proposals.js";
 import { revokeTicketRegistration } from "./event-zoom.js";
-import { photosBinnedFor } from "./photo-bin.js";
+import { photosBinnedFor, sweepErasedPhotos } from "./photo-bin.js";
 import { deleteObject } from "./storage.js";
 import { headshotsOfPeople, removeHeadshotRows } from "./site-media.js";
 import { assertMayEndStaffLogin } from "./staff-logins.js";
@@ -480,6 +480,9 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
       .where(and(inArray(auditLog.subjectId, recordIds), inArray(auditLog.action, ["membership.erase_scan_started", "membership.erase_stripe"])));
     await tx.delete(members).where(inArray(members.id, records.map((r) => r.id)));
   });
+  // Again, now nothing can write one: a photo changed while this ran, and any
+  // file in their folder that no row names.
+  await sweepErasedPhotos(recordIds);
   if (heldStaffRoles.length > 0) {
     const { noticeStaffRecordEnded } = await import("./staff-change-notice.js");
     void noticeStaffRecordEnded({ actor, kind: "erased", name: nameOf(person), roles: heldStaffRoles, email: person.email });

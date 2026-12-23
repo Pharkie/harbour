@@ -8,7 +8,7 @@ import { assertEventAccess, assertEventsChange } from "./event-access.js";
 import { ServiceError } from "./authz.js";
 import { downscaleImage, type Downscaled } from "./image.js";
 import { getObject } from "./storage.js";
-import { binnedPhoto, dropBinnedPhoto, isInBin, swapPhoto } from "./photo-bin.js";
+import { binnedPhoto, dropBinnedPhoto, isInBin, photoChanged, swapPhoto } from "./photo-bin.js";
 import { recordAudit } from "./audit.js";
 import { MAX_PHOTO_BYTES, PHOTO_TYPES } from "./members-photo.js";
 
@@ -128,7 +128,7 @@ export async function copyProfileToSpeakerPhoto(actor: Actor, memberId: string, 
   return copied;
 }
 
-export async function removeSpeakerPhoto(actor: Actor, memberId: string, opts: { onBinned?: (binId: string) => void } = {}): Promise<"removed" | "none" | "storage"> {
+export async function removeSpeakerPhoto(actor: Actor, memberId: string, opts: { onBinned?: (binId: string) => void; unchangedSince?: string } = {}): Promise<"removed" | "none" | "storage" | "changed"> {
   assertEventsChange(actor);
   if (!UUID_RE.test(memberId)) return "none";
   const [had] = await db.select({ path: members.speakerPhotoPath }).from(members).where(eq(members.id, memberId)).limit(1);
@@ -137,6 +137,7 @@ export async function removeSpeakerPhoto(actor: Actor, memberId: string, opts: {
   return db.transaction(async (tx) => {
     const [m] = await tx.select(HELD).from(members).where(eq(members.id, memberId)).for("update");
     if (!m?.path) return "none" as const;
+    if (opts.unchangedSince && (await photoChanged(tx, memberId, "speaker", { since: opts.unchangedSince }))) return "changed" as const;
     const r = await swapPhoto(tx, { actor, memberId, kind: "speaker", current: m, next: null });
     if (r === "storage") return "storage" as const;
     if (r.binned) opts.onBinned?.(r.binned);
@@ -144,8 +145,9 @@ export async function removeSpeakerPhoto(actor: Actor, memberId: string, opts: {
   });
 }
 
-/** Put a binned speaker photo back (Undo), with the permission recorded beside it. */
-export async function restoreSpeakerPhoto(actor: Actor, memberId: string, binId: string): Promise<"restored" | "gone" | "storage"> {
+/** Put a binned speaker photo back (Undo), with the permission recorded beside
+ *  it, if nothing has changed since (as `restoreMemberPhoto`). */
+export async function restoreSpeakerPhoto(actor: Actor, memberId: string, binId: string, expect: "photo" | "none"): Promise<"restored" | "gone" | "changed" | "storage"> {
   assertEventsChange(actor);
   if (!UUID_RE.test(memberId) || !UUID_RE.test(binId)) return "gone";
   // Nothing to put back is said before the person is asked about, as a removal is.
@@ -156,8 +158,10 @@ export async function restoreSpeakerPhoto(actor: Actor, memberId: string, binId:
     if (!current) return "gone" as const;
     const binned = await binnedPhoto(tx, memberId, "speaker", binId);
     if (!binned || binned === "storage") return binned ?? ("gone" as const);
+    if (!current.path !== (expect === "none") || (await photoChanged(tx, memberId, "speaker", { binId }))) return "changed" as const;
     if ((await swapPhoto(tx, { actor, memberId, kind: "speaker", current, next: binned.next })) === "storage") return "storage" as const;
-    await dropBinnedPhoto(tx, binId, binned.key);
+    // Left in the bin, it is both live and binned until the purge takes it.
+    if (!(await dropBinnedPhoto(tx, binId, binned.key))) console.error(`[photo-bin] Restored, but the bin's copy would not delete: ${binned.key}`);
     return "restored" as const;
   });
 }

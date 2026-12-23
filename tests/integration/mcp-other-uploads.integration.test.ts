@@ -19,11 +19,21 @@ const stored = new Map<string, Uint8Array>();
 // What the journal pipeline says about a build.
 const pipeline: { status: { stages?: Record<string, unknown> }; toc: unknown } = { status: {}, toc: null };
 const refusing = new Set<string>();
+// Run inside an erasure, after it has deleted the files it knew of.
+const mailchimpGap: { run?: () => Promise<void> } = {};
+vi.mock("../../src/services/mailchimp-sync.js", async (importActual) => ({
+  ...(await importActual<typeof import("../../src/services/mailchimp-sync.js")>()),
+  deleteFromMailchimpForErasure: async () => {
+    await mailchimpGap.run?.();
+    return { byHand: [] };
+  },
+}));
 vi.mock("../../src/services/storage.js", async (importActual) => {
   const actual = await importActual<typeof import("../../src/services/storage.js")>();
   return {
     ...actual,
     getObject: async (key: string) => stored.get(key) ?? null,
+    listKeys: async (folder: string) => [...stored.keys()].filter((k) => k.startsWith(folder)),
     readObject: async (key: string) => (stored.has(key) ? { status: "ok" as const, bytes: stored.get(key)! } : { status: "absent" as const }),
     putObject: async (key: string, body: Uint8Array) => {
       stored.set(key, body);
@@ -136,6 +146,7 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
     await resetDb();
     stored.clear();
     refusing.clear();
+    mailchimpGap.run = undefined;
     pipeline.status = {};
     pipeline.toc = null;
     stages.length = 0;
@@ -542,6 +553,70 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
     expect(await eraseMember(boss, keep!.id, "Jo Bell")).toMatchObject({ ok: true });
     expect(await bin()).toEqual([]);
     expect(held()).toEqual([]);
+  });
+
+  it("undoes nothing once the photo has changed since, though it looks the same as the change left it", async () => {
+    const { secret } = await keyFor(boss);
+    const other = (await keyFor(deputy)).secret;
+    const { uploadMemberPhoto, removeMemberPhoto } = await import("../../src/services/members.js");
+    await call(secret, "add_person_photo", { person_id: person, kind: "profile", ...png() });
+    await call(secret, "replace_person_photo", { person_id: person, kind: "profile", ...png() });
+    await call(other, "replace_person_photo", { person_id: person, kind: "profile", content_base64: b64(await png2()), content_type: "image/png" });
+    const second = stored.get((await personRow()).avatarPath!);
+    const [first] = (await made("replace_person_photo")).sort((a, b) => a.at.getTime() - b.at.getTime());
+    const { undoAgentChange } = await import("../../src/services/agent-record.js");
+    await expect(undoAgentChange(boss, first!.id)).rejects.toThrow(/changed since/);
+    await expect(undo("add_person_photo")).rejects.toThrow(/changed since/);
+    expect(stored.get((await personRow()).avatarPath!)).toEqual(second);
+
+    // Removed by the agent; another added and removed since: none either way.
+    await call(secret, "remove_person_photo", { person_id: person, kind: "profile" });
+    await uploadMemberPhoto(boss, person, PNG, "image/png");
+    await removeMemberPhoto(boss, person);
+    await expect(undo("remove_person_photo")).rejects.toThrow(/changed since/);
+    expect((await personRow()).avatarPath).toBeNull();
+  });
+
+  it("changes nothing, and strands no copy, when the database write fails", async () => {
+    const { uploadMemberPhoto, removeMemberPhoto } = await import("../../src/services/members.js");
+    await uploadMemberPhoto(boss, person, PNG, "image/png");
+    const before = held();
+    const first = stored.get(before[0]!);
+    await db.execute(sql`create or replace function photo_bin_test_fail() returns trigger language plpgsql as 'begin raise exception ''no bin today''; end'`);
+    await db.execute(sql`create trigger photo_bin_test_fail before insert on site_files_bin for each row execute function photo_bin_test_fail()`);
+    try {
+      await expect(uploadMemberPhoto(boss, person, await png2(), "image/png")).rejects.toThrow();
+      await expect(removeMemberPhoto(boss, person)).rejects.toThrow();
+    } finally {
+      await db.execute(sql`drop function photo_bin_test_fail cascade`);
+    }
+    expect(held()).toEqual(before);
+    expect(stored.get((await personRow()).avatarPath!)).toEqual(first);
+    expect(await bin()).toEqual([]);
+  });
+
+  it("sweeps the folder after erasing: a file no row names, and a change made while it ran", async () => {
+    const { uploadMemberPhoto, removeMemberPhoto } = await import("../../src/services/members.js");
+    stored.set(`members/${person}/bin/stranded.png`, PNG);
+    // A change landing after the erasure has read what to delete.
+    mailchimpGap.run = async () => {
+      await uploadMemberPhoto(boss, person, PNG, "image/png");
+      await removeMemberPhoto(boss, person);
+      await uploadMemberPhoto(boss, person, PNG, "image/png");
+    };
+    const { eraseMember } = await import("../../src/services/member-erase.js");
+    expect(await eraseMember(boss, person, "Jo Bell")).toMatchObject({ ok: true });
+    expect(await bin()).toEqual([]);
+    expect(held()).toEqual([]);
+  });
+
+  it("names the photos still in the bin in the person's data export", async () => {
+    const { uploadMemberPhoto, removeMemberPhoto } = await import("../../src/services/members.js");
+    await uploadMemberPhoto(boss, person, PNG, "image/png");
+    await removeMemberPhoto(boss, person);
+    const { memberRecord } = await import("../../src/services/member-export.js");
+    const text = JSON.stringify(await memberRecord(person));
+    expect(text).toContain((await bin())[0]!.storageKey);
   });
 
   it("undoes an event's file and picture, naming the picture replaced", async () => {
