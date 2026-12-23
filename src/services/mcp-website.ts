@@ -9,7 +9,7 @@ import { assertSection, ServiceError } from "./authz.js";
 import { FILES_LINK, ORGANISE_ACTS, type OrganiseArgs } from "./agent-website.js";
 import { FOLDER_ACTS } from "./agent-website-files.js";
 import { pageInHarbour } from "./agent-changes.js";
-import { changesOf, DRAFT_NOTE, READ_ONLY, screened, UNTRUSTED, untrusted, uuid, WRITE_ARGS, type McpCaller } from "./mcp-shared.js";
+import { changesOf, DRAFT_NOTE, READ_ONLY, screened, UNTRUSTED, untrusted, uuid, WRITE_ARGS, type McpCaller, INLINE_BASE64_MAX, INLINE_NOTE } from "./mcp-shared.js";
 import { BIN_DAYS } from "./site-file-bin.js";
 import { DOWNLOAD_LINK_MINUTES, PDF_MAX_BYTES, PREVIEW_LINK_MINUTES, UPLOAD_KINDS, UPLOAD_LINK_MINUTES, UPLOAD_MAX_BYTES, UPLOAD_TYPES } from "./agent-links.js";
 import type { UploadFor } from "../db/schema/api-keys.js";
@@ -677,11 +677,11 @@ export function registerWebsiteTools(server: McpServer, caller: McpCaller): void
   server.registerTool(
     "upload_file",
     {
-      description: `Add a file to the website's library, as the Files screen's Upload does, with the same checks: a picture (JPEG or PNG, ${IMAGE_MAX_BYTES / 1024 / 1024} MB) is resized to fit a page; a document (PDF, Word, Excel or CSV, ${DOCUMENT_MAX_BYTES / 1024 / 1024} MB) must be what its type says; the same file twice is refused. The bytes: upload_id, after sending them to upload_link's address (any size), or content_base64 with content_type for a small file. file_name is the file's own name, with its extension. name is what the library calls it (from file_name if left out), into a folder's id from website_files (top level if left out), year and description as organise_files. replace_file_id puts the new bytes in an existing file instead, keeping its id, name, folder and every page that shows it: a picture for a picture, a document of the same type for a document. The old bytes go to the bin as an earlier version, which organise_files (restore_file) puts back. Returns the file's id, and its address on the site.`,
+      description: `Add a file to the website's library, as the Files screen's Upload does, with the same checks: a picture (JPEG or PNG, ${IMAGE_MAX_BYTES / 1024 / 1024} MB) is resized to fit a page; a document (PDF, Word, Excel or CSV, ${DOCUMENT_MAX_BYTES / 1024 / 1024} MB) must be what its type says; the same file twice is refused. The bytes: upload_id, after sending them to upload_link's address, or content_base64 with content_type. ${INLINE_NOTE} file_name is the file's own name, with its extension. name is what the library calls it (from file_name if left out), into a folder's id from website_files (top level if left out), year and description as organise_files. replace_file_id puts the new bytes in an existing file instead, keeping its id, name, folder and every page that shows it: a picture for a picture, a document of the same type for a document. The old bytes go to the bin as an earlier version, which organise_files (restore_file) puts back. Returns the file's id, and its address on the site.`,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         upload_id: uuid.optional(),
-        content_base64: z.string().min(1).max(Math.ceil((UPLOAD_MAX_BYTES * 4) / 3) + 4).optional(),
+        content_base64: z.string().min(1).max(INLINE_BASE64_MAX).optional(),
         content_type: z.enum(UPLOAD_TYPES as [string, ...string[]]).optional(),
         file_name: z.string().min(1).max(200),
         name: z.string().min(1).max(200).optional(),

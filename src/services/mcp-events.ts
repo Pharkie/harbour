@@ -18,7 +18,7 @@ import { certificateOwed } from "../lib/event-attendance.js";
 import { EVENT_UPLOADS } from "./agent-uploads.js";
 import { ServiceError } from "./authz.js";
 import { MAX_EVENT_ATTACHMENT_BYTES } from "./events-fields.js";
-import { changesOf, countPeople, day, DRAFT_NOTE, EVENT_TITLE_NOTE, localTime, READ_ONLY, screened, UNTRUSTED, untrusted, UNTRUSTED_NOTE, uuid, WRITE_ARGS, type McpCaller } from "./mcp-shared.js";
+import { changesOf, countPeople, day, DRAFT_NOTE, EVENT_TITLE_NOTE, localTime, READ_ONLY, screened, UNTRUSTED, untrusted, UNTRUSTED_NOTE, uuid, WRITE_ARGS, type McpCaller, INLINE_BASE64_MAX, INLINE_NOTE } from "./mcp-shared.js";
 
 // THE MCP ENDPOINT'S EVENT TOOLS (services/mcp.ts): events and their booked
 // places, draft events and venues, proposals, the catering list, and
@@ -115,7 +115,6 @@ const BOOKED_WITH_WP = "every place held, those booked in Harbour and those sold
 const BOOKED_IN_HARBOUR = "the places booked in Harbour only, which event_attendees lists; wordpress_places counts those sold on the old WordPress site, which list_events's booked includes";
 
 /** The largest event file (15 MB) as base64. */
-const BASE64_FILE_MAX = Math.ceil((MAX_EVENT_ATTACHMENT_BYTES * 4) / 3) + 4;
 
 export function registerEventTools(server: McpServer, caller: McpCaller): void {
   const { actor } = caller;
@@ -989,13 +988,13 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
   server.registerTool(
     "upload_event_file",
     {
-      description: `Put a picture or a file on an event by event_id, as the event editor does, published or not: what is on a published event is public at once. as picture: the event's one picture, replacing the one it shows (the old one stays in the library); as file: one more download on the event page (10 at most). The bytes: upload_id, after upload_link with for event_picture or event_file and record_id the event, or content_base64 with content_type; with file_name. description is a new picture's alt text. file_id instead of bytes puts a picture already in the library on the event. Taking a picture or file off is done in Harbour.`,
+      description: `Put a picture or a file on an event by event_id, as the event editor does, published or not: what is on a published event is public at once. as picture: the event's one picture, replacing the one it shows (the old one stays in the library); as file: one more download on the event page (10 at most). The bytes: upload_id, after upload_link with for event_picture or event_file and record_id the event, or content_base64 with content_type; with file_name. ${INLINE_NOTE} description is a new picture's alt text. file_id instead of bytes puts a picture already in the library on the event. A cancelled event is refused. The key's owner can undo it in Harbour: the earlier picture goes back, or the added file comes off and is deleted.`,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         event_id: uuid,
         as: z.enum(EVENT_UPLOADS),
         upload_id: uuid.optional(),
-        content_base64: z.string().min(1).max(BASE64_FILE_MAX).optional(),
+        content_base64: z.string().min(1).max(INLINE_BASE64_MAX).optional(),
         content_type: z.string().max(100).optional(),
         file_name: z.string().min(1).max(200).optional(),
         description: z.string().max(1_000).optional(),

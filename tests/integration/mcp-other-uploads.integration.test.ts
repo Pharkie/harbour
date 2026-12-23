@@ -65,6 +65,7 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
   const boss = { id: "00000000-0000-0000-0000-0000000000b1", role: "superadmin" as const, roles: ["superadmin"] as const };
   const web = { id: "00000000-0000-0000-0000-0000000000f1", role: "website_editor" as const, roles: ["website_editor"] as const };
   const ed = { id: "00000000-0000-0000-0000-0000000000e1", role: "events_admin" as const, roles: ["events_admin"] as const };
+  const deputy = { id: "00000000-0000-0000-0000-0000000000b2", role: "superadmin" as const, roles: ["superadmin"] as const };
   type Staff = typeof boss | typeof web | typeof ed;
 
   beforeAll(async () => {
@@ -129,7 +130,7 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
     await resetDb();
     stored.clear();
     stages.length = 0;
-    const staff = [boss, web, ed];
+    const staff = [boss, web, ed, deputy];
     await db.insert(schema.members).values(staff.map((s, i) => ({ id: s.id, email: `staff${i}@example.com`, firstName: "Staff", lastName: s.role })));
     await db.insert(schema.memberRoles).values(staff.map((s) => ({ memberId: s.id, role: s.role })));
     await db.insert(schema.memberTwoFactor).values(staff.map((w) => ({ memberId: w.id, secret: SECRET, confirmedAt: new Date() })));
@@ -198,7 +199,6 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
 
   it("puts a picture and a file on an event, and audits a change to a published one", async () => {
     const { secret } = await keyFor(ed);
-    const eventRow = async () => (await db.select().from(schema.events).where(eq(schema.events.id, event)))[0]!;
     const picture = await call(secret, "upload_event_file", { event_id: event, as: "picture", upload_id: await sent(secret, { for: "event_picture", record_id: event }, PNG, "image/png"), file_name: "hall.png", description: "The hall" });
     expect(picture.isError, picture.text).toBe(false);
     expect((await eventRow()).imageId).toBe(picture.json().file_id);
@@ -249,6 +249,133 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
     const article = await call(secret, "upload_journal_pdf", { as: "new_article", issue_id: issue, content_base64: b64(PDF), content_type: "application/pdf", file_name: "Being.pdf" });
     expect(article.isError, article.text).toBe(false);
     expect(await db.select().from(schema.journalArticles)).toHaveLength(1);
+  });
+
+  const eventRow = async () => (await db.select().from(schema.events).where(eq(schema.events.id, event)))[0]!;
+  const personRow = async () => (await db.select().from(schema.members).where(eq(schema.members.id, person)))[0]!;
+  const blocks = async () => (await db.select().from(schema.emailCampaigns).where(eq(schema.emailCampaigns.id, campaign)))[0]!.blocks!;
+  const pdf = () => ({ event_id: event, as: "file", content_base64: b64(PDF), content_type: "application/pdf" });
+  const png = () => ({ content_base64: b64(PNG), content_type: "image/png" });
+  /** The record's Undo, pressed by the signed-in superadmin on each change of a tool, newest first. */
+  const undo = async (tool: string) => {
+    const { undoAgentChange } = await import("../../src/services/agent-record.js");
+    const changes = (await made(tool)).filter((c) => !c.undoneAt).sort((a, b) => b.at.getTime() - a.at.getTime());
+    return undoAgentChange(boss, changes[0]!.id);
+  };
+
+  it("keeps every file of two added at once, by agents or beside the screen", async () => {
+    const { secret } = await keyFor(ed);
+    // Two people's keys: one person's requests are taken one at a time.
+    const other = (await keyFor(boss)).secret;
+    const both = await Promise.all([secret, other].map((key, i) => call(key, "upload_event_file", { ...pdf(), file_name: ["one.pdf", "two.pdf"][i] })));
+    expect(both.map((r) => r.isError), both.map((r) => r.text).join()).toEqual([false, false]);
+    const { uploadEventAttachment } = await import("../../src/services/events-fields.js");
+    const { updateEvent } = await import("../../src/services/events.js");
+    const screen = await uploadEventAttachment(boss, event, PDF, "application/pdf", "screen.pdf");
+    if (!screen.ok) throw new Error(screen.reason);
+    await Promise.all([updateEvent(boss, event, { attachmentsAdd: [screen.attachment] }), call(secret, "upload_event_file", { ...pdf(), file_name: "three.pdf" })]);
+    const files = (await eventRow()).attachments;
+    expect(files.map((a) => a.name).sort()).toEqual(["one.pdf", "screen.pdf", "three.pdf", "two.pdf"]);
+    for (const a of files) expect(stored.has(a.key), a.name).toBe(true);
+    // The screen's remove takes off its own file only.
+    await updateEvent(boss, event, { attachmentsRemove: [screen.attachment.key] });
+    expect((await eventRow()).attachments).toHaveLength(3);
+  });
+
+  it("adds one of two photos sent at once, and takes one upload once", async () => {
+    const { secret } = await keyFor(boss);
+    const other = (await keyFor(deputy)).secret;
+    const two = await Promise.all([secret, other].map((key) => call(key, "add_person_photo", { person_id: person, kind: "profile", ...png() })));
+    expect(two.filter((r) => !r.isError), two.map((r) => r.text).join()).toHaveLength(1);
+    expect(two.find((r) => r.isError)!.text).toContain("already have");
+
+    // One upload belongs to one key, so two calls holding it meet in the service.
+    const { createUploadLink, bytesOf } = await import("../../src/services/agent-links.js");
+    const { key } = await keyFor(boss);
+    const target = { uploadFor: "email_image" as const, recordId: campaign };
+    const link = await createUploadLink(key.id, target);
+    expect((await send(link.upload_url, PNG, "image/png")).status).toBe(200);
+    const held = await Promise.all([0, 1].map(() => bytesOf(key.id, { upload_id: link.upload_id }, target)));
+    let runs = 0;
+    const spent = await Promise.allSettled(held.map((got) => got.spend(async () => void runs++)));
+    expect(spent.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(runs).toBe(1);
+  });
+
+  it("keeps both of two images added at once, and leaves a scheduled email as it is", async () => {
+    const { secret } = await keyFor(boss);
+    const other = (await keyFor(deputy)).secret;
+    const two = await Promise.all([secret, other].map((key, i) => call(key, "add_campaign_image", { campaign_id: campaign, alt: `image ${i}`, ...png() })));
+    expect(two.map((r) => r.isError), two.map((r) => r.text).join()).toEqual([false, false]);
+    expect(await blocks()).toHaveLength(3);
+    const scheduledAt = new Date(Date.now() + 86_400_000);
+    await db.update(schema.emailCampaigns).set({ scheduledAt, scheduledDigest: "as-approved" });
+    expect((await call(secret, "add_campaign_image", { campaign_id: campaign, alt: "late", ...png() })).isError).toBe(true);
+    const { changeDraftBlocks } = await import("../../src/services/campaigns.js");
+    await expect(changeDraftBlocks(boss, campaign, () => [])).rejects.toThrow(/scheduled/);
+    const [row] = await db.select().from(schema.emailCampaigns).where(eq(schema.emailCampaigns.id, campaign));
+    expect(row).toMatchObject({ scheduledDigest: "as-approved" });
+    expect(row!.blocks).toHaveLength(3);
+  });
+
+  it("refuses a link's use once its owner has lost the role", async () => {
+    const { secret } = await keyFor(web);
+    const download = String((await call(secret, "export_website", {})).json().download_url);
+    const editor = await keyFor(boss);
+    const upload_id = await sent(editor.secret, { for: "person_photo", record_id: person }, PNG, "image/png");
+    await db.delete(schema.memberRoles);
+    const url = new URL(download.replace(/^https?:\/\/[^/]+/, "http://localhost"));
+    const context = { request: new Request(url), url, cookies, locals: {}, params: { token: url.pathname.split("/").pop() } };
+    expect((await onRequest(context, () => DOWNLOAD(context))).status).toBeGreaterThanOrEqual(400);
+    expect(await rows("export.website")).toHaveLength(0);
+    const request = new Request("http://localhost/api/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${editor.secret}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "add_person_photo", arguments: { person_id: person, kind: "profile", upload_id } } }) });
+    const mcp = { request, url: new URL(request.url), cookies, locals: {} };
+    const res = await onRequest(mcp, () => POST(mcp));
+    expect(await res.text()).not.toContain('\\"added\\"');
+    expect((await personRow()).avatarPath).toBeNull();
+  });
+
+  it("adds a speaker photo, and Undo takes a photo off again", async () => {
+    const { secret } = await keyFor(boss);
+    await db.insert(schema.eventPeople).values({ eventId: event, memberId: person, role: "speaker" });
+    const speaker = await call(secret, "add_person_photo", { person_id: person, kind: "speaker", ...png() });
+    expect(speaker.isError, speaker.text).toBe(false);
+    expect((await personRow()).speakerPhotoPath).toContain("speaker");
+    expect((await call(secret, "add_person_photo", { person_id: person, kind: "profile", ...png() })).isError).toBe(false);
+    await undo("add_person_photo");
+    expect(await personRow()).toMatchObject({ avatarPath: null });
+    await undo("add_person_photo");
+    expect(await personRow()).toMatchObject({ speakerPhotoPath: null });
+  });
+
+  it("undoes an event's file and picture, naming the picture replaced", async () => {
+    const { secret } = await keyFor(boss);
+    const hall = await call(secret, "upload_event_file", { event_id: event, as: "picture", file_name: "hall.png", description: "The hall", ...png() });
+    expect(hall.isError, hall.text).toBe(false);
+    const other = new Uint8Array(await new Jimp({ width: 30, height: 10, color: 0xaa0000ff }).getBuffer("image/png"));
+    const garden = await call(secret, "upload_event_file", { event_id: event, as: "picture", file_name: "garden.png", content_base64: b64(other), content_type: "image/png" });
+    expect(garden.text).toContain("replaced_picture");
+    expect((await rows("event.changed")).map((r) => (r.detail as Record<string, unknown>).replacedPicture)).toContain("hall");
+    await undo("upload_event_file");
+    expect((await eventRow()).imageId).toBe(hall.json().file_id);
+    // The one taken off stays in the library.
+    expect(await db.select().from(schema.siteFiles).where(eq(schema.siteFiles.id, String(garden.json().file_id)))).toHaveLength(1);
+    await undo("upload_event_file");
+    expect((await eventRow()).imageId).toBeNull();
+
+    expect((await call(secret, "upload_event_file", { ...pdf(), file_name: "Programme.pdf" })).isError).toBe(false);
+    await undo("upload_event_file");
+    expect((await eventRow()).attachments).toEqual([]);
+
+    await db.update(schema.events).set({ cancelledAt: new Date() }).where(eq(schema.events.id, event));
+    expect((await call(secret, "upload_event_file", { ...pdf(), file_name: "late.pdf" })).text).toContain("cancelled");
+  });
+
+  it("undoes an image in a draft", async () => {
+    const { secret } = await keyFor(boss);
+    expect((await call(secret, "add_campaign_image", { campaign_id: campaign, alt: "a", ...png() })).isError).toBe(false);
+    await undo("add_campaign_image");
+    expect((await blocks()).map((b) => b.type)).toEqual(["text"]);
   });
 
   it("gives the website as a zip by a single-use link, audited", async () => {
