@@ -164,7 +164,7 @@ export function EraseDialog({
               </ul>
             </div>
             <div>
-              <h3 className="kicker mb-2">Kept, anonymised, and why</h3>
+              <h3 className="kicker mb-2">What we keep and why</h3>
               {inventory.kept.length === 0 ? (
                 <p className="py-1.5 text-ui-sm text-foreground-subtle">Nothing is kept for this person.</p>
               ) : (
