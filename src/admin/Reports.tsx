@@ -653,7 +653,7 @@ export function ReportView() {
       {/* A table of figures gets the width too: capped at 900px its columns
           crowded and it scrolled sideways on a screen with room to spare. */}
       {table && (
-        <ListLayout sidebar={facetSidebar} sheet={{ active: facetFilterNames.length, onClear: clearFacets }}>
+        <ListLayout sidebar={facetSidebar} sheet={{ active: facetFilterNames.length, ...table.matching, onClear: clearFacets }}>
         <div className="flex flex-col gap-6 px-7 py-6">
           {/* Print-only date range: the title prints from the page heading, but the
               range lives in hidden controls — and a table of figures with no date

@@ -2,7 +2,7 @@ import { useTabKeys } from "./HarbourTabs";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
-import { can } from "../lib/capabilities";
+import { can, roleCan } from "../lib/capabilities";
 import type { BasemapStyles } from "../lib/basemap";
 import { filterReadableBy, listFieldVisible, seesMap, type ListField } from "../lib/people-list";
 import { countLine, filterSummary } from "../lib/print.js";
@@ -1329,7 +1329,7 @@ export function PeopleList({
     <ListLayout
       tools={
         <>
-          <PeopleSidebar dupCount={dupCount} />
+          <PeopleSidebar dupCount={dupCount} addFromLg />
           <hr />
         </>
       }
@@ -1420,7 +1420,16 @@ export function PeopleList({
               </div>
             )}
           </div>
-          <PrintButton />
+          {/* Below lg the rail's tools are folded behind "Tools", so the commonest
+              one sits here, where Emails, Events and Pages put theirs. */}
+          <div className="flex gap-2 max-sm:[&>*]:flex-1 print:hidden">
+            {roleCan(role, "people", "write") && (
+              <Link to="/people/new" className="btn btn-primary px-3 py-1.5 text-ui-xs no-underline lg:hidden">
+                Add person
+              </Link>
+            )}
+            <PrintButton />
+          </div>
         </div>
                 <PrintCaption title={`People — ${activeViewName}`} lines={printLines} />
 

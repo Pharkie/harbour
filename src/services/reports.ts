@@ -658,6 +658,8 @@ async function equalityMonitoringReport(filter: EqualityFilter): Promise<ReportT
     ...base,
     groupFirstColumn: true,
     stats,
+    // The Responses tile's own figure; a withheld view returns above without it.
+    matching: { count: agg.responses ?? 0, noun: ["response", "responses"] },
     instruments,
     // The one line the rounding gets: where the table starts, and no more than
     // that.
@@ -1710,6 +1712,7 @@ async function ukcpRegisterReport(now: Date, approvedIn: readonly string[], rene
             ...dueStats,
           ],
     caption: chosen.length > 0 ? `Five-year re-accreditations approved in ${chosenRounds}` : undefined,
+    matching: { count: rows.length, noun: ["person", "people"] },
     facets:
       roundOptions.length > 0
         ? [

@@ -63,10 +63,11 @@ export function systemEmailSendStatus(key: string, facts: SystemEmailFacts): Sen
 
 /** What sets an email off: ONE set of labels with no overlap, each saying it
  *  in words. Shown as plain text, never as a pill: only the status is a pill. */
-export type SentBy = "member" | "staff" | "staff-dates" | "schedule" | "renewal-payment" | "problem" | "once";
+export type SentBy = "member" | "member-or-staff" | "staff" | "staff-dates" | "schedule" | "renewal-payment" | "problem" | "once";
 
 export const SENT_BY_LABEL: Record<SentBy, string> = {
   member: "Sent on user action",
+  "member-or-staff": "Sent on user or staff action",
   staff: "Sent by staff",
   "staff-dates": "Sent on dates staff set",
   schedule: "Sent on a schedule",
@@ -75,9 +76,15 @@ export const SENT_BY_LABEL: Record<SentBy, string> = {
   once: "Sent once, at the move to Harbour",
 };
 
-/** Every email that is not "sent on user action", by what sets it off.
+/** Every email that is not "sent on user action" alone, by what sets it off.
  *  Read from the code that sends each one (the `sendSystemEmail` callers). */
 const SENT_BY: Record<string, SentBy> = {
+  // A member's own act, or staff doing the same for them.
+  "password-reset": "member-or-staff", // "Forgot your password?", or staff send a sign-in link
+  "email-changed": "member-or-staff", // the member confirms, or staff correct the address
+  "supervision-confirm": "member-or-staff", // the member or the office asks the supervisor
+  "membership-welcome": "member-or-staff", // a paid join, or staff approve a free first year
+  "waiting-list-place": "member-or-staff", // a member or staff cancel a place, or an unpaid one lapses
   // Staff do something and the email follows: issue, refund, decide, publish.
   "set-password-link": "staff",
   "cpd-certificate": "staff",

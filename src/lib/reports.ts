@@ -245,6 +245,10 @@ export type ReportTable = {
   caption?: string;
   /** Tickable filters over this report's own data, above the figures. */
   facets?: ReportFacetGroup[];
+  /** How many the filters match, for the phone filter sheet's button ("Show 12
+   *  responses"). Left out where the view withholds counts: the sheet says
+   *  Done, and nothing says how many. */
+  matching?: { count: number; noun: [string, string] };
   /** Small charts across the top of the results, drawn from the rows below. */
   instruments?: ReportInstrument[];
   /** Set when the report declines to show anything at this filter. */
