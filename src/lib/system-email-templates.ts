@@ -946,18 +946,22 @@ export const EDITABLE_EMAILS: Record<SystemEmailKey, EditableEmailBody> = {
       { token: "amount", label: "Amount paid" },
       { token: "date", label: "Date paid" },
       { token: "charity", label: "The Society’s name and charity number (filled automatically)" },
+      { token: "how_to_read", label: "How to read a journal purchase (filled automatically; the row is left out for a fee)" },
     ],
-    sample: { first_name: "Jane", item: "Journal article: Freedom and Its Limits", amount: "£6", date: "6 September 2026", charity: ORG_RECEIPT_LINE },
+    sample: { first_name: "Jane", item: "Journal article: Freedom and Its Limits", amount: "£6", date: "6 September 2026", charity: ORG_RECEIPT_LINE, how_to_read: "Sign in to your account." },
     details: [
       { label: "For", value: "{item}" },
       { label: "Amount", value: "{amount}" },
       { label: "Date", value: "{date}" },
       { label: "Paid to", value: "{charity}" },
+      { label: "To read", value: "{how_to_read}" },
     ],
     defaults: {
       subject: `Your receipt from the ${ORG_SHORT_NAME}`,
       heading: "Your receipt",
       body: "Dear {first_name},\n\nThank you for your payment. This email is your receipt for it.",
+      // Only a buyer who can sign in gets the button (services/payment-emails.ts).
+      ctaLabel: "Read it",
     },
   },
   "payment-refunded": {

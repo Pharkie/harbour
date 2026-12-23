@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { accreditationSubmissions, authCredentials, contributions, eventTickets, events, giftAidDeclarations, journalArticles, journalIssues, memberCommunications, members } from "../db/schema/index.js";
+import { accreditationSubmissions, authCredentials, contributions, eventTickets, events, giftAidDeclarations, journalArticles, journalIssues, memberCommunications, members, passwordResetTokens } from "../db/schema/index.js";
 import { contributionLabel } from "../lib/contributions.js";
 import { donationFundLabel } from "../lib/donations.js";
 import { issueName } from "../lib/issue-name.js";
@@ -397,6 +397,29 @@ export async function sendDonationReceipt(contributionId: string): Promise<Outco
   });
 }
 
+/**
+ * A journal receipt's "To read" row, and the button's address for a buyer
+ * who can sign in. Never a password link: a buyer with no password is pointed
+ * at the one already emailed to them (`sendPurchaseAccessLink`, a welcome).
+ */
+async function howToRead(c: { memberId: string; type: string; metadata: Record<string, unknown> | null }): Promise<{ line: string; url: string | null }> {
+  const nothing = { line: "", url: null };
+  if (c.type === "registration_fee") return nothing;
+  if (await canSignInToAccount(c.memberId)) {
+    const isArticle = c.type === "article_purchase";
+    const table = isArticle ? journalArticles : journalIssues;
+    const id = str(c.metadata, isArticle ? "articleId" : "issueId");
+    const [row] = id && UUID_RE.test(id) ? await db.select({ slug: table.slug }).from(table).where(eq(table.id, id)).limit(1) : [];
+    return { line: "Sign in to your account.", url: row ? `${baseUrl()}/journal/${isArticle ? "" : "issues/"}${row.slug}` : null };
+  }
+  const [link] = await db
+    .select({ id: passwordResetTokens.id })
+    .from(passwordResetTokens)
+    .where(and(eq(passwordResetTokens.memberId, c.memberId), inArray(passwordResetTokens.purpose, ["welcome", "set-password"]), isNull(passwordResetTokens.usedAt), gt(passwordResetTokens.expiresAt, sql`now()`)))
+    .limit(1);
+  return link ? { line: "Set a password with the link we emailed you, then sign in.", url: null } : nothing;
+}
+
 /** Receipt a one-off purchase: an article, an issue, the registration fee.
  *  Every other type has an email of its own and is refused here, so a caller
  *  that routes a ticket or a gift this way gets silence rather than a double. */
@@ -410,12 +433,14 @@ export async function sendPurchaseReceipt(contributionId: string): Promise<Outco
   if (c.type !== "article_purchase" && c.type !== "issue_purchase" && c.type !== "registration_fee") return "not_sent";
   const to = await recipient(c.memberId);
   if (!to) return "not_sent";
+  const read = await howToRead({ memberId: c.memberId, type: c.type, metadata: c.metadata });
   return sendOnce({
     memberId: c.memberId,
     to: to.email,
     key: "purchase-receipt",
     kind: receiptKind(c.id),
-    vars: { first_name: to.firstName, item: await describeContribution(c), amount: pounds(c.amountPennies), date: longDate(new Date()), charity: ORG_RECEIPT_LINE },
+    vars: { first_name: to.firstName, item: await describeContribution(c), amount: pounds(c.amountPennies), date: longDate(new Date()), charity: ORG_RECEIPT_LINE, how_to_read: read.line },
+    ctaUrl: read.url,
     retry: { fn: "purchase", contributionId: c.id },
   });
 }
