@@ -126,12 +126,14 @@ export async function cancelMandatesForArchivedMember(memberId: string): Promise
 export type StripeErasure = {
   subscriptions: { id: string; status: string }[];
   customers: string[];
-  /** Subscriptions with a paid invoice Harbour had not recorded, or a paid
-   *  renewal still covering the current period when Harbour went to end them.
-   *  Stripe tells us this before the webhooks necessarily reach Harbour. */
+  /** Subscriptions cancelled here that hold money to check: a paid invoice
+   *  Harbour had not recorded, or a paid period still running. Stripe tells us
+   *  this before the webhooks necessarily reach Harbour. */
   paidMidErase: string[];
   /** Those paid invoices Harbour had not recorded. */
   unrecordedInvoices: string[];
+  /** Recorded ones whose paid period was still running. */
+  runningInvoices: string[];
   /** Ids Stripe said do not exist (`resource_missing`): nothing to end. That can
    *  mean the id is from the other Stripe mode (live against test), so the audit
    *  entry keeps each id for the office to check. */
@@ -173,7 +175,7 @@ const errText = (err: unknown): string => (err instanceof Error ? err.message : 
  * gone counts as done.
  */
 export async function endStripeForErasure(args: { memberIds: string[]; subscriptionIds: string[]; customerIds: string[]; knownInvoices: ReadonlySet<string> }): Promise<StripeErasure> {
-  const out: StripeErasure = { subscriptions: [], customers: [], notFound: [], paidMidErase: [], unrecordedInvoices: [] };
+  const out: StripeErasure = { subscriptions: [], customers: [], notFound: [], paidMidErase: [], unrecordedInvoices: [], runningInvoices: [] };
   if (!isStripeConfigured()) {
     // Ids held with no Stripe to end them: erasing would lose the only way to
     // find them again, so say so rather than succeed.
@@ -201,6 +203,8 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
     // just taken payment: the caller has already found no live membership, so a
     // paid invoice covering a period still running is money with no member.
     let status = "unknown";
+    // Its latest invoice, when that paid for a period still running.
+    let running: string | null = null;
     try {
       const sub = await stripe.subscriptions.retrieve(id, { expand: ["latest_invoice"] });
       status = sub.status;
@@ -209,7 +213,7 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
       // nothing was taken by this erase.
       const latest = sub.latest_invoice;
       if (sub.status !== "canceled" && sub.status !== "incomplete_expired" && typeof latest === "object" && latest && latest.amount_paid > 0 &&
-        paymentCoversGraceCutoff(sub, new Date())) out.paidMidErase.push(id);
+        paymentCoversGraceCutoff(sub, new Date())) running = latest.id ?? id;
     } catch (err) {
       if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") {
         out.notFound.push(id);
@@ -223,6 +227,12 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
     const outcome = await cancelOneMandate(id);
     if (outcome.kind === "failed") return { ...out, failed: { what: "subscription", id, error: outcome.detail } };
     if (outcome.kind === "cancelled") out.subscriptions.push({ id, status });
+    // Named only once the cancel has worked, and before anything else can fail:
+    // a retry skips a cancelled subscription.
+    if (running) {
+      (args.knownInvoices.has(running) ? out.runningInvoices : out.unrecordedInvoices).push(running);
+      out.paidMidErase.push(id);
+    }
     // Read AFTER cancellation: a retry may succeed in the gap between the
     // subscription read and the cancel, and it may pay an older invoice while
     // the latest one is still open. 🛑 NO TIMES ARE COMPARED: Harbour's clock
@@ -233,7 +243,8 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
       for await (const invoice of stripe.invoices.list({ subscription: id, status: "paid", limit: 100 })) {
         if (invoice.amount_paid > 0 && !(invoice.id && args.knownInvoices.has(invoice.id))) {
           if (!out.paidMidErase.includes(id)) out.paidMidErase.push(id);
-          out.unrecordedInvoices.push(invoice.id ?? id);
+          const invoiceId = invoice.id ?? id;
+          if (!out.unrecordedInvoices.includes(invoiceId)) out.unrecordedInvoices.push(invoiceId);
         }
       }
     } catch (err) {

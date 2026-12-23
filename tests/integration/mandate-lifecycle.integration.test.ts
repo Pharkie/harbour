@@ -37,7 +37,7 @@ class FakeStripeError extends Error {
 const subs = new Map<string, {
   status: string;
   items?: { data: { current_period_end: number }[] };
-  latest_invoice?: { status: string; amount_paid?: number; lines: { data: { period: { end: number } }[] } };
+  latest_invoice?: { id?: string; status: string; amount_paid?: number; lines: { data: { period: { end: number } }[] } };
 }>();
 const cancelled: string[] = [];
 const retrieved: string[] = [];
@@ -1421,7 +1421,7 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       beforeSubscriptionRead = async (sid) => paidRetry(sid);
       const erase = await import("../../src/services/member-erase.js");
 
-      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "paid_mid_erase" });
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toMatchObject({ ok: false, reason: "paid_mid_erase" });
       expect(await memberRow(id)).toBeDefined();
       const owed = (await auditFor(id)).find((r) => r.action === "membership.erase_refund_owed");
       expect(owed!.detail).toMatchObject({ subscriptions: ["sub_past_due"] });
@@ -1439,7 +1439,7 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       };
       const erase = await import("../../src/services/member-erase.js");
 
-      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "paid_mid_erase" });
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toMatchObject({ ok: false, reason: "paid_mid_erase" });
       expect((await auditFor(id)).some((r) => r.action === "membership.erase_refund_owed")).toBe(true);
     });
 
@@ -1458,7 +1458,7 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       };
       const erase = await import("../../src/services/member-erase.js");
 
-      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "paid_mid_erase" });
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toMatchObject({ ok: false, reason: "paid_mid_erase" });
       expect(cancelled).toEqual(["sub_past_due"]);
       expect(await memberRow(id)).toBeDefined();
       expect((await auditFor(id)).find((r) => r.action === "membership.erase_refund_owed")!.detail).toEqual({ subscriptions: ["sub_past_due"], invoices: ["in_older_retry"] });
@@ -1500,7 +1500,7 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       invoiceHistory.set("sub_past_due", [{ id: "in_between", amount_paid: 5000, status_transitions: { paid_at: Math.floor(Date.now() / 1000) } }]);
       await recorded(id, "in_between");
       invoiceReadRefusedWith.clear();
-      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "paid_mid_erase" });
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toMatchObject({ ok: false, reason: "paid_mid_erase" });
       expect(await memberRow(id)).toBeDefined();
       expect((await auditFor(id)).filter((r) => r.action === "membership.erase_refund_owed")).toHaveLength(1);
       // Once the office has been told, its next attempt can finish.
@@ -1512,7 +1512,7 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       invoiceHistory.set("sub_past_due", [{ id: "in_unseen", amount_paid: 5000, status_transitions: { paid_at: Math.floor(Date.now() / 1000) - 3600 } }]);
       const erase = await import("../../src/services/member-erase.js");
 
-      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "paid_mid_erase" });
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toMatchObject({ ok: false, reason: "paid_mid_erase" });
       expect(await memberRow(id)).toBeDefined();
       expect((await auditFor(id)).find((r) => r.action === "membership.erase_refund_owed")!.detail).toEqual({ subscriptions: ["sub_past_due"], invoices: ["in_unseen"] });
       expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
@@ -1527,7 +1527,84 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       };
       const erase = await import("../../src/services/member-erase.js");
 
-      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "paid_mid_erase" });
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toMatchObject({ ok: false, reason: "paid_mid_erase" });
+    });
+
+    const unseen = (invoiceId: string) => invoiceHistory.set("sub_past_due", [{ id: invoiceId, amount_paid: 5000, status_transitions: { paid_at: 1 } }]);
+
+    /** Stops the next erase at the customer delete, after its cancel. */
+    const stopAtCustomer = () => {
+      let release = () => {};
+      let reached = () => {};
+      const there = new Promise<void>((r) => (reached = r));
+      const gate = new Promise<void>((r) => (release = r));
+      customerHook = () => {
+        reached();
+        return gate;
+      };
+      return { there, release: () => release() };
+    };
+
+    it("🛑 names an unrecorded payment even when the customer delete then fails", async () => {
+      const id = await lapsedWith("erase-paid-and-refused@example.org", "past_due");
+      unseen("in_refused");
+      customerRefusedWith.set("cus_past_due", new Error("down"));
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "paid_mid_erase", unrecorded: ["in_refused"], running: [] });
+      expect(await memberRow(id)).toBeDefined();
+      customerRefusedWith.clear();
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      log.mockRestore();
+    });
+
+    it("🛑 an app that dies after the cancel still names a payment recorded before the retry", async () => {
+      const id = await lapsedWith("erase-crash@example.org", "past_due");
+      unseen("in_crash");
+      const stop = stopAtCustomer();
+      const erase = await import("../../src/services/member-erase.js");
+
+      void erase.eraseMember(await staff(), id, "Mem Ber"); // never resumes
+      await stop.there;
+      await recorded(id, "in_crash");
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "paid_mid_erase", unrecorded: ["in_crash"], running: [] });
+    });
+
+    it("🛑 a second erase started mid-way uses the first one's list", async () => {
+      const id = await lapsedWith("erase-twice@example.org", "past_due");
+      unseen("in_twice");
+      const stop = stopAtCustomer();
+      const erase = await import("../../src/services/member-erase.js");
+
+      const first = erase.eraseMember(await staff(), id, "Mem Ber");
+      await stop.there;
+      await recorded(id, "in_twice");
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toMatchObject({ reason: "paid_mid_erase", unrecorded: ["in_twice"] });
+      stop.release();
+      expect(await first).toMatchObject({ reason: "paid_mid_erase" });
+    });
+
+    it("🛑 a recorded payment for a period still running is named as that, not as unrecorded", async () => {
+      const id = await lapsedWith("erase-running@example.org", "past_due");
+      const end = Math.floor((Date.now() + 300 * DAY) / 1000);
+      subs.set("sub_past_due", { status: "active", items: { data: [{ current_period_end: end }] }, latest_invoice: { id: "in_running", status: "paid", amount_paid: 5000, lines: { data: [{ period: { end } }] } } });
+      invoiceHistory.set("sub_past_due", [{ id: "in_running", amount_paid: 5000, status_transitions: { paid_at: 1 } }]);
+      await recorded(id, "in_running");
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: false, reason: "paid_mid_erase", unrecorded: [], running: ["in_running"] });
+    });
+
+    it("🛑 a finished erase keeps no list of their invoices in the log", async () => {
+      const id = await lapsedWith("erase-scrub@example.org", "past_due");
+      await recorded(id, "in_scrubbed");
+      const erase = await import("../../src/services/member-erase.js");
+
+      expect(await erase.eraseMember(await staff(), id, "Mem Ber")).toEqual({ ok: true });
+      const entries = await db.select().from(schema.auditLog);
+      expect(entries.some((e) => e.action === "membership.erase_scan_started")).toBe(true);
+      expect(JSON.stringify(entries.map((e) => e.detail))).not.toContain("in_scrubbed");
     });
 
     it("🛑 a cancelled subscription that still carries a paid future invoice erases cleanly, with no refund note", async () => {

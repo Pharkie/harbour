@@ -29,7 +29,7 @@ import { countOf } from "../lib/format.js";
 import { roleCan, type Section } from "../lib/capabilities.js";
 import { assertSection, type Actor } from "./authz.js";
 import { MEMBER_LINKS, splitRef } from "./member-links.js";
-import { recordAudit } from "./audit.js";
+import { recordAudit, recordAuditIn } from "./audit.js";
 import { deleteMemberProposals, memberProposalHoldings } from "./event-proposals.js";
 import { revokeTicketRegistration } from "./event-zoom.js";
 import { deleteObject } from "./storage.js";
@@ -224,10 +224,15 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
  *  `stripe_off`: Harbour holds Stripe ids but Stripe is not connected here, so
  *  they cannot be ended and nothing was erased.
  *  `paid_mid_erase`: Stripe holds a payment Harbour had not recorded (a card
- *  retry mid-erase, or one whose webhook is late), so the subscription is
- *  cancelled with the money taken; the office checks it and refunds it.
+ *  retry mid-erase, or one whose webhook is late) or one for a period still
+ *  running, so the subscription is cancelled with the money taken; the office
+ *  checks it and refunds it.
  *  `still_a_member`: the membership is live (or a join is in flight). */
-export type EraseResult = { ok: true; mailchimpByHand?: string[]; keptFiles?: string[] } | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "stripe" | "stripe_off" | "paid_mid_erase" | "still_a_member" };
+export type EraseResult =
+  | { ok: true; mailchimpByHand?: string[]; keptFiles?: string[] }
+  | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "stripe" | "stripe_off" | "still_a_member" }
+  /** The invoices to look up in Stripe: not recorded here, or for a period still running. */
+  | { ok: false; reason: "paid_mid_erase"; unrecorded: string[]; running: string[] };
 
 /**
  * The one definition of an erased person's email fingerprint.
@@ -332,28 +337,48 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   const subs = await db.selectDistinct({ id: memberships.stripeSubscriptionId }).from(memberships).where(and(inArray(memberships.memberId, recordIds), isNotNull(memberships.stripeSubscriptionId)));
   const customers = await db.select({ id: members.stripeCustomerId }).from(members).where(and(inArray(members.id, recordIds), isNotNull(members.stripeCustomerId)));
   const { endStripeForErasure } = await import("./stripe-mandates.js");
-  // A refused Stripe read can follow a successful cancellation. Until a scan
-  // completes, a retry keeps the first attempt's list, so a payment recorded
-  // between the two is still named. An invoice the office has already been
-  // told about does not stop them twice.
+  // 🛑 THE LIST IS SAVED BEFORE STRIPE IS TOUCHED, and kept until a scan
+  // completes: after a refusal, a crash after the cancel, or beside a second
+  // erase, a payment recorded in the meantime is still named. An invoice the
+  // office has already been told about does not stop them twice.
   const [lastStripeAttempt] = await db.select({ detail: auditLog.detail }).from(auditLog)
-    .where(and(eq(auditLog.subjectId, memberId), eq(auditLog.action, "membership.erase_stripe")))
+    .where(and(eq(auditLog.subjectId, memberId), inArray(auditLog.action, ["membership.erase_scan_started", "membership.erase_stripe"])))
     .orderBy(desc(auditLog.createdAt), desc(auditLog.id)).limit(1);
   const pendingInvoices = lastStripeAttempt?.detail?.paymentScanKnownInvoices;
   const scanKnownInvoices = Array.isArray(pendingInvoices) ? (pendingInvoices as string[]) : invoicesHeld;
   const told = await db.select({ detail: auditLog.detail }).from(auditLog)
     .where(and(eq(auditLog.subjectId, memberId), eq(auditLog.action, "membership.erase_refund_owed")));
+  const scanStarts = !pendingInvoices && (subs.length > 0 || customers.length > 0 || invoicesHeld.length > 0);
+  // Throws if it cannot be written, so nothing is cancelled without it.
+  if (scanStarts) await recordAuditIn(db, { actor, action: "membership.erase_scan_started", subjectId: memberId, subjectLabel: nameOf(person), detail: { paymentScanKnownInvoices: scanKnownInvoices } });
   const stripeEnded = await endStripeForErasure({
     memberIds: recordIds,
     knownInvoices: new Set([...scanKnownInvoices, ...told.flatMap((r) => (r.detail?.invoices as string[] | undefined) ?? [])]),
     subscriptionIds: subs.map((s) => s.id).filter((id): id is string => Boolean(id)),
     customerIds: customers.map((c) => c.id).filter((id): id is string => Boolean(id)),
   });
+  // 🛑 MONEY TO CHECK. Decided from what Stripe said (a paid invoice not held
+  // when this began, or one for a period still running), never from whether the
+  // webhooks have arrived: `invoice.paid` and the
+  // `customer.subscription.deleted` our cancel fires may both be unapplied, or
+  // both applied (which writes the membership cancelled from today, so it is
+  // not live either). The person is left cancelled with the money taken, and
+  // the office is told to check it. Written BEFORE the entry below, which
+  // closes the scan.
+  if (stripeEnded.paidMidErase.length) {
+    await recordAudit({
+      actor,
+      action: "membership.erase_refund_owed",
+      subjectId: memberId,
+      subjectLabel: nameOf(person),
+      detail: { subscriptions: stripeEnded.paidMidErase, invoices: [...stripeEnded.unrecordedInvoices, ...stripeEnded.runningInvoices] },
+    });
+  }
   // 🛑 WRITTEN NOW, before any later step can refuse: what Stripe ended cannot
   // be undone, and a storage refusal below leaves the record whole with its
   // customer gone. The same entry names what Stripe refused, so a permanent
   // refusal (a restricted key, say) can be told from an outage.
-  if (stripeEnded.subscriptions.length || stripeEnded.customers.length || stripeEnded.notFound.length || stripeEnded.paidMidErase.length || stripeEnded.failed || pendingInvoices) {
+  if (stripeEnded.subscriptions.length || stripeEnded.customers.length || stripeEnded.notFound.length || stripeEnded.paidMidErase.length || stripeEnded.failed || pendingInvoices || scanStarts) {
     if (stripeEnded.failed) console.error(`[member-erase] Stripe refused ${stripeEnded.failed.what} ${stripeEnded.failed.id} —`, stripeEnded.failed.error);
     await recordAudit({ actor, action: "membership.erase_stripe", subjectId: memberId, subjectLabel: nameOf(person), detail: {
       ...stripeEnded,
@@ -368,24 +393,10 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // Stripe mode (live against test) and be live there.
   const gone = [...stripeEnded.customers, ...stripeEnded.notFound];
   if (gone.length) await db.update(members).set({ stripeCustomerId: null }).where(and(inArray(members.id, recordIds), inArray(members.stripeCustomerId, gone)));
-  // 🛑 MONEY HARBOUR HAD NOT RECORDED. Decided from what Stripe said (a paid
-  // invoice not held when this began, or one for a period still running), never
-  // from whether the webhooks have arrived: `invoice.paid` and the
-  // `customer.subscription.deleted` our cancel fires may both be unapplied, or
-  // both applied (which writes the membership cancelled from today, so it is
-  // not live either). The person is left cancelled with the money taken, and
-  // the office is told to check it.
-  if (stripeEnded.paidMidErase.length) {
-    await recordAudit({
-      actor,
-      action: "membership.erase_refund_owed",
-      subjectId: memberId,
-      subjectLabel: nameOf(person),
-      detail: { subscriptions: stripeEnded.paidMidErase, invoices: stripeEnded.unrecordedInvoices },
-    });
-  }
+  // Before a failure: the office has been told (above), so "try again" alone
+  // would erase them with the payment never seen.
+  if (stripeEnded.paidMidErase.length) return { ok: false, reason: "paid_mid_erase", unrecorded: stripeEnded.unrecordedInvoices, running: stripeEnded.runningInvoices };
   if (stripeEnded.failed) return { ok: false, reason: stripeEnded.failed.what === "not_configured" ? "stripe_off" : "stripe" };
-  if (stripeEnded.paidMidErase.length) return { ok: false, reason: "paid_mid_erase" };
   // Asked again for a change that is not Stripe's (a join started, dates set by
   // staff mid-erase). No refund note: nobody is known to have paid.
   if (await stillAMember()) return { ok: false, reason: "still_a_member" };
@@ -441,6 +452,12 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // behind that names an erased person.
   await db.transaction(async (tx) => {
     await removeHeadshotRows(tx, headshots.free.map((h) => h.id));
+    // The list of their invoices has done its job: only the ids the office was
+    // told about stay in the log. Before the delete, which unlinks the entries.
+    await tx
+      .update(auditLog)
+      .set({ detail: sql`${auditLog.detail} - 'paymentScanKnownInvoices'` })
+      .where(and(inArray(auditLog.subjectId, recordIds), inArray(auditLog.action, ["membership.erase_scan_started", "membership.erase_stripe"])));
     await tx.delete(members).where(inArray(members.id, records.map((r) => r.id)));
   });
   if (heldStaffRoles.length > 0) {
