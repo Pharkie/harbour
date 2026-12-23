@@ -116,8 +116,9 @@ export async function updateDraftEvent(
   actor: Actor,
   id: string,
   input: Record<string, unknown>,
-  // How speakers Undo puts back are billed: no argument of the tool.
-  billing?: { memberId: string; shownName: string }[],
+  // Set by Undo alone, no argument of the tool: how the speakers it puts back
+  // are billed. Nobody it puts back is filled from a past guest billing.
+  undoing?: { billing: { memberId: string; shownName: string }[] },
 ): Promise<{ id: string; title: string }> {
   await assertDraftEvent(actor, id);
   const fields = draftFieldsOf(input);
@@ -125,10 +126,10 @@ export async function updateDraftEvent(
   const speakers = await planSpeakers(actor, id, input);
   if (Object.keys(fields).length === 0 && !speakers) throw new ServiceError("invalid", "Name at least one field to change.");
   // `updateEvent` files "Changed a draft event" for a key.
-  const people = speakers ? { people: speakers.after.map(({ memberId }) => ({ memberId, role: "speaker" as const })), ...(billing?.length ? { personCards: billing } : {}) } : {};
+  const people = speakers ? { people: speakers.after.map(({ memberId }) => ({ memberId, role: "speaker" as const })), ...(undoing?.billing.length ? { personCards: undoing.billing } : {}) } : {};
   const saved = await updateEvent(actor, id, { ...fields, ...people }, { draftOnly: notADraftEvent(id) });
   if (!saved) throw new ServiceError("not_found", NO_EVENT);
-  if (speakers?.added.length) await (await import("./event-people.js")).fillFromPastGuest(actor, speakers.added);
+  if (speakers?.added.length && !undoing) await (await import("./event-people.js")).fillFromPastGuest(actor, speakers.added);
   return { id, title: saved.title };
 }
 
