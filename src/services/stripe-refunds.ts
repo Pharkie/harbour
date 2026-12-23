@@ -25,7 +25,21 @@ import { getStripe, isStripeConfigured } from "./stripe-client.js";
 //     free ticket, a pending checkout or an already-refunded row is a no-op.
 //
 // If Stripe refuses, the claim is released and the reason recorded, so the
-// office sees it needs a human.
+// office sees it needs a human. If Stripe does not answer (timeout, 5xx), the
+// refund may have happened: the claim STAYS, so it is never sent twice, and the
+// row says it is unconfirmed until `charge.refunded` finishes it
+// (stripe-settlement.ts). Only the Stripe call can fail a refund: once it has
+// answered, a write of ours that fails leaves the claim for that event.
+//
+// `metadata.refundUnconfirmed` holds each claim Stripe has not yet answered for,
+// its pennies keyed on what had gone back before it. It is written WITH the claim, so the
+// event finds it in whichever order the two arrive.
+
+/** `refund_note` while Stripe's answer is unknown; `charge.refunded` clears it. */
+export const UNCONFIRMED_REFUND_NOTE = "Refund unconfirmed: Stripe did not answer. Check this payment in Stripe.";
+
+/** The errors that say Stripe made no refund. Anything else may have. */
+const STRIPE_REFUSED = new Set(["StripeInvalidRequestError", "StripeCardError", "StripeIdempotencyError", "StripeRateLimitError", "StripeAuthenticationError", "StripePermissionError"]);
 
 export type RefundOutcome =
   | { ok: true; refunded: true; amountPennies: number; refundId: string }
@@ -149,41 +163,92 @@ export async function refundContribution(contributionId: string, opts: { note?: 
     // was refunded is on the audit entry (`recordRefundAudit`) and the place.
     await tx
       .update(contributions)
-      .set({ refundAmountPennies: before + take, ...(full ? { refundedAt: new Date() } : {}) })
+      .set({
+        refundAmountPennies: before + take,
+        ...(full ? { refundedAt: new Date() } : {}),
+        metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || jsonb_build_object('refundUnconfirmed', coalesce(${contributions.metadata}->'refundUnconfirmed', '{}'::jsonb) || jsonb_build_object(${String(before)}::text, ${take}::int))`,
+      })
       .where(eq(contributions.id, contributionId));
     return { before, take, full };
   });
   if (!claim) return { ok: true, refunded: false, reason: "already_refunded" };
+  const key = String(claim.before);
+  // The other claims still unanswered once this one is, and the row without it.
+  const others = sql`nullif(coalesce(${contributions.metadata}->'refundUnconfirmed', '{}'::jsonb) - ${key}::text, '{}'::jsonb)`;
+  const answered = sql<Record<string, unknown>>`case when ${others} is null then coalesce(${contributions.metadata}, '{}'::jsonb) - 'refundUnconfirmed' else ${contributions.metadata} || jsonb_build_object('refundUnconfirmed', ${others}) end`;
 
+  let refundId: string;
   try {
-    const refund = await getStripe().refunds.create(
+    ({ id: refundId } = await getStripe().refunds.create(
       { payment_intent: c.paymentIntentId, amount: claim.take, reason: "requested_by_customer" },
       // GUARD 2 — Stripe de-duplicates on this key, so even a racing retry that
       // slipped past the claim returns the SAME refund instead of a second one.
       // The first refund of a row keeps the key it always had; a later part is
       // keyed on what had gone back before it, which only that part can claim.
       { idempotencyKey: claim.before === 0 ? `harbour-refund-${contributionId}` : `harbour-refund-${contributionId}-after-${claim.before}` },
-    );
-    await db
-      .update(contributions)
-      .set({ ...(claim.full ? { status: "refunded" as const } : {}), stripeRefundId: refund.id })
-      .where(eq(contributions.id, contributionId));
-    await recordRefundAudit(c, claim.take, refund.id, opts);
-    return { ok: true, refunded: true, amountPennies: claim.take, refundId: refund.id };
+    ));
   } catch (e) {
+    const detail = e instanceof Error ? e.message : "refund failed";
+    if (!STRIPE_REFUSED.has((e as { type?: string } | null)?.type ?? "")) {
+      // No answer is not a refusal. An earlier note stays: it may be owed still.
+      const [waiting] = await db
+        .update(contributions)
+        .set({ refundNote: sql`coalesce(${contributions.refundNote}, ${UNCONFIRMED_REFUND_NOTE})` })
+        .where(and(eq(contributions.id, contributionId), sql`${contributions.metadata}->'refundUnconfirmed'->>${key}::text is not null`))
+        .returning({ id: contributions.id });
+      if (waiting) return { ok: false, reason: "error", detail };
+      // `charge.refunded` got here first: it was made.
+      const [row] = await db.select({ refundId: contributions.stripeRefundId }).from(contributions).where(eq(contributions.id, contributionId));
+      return recorded(row?.refundId ?? `confirmed-${contributionId}-${key}`);
+    }
     // Stripe refused (already refunded there, a dispute, insufficient balance…).
     // RELEASE the claim and say why, so this surfaces as needing a human rather
     // than sitting there looking refunded.
-    const detail = e instanceof Error ? e.message : "refund failed";
     await db
       .update(contributions)
       .set({
+        status: "succeeded",
         refundedAt: null,
+        metadata: answered,
         refundAmountPennies: sql`nullif(coalesce(${contributions.refundAmountPennies}, 0) - ${claim.take}, 0)`,
         refundNote: `Refund FAILED — needs manual attention in Stripe. ${detail}`.slice(0, 500),
       })
       .where(eq(contributions.id, contributionId));
+    // A `charge.refunded` that arrived while the claim was held found nothing
+    // new, so ask Stripe what is refunded. Best-effort.
+    try {
+      const { reconcileRefunds } = await import("./stripe-settlement.js");
+      await reconcileRefunds(c.paymentIntentId, 0);
+    } catch (err) {
+      console.warn(`[stripe] could not re-read refunds on ${c.paymentIntentId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
     return { ok: false, reason: "error", detail };
+  }
+
+  return recorded(refundId);
+
+  /** The money has gone back, so nothing from here on is a failed refund. */
+  async function recorded(id: string): Promise<RefundOutcome> {
+    const take = claim!.take;
+    try {
+      // A row covered in full owes nothing, so an earlier "refund owed" goes. A
+      // part leaves it: the row cannot say whether the rest is still owed. Nor
+      // is a row finished while another claim on it is unanswered.
+      const done = sql`${claim!.full}::boolean and ${others} is null`;
+      await db
+        .update(contributions)
+        .set({
+          status: sql`case when ${done} then 'refunded' else ${contributions.status} end`,
+          refundNote: sql`case when ${done} then null else ${contributions.refundNote} end`,
+          stripeRefundId: id,
+          metadata: answered,
+        })
+        .where(eq(contributions.id, contributionId));
+      await recordRefundAudit(c!, take, id, opts);
+    } catch (e) {
+      console.error(`[stripe] refund ${id} was made but not recorded on ${contributionId}; charge.refunded finishes it`, e);
+    }
+    return { ok: true, refunded: true, amountPennies: take, refundId: id };
   }
 }
 
