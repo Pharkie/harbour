@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { and, desc, eq, inArray, lt, ne, sql } from "drizzle-orm";
 
-import { db } from "../db/client.js";
+import { db, type DbOrTx } from "../db/client.js";
 import { members, siteFiles, siteFilesBin, siteFolders } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
 import { isUuid } from "../lib/site-blocks.js";
@@ -173,12 +173,23 @@ const numOrNull = (v: unknown): number | null => (typeof v === "number" ? v : nu
 
 /** Refuse a restore that would open a members-only file to everyone, unless a
  *  person at the screen has said it may. A key never may. */
-async function refuseUnsaidOpening(actor: Actor, said: boolean | undefined): Promise<void> {
+export async function refuseUnsaidOpening(actor: Actor, said: boolean | undefined): Promise<void> {
   if (actor?.viaKey) {
     const { FILES_LINK } = await import("./agent-website.js");
     throw new ServiceError("invalid", `Restored there it would be open to everyone, not members only as it was, so it is restored in Harbour: ${FILES_LINK()}`);
   }
   if (!said) throw new ServiceError("invalid", "It was members only and would now be open to everyone: restore it from the bin to confirm that");
+}
+
+/** The same refusal again, inside the restore's own transaction: a folder opened
+ *  or a file moved since the check above either waits for the commit or is seen
+ *  here. The share lock is what holds the folders still. */
+async function recheckOpening(tx: DbOrTx, actor: Actor, said: boolean | undefined, folderId: () => Promise<string | null>): Promise<void> {
+  if (said && !actor?.viaKey) return;
+  await tx.execute(sql`lock table site_folders in share mode`);
+  const into = await folderId();
+  const { membersOnlyFolderIds } = await import("./site-media.js");
+  if (!(into && (await membersOnlyFolderIds(tx)).has(into))) await refuseUnsaidOpening(actor, said);
 }
 
 /**
@@ -238,6 +249,7 @@ export async function restoreFile(actor: Actor, id: string, opts: { into?: strin
   const restored = await db.transaction(async (tx) => {
     const gone = await tx.delete(siteFilesBin).where(eq(siteFilesBin.id, binned.id)).returning({ id: siteFilesBin.id });
     if (!gone.length) return false;
+    if (binned.membersOnly) await recheckOpening(tx, actor, opts.openToEveryone, async () => values.folderId);
     await tx.insert(siteFiles).values(values);
     return true;
   });
@@ -275,12 +287,20 @@ async function restoreVersion(actor: Actor, binned: typeof siteFilesBin.$inferSe
     height: numOrNull(r.height),
     updatedAt: new Date(),
   };
-  const row = await db.transaction(async (tx) => {
-    const gone = await tx.delete(siteFilesBin).where(eq(siteFilesBin.id, binned.id)).returning({ id: siteFilesBin.id });
-    if (!gone.length) return null;
-    const [updated] = await tx.update(siteFiles).set(patch).where(eq(siteFiles.id, fileId)).returning();
-    return updated ?? null;
-  });
+  const row = await db
+    .transaction(async (tx) => {
+      const gone = await tx.delete(siteFilesBin).where(eq(siteFilesBin.id, binned.id)).returning({ id: siteFilesBin.id });
+      if (!gone.length) return null;
+      if (binned.membersOnly) {
+        await recheckOpening(tx, actor, openToEveryone, async () => (await tx.select({ folderId: siteFiles.folderId }).from(siteFiles).where(eq(siteFiles.id, fileId)).for("update"))[0]?.folderId ?? null);
+      }
+      const [updated] = await tx.update(siteFiles).set(patch).where(eq(siteFiles.id, fileId)).returning();
+      return updated ?? null;
+    })
+    .catch(async (e: unknown) => {
+      if (copy) await deleteObject(copy.key);
+      throw e;
+    });
   if (!row) {
     if (copy) await deleteObject(copy.key);
     throw new ServiceError("not_found", "That file is not in the bin");

@@ -62,6 +62,11 @@ export function WebsiteFilesBin({
   const [opening, setOpening] = useState<BinnedFile | null>(null);
   const opensIt = folders.some((f) => f.id === into && !f.membersOnly);
   const count = files?.length ?? 0;
+  // Whether a restore would open a file depends on its folder as it is now, and
+  // that can change while the screen is up: read the list again on opening.
+  useEffect(() => {
+    void reload().catch(() => {});
+  }, [reload]);
   const restore = (f: BinnedFile, body?: { into?: string; openToEveryone?: boolean }) => act(() => api("POST", `/api/website/bin/${f.id}`, body), onRestored);
 
   const act = async (fn: () => Promise<unknown>, after?: () => Promise<void>) => {
@@ -72,6 +77,9 @@ export function WebsiteFilesBin({
       if (after) await after();
     } catch (e) {
       setError((e as Error).message);
+      // Refused because the list is out of date: read it again, so the next
+      // press asks what it has to.
+      await reload().catch(() => {});
     }
   };
 

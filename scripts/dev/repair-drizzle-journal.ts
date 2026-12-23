@@ -35,7 +35,8 @@ import { isDevDatabase } from "../lib/journal-target.js";
 // computes hashes the way drizzle does before changing anything; it records only what
 // drizzle ALREADY treats as applied and leaves anything above the high-water mark for
 // `db:migrate` to apply properly; and without --force it refuses a DATABASE_URL that is
-// neither this machine nor the dev server HARBOUR_PG_SERVER names (lib/journal-target.ts).
+// not the dev server HARBOUR_PG_SERVER names, or, with none named, on this machine
+// (lib/journal-target.ts).
 //
 // Run: bun run db:repair-journal        (--dry-run diagnoses and writes nothing)
 
@@ -51,7 +52,7 @@ if (!url) {
   process.exit(1);
 }
 if (!isDevDatabase(url, process.env.HARBOUR_PG_SERVER) && !force) {
-  console.error(`Refusing to run against a DB that is neither local nor HARBOUR_PG_SERVER without --force: ${url.replace(/\/\/[^@]*@/, "//***@")}`);
+  console.error(`Refusing to run without --force against a DB that is not HARBOUR_PG_SERVER (or, when that is unset, local): ${url.replace(/\/\/[^@]*@/, "//***@")}`);
   process.exit(1);
 }
 

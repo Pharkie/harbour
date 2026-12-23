@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL, ne } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { members, memberships, membershipTiers } from "../db/schema/index.js";
@@ -142,6 +142,12 @@ export async function equalityStampsFor(memberIds: string[], now: Date = new Dat
  * That is why the read happens before the insert and why a member who has since
  * moved, changed tier or left does not change a row already written: the stamp
  * is what was true when they answered, which is what the cycle's report is about.
+ *
+ * 🛑 ONE ANSWER A CYCLE, AND THE CHECK IS THE PROMPT WRITE. Only the call that
+ * turns this member's prompt to `responded` stores an answer, so two presses
+ * cannot both. It is one statement on the prompt row alone, never a transaction
+ * with the answer: rows written in one transaction carry its id, which would
+ * pair an answer with a person.
  */
 export async function submitEqualityResponse(memberId: string, answers: EqualityAnswers, now: Date = new Date()): Promise<void> {
   const cycle = equalityCycle(now);
@@ -159,15 +165,30 @@ export async function submitEqualityResponse(memberId: string, answers: Equality
 
   const stamps = (await equalityStampsFor([memberId], now)).get(memberId);
 
-  await db.insert(equalityResponses).values({
-    cycle,
-    // The first of the month, never the moment. See the schema comment.
-    submittedMonth: `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-01`,
-    ...clean,
-    ...(stamps ?? {}),
-  });
+  const [claimed] = await db
+    .insert(equalityPrompts)
+    .values({ memberId, cycle, state: "responded", updatedAt: now })
+    .onConflictDoUpdate({
+      target: [equalityPrompts.memberId, equalityPrompts.cycle],
+      set: { state: "responded", updatedAt: now },
+      setWhere: ne(equalityPrompts.state, "responded"),
+    })
+    .returning({ cycle: equalityPrompts.cycle });
+  if (!claimed) return;
 
-  await recordEqualityPrompt(memberId, "responded", now);
+  try {
+    await db.insert(equalityResponses).values({
+      cycle,
+      // The first of the month, never the moment. See the schema comment.
+      submittedMonth: `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-01`,
+      ...clean,
+      ...(stamps ?? {}),
+    });
+  } catch (e) {
+    // Nothing was stored, so they may be asked again.
+    await recordEqualityPrompt(memberId, "pending", now);
+    throw e;
+  }
 }
 
 /** Mark that this member was asked, and what they did about it. Never what they said. */
@@ -190,7 +211,7 @@ export async function recordEqualityPrompt(
  * Rewrite `equality_responses` in random physical order.
  *
  * 🛑 THIS IS WHAT STOPS THE POSITIONAL JOIN. Rows sit in the heap in INSERT
- * order, `submitEqualityResponse` writes the answer row and then the prompt row
+ * order, `submitEqualityResponse` writes the prompt row and then the answer row
  * in the same request, so
  *
  *     row_number() over (order by ctid)  on the answers
@@ -215,7 +236,7 @@ export async function recordEqualityPrompt(
  */
 export async function shuffleEqualityResponses(): Promise<number> {
   return db.transaction(async (tx) => {
-    await tx.execute(sql`set local lock_timeout = '60s'`);
+    await tx.execute(sql`set local lock_timeout = '5s'`);
     await tx.execute(sql`lock table equality_responses in exclusive mode`);
     await tx.execute(sql`create temporary table equality_shuffle on commit drop as select * from equality_responses order by random()`);
     await tx.execute(sql`delete from equality_responses`);

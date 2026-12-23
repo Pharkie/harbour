@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { and, asc, eq, inArray, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 
-import { db } from "../db/client.js";
+import { db, type DbOrTx } from "../db/client.js";
 import { eventPeople, events, hcIssuePage, siteFiles, siteFilesBin, siteFolders, sitePages, sitePageVersions } from "../db/schema/index.js";
 import {
   DOCUMENT_CATEGORIES,
@@ -226,8 +226,8 @@ const assertNotSystem = (row: { systemKey: string | null }): void => {
  * Protection therefore only ever widens as you go down; a subfolder cannot opt
  * its own contents back out.
  */
-export async function membersOnlyFolderIds(): Promise<Set<string>> {
-  const rows = await db.select({ id: siteFolders.id, parentId: siteFolders.parentId, membersOnly: siteFolders.membersOnly }).from(siteFolders);
+export async function membersOnlyFolderIds(from: DbOrTx = db): Promise<Set<string>> {
+  const rows = await from.select({ id: siteFolders.id, parentId: siteFolders.parentId, membersOnly: siteFolders.membersOnly }).from(siteFolders);
   const covered = new Set<string>();
   for (const row of rows) {
     if (covered.has(row.id)) continue;
