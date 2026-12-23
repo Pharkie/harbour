@@ -126,10 +126,12 @@ export async function cancelMandatesForArchivedMember(memberId: string): Promise
 export type StripeErasure = {
   subscriptions: { id: string; status: string }[];
   customers: string[];
-  /** Subscriptions with a payment during erasure, or a paid renewal still
-   *  covering the current period when Harbour went to end them. Stripe tells
-   *  us this before the webhooks necessarily reach Harbour. */
+  /** Subscriptions with a paid invoice Harbour had not recorded, or a paid
+   *  renewal still covering the current period when Harbour went to end them.
+   *  Stripe tells us this before the webhooks necessarily reach Harbour. */
   paidMidErase: string[];
+  /** Those paid invoices Harbour had not recorded. */
+  unrecordedInvoices: string[];
   /** Ids Stripe said do not exist (`resource_missing`): nothing to end. That can
    *  mean the id is from the other Stripe mode (live against test), so the audit
    *  entry keeps each id for the office to check. */
@@ -170,8 +172,8 @@ const errText = (err: unknown): string => (err instanceof Error ? err.message : 
  * the customer again. Trying again is safe; a subscription or customer already
  * gone counts as done.
  */
-export async function endStripeForErasure(args: { memberIds: string[]; subscriptionIds: string[]; customerIds: string[]; startedAt: Date }): Promise<StripeErasure> {
-  const out: StripeErasure = { subscriptions: [], customers: [], notFound: [], paidMidErase: [] };
+export async function endStripeForErasure(args: { memberIds: string[]; subscriptionIds: string[]; customerIds: string[]; knownInvoices: ReadonlySet<string> }): Promise<StripeErasure> {
+  const out: StripeErasure = { subscriptions: [], customers: [], notFound: [], paidMidErase: [], unrecordedInvoices: [] };
   if (!isStripeConfigured()) {
     // Ids held with no Stripe to end them: erasing would lose the only way to
     // find them again, so say so rather than succeed.
@@ -194,9 +196,6 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
       return { ...out, failed: { what: "search", id: memberId, error: errText(err) } };
     }
   }
-  // Stripe records timestamps in whole seconds. Include the second in which
-  // erasure began so a payment in that same second cannot slip through.
-  const cutoff = Math.floor(args.startedAt.getTime() / 1000);
   for (const id of subs) {
     // The status is read first to record it, and to see whether a retry has
     // just taken payment: the caller has already found no live membership, so a
@@ -226,14 +225,15 @@ export async function endStripeForErasure(args: { memberIds: string[]; subscript
     if (outcome.kind === "cancelled") out.subscriptions.push({ id, status });
     // Read AFTER cancellation: a retry may succeed in the gap between the
     // subscription read and the cancel, and it may pay an older invoice while
-    // the latest one is still open. Stripe's list filters by invoice creation,
-    // not payment time, so walk every paid invoice and use its paid_at instead.
+    // the latest one is still open. 🛑 NO TIMES ARE COMPARED: Harbour's clock
+    // and Stripe's need not agree, and a payment from before the erase may
+    // still be waiting on its webhook. Every paid invoice Harbour did not
+    // already hold counts.
     try {
       for await (const invoice of stripe.invoices.list({ subscription: id, status: "paid", limit: 100 })) {
-        const paidAt = invoice.status_transitions.paid_at;
-        if (invoice.amount_paid > 0 && paidAt != null && paidAt >= cutoff) {
+        if (invoice.amount_paid > 0 && !(invoice.id && args.knownInvoices.has(invoice.id))) {
           if (!out.paidMidErase.includes(id)) out.paidMidErase.push(id);
-          break;
+          out.unrecordedInvoices.push(invoice.id ?? id);
         }
       }
     } catch (err) {

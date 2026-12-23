@@ -168,7 +168,7 @@ export const MEMBERSHIP_AUDIT_LABELS: Record<MembershipAuditAction, string> = {
   "membership.old_mandate_cancelled": "Old subscription cancelled",
   "membership.old_mandate_not_cancelled": "Old subscription still live — cancel it in Stripe",
   "membership.erase_stripe": "Stripe subscriptions and customer ended for an erasure",
-  "membership.erase_refund_owed": "Paid while being erased, now cancelled: refund them in Stripe",
+  "membership.erase_refund_owed": "Unrecorded payment found while erasing, now cancelled: check it in Stripe and refund if owed",
   // Same shape as the pair above it, and for the same reason: the two differ
   // only in what the reader must do, and the label is all they see in the list.
   "membership.autorenewal_started": "Card added — membership now renews itself",
