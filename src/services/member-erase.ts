@@ -482,7 +482,14 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   });
   // Again, now nothing can write one: a photo changed while this ran, and any
   // file in their folder that no row names.
-  await sweepErasedPhotos(recordIds);
+  const leftIn = await sweepErasedPhotos(recordIds);
+  if (leftIn.length > 0) {
+    // The record is gone, so nobody can find these from it: the superadmins are
+    // told where they are. Never awaited: an erasure that has happened is not
+    // reported as failed.
+    const { sendStaffNotice } = await import("./staff-change-notice.js");
+    void sendStaffNotice({ headline: "Erased files left in storage", what: `An erasure finished, but some files could not be removed. Delete what is left under ${leftIn.map((id) => `members/${id}/`).join(", ")} in file storage.`, at: new Date() });
+  }
   if (heldStaffRoles.length > 0) {
     const { noticeStaffRecordEnded } = await import("./staff-change-notice.js");
     void noticeStaffRecordEnded({ actor, kind: "erased", name: nameOf(person), roles: heldStaffRoles, email: person.email });
@@ -514,9 +521,31 @@ async function mergedInto(memberId: string): Promise<ErasedRecord[]> {
   return rows.map((r) => ({ id: r.id, email: r.email, sourceRef: r.source_ref, fullName: r.full_name, firstName: r.first_name, lastName: r.last_name }));
 }
 
+/**
+ * What a refund note becomes when its words must go. On a payment still
+ * `succeeded` a note is what lists it as money owed back (services/reports.ts),
+ * so one stays; elsewhere nothing reads it.
+ */
+const refundNoteWithoutWords = sql<string | null>`case when ${contributions.status} = 'succeeded' then 'Refund owed' end`;
+
+/**
+ * For people erased before the erase cleared refund notes. The only typed words
+ * a note has held are the reason after "Event cancelled: " or "Event booking
+ * cancelled: ", and a payment with nobody attached may be an erased person's.
+ * Returns the payments' ids; changes them only with `commit`.
+ */
+export async function clearLeftRefundNotes(opts: { commit: boolean }): Promise<string[]> {
+  const left = and(isNull(contributions.memberId), sql`${contributions.refundNote} ~ '^Event( booking)? cancelled: '`);
+  const rows = opts.commit
+    ? await db.update(contributions).set({ refundNote: refundNoteWithoutWords }).where(left).returning({ id: contributions.id })
+    : await db.select({ id: contributions.id }).from(contributions).where(left);
+  return rows.map((r) => r.id);
+}
+
 /** The rows the cascade from `members` would leave holding this record's person. */
 async function eraseRecord(person: ErasedRecord, isPerson: boolean): Promise<void> {
   const memberId = person.id;
+  const address = person.email.trim().toLowerCase();
 
   // The address, scrubbed from the rows the FKs keep. `email_recipients` is
   // `set null` on member_id but carries `email` NOT NULL, so without this the
@@ -529,6 +558,9 @@ async function eraseRecord(person: ErasedRecord, isPerson: boolean): Promise<voi
   // could stop it. Deleting it would silently re-enable delivery to an address
   // that asked us to stop, so it stays, and the inventory says so.
   await db.update(emailRecipients).set({ email: "" }).where(eq(emailRecipients.memberId, memberId));
+  // Below, a row with nobody attached that carries their address is theirs too:
+  // a send, a signed-out donation, a guest's place in somebody else's booking.
+  await db.update(emailRecipients).set({ email: "" }).where(and(isNull(emailRecipients.memberId), sql`lower(${emailRecipients.email}) = ${address}`));
 
   // Their committee appointments stay as the Society's record of who held
   // office, unlinked (`on delete set null`), but a display name typed on one is
@@ -558,16 +590,20 @@ async function eraseRecord(person: ErasedRecord, isPerson: boolean): Promise<voi
   // Zoom holds the registration under their address as well, so that is
   // revoked first, while the address can still be read. Best-effort, and a
   // no-op while Zoom is dormant.
+  const theirPayments = db.select({ id: contributions.id }).from(contributions).where(eq(contributions.memberId, memberId));
+  const theirPlaces = or(
+    eq(eventTickets.memberId, memberId),
+    and(isNull(eventTickets.memberId), or(inArray(eventTickets.contributionId, theirPayments), sql`lower(${eventTickets.attendeeEmail}) = ${address}`)),
+  );
   const registered = await db
     .select({ id: eventTickets.id })
     .from(eventTickets)
-    .where(and(eq(eventTickets.memberId, memberId), isNotNull(eventTickets.zoomRegistrantId)));
+    .where(and(theirPlaces, isNotNull(eventTickets.zoomRegistrantId)));
   for (const seat of registered) await revokeTicketRegistration(seat.id);
-  const theirPayments = db.select({ id: contributions.id }).from(contributions).where(eq(contributions.memberId, memberId));
   await db
     .update(eventTickets)
     .set({ attendeeName: null, attendeeEmail: null, accessNeeds: null, dietaryRequirements: null, zoomRegistrantId: null, zoomJoinUrl: null, cancellationReason: null })
-    .where(or(eq(eventTickets.memberId, memberId), and(isNull(eventTickets.memberId), inArray(eventTickets.contributionId, theirPayments))));
+    .where(theirPlaces);
 
   // Their payments keep the amount and the date, not the person. A payment
   // brought over from WordPress can carry the payer's name and address in its
@@ -579,7 +615,17 @@ async function eraseRecord(person: ErasedRecord, isPerson: boolean): Promise<voi
   await db
     .update(contributions)
     .set({ metadata: sql`${contributions.metadata} - array['donorName', 'donorEmail', 'message', 'wpRefundReason']::text[]` })
-    .where(and(eq(contributions.memberId, memberId), sql`jsonb_typeof(${contributions.metadata}) = 'object'`));
+    .where(
+      and(
+        or(eq(contributions.memberId, memberId), and(isNull(contributions.memberId), sql`lower(${contributions.metadata}->>'donorEmail') = ${address}`)),
+        sql`jsonb_typeof(${contributions.metadata}) = 'object'`,
+      ),
+    );
+  // A refund note can carry what the office typed when it cancelled.
+  await db
+    .update(contributions)
+    .set({ refundNote: refundNoteWithoutWords })
+    .where(and(eq(contributions.memberId, memberId), isNotNull(contributions.refundNote)));
 
   // An API key's held request names the person it would act on (their name in
   // `target`, record details in `facts`) and carries their id in `target_ids`,
