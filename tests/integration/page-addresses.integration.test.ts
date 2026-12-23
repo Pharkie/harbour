@@ -158,7 +158,8 @@ describe.skipIf(!hasDb)("a page's address follows the menu (integration)", () =>
     // A redirect points at the PAGE (`site_page_redirects.page_id`), never at
     // an address, so it cannot go stale when the page moves again.
     await nav.moveNavEntry(editor, id.contributors!, { root: "menu", parentId: id.journal! });
-    await nav.moveNavEntry(editor, id.contributors!, { root: "menu", parentId: id.governance! });
+    // Out of a journal page's address takes Journal as well as Website.
+    await nav.moveNavEntry(admin, id.contributors!, { root: "menu", parentId: id.governance! });
     const now = await slugOf(page.contributors!);
     expect(now).toBe("about/governance/for-contributors");
     for (const old of ["for-contributors", "journal/for-contributors"]) expect(await pages.redirectTargetFor(old)).toBe(now);
@@ -298,7 +299,7 @@ describe.skipIf(!hasDb)("a page's address follows the menu (integration)", () =>
     // An address a page moved AWAY from still forwards, so it is taken too.
     // Back under About: "Information for contributors" is too long a name for
     // the top menu (`NAV_LABEL_MAX`).
-    await nav.moveNavEntry(editor, id.contributors!, { root: "menu", parentId: id.about! });
+    await nav.moveNavEntry(admin, id.contributors!, { root: "menu", parentId: id.about! });
     expect(await journal.journalSlugTaken("for-contributors")).toBe(true);
     expect(await journal.journalSlugTaken("nobody-here")).toBe(false);
   });
