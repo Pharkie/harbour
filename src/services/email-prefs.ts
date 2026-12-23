@@ -119,7 +119,7 @@ export async function setOnboardingMarketing(actor: Actor, optIn: boolean, categ
   const drawn = was?.optIn ? drawnPrefs : (Object.fromEntries(MEMBER_EMAIL_CATEGORY_KEYS.map((k) => [k, false])) as CategoryPrefs);
   await setMarketingMaster(actor.id, optIn, "onboarding:welcome", { restamp: true });
   await applyFormCategories(actor.id, categories, { touched, drawn });
-  if (!optIn) await mirrorConsent(actor.id);
+  if (!optIn || categories.newsletter !== true) await mirrorConsent(actor.id);
 }
 
 /**

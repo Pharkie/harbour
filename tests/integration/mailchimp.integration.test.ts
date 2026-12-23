@@ -31,7 +31,8 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
   });
 
   const aMember = async (email: string, optIn = true) => {
-    const [m] = await db.insert(schema.members).values({ email, firstName: "Test", lastName: "Person", marketingOptIn: optIn }).returning();
+    // Opted out means a recorded no; somebody never asked has no date (`NEVER_ASKED`).
+    const [m] = await db.insert(schema.members).values({ email, firstName: "Test", lastName: "Person", marketingOptIn: optIn, unsubscribedAt: optIn ? null : new Date() }).returning();
     return m!;
   };
 
@@ -413,6 +414,97 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     });
   });
 
+  // Who is archived: only somebody who has said no. Each kind of record through
+  // the nightly run, the one-person sync, the queued retry and the preview.
+  describe("who is archived", () => {
+    const AUDIENCE = "offline-refusals";
+    const EMAIL = "them@example.com";
+    let held: string[];
+    const provider = vi.fn(async (url: string, init: RequestInit): Promise<Response> => {
+      if (!init.method && url.includes("/members?")) return Response.json({ members: held.map((email_address) => ({ email_address, status: "subscribed" })), total_items: held.length });
+      if (!init.method && url.includes("/lists?")) return Response.json({ lists: [{ stats: { member_count: 0, unsubscribe_count: 0 } }], total_items: 1 });
+      if (!init.method) return Response.json({ name: "Test", stats: { member_count: held.length, unsubscribe_count: 0, cleaned_count: 0 } });
+      return new Response(null, { status: 204 });
+    });
+    const archived = () => provider.mock.calls.filter(([, init]) => init.method === "DELETE").length;
+
+    beforeEach(async () => {
+      held = [EMAIL];
+      provider.mockClear();
+      vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
+      vi.stubGlobal("fetch", provider);
+      await db.insert(schema.extensionSettings).values({ key: "mailchimp", enabled: true, settings: { audienceId: AUDIENCE }, updatedBy: admin.id });
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    type Row = Partial<typeof import("../../src/db/schema/index.js").members.$inferInsert>;
+    const record = async (row: Row) => {
+      const [m] = await db.insert(schema.members).values({ email: EMAIL, firstName: "Test", lastName: "Person", marketingOptIn: false, ...row }).returning();
+      return m!;
+    };
+    const newsletterOff = (memberId: string) => db.insert(schema.memberEmailPrefs).values({ memberId, category: "newsletter" });
+
+    const outcome = async (id: string) => {
+      const preview = await sync.previewMailchimpSync();
+      expect(preview.ok).toBe(true);
+      await sync.syncMailchimpAudience();
+      const nightly = archived();
+      provider.mockClear();
+      await sync.syncMailchimpMember(id);
+      const single = archived();
+      provider.mockClear();
+      await sync.retryMailchimpArchive(EMAIL, false);
+      return { preview: preview.ok ? preview.preview.wouldArchive : -1, nightly, single, retry: archived() };
+    };
+    const gone = { preview: 1, nightly: 1, single: 1, retry: 1 };
+    const kept = { preview: 0, nightly: 0, single: 0, retry: 0 };
+
+    it.each<[string, Row]>([
+      ["a recorded unsubscribe", { unsubscribedAt: new Date() }],
+      ["an archived record", { filingState: "archived" }],
+      ["an imported person with no consent record", { marketingOptInSource: "import:wordpress:no-consent-record" }],
+    ])("%s is archived", async (_kind, row) => {
+      expect(await outcome((await record(row)).id)).toEqual(gone);
+    });
+
+    it.each([true, false])("Newsletter off (marketing on: %s) is archived", async (marketingOptIn) => {
+      const m = await record({ marketingOptIn });
+      await newsletterOff(m.id);
+      expect(await outcome(m.id)).toEqual(gone);
+    });
+
+    it.each(["bounce", "complaint", "manual"] as const)("an address on the failed list (%s) is archived, whatever its record says", async (reason) => {
+      const m = await record({ marketingOptIn: true });
+      await db.insert(schema.emailSuppressions).values({ email: EMAIL, reason });
+      expect(await outcome(m.id)).toEqual(gone);
+    });
+
+    it.each<[string, Row]>([
+      ["a contact staff added, a speaker or an event booker", { filingState: "contact" }],
+      ["a member never asked", { filingState: "member" }],
+    ])("%s stays", async (_kind, row) => {
+      expect(await outcome((await record(row)).id)).toEqual(kept);
+    });
+
+    it("turning only Newsletter off archives at once, and turning it back on puts them back", async () => {
+      held = [];
+      const m = await record({ marketingOptIn: true });
+      const prefs = await import("../../src/services/email-prefs.js");
+      const actor = { id: m.id, role: "member" as const };
+      await prefs.setOwnMarketing(actor, true, { announcements: true });
+      expect(archived()).toBe(1);
+      provider.mockClear();
+      expect((await sync.syncMailchimpAudience()).synced).toBe(1); // the acting admin only
+
+      provider.mockClear();
+      await prefs.setOwnMarketing(actor, true, { newsletter: true, announcements: true });
+      expect((await sync.syncMailchimpAudience()).synced).toBe(2);
+    });
+  });
+
   // A save must not wait for a nightly run that holds the addition lock, and the
   // run must not undo an opt-out, whichever write reaches Mailchimp last.
   describe("saving preferences during a nightly run", () => {
@@ -483,7 +575,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       vi.stubGlobal("fetch", provider);
       await db.insert(schema.extensionSettings).values({ key: "mailchimp", enabled: true, settings: { audienceId: AUDIENCE }, updatedBy: admin.id });
       // The acting admin stays out of the run, so its first write is the test's.
-      await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, admin.id));
+      await db.update(schema.members).set({ marketingOptIn: false, unsubscribedAt: new Date() }).where(eq(schema.members.id, admin.id));
     });
 
     afterEach(() => {
@@ -590,7 +682,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     it("a nightly run whose opt-outs Mailchimp refuses counts them and says so", async () => {
       emails.set(subscriberHash("ext-admin@example.com"), "ext-admin@example.com");
       const m = await person("still-there@example.com");
-      await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, m.id));
+      await db.update(schema.members).set({ marketingOptIn: false, unsubscribedAt: new Date() }).where(eq(schema.members.id, m.id));
       archiveFails = true;
 
       const result = await sync.syncMailchimpAudience();

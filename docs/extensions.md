@@ -243,15 +243,21 @@ office.
 
 ## Outbound sync
 
-- Who: people with marketing consent, not suppressed — literally the same code the
-  Harbour composer uses (`consentingPeople`, exported from `services/campaigns.ts`
-  for exactly this reason), so the two senders can't drift apart on who's reachable.
+- Who: the newsletter audience (marketing consent on, the Newsletter category on,
+  not suppressed) — the same code the Harbour composer uses (`consentingPeople`,
+  `services/campaigns-audience.ts`), so the two senders can't drift apart on
+  who's reachable.
 - Upsert by `MD5(lowercase(email))`, so it's idempotent and safe to re-run.
 - Merge fields: first/last name, plus tier / status / country for segmenting.
 - Tags: one per shared or system saved view the person is in (`mailableSharedViews`).
 - Bulk via Mailchimp's batch endpoint; nightly, plus on consent change.
-- Someone who loses consent in Harbour is **archived** in Mailchimp (not deleted —
-  deletion is permanent and loses their unsubscribe history).
+- Somebody who has **said no** is **archived** in Mailchimp (not deleted —
+  deletion is permanent and loses their unsubscribe history). No means: a recorded
+  unsubscribe, the Newsletter switch off, an archived record, an address on the
+  failed list, a join form with the box left empty, or an imported person for whom
+  the old site held no record either way.
+- Somebody **never asked** (staff-added, a speaker, an event booker) is left as
+  Mailchimp has them. A Mailchimp signup is not copied into Harbour as consent.
 
 ## 🛑 The webhook NEVER changes a sign-in email
 

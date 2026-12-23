@@ -38,6 +38,13 @@ export const ESSENTIAL_EMAILS_ALWAYS_SEND =
 export const WIZARD_ESSENTIAL_EMAILS_NOTE =
   "While you’re a member, platform emails such as renewals, receipts and password resets will always reach you, whatever you choose above.";
 
+/**
+ * The consent source of an imported person for whom the old site held no opt-in
+ * and no refusal (scripts/migrate/backfill-consent-provenance.ts). It cannot tell
+ * "never asked" from "asked and declined", so it is read as a refusal.
+ */
+export const SOURCE_NO_CONSENT_RECORD = "import:wordpress:no-consent-record";
+
 export type EmailCategory = "newsletter" | "noticeboard" | "announcements" | "ad-hoc" | "event-reminders" | "journal";
 
 export type EmailCategoryDef = {

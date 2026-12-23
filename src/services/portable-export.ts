@@ -392,7 +392,7 @@ const MEMBERS_CSV = (base: string, now: Date): Column<PersonRow>[] => [
   ["Marketing consent", "Yes if this person may receive campaign email. Receipts and password resets do not depend on it.", ({ r }) => yesNo(r.person.marketingOptIn)],
   ["Consent given on", "When that consent was recorded. Blank for people who predate the record-keeping.", ({ r }) => isoTimestamp(r.person.marketingOptInAt)],
   ["Consent source", "Where the consent was given: a form, an import, a staff entry.", ({ r }) => plain(r.person.marketingOptInSource)],
-  ["Unsubscribed on", "When they used a one-click unsubscribe, if they did.", ({ r }) => isoTimestamp(r.person.unsubscribedAt)],
+  ["Unsubscribed on", "When they said no to marketing email, if they did.", ({ r }) => isoTimestamp(r.person.unsubscribedAt)],
   ["Do not email", "Yes if this address has bounced or made a spam complaint. Carry it into any new mail system: emailing these addresses from a new domain gets it blocked.", ({ doNotEmail }) => yesNo(doNotEmail)],
   ["Listed in Find a therapist", "Yes if they chose to be listed in Find a therapist, the public register.", ({ r }) => yesNo(r.person.directoryOptIn)],
   ["Public profile", "Their public Find a therapist address, if they have one.", ({ r }) => (r.person.slug ? `${base.replace(/\/+$/, "")}/find-a-therapist/${r.person.slug}` : "")],

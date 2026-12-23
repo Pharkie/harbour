@@ -949,10 +949,12 @@ async function createJoiner(args: {
     return await db.transaction(async (tx) => {
       // Marketing consent is explicit opt-in for self-serve joiners (the column
       // defaults true for migrated established members; a new joiner gets exactly
-      // what they ticked — PECR/GDPR: no pre-ticked consent).
+      // what they ticked — PECR/GDPR: no pre-ticked consent). A box left empty
+      // is a recorded no (`unsubscribedAt`, as a rejoin records it), which
+      // tells it from somebody never asked.
       const [created] = await tx
         .insert(members)
-        .values({ id: args.id, email, firstName, lastName, slug, marketingOptIn: args.marketingOptIn, membershipCheckoutSessionId: args.checkoutSessionId })
+        .values({ id: args.id, email, firstName, lastName, slug, marketingOptIn: args.marketingOptIn, unsubscribedAt: args.marketingOptIn ? null : now, membershipCheckoutSessionId: args.checkoutSessionId })
         .returning({ id: members.id });
       const id = created!.id;
       await tx.insert(memberships).values({
