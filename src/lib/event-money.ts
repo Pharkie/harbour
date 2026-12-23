@@ -22,10 +22,28 @@ export type EventPayment = {
    *  refused it, or the payment was one Stripe cannot reverse. The same flag
    *  Reports → Sales counts (`refund_note` on a payment still succeeded). */
   refundOwed: boolean;
+  /** Why it is owed, for the screen (`refundOwedReason`). */
+  refundReason: string | null;
   status: string;
   who: string;
   memberId: string | null;
 };
+
+/**
+ * `refund_note` in words for the office. Only the notes Harbour writes itself
+ * (services/stripe-refunds.ts) are read: an older row can hold a reason somebody
+ * typed, and that is never shown. Stripe's ids are taken out of its message, and
+ * a message still carrying a code, a key or a database query is dropped.
+ */
+export function refundOwedReason(note: string | null): string | null {
+  if (!note) return null;
+  if (note.startsWith("Refund owed — this payment was recorded by the office")) return "Paid to the office, so Stripe can't refund it.";
+  if (note.startsWith("Refund owed — Stripe was not configured")) return "Stripe wasn't set up when this was cancelled.";
+  if (!note.startsWith("Refund FAILED — needs manual attention in Stripe.")) return null;
+  const said = note.slice(note.indexOf("Stripe.") + "Stripe.".length).replace(/:?\s*'?\b(?:ch|pi|py|re|pyr|in|cus|acct|sub)_[A-Za-z0-9]+'?/g, "").trim();
+  if (!said || said === "refund failed" || /_|API key|^Failed query/i.test(said)) return "The refund failed in Stripe.";
+  return `Refund failed: ${said}`;
+}
 
 export type EventMoney = {
   /** Live tickets — a cancelled seat is not "booked". */

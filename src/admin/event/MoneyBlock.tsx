@@ -106,6 +106,7 @@ export function MoneyBlock({ money, error, booked, capacity }: { money: EventMon
                   // payment) says so here as well as in Reports → Sales: a
                   // member's own cancel has nobody watching when it fails.
                   state={p.refundOwed ? "refund owed" : p.refundedPennies !== null ? "refunded" : p.status}
+                  note={p.refundReason ?? undefined}
                 />
               ))}
             </FoldGroup>

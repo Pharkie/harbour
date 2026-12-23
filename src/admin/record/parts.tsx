@@ -226,10 +226,13 @@ export function MoneyRow({
   state,
   first,
   href,
+  note,
 }: {
   date: string;
   what: string;
   detail?: string;
+  /** A second line under the description, for what the state alone does not say. */
+  note?: string;
   amount: string;
   state: string;
   first?: boolean;
@@ -249,6 +252,7 @@ export function MoneyRow({
       <span className="text-right">
         <span className={`tag ${tone}`}>{state}</span>
       </span>
+      {note && <span className="col-start-2 col-span-3 min-w-0 break-words text-ui-xs text-foreground-subtle">{note}</span>}
     </>
   );
   const cls = `grid grid-cols-[84px_minmax(0,1fr)_auto_78px] items-center gap-2 px-3 py-2.5 text-[12.5px] ${first ? "" : "border-t border-border"}`;

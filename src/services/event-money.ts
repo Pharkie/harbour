@@ -3,7 +3,7 @@ import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { forKey } from "../lib/api-key-grants.js";
 import { contributions, eventRecordingTickets, eventTickets, events, members } from "../db/schema/index.js";
-import type { EventMoney, EventPayment } from "../lib/event-money.js";
+import { refundOwedReason, type EventMoney, type EventPayment } from "../lib/event-money.js";
 import { UUID_RE } from "../lib/ids.js";
 import { type Actor } from "./authz.js";
 import { assertEventAccess } from "./event-access.js";
@@ -162,6 +162,11 @@ export async function getEventMoney(actor: Actor, eventId: string): Promise<Even
   const name = (r: { memberFullName: string | null; memberFirst: string | null; memberLast: string | null }, fallback?: string | null) =>
     nameOf({ fullName: r.memberFullName, firstName: r.memberFirst, lastName: r.memberLast }) || fallback || "Guest";
 
+  const owed = (r: { refundNote: string | null; status: string }) => {
+    const refundOwed = r.refundNote != null && r.status === "succeeded";
+    return { refundOwed, refundReason: refundOwed ? refundOwedReason(r.refundNote) : null };
+  };
+
   // THE AMOUNT FIRST, the claim only as a fallback, so a PARTIAL refund shows.
   // A dashboard refund split across the lines of one payment (`record_refund`
   // in services/stripe.ts) records the amount without claiming `refunded_at`,
@@ -174,7 +179,7 @@ export async function getEventMoney(actor: Actor, eventId: string): Promise<Even
       kind: "ticket" as const,
       amountPennies: r.amountPennies,
       refundedPennies: r.refundAmountPennies ?? (r.refundedAt ? r.amountPennies : null),
-      refundOwed: r.refundNote != null && r.status === "succeeded",
+      ...owed(r),
       status: r.status,
       who: name(r, r.attendeeName),
       memberId: r.memberId,
@@ -185,7 +190,7 @@ export async function getEventMoney(actor: Actor, eventId: string): Promise<Even
       kind: "recording" as const,
       amountPennies: r.amountPennies,
       refundedPennies: r.refundAmountPennies ?? (r.refundedAt ? r.amountPennies : null),
-      refundOwed: r.refundNote != null && r.status === "succeeded",
+      ...owed(r),
       status: r.status,
       who: name(r),
       memberId: r.memberId,
@@ -196,7 +201,7 @@ export async function getEventMoney(actor: Actor, eventId: string): Promise<Even
       kind: "ticket" as const,
       amountPennies: r.amountPennies,
       refundedPennies: r.refundAmountPennies ?? (r.refundedAt ? r.amountPennies : null),
-      refundOwed: r.refundNote != null && r.status === "succeeded",
+      ...owed(r),
       status: r.status,
       who: name(r, r.payerName),
       memberId: r.memberId,
@@ -207,7 +212,7 @@ export async function getEventMoney(actor: Actor, eventId: string): Promise<Even
       kind: "donation" as const,
       amountPennies: r.amountPennies,
       refundedPennies: r.refundAmountPennies ?? (r.refundedAt ? r.amountPennies : null),
-      refundOwed: r.refundNote != null && r.status === "succeeded",
+      ...owed(r),
       status: r.status,
       who: name(r),
       memberId: r.memberId,
