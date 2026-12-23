@@ -213,12 +213,9 @@ const isActive = (i: number): boolean => i === activeIndex && activeIndex >= 0;
                 <a
                   href={href}
                   aria-current={isActive(i) ? "page" : undefined}
-                  class:list={[
-                    "pm-control whitespace-nowrap text-foreground no-underline hover:text-action",
-                    isActive(i) && "nav-current",
-                  ]}
+                  class="pm-control text-foreground no-underline hover:text-action"
                 >
-                  {label}
+                  <span class:list={[isActive(i) && "nav-current"]}>{label}</span>
                 </a>
               ))
             }
@@ -371,7 +368,12 @@ const isActive = (i: number): boolean => i === activeIndex && activeIndex >= 0;
      never goes under 17px, the design system's menu size. */
   .hdr { --hdr-gap: 28px; --hdr-nav-gap: 28px; --hdr-nav-size: 18px; }
   .hdr-row { column-gap: var(--hdr-gap); }
-  .hdr-nav { column-gap: var(--hdr-nav-gap); font-size: var(--hdr-nav-size); }
+  /* Wrap whole links before breaking a word. Only an individual label wider
+     than the menu needs an emergency break. The bar follows the text inside
+     the link, independent of the extra height of a touch target. */
+  .hdr-nav { min-width: 0; flex-wrap: wrap; gap: 12px var(--hdr-nav-gap); font-size: var(--hdr-nav-size); }
+  .hdr-nav > a, #mobile-nav > a { overflow-wrap: anywhere; }
+  .hdr-nav .nav-current::after { top: max(calc(50% + 1.1em), 100%); }
   .hdr-cluster { column-gap: var(--hdr-gap); }
   .hdr-signin { font-size: var(--hdr-nav-size); }
 
