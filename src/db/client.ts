@@ -89,13 +89,18 @@ export async function withDatabaseSessionLock<T>(key: string, run: () => Promise
 
 /** The same lock, not waited for: `ran` is false, and `run` is not called, while
  * another session holds it. Postgres releases it if the process dies. */
-export async function tryDatabaseSessionLock<T>(key: string, run: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
+export async function tryDatabaseSessionLock<T>(key: string, run: (stillHeld: () => Promise<boolean>) => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
   const session = postgres(connectionString, { max: 1, max_lifetime: null });
   try {
-    const [row] = await session<{ ok: boolean }[]>`select pg_try_advisory_lock(hashtext(${key})) as ok`;
-    return row?.ok ? { ran: true, value: await run() } : { ran: false };
+    const [row] = await session<{ ok: boolean; pid: number }[]>`select pg_try_advisory_lock(hashtext(${key})) as ok, pg_backend_pid() as pid`;
+    if (!row?.ok) return { ran: false };
+    // A lost connection loses the lock, and the next query opens another: a new
+    // backend, which the first one's id gives away.
+    const stillHeld = () => session<{ pid: number }[]>`select pg_backend_pid() as pid`.then(([now]) => now?.pid === row.pid, () => false);
+    return { ran: true, value: await run(stillHeld) };
   } finally {
-    await session.end();
+    // With a limit: ending a connection the server has dropped never returns.
+    await session.end({ timeout: 2 });
   }
 }
 
