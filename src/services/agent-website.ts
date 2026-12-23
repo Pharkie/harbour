@@ -9,6 +9,7 @@ import { hasUnpublishedChanges, isUuid, normaliseSlug, parseFields, parsePageCon
 import { fieldsOf, fieldText, isFieldPage } from "../lib/site-fields.js";
 import { pageIdsUnderSection } from "../lib/site-nav.js";
 import { APP_SECTION_KEYS_HERE, sectionInfo, type AppSectionKey } from "../lib/site-sections.js";
+import { isJournalPage } from "../lib/site-routes.js";
 import { assertNoNewLookalikes, assertShown, assertVisible, pageInHarbour } from "./agent-changes.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 
@@ -104,6 +105,7 @@ export async function unpublishPageForKey(actor: Actor, id: string): Promise<{ i
  *  menu (`deletePage`'s own refusals). */
 export async function assertPageDelete(actor: Actor, id: string): Promise<void> {
   const row = await pageOrRefuse(actor, id);
+  if (isJournalPage(row.slug)) assertSection(actor, "journal", "write");
   if (isFieldPage(row.slug)) throw new ServiceError("invalid", "The homepage can't be deleted.");
   const { assertNotInNav } = await import("./site-nav.js");
   await assertNotInNav(id);

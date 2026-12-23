@@ -43,7 +43,8 @@ const files = [...filesUnder(join(SRC, "services")), ...filesUnder(join(SRC, "pa
 const rel = (f: string) => relative(SRC, f);
 
 // The monitor account's password is written straight to the audit table by a
-// deploy script; it would email on every release, so it is left out on purpose.
+// script run by hand, which awaits the notice itself before it exits
+// (tests/integration/monitor-login.integration.test.ts).
 const DIRECT_INSERTS = new Set(["services/monitor-login.ts"]);
 
 /** Files that write an audit row whose verb is a variable. They write by `recordAudit`

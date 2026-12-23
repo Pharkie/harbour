@@ -67,6 +67,26 @@ describe.skipIf(!hasDb)("the journal's pages (integration)", () => {
     await expect(pages.deletePage(journal, ids["journal/about"]!)).rejects.toThrow();
   });
 
+  it("🛑 refuses a Website editor moving or deleting a journal page, in Harbour or through a key", async () => {
+    const id = ids["journal/about"]!;
+    const { assertPageDelete, assertPageMove } = await import("../../src/services/agent-website.js");
+    const refusal = await pages.saveDraft(website, id, { content: (await pages.getPage(website, id))!.draft }).catch((e: Error) => e.message);
+    await expect(pages.movePage(website, id, "journal/our-journal")).rejects.toThrow(refusal as string);
+    await expect(pages.deletePage(website, id)).rejects.toThrow(refusal as string);
+    await expect(assertPageMove(website, id, { address: "journal/our-journal" })).rejects.toThrow(refusal as string);
+    await expect(assertPageDelete(website, id)).rejects.toThrow(refusal as string);
+    expect((await pages.getPage(website, id))!.slug).toBe("journal/about");
+
+    // Move to… in the menu changes the address too.
+    const nav = await import("../../src/services/site-nav.js");
+    const [about] = await db.insert(schema.siteNavEntries).values({ root: "menu", parentId: null, position: 0, kind: "page", pageId: ids["about"]!, label: "About" }).returning();
+    const [entry] = await db.insert(schema.siteNavEntries).values({ root: "menu", parentId: null, position: 1, kind: "page", pageId: id, label: "About the journal" }).returning();
+    await expect(nav.moveNavEntry(website, entry!.id, { root: "menu", parentId: about!.id })).rejects.toThrow(refusal as string);
+
+    const both = { id: websiteId, role: "superadmin" as const };
+    expect((await pages.movePage(both, id, "journal/our-journal")).slug).toBe("journal/our-journal");
+  });
+
   it("gives the Journal admin the link picker through the Journal's own list, not the Website's", async () => {
     await expect(pages.listLinkablePagesForJournal(journal)).resolves.toBeInstanceOf(Array);
     await expect(pages.listLinkablePages(journal)).rejects.toThrow();

@@ -81,7 +81,7 @@ const toSummary = (row: typeof sitePages.$inferSelect): PageSummary => {
  * a superadmin holds both). A page keyed for a role's home (lib/role-homes.ts:
  * the Circular's) is that role's too, to read and to change. Every other page
  * is Website's. Moving, deleting and creating stay Website's (`assertSection`
- * below).
+ * below), and moving or deleting a journal page needs Journal as well.
  *
  * An id that names no page answers as a Website page would, so a refusal
  * never says whether the page exists.
@@ -668,6 +668,7 @@ export async function deletePage(actor: Actor, id: string): Promise<void> {
   assertSection(actor, "website", "write");
   const [existing] = await db.select({ slug: sitePages.slug, systemKey: sitePages.systemKey }).from(sitePages).where(eq(sitePages.id, id)).limit(1);
   if (!existing) throw new ServiceError("not_found", "That page no longer exists");
+  if (isJournalPage(existing.slug)) assertSection(actor, "journal", "write");
   // 🛑 A PAGE WITH A SYSTEM KEY IS WHAT A ROLE'S HOME DEPENDS ON (lib/role-homes.ts):
   // deleting it and making another would not carry the key. Folders' rule
   // (`assertNotSystem`); nothing here ever sets or clears the key.
