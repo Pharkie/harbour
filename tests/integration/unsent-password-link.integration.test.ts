@@ -79,6 +79,13 @@ describe.skipIf(!hasDb)("a password link whose email did not leave (integration)
     });
   });
 
+  it("a staff send from the record that SES never confirmed says so, not that it failed", async () => {
+    const m = await member();
+    answer = { ok: false, reason: "error", cause: "transient" };
+    const { issueAdminResetLink } = await import("../../src/services/password-reset.js");
+    expect(await issueAdminResetLink({ id: m.id, role: "superadmin" }, m.id, { baseUrl: "https://example.test", route: "send" })).toMatchObject({ emailed: false, unconfirmed: true });
+  });
+
   it("a welcome SES never confirmed is counted as sent, and a re-run does not send it again", async () => {
     const m = await member();
     await db.insert(schema.memberships).values({ memberId: m.id, tierId, status: "active" });
