@@ -8,6 +8,7 @@ import { nameOf } from "../lib/member-name.js";
 import { isUuid } from "../lib/site-blocks.js";
 import { recordAudit } from "./audit.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
+import { dropBinnedPhoto, isFileRow } from "./photo-bin.js";
 import { deleteObject, putObject, readObject } from "./storage.js";
 
 // THE FILES SCREEN'S BIN. Deleting a website file (site-media.ts `deleteFile`,
@@ -29,6 +30,9 @@ import { deleteObject, putObject, readObject } from "./storage.js";
 // A file that was members only is never opened to everyone unsaid: a restore
 // that would (its folder opened or gone since, or an earlier version going back
 // on a file that is public now) is refused to a key, and the screen asks first.
+//
+// A person's replaced or removed photo is kept here too, for as long, and never
+// listed, restored or deleted from the Files screen (services/photo-bin.ts).
 //
 // Who reaches it: Website at Edit. A role that deletes in its own home folder
 // (lib/role-homes.ts) sends the file here too; Website puts it back.
@@ -127,7 +131,7 @@ export async function binHoldsKey(key: string): Promise<boolean> {
 const folderOf = (row: Record<string, unknown>): string | null => (typeof row.folderId === "string" ? row.folderId : null);
 
 async function binRowOrRefuse(id: string): Promise<typeof siteFilesBin.$inferSelect> {
-  const [row] = isUuid(id) ? await db.select().from(siteFilesBin).where(eq(siteFilesBin.id, id)).limit(1) : [];
+  const [row] = isUuid(id) ? await db.select().from(siteFilesBin).where(and(eq(siteFilesBin.id, id), isFileRow)).limit(1) : [];
   if (!row) throw new ServiceError("not_found", "That file is not in the bin");
   return row;
 }
@@ -135,7 +139,7 @@ async function binRowOrRefuse(id: string): Promise<typeof siteFilesBin.$inferSel
 /** The bin, newest first. Website at Edit. */
 export async function listBin(actor: Actor): Promise<BinnedFile[]> {
   assertSection(actor, "website", "write");
-  const reach = await db.select().from(siteFilesBin).orderBy(desc(siteFilesBin.deletedAt));
+  const reach = await db.select().from(siteFilesBin).where(isFileRow).orderBy(desc(siteFilesBin.deletedAt));
   const ids = [...new Set(reach.map((r) => r.deletedBy).filter((v): v is string => !!v))];
   const names = ids.length ? new Map((await db.select({ id: members.id, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(inArray(members.id, ids))).map((m) => [m.id, nameOf(m)])) : new Map<string, string>();
   const fileIds = [...new Set(reach.map((r) => r.fileId).filter((v): v is string => !!v))];
@@ -343,7 +347,7 @@ export async function purgeFile(actor: Actor, id: string): Promise<{ title: stri
 /** Empty the whole bin. Website at Edit. */
 export async function emptyBin(actor: Actor): Promise<{ files: number }> {
   assertSection(actor, "website", "write");
-  const rows = await db.select().from(siteFilesBin);
+  const rows = await db.select().from(siteFilesBin).where(isFileRow);
   const done: string[] = [];
   for (const row of rows) if (await purge(row)) done.push(row.id);
   if (done.length) await recordAudit({ actor, action: "website.file_purged", subjectLabel: `${done.length} ${done.length === 1 ? "file" : "files"} (the bin emptied)`, detail: { fileIds: done } });
@@ -357,6 +361,7 @@ export async function purgeExpiredBin(): Promise<number> {
     .from(siteFilesBin)
     .where(lt(siteFilesBin.deletedAt, sql`now() - (${BIN_DAYS} * interval '1 day')`));
   let n = 0;
-  for (const row of rows) if (await purge(row)) n++;
+  // A person's binned photo (services/photo-bin.ts) goes with them, everywhere.
+  for (const row of rows) if (row.row.photoOf ? await dropBinnedPhoto(db, row.id, row.storageKey) : await purge(row)) n++;
   return n;
 }

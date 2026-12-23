@@ -42,7 +42,7 @@ const tokenId = (token: string): string => createHash("sha256").update(token).di
  * no password (that comes from the welcome email once the office approves), so
  * consuming it neither creates a credential nor revokes sessions.
  *
- * 🛑 Issuing REPLACES the member's outstanding tokens, as the welcome link does:
+ * 🛑 Issuing REPLACES the member's outstanding tokens:
  * the only other token a free-year applicant can hold is a reset link they
  * asked for seconds ago, and "apply again" must not keep an unused token warm.
  *

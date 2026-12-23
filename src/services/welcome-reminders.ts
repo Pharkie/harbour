@@ -4,11 +4,11 @@ import { db } from "../db/client.js";
 import { authCredentials, memberCommunications, memberOnboarding, members, memberships, passwordResetTokens } from "../db/schema/index.js";
 import { isDiverting } from "../lib/email-only-to.js";
 import { baseUrl } from "../lib/env.js";
-import { nothingLeft, welcomeReminderDue, welcomeReminderKind, WELCOME_REMINDER_BATCH, WELCOME_REMINDER_FAILURES_MAX, WELCOME_REMINDER_KINDS, WELCOME_REMINDER_LAST_DAY, WELCOME_REMINDER_TRANSIENT_STOP, WELCOME_REMINDER_UNCONFIRMED, WELCOME_REMINDERS_FROM_DAY, type WelcomeFollowUp } from "../lib/welcome-reminders.js";
-import { isEmailConfigured } from "./email.js";
+import { welcomeReminderDue, welcomeReminderKind, WELCOME_REMINDER_BATCH, WELCOME_REMINDER_FAILURES_MAX, WELCOME_REMINDER_KINDS, WELCOME_REMINDER_LAST_DAY, WELCOME_REMINDER_TRANSIENT_STOP, WELCOME_UNCONFIRMED, WELCOME_REMINDERS_FROM_DAY, type WelcomeFollowUp } from "../lib/welcome-reminders.js";
+import { isEmailConfigured, surelyNotSent } from "./email.js";
 import { serviceBlockFor } from "./email-suppression.js";
 import { WELCOME_KIND, welcomeVars } from "./onboarding.js";
-import { addWelcomeToken, endWelcomeTokens } from "./password-reset.js";
+import { endWelcomeTokens, issueWelcomeToken } from "./password-reset.js";
 import { reachedAmong } from "./renewal-reminders.js";
 import { resolveSystemEmail, sendSystemEmail } from "./system-emails.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
@@ -47,7 +47,7 @@ async function welcomeMail(memberIds?: readonly string[]): Promise<Map<string, S
   for (const r of rows) {
     const s = out.get(r.memberId);
     if (!s || r.kind === WELCOME_KIND || !(diverting || reached(r))) continue;
-    s.reminders.push({ stage: WELCOME_REMINDER_KINDS.indexOf(r.kind) + 1, at: r.sentAt, went: reached(r) && r.body !== WELCOME_REMINDER_UNCONFIRMED });
+    s.reminders.push({ stage: WELCOME_REMINDER_KINDS.indexOf(r.kind) + 1, at: r.sentAt, went: reached(r) && r.body !== WELCOME_UNCONFIRMED });
     if (r.sentAt > s.lastAt) s.lastAt = r.sentAt;
   }
   return out;
@@ -148,7 +148,7 @@ export async function runWelcomeReminders(now: Date = new Date()): Promise<Welco
   }
   result.unconfirmed = await db.$count(
     memberCommunications,
-    and(inArray(memberCommunications.kind, WELCOME_REMINDER_KINDS), eq(memberCommunications.body, WELCOME_REMINDER_UNCONFIRMED), gte(memberCommunications.sentAt, new Date(now.getTime() - WELCOME_REMINDER_LAST_DAY * 86_400_000))),
+    and(inArray(memberCommunications.kind, WELCOME_REMINDER_KINDS), eq(memberCommunications.body, WELCOME_UNCONFIRMED), gte(memberCommunications.sentAt, new Date(now.getTime() - WELCOME_REMINDER_LAST_DAY * 86_400_000))),
   );
   return result;
 }
@@ -177,13 +177,13 @@ async function sendOne(d: Due, vars: Record<string, string>, now: Date): Promise
     if (!still || still.stage !== d.stage) return null;
     const [row] = await tx
       .insert(memberCommunications)
-      .values({ memberId: d.memberId, subject, body: WELCOME_REMINDER_UNCONFIRMED, channel: "email", kind: welcomeReminderKind(d.stage), sentBy: "system", sentAt: now })
+      .values({ memberId: d.memberId, subject, body: WELCOME_UNCONFIRMED, channel: "email", kind: welcomeReminderKind(d.stage), sentBy: "system", sentAt: now })
       .returning({ id: memberCommunications.id });
-    return { rowId: row!.id, to: still, token: await addWelcomeToken(tx, d.memberId) };
+    return { rowId: row!.id, to: still, link: await issueWelcomeToken(d.memberId, tx) };
   });
   if (!claim) return "skipped";
 
-  const url = `${baseUrl()}/welcome/${claim.token.token}`;
+  const url = `${baseUrl()}${claim.link.path}`;
   // The address and name as read under the lock: either may have changed since
   // the list was drawn.
   const delivered = await sendSystemEmail("member-welcome-reminder", claim.to.email, { vars: { ...vars, first_name: claim.to.firstName }, ctaUrl: url, needsTwoFactor });
@@ -192,16 +192,15 @@ async function sendOne(d: Due, vars: Record<string, string>, now: Date): Promise
     // 🛑 UNDONE ONLY WHEN IT CERTAINLY DID NOT GO. A reply that timed out may
     // follow an accepted message, and undoing that would kill the link in their
     // inbox and send the same stage again.
-    const notSent = result.reason === "not_configured" || result.reason === "no_recipients" || result.cause === "rejected" || result.cause === "throttled" || (result.cause === "transient" && nothingLeft(result.detail));
-    if (notSent) {
+    if (surelyNotSent(result)) {
       await db.delete(memberCommunications).where(eq(memberCommunications.id, claim.rowId));
-      await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, claim.token.id));
+      await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, claim.link.id));
     }
     throw new SendFailed(result.cause ?? result.reason);
   }
   // 🛑 The older links die only once the new one has really left: one that was
   // held back must not take the link in their inbox with it.
-  await endWelcomeTokens(d.memberId, claim.token.id, result.withheld === true);
+  await endWelcomeTokens(d.memberId, claim.link.id, result.withheld === true);
   // 🛑 THE KEPT COPY NEVER HOLDS THE LINK: staff read the timeline.
   await db.update(memberCommunications).set({ subject: delivered.subject, body: delivered.text.replaceAll(url, `${baseUrl()}/account`) }).where(eq(memberCommunications.id, claim.rowId));
   return "sent";

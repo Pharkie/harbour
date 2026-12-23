@@ -535,10 +535,14 @@ export function DetailsFields({
     const d = r?.ok ? ((await r.json()) as { card?: EventPersonCard }) : null;
     const card = d?.card ? { ...d.card, loaded: true as const } : null;
     if (!card) return;
+    // Their headshot as a guest speaker, saved as theirs unless another choice is made.
+    const img = card.guestPhotoUrl ? await fetch(card.guestPhotoUrl).catch(() => null) : null;
+    const blob = img?.ok ? await img.blob() : null;
+    if (blob) card.pendingPhoto = { kind: "upload", blob, previewUrl: URL.createObjectURL(blob) };
     // Typed into before the answer came: what was typed wins.
     set((dr) => {
       const typed = dr.personCards.find((c) => c.memberId === memberId);
-      const merged = typed ? { ...card, shownName: typed.shownName, bio: typed.bio || card.bio, pendingPhoto: typed.pendingPhoto } : card;
+      const merged = typed ? { ...card, shownName: typed.shownName, bio: typed.bio || card.bio, pendingPhoto: typed.pendingPhoto ?? card.pendingPhoto } : card;
       return { personCards: [...dr.personCards.filter((c) => c.memberId !== memberId), merged] };
     });
   };

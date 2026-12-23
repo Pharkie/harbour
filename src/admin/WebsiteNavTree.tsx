@@ -1,27 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { ReorderableList, type ReorderControls } from "./ReorderableList";
 import { lbl } from "./field-styles";
-import { FilingMenu, type FilingItem } from "./record/FilingMenu";
-import { ChevronRight, MoreHorizontal } from "./icons";
-import { PAGE_PUBLISH_LABEL, PAGE_UNPUBLISH_LABEL } from "../lib/site-blocks";
+import { ChevronRight } from "./icons";
 import { repeatedNavEntries, type NavTreeEntry } from "../lib/site-nav";
-
-/**
- * One thing a row can do to its page: move it, publish it, take it off.
- * `RowCells` draws them: the visibility act inline from `xl`, everything else
- * in the row's ⋯ menu, so the menu cannot offer an act the row does not.
- */
-export type RowAct = { key: string; label: string; aria: string; danger?: boolean; disabled?: boolean; onSelect: () => void };
-
-/** What a row's page-visibility act is: the screen's answer, drawn as a `RowAct`. */
-export type Visibility = { name: string; published: boolean; disabled: boolean; onPublish: () => void; onUnpublish: () => void };
-
-export const visibilityAct = (v: Visibility): RowAct =>
-  v.published
-    ? { key: "unpublish", label: PAGE_UNPUBLISH_LABEL, aria: `Unpublish ${v.name}`, danger: true, disabled: v.disabled, onSelect: v.onUnpublish }
-    : { key: "publish", label: PAGE_PUBLISH_LABEL, aria: `Publish ${v.name}`, disabled: v.disabled, onSelect: v.onPublish };
 
 /**
  * Where a row's page is edited: "Edit here", "Edit in Journal", "Edit in
@@ -113,8 +96,6 @@ export type NavTreeHandlers = {
   /** Where the row's name goes: the page's own screen (the editor, or the
    *  small screen of a page edited elsewhere). Null for a rail heading. */
   nameToOf: (entry: NavTreeEntry) => string | null;
-  /** Where the row's page is edited (`EditPlace`). Null for a rail heading. */
-  editOf: (entry: NavTreeEntry) => EditPlace | null;
   /** Reorder mode: the grips and arrows are drawn, and a row click is not a way in. */
   reordering: boolean;
   onReorder: (root: "menu", parentId: string | null, ids: string[]) => void | Promise<unknown>;
@@ -124,41 +105,15 @@ export type NavTreeHandlers = {
 };
 
 /**
- * 🛑 ONE LAYOUT FROM 375 TO 1440 THAT GIVES THINGS UP IN A SET ORDER (rulings of
- * 27–28 Nov: "choose which columns to hide as the width narrows rather than
- * having two completely different layouts"). Every row at every width is one
- * line: grip, page, and the row's ⋯ menu in a fixed last column. Columns join
- * as the width allows, each where the step before it stops fitting:
- *
- *   base   grip · page · ⋯                     (status tag on the address line)
- *   sm     + Status                            640: the tag needs its own 7rem
- *   md     + Edit + Order (↑ ↓)                768: 9.5rem and 5.75rem more
- *   xl     + View + Publish/Unpublish inline   1280: the page column keeps
- *                                              "Information for contributors"
- *
- * What a narrower row gives up goes into its ⋯ menu, never off the screen:
- * Open below `xl`, Move up and Move down below `md`, Publish or Unpublish
- * below `xl`. Move to… is always there.
- *
- * 🛑 EVERY COLUMN BUT THE PAGE IS A FIXED WIDTH, and that is what makes the
- * screen read as one list. Each level of the tree is its own `<ul>` and so its
- * own grid; an `auto` column would be measured against one level's contents.
- * The touch widths are 44px (§61); a mouse gets 24px (`pointer-fine`), which
- * the custom properties carry so the templates are written once.
+ * 🛑 ONE LAYOUT FROM 375 TO 1440 (rulings of 27–28 Nov: "choose which columns
+ * to hide as the width narrows rather than having two completely different
+ * layouts"). Every row is the page's name and address; the status tag takes its
+ * own column from `sm` and sits on the address line below it. What a row can do
+ * (Open, Publish, Unpublish, Move to…) is on the page's own screen.
  *
  * `minmax(0,1fr)` and not `1fr`: a bare `1fr` refuses to go below its
  * content's min-width, and the longest address would push the row wide.
  */
-export const NAV_GRID = [
-  "grid items-center gap-x-2 md:gap-x-3",
-  "[--g:2.75rem] [--m:2.75rem] [--o:5.75rem] [--i:1rem] pointer-fine:[--g:1.75rem] pointer-fine:[--m:2rem] pointer-fine:[--o:3.5rem] pointer-fine:[--i:1.5rem]",
-  "grid-cols-[var(--g)_minmax(0,1fr)_var(--m)]",
-  "sm:grid-cols-[var(--g)_minmax(0,1fr)_7rem_var(--m)]",
-  "md:grid-cols-[var(--g)_minmax(0,1fr)_7rem_9.5rem_var(--o)_var(--m)]",
-  "xl:grid-cols-[var(--g)_minmax(0,1fr)_7rem_9.5rem_3.5rem_var(--o)_6.5rem_var(--m)]",
-].join(" ");
-const GRID = NAV_GRID;
-
 /** The Pages screen's rows: name and address, status, nothing else. The whole
  *  row opens the page's own screen; where it is edited, Open on the site, where
  *  it sits and Unpublish are on that screen. */
@@ -213,18 +168,12 @@ function SlimRow({ to, onActivate, reorder, children }: { to: string | null; onA
 
 /** Which columns a cell is, by the step that brings it in. `display: none`
  *  takes a cell out of the grid, so the ones present flow into the template
- *  the width has. */
+ *  the width has. Reorder mode keeps its arrows at every width. */
 const CELL = {
   grip: "flex items-center justify-center [&_svg]:size-5",
   name: "min-w-0",
   status: "hidden min-w-0 sm:block",
-  edit: "hidden min-w-0 truncate text-ui-sm text-foreground-subtle md:block",
-  view: "hidden xl:flex",
-  order: "hidden items-center md:flex [&_button]:text-ui",
-  // Reorder mode keeps its arrows at every width: no menu holds them.
-  orderSlim: "flex items-center [&_button]:text-ui",
-  inline: "hidden xl:flex xl:justify-end",
-  menu: "relative flex justify-end",
+  order: "flex items-center [&_button]:text-ui",
 };
 
 /** The page's name: the strongest thing in the row, and its way in. 44px to a
@@ -232,21 +181,6 @@ const CELL = {
  *  the row's padding and the address line under it, which are not controls,
  *  so the row does not open a gap between the name and its address. */
 const NAME = "relative flex min-w-0 items-center text-small font-medium no-underline min-h-11 -my-2.5 pointer-fine:my-0 pointer-fine:min-h-6";
-
-/** Whether the window is at least `px` wide, kept current: what the row's ⋯
- *  menu leaves out because the row shows it. */
-function useMinWidth(px: number): boolean {
-  const query = `(min-width: ${px}px)`;
-  const [on, setOn] = useState(() => typeof window !== "undefined" && window.matchMedia(query).matches);
-  useEffect(() => {
-    const mq = window.matchMedia(query);
-    const onChange = () => setOn(mq.matches);
-    onChange();
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, [query]);
-  return on;
-}
 
 /**
  * A row's fold: open or shut with its toggle, or a leaf, which keeps the
@@ -271,8 +205,9 @@ function FoldToggle({ fold }: { fold: Fold }) {
   );
 }
 
-/** The six cells after the grip: one row's whole drawing, for a tree row and a
- *  plain one alike, so the two cannot drift. */
+/** The cells of one row, for a tree row and a plain one alike, so the two
+ *  cannot drift: the name and address, the status, and in Reorder mode the
+ *  grip and arrows either side. */
 function RowCells({
   grip,
   depth = 0,
@@ -280,13 +215,8 @@ function RowCells({
   name,
   slug,
   status,
-  edit,
-  openHref,
   arrows,
-  step,
-  acts,
   nameTo,
-  slim,
   reorder,
   homeTag,
 }: {
@@ -296,58 +226,30 @@ function RowCells({
   name: string;
   slug: string | null;
   status: ReactNode;
-  edit: EditPlace | null;
-  openHref: string | null;
   arrows: ReactNode;
-  step: ReorderControls["step"];
-  acts: readonly RowAct[];
-  /** Where the name goes, where that is not the edit place. */
-  nameTo?: string | null;
-  slim?: boolean;
+  /** Where the name goes. */
+  nameTo: string | null;
   reorder?: boolean;
   /** The row is a section's own page: say so, so it never reads as the section row above it. */
   homeTag?: boolean;
 }) {
-  const to = nameTo !== undefined ? nameTo : edit?.to;
-  const wide = useMinWidth(1280);
-  const mid = useMinWidth(768);
-  const visibility = acts.find((a) => a.key === "publish" || a.key === "unpublish");
-  const others = acts.filter((a) => a !== visibility);
-
-  // 🛑 THE MENU HOLDS WHAT THIS WIDTH'S ROW DOES NOT SHOW, in the row's own
-  // order: Open, the two moves, Move to…, then Publish or Unpublish (crimson,
-  // last).
-  const items: FilingItem[] = [];
-  if (!wide && openHref !== null) items.push({ key: "open", label: "Open on the site ↗", onSelect: () => window.open(openHref, "_blank", "noreferrer") });
-  // Only the moves there are: a first row has no Move up (an absent control
-  // is honest where a dead one is not).
-  if (!mid && step?.up) items.push({ key: "up", label: "Move up", onSelect: step.up });
-  if (!mid && step?.down) items.push({ key: "down", label: "Move down", onSelect: step.down });
-  for (const a of others) items.push({ key: a.key, label: a.label, danger: a.danger, onSelect: a.disabled ? undefined : a.onSelect });
-  if (!wide && visibility) items.push({ key: visibility.key, label: visibility.label, danger: visibility.danger, onSelect: visibility.disabled ? undefined : visibility.onSelect });
-
+  const link = `${NAME} text-primary hover:underline${!reorder ? " focus-visible:outline-none" : ""}`;
   return (
     <>
-      {(!slim || reorder) && <span className={CELL.grip}>{grip}</span>}
+      {reorder && <span className={CELL.grip}>{grip}</span>}
 
       <span className={`${CELL.name} flex items-center gap-1`} style={{ paddingLeft: `calc(${depth} * var(--i))` }}>
         {fold !== undefined && <FoldToggle fold={fold} />}
         <span className="min-w-0 flex-1">
         {/* 🛑 THE NAME IS THE WAY IN: to the editor, or to the section that
             edits the page. Where this role has nowhere to go it stays plain
-            text, and the Edit column (or the address line) says why. */}
+            text. */}
         {typeof fold === "object" ? (
-          <button
-            type="button"
-            className={`${NAME} text-left text-primary hover:underline${slim && !reorder ? " focus-visible:outline-none" : ""}`}
-            aria-expanded={fold.open}
-            aria-label={`${fold.open ? "Hide" : "Show"} the pages under ${name}`}
-            onClick={fold.onToggle}
-          >
+          <button type="button" className={`${link} text-left`} aria-expanded={fold.open} aria-label={`${fold.open ? "Hide" : "Show"} the pages under ${name}`} onClick={fold.onToggle}>
             <span className="truncate">{name}</span>
           </button>
-        ) : to ? (
-          <Link to={to} className={`${NAME} text-primary hover:underline${slim && !reorder ? " focus-visible:outline-none" : ""}`}>
+        ) : nameTo ? (
+          <Link to={nameTo} className={link}>
             <span className="truncate">{name}</span>
           </Link>
         ) : (
@@ -358,10 +260,10 @@ function RowCells({
         {(slug !== null || typeof fold === "object") && (
           <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             {/* Below `sm` the Status column has gone, so the tag leads the
-                address line; below `md` a page edited elsewhere says where.
+                address line.
                 🛑 THE ADDRESS IS NEVER CUT: an ellipsis read "/m…" as a broken
-                word. The line wraps instead, so "Edit in …" drops below the
-                address, and a long address breaks after a slash. */}
+                word. The line wraps instead, and a long address breaks after a
+                slash. */}
             {status && <span className="shrink-0 sm:hidden">{status}</span>}
             {typeof fold === "object" ? (
               // 🛑 A SECTION ROW SAYS HOW MUCH IS UNDER IT, NOT AN ADDRESS: a
@@ -379,50 +281,13 @@ function RowCells({
               </span>
             )}
             {homeTag && <span className="tag tag-primary shrink-0">Section home page</span>}
-            {!slim && edit && !edit.here && <span className="shrink-0 text-ui-xs text-foreground-subtle md:hidden">{edit.label}</span>}
           </span>
         )}
         </span>
       </span>
 
       <span className={CELL.status}>{status}</span>
-      {!slim && (
-      <span className={CELL.edit}>
-        {edit?.to ? (
-          <Link to={edit.to} className="inline-flex min-h-11 items-center text-primary no-underline hover:underline pointer-fine:min-h-6">
-            {edit.label}
-          </Link>
-        ) : (
-          edit?.label
-        )}
-      </span>
-      )}
-
-      {slim ? (
-        reorder && <span className={CELL.orderSlim}>{arrows}</span>
-      ) : (
-        <>
-      <span className={CELL.view}>
-        {openHref !== null && (
-          <a href={openHref} target="_blank" rel="noreferrer" className="inline-flex items-center text-ui-sm text-primary no-underline hover:underline min-h-11 pointer-fine:min-h-6" aria-label={`Open ${name} on the site`}>
-            Open ↗
-          </a>
-        )}
-      </span>
-
-      <span className={CELL.order}>{arrows}</span>
-
-      <span className={CELL.inline}>
-        {visibility && (
-          <button type="button" className={`btn btn-sm w-full ${visibility.danger ? "btn-destructive" : "btn-ghost"}`} disabled={visibility.disabled} aria-label={visibility.aria} onClick={visibility.onSelect}>
-            {visibility.label}
-          </button>
-        )}
-      </span>
-
-      <span className={CELL.menu}>{items.length > 0 && <FilingMenu items={items} label="More" kind="Page" subject={name} icon={<MoreHorizontal />} />}</span>
-        </>
-      )}
+      {reorder && <span className={CELL.order}>{arrows}</span>}
     </>
   );
 }
@@ -432,23 +297,7 @@ function Row({ entry, depth, fold, controls, h, own }: { entry: NavTreeEntry; de
   const to = typeof fold === "object" ? null : h.nameToOf(entry);
   return (
     <SlimRow to={to} onActivate={typeof fold === "object" ? fold.onToggle : undefined} reorder={h.reordering}>
-      <RowCells
-        grip={controls.grip}
-        depth={depth}
-        fold={fold}
-        name={entry.label}
-        slug={entry.slug}
-        status={h.statusOf(entry)}
-        edit={h.editOf(entry)}
-        openHref={null}
-        arrows={controls.arrows}
-        step={controls.step}
-        acts={[]}
-        nameTo={to}
-        slim
-        reorder={h.reordering}
-        homeTag={own}
-      />
+      <RowCells grip={controls.grip} depth={depth} fold={fold} name={entry.label} slug={entry.slug} status={h.statusOf(entry)} arrows={controls.arrows} nameTo={to} reorder={h.reordering} homeTag={own} />
     </SlimRow>
   );
 }
@@ -461,23 +310,45 @@ function pagesUnder(tree: readonly NavTreeEntry[], entry: NavTreeEntry, root: "m
   return (entry.slug !== null ? 1 : 0) + below(entry.id);
 }
 
-/** The section's own page row is not draggable: no grip, no arrows. */
+/** A section's own page where no entry holds a place for it among its pages (a
+ *  group inside a rail, whose page heads the group): nothing to move. */
 const NO_CONTROLS = { grip: null, arrows: null, step: null } as unknown as ReorderControls;
+
+/**
+ * The entry that puts a section's own page in its own rail: a leaf under it with
+ * the same address (an "About us" entry under About). The tree does not draw it
+ * twice (`repeatedNavEntries`), so the section's home page row stands for it,
+ * and moving that row moves it. Null where the rail has no such entry.
+ */
+const ownEntryOf = (tree: readonly NavTreeEntry[], section: NavTreeEntry, root: "menu", h: NavTreeHandlers): NavTreeEntry | null =>
+  section.slug === null ? null : (childrenOf(tree, section.id, root).find((e) => e.slug === section.slug && h.repeats.has(e.id)) ?? null);
+
+/** The level's whole order after a move among the rows drawn: the entries not
+ *  drawn keep the places they had, since a level is saved whole. */
+const wholeLevel = (all: readonly NavTreeEntry[], drawn: readonly NavTreeEntry[], moved: readonly NavTreeEntry[]): string[] => {
+  const shown = new Set(drawn.map((e) => e.id));
+  const next = [...moved];
+  return all.map((e) => (shown.has(e.id) ? next.shift()!.id : e.id));
+};
 
 function Level({
   tree,
-  parentId,
+  parent,
   root,
   depth,
   h,
 }: {
   tree: readonly NavTreeEntry[];
-  parentId: string | null;
+  /** The section these rows are under, or null at the top. */
+  parent: NavTreeEntry | null;
   root: "menu";
   depth: number;
   h: NavTreeHandlers;
 }) {
-  const items = childrenOf(tree, parentId, root).filter((e) => !h.visible || h.visible.has(e.id)).filter((e) => !h.repeats.has(e.id));
+  const parentId = parent?.id ?? null;
+  const all = childrenOf(tree, parentId, root);
+  const own = parent === null ? null : ownEntryOf(tree, parent, root, h);
+  const items = all.filter((e) => e.id === own?.id || ((!h.visible || h.visible.has(e.id)) && !h.repeats.has(e.id)));
   // 🛑 NO "ADD A PAGE HERE…" AT THE FOOT OF A LEVEL. New page is the one way
   // in and asks where the page goes (`navPlacements` offers every place); a
   // page that already exists gets there with "Move to…" or, from "Not in any
@@ -488,8 +359,8 @@ function Level({
       <ReorderableList
         items={items}
         keyOf={(e) => e.id}
-        nameOf={(e) => e.label}
-        onReorder={(next) => h.onReorder(root, parentId, next.map((e) => e.id))}
+        nameOf={(e) => (e.id === own?.id ? `${parent!.label} home page` : e.label)}
+        onReorder={(next) => h.onReorder(root, parentId, wholeLevel(all, items, next))}
         disabled={h.visible !== null}
         rowAs="li"
         rowClassName="border-b border-border py-1.5 last:border-b-0"
@@ -497,9 +368,14 @@ function Level({
         // so the text inside a row is a fourth thing entirely, and one page can
         // sit in the menu and in a rail at once. Naming a row by its slug,
         // inside its block, is the only selector that means one row.
-        rowAttrs={(e) => ({ "data-nav-row": e.id, "data-nav-depth": String(depth), "data-nav-slug": e.slug ?? "" })}
+        rowAttrs={(e): Record<string, string> =>
+          e.id === own?.id
+            ? { "data-nav-own": parent!.id, "data-nav-slug": parent!.slug ?? "" }
+            : { "data-nav-row": e.id, "data-nav-depth": String(depth), "data-nav-slug": e.slug ?? "" }
+        }
       >
         {(entry, controls) => {
+          if (parent !== null && entry.id === own?.id) return <Row entry={parent} depth={depth} fold="leaf" controls={controls} h={h} own />;
           // 🛑 A SEARCH OPENS EVERYTHING IT KEEPS: a match folded inside a shut
           // row would be a result nobody can see.
           const kids = childrenOf(tree, entry.id, root).some((e) => (!h.visible || h.visible.has(e.id)) && !h.repeats.has(e.id));
@@ -511,17 +387,19 @@ function Level({
               {/* The subtree lives INSIDE the row, so it moves with it. */}
               {open && (
                 <>
-                  {/* 🛑 THE SECTION'S OWN PAGE is the first row inside it, drawn
-                      like any page row: the section row only folds. A heading has
-                      no page of its own. */}
-                  {entry.slug !== null && (
+                  {/* 🛑 THE SECTION'S OWN PAGE is a row inside it, drawn like
+                      any page row: the section row only folds. A heading has no
+                      page of its own. With a place in the rail it is one of the
+                      level's rows below, where the rail has it; without one it
+                      sits first and cannot move. */}
+                  {entry.slug !== null && ownEntryOf(tree, entry, root, h) === null && (
                     <ul className="m-0 list-none p-0">
                       <li className="list-none border-b border-border py-1.5" data-nav-own={entry.id} data-nav-slug={entry.slug}>
                         <Row entry={entry} depth={depth + 1} fold="leaf" controls={NO_CONTROLS} h={h} own />
                       </li>
                     </ul>
                   )}
-                  <Level tree={tree} parentId={entry.id} root={root} depth={depth + 1} h={h} />
+                  <Level tree={tree} parent={entry} root={root} depth={depth + 1} h={h} />
                 </>
               )}
             </>
@@ -532,11 +410,11 @@ function Level({
   );
 }
 
-/** The column headings, from `sm`, each shown at the step its column is. */
-export function Headings({ slim, reorder }: { slim?: boolean; reorder?: boolean } = {}) {
+/** The column headings, from `sm`. */
+export function Headings({ reorder }: { reorder?: boolean } = {}) {
   return (
-    <div className={`${slim ? (reorder ? REORDER_GRID : SLIM_GRID) : GRID} max-sm:hidden border-b border-border pb-2`}>
-      {(!slim || reorder) && (
+    <div className={`${reorder ? REORDER_GRID : SLIM_GRID} max-sm:hidden border-b border-border pb-2`}>
+      {reorder && (
         <span className={CELL.grip}>
           {/* The six dots are the label (docs/copy-style.md); this is for a screen
               reader, which has no glyph to recognise. */}
@@ -545,19 +423,7 @@ export function Headings({ slim, reorder }: { slim?: boolean; reorder?: boolean 
       )}
       <span className={`${CELL.name} ${lbl}`}>Page</span>
       <span className={`${CELL.status} ${lbl}`}>Status</span>
-      {slim ? (
-        reorder && <span className={`${CELL.orderSlim} ${lbl}`}>Order</span>
-      ) : (
-        <>
-          <span className={`${CELL.edit} ${lbl}`}>Edit</span>
-          <span className={`${CELL.view} ${lbl}`}>View</span>
-          <span className={`${CELL.order} ${lbl}`}>Order</span>
-          {/* No heading over Publish and the ⋯ menu: they say what they do, and
-              one word over them would end up as "Actions". */}
-          <span className={CELL.inline} />
-          <span className={CELL.menu} />
-        </>
-      )}
+      {reorder && <span className={`${CELL.order} ${lbl}`}>Order</span>}
     </div>
   );
 }
@@ -567,48 +433,35 @@ export const GROUP_HEADING = "font-serif text-ui-lg font-semibold";
 
 /**
  * A row for a page the tree does NOT hold — the homepage, a page in no menu, a
- * code route nothing links to. The tree's own cells, with the grip's width
- * left empty: the row has no place to move, and a gap where the grip would be
- * says so more plainly than a disabled one.
+ * code route nothing links to, and every row of Journal → Pages. The tree's own
+ * cells, with the grip's width left empty in Reorder mode: the row has no place
+ * to move, and a gap where the grip would be says so more plainly than a
+ * disabled one.
  */
 export function PlainRow({
   fold,
   name,
   slug,
-  openHref,
   status,
-  edit,
-  acts,
   attrs,
   nameTo,
-  slim,
   reorder,
 }: {
   /** "leaf" on a screen whose other rows fold, so the names line up. */
   fold?: Fold;
   name: string;
   slug: string;
-  /** Where "Open ↗" goes, or null for no link (`siteOpenHref`). */
-  openHref: string | null;
   status: ReactNode;
-  /** Where it is edited, and where the name goes (`EditPlace`). */
-  edit: EditPlace | null;
-  acts?: readonly RowAct[];
   attrs?: Record<string, string>;
-  nameTo?: string | null;
-  slim?: boolean;
+  /** Where the name, and a click on the row, go. */
+  nameTo: string | null;
   reorder?: boolean;
 }) {
-  const cells = <RowCells grip={null} fold={fold} name={name} slug={slug} status={status} edit={edit} openHref={openHref} arrows={null} step={null} acts={acts ?? []} nameTo={nameTo} slim={slim} reorder={reorder} />;
   return (
     <li className="list-none border-b border-border py-1.5 last:border-b-0" {...attrs}>
-      {slim ? (
-        <SlimRow to={nameTo ?? null} reorder={reorder}>
-          {cells}
-        </SlimRow>
-      ) : (
-        <div className={GRID}>{cells}</div>
-      )}
+      <SlimRow to={nameTo} reorder={reorder}>
+        <RowCells grip={null} fold={fold} name={name} slug={slug} status={status} arrows={null} nameTo={nameTo} reorder={reorder} />
+      </SlimRow>
     </li>
   );
 }
@@ -633,7 +486,7 @@ export function WebsiteNavTree({ tree, ...rest }: Omit<NavTreeHandlers, "repeats
     // selector can express. No heading: the tree is the middle of the screen's
     // ONE list (WebsitePages), not a section of its own.
     <div data-nav-block="menu">
-      <Level tree={tree} parentId={null} root="menu" depth={0} h={h} />
+      <Level tree={tree} parent={null} root="menu" depth={0} h={h} />
     </div>
   );
 }

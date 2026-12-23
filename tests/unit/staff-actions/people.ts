@@ -31,7 +31,7 @@ export const PEOPLE_ACTIONS: Record<string, Record<string, Entry>> = {
   "members-create": { createMember: "people.list edit", createSpeakerContact: ["events part", { name: "Ada Nkemelu", email: "ada.nkemelu@example.org" }] },
   "members-history": { getMemberHistory: "record" },
   "members-list": { listMembers: "people.list part", listMembersForMap: "people.list read" },
-  "members-photo": { uploadMemberPhoto: "person.basic edit", removeMemberPhoto: "person.basic edit", getMemberPhoto: "none" },
+  "members-photo": { uploadMemberPhoto: "person.basic edit", removeMemberPhoto: "person.basic edit", restoreMemberPhoto: "person.basic edit", getMemberPhoto: "none" },
   "members-record": { assertOpensRecord: "record", getMemberForAdmin: "record" },
   "members-update": { updateMember: "People write", assertKeyMayChangeMember: "none" },
   "people-facets": { listSpokeAtEvents: "people.list read" },

@@ -153,7 +153,7 @@ describe.skipIf(!hasDb)("sign-in and password-link hardening (integration)", () 
 
   describe("finding 6: a stranger cannot kill a welcome link or fill an inbox", () => {
     it("leaves a live welcome link working when somebody asks for a reset, and the first one used ends the other", async () => {
-      const welcomePath = await resets.issueWelcomeToken(memberId);
+      const welcomePath = (await resets.issueWelcomeToken(memberId)).path;
       await resets.requestPasswordReset(EMAIL, { baseUrl: "https://example.test" });
       const welcomeToken = welcomePath.split("/").pop()!;
       expect((await resets.lookupResetToken(welcomeToken, ["welcome"])).state).toBe("live");

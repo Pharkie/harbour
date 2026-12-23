@@ -213,12 +213,9 @@ const isActive = (i: number): boolean => i === activeIndex && activeIndex >= 0;
                 <a
                   href={href}
                   aria-current={isActive(i) ? "page" : undefined}
-                  class:list={[
-                    "pm-control whitespace-nowrap text-foreground no-underline hover:text-action",
-                    isActive(i) && "nav-current",
-                  ]}
+                  class="pm-control text-foreground no-underline hover:text-action"
                 >
-                  {label}
+                  <span class:list={[isActive(i) && "nav-current"]}>{label}</span>
                 </a>
               ))
             }
@@ -371,7 +368,12 @@ const isActive = (i: number): boolean => i === activeIndex && activeIndex >= 0;
      never goes under 17px, the design system's menu size. */
   .hdr { --hdr-gap: 28px; --hdr-nav-gap: 28px; --hdr-nav-size: 18px; }
   .hdr-row { column-gap: var(--hdr-gap); }
-  .hdr-nav { column-gap: var(--hdr-nav-gap); font-size: var(--hdr-nav-size); }
+  /* Wrap whole links before breaking a word. Only an individual label wider
+     than the menu needs an emergency break. The bar follows the text inside
+     the link, independent of the extra height of a touch target. */
+  .hdr-nav { min-width: 0; flex-wrap: wrap; gap: 12px var(--hdr-nav-gap); font-size: var(--hdr-nav-size); }
+  .hdr-nav > a, #mobile-nav > a { overflow-wrap: anywhere; }
+  .hdr-nav .nav-current::after { top: max(calc(50% + 1.1em), 100%); }
   .hdr-cluster { column-gap: var(--hdr-gap); }
   .hdr-signin { font-size: var(--hdr-nav-size); }
 
@@ -380,6 +382,18 @@ const isActive = (i: number): boolean => i === activeIndex && activeIndex >= 0;
     .hdr .hdr-narrow { display: none; }
     .hdr .hdr-logo-full { display: block; }
     .hdr .hdr-row { padding-block: 24px; }
+  }
+  /* The row's right padding is a box that only takes the room left over, so a
+     menu a few px too wide for its step (a scrollbar takes about 15px from the
+     page) borrows the padding and stays on one line. It grows from nothing:
+     a box that shrank would take the menu down with it by a fraction, which is
+     enough to wrap it. */
+  @media (min-width: 800px) {
+    .hdr .hdr-row:has(> .hdr-nav) { padding-right: 0; }
+    .hdr .hdr-row:has(> .hdr-nav)::after { content: ""; flex: 1 0 0px; max-width: calc(32px - var(--hdr-gap)); }
+  }
+  @media (min-width: 1024px) {
+    .hdr .hdr-row:has(> .hdr-nav)::after { max-width: calc(48px - var(--hdr-gap)); }
   }
   @media (min-width: 800px) and (max-width: 1159.98px) {
     .hdr { --hdr-gap: 22px; --hdr-nav-gap: 22px; }

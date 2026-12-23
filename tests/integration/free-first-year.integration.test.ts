@@ -302,7 +302,7 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
     // "expired": answering anything else would let this route report on the
     // state of a token for a different door.
     const pwd = await import("../../src/services/password-reset.js");
-    const welcome = await pwd.issueWelcomeToken(res.memberId);
+    const welcome = (await pwd.issueWelcomeToken(res.memberId)).path;
     expect(await freeYear.verifyEmailToken(welcome.replace("/welcome/", ""))).toEqual({ ok: false, reason: "invalid" });
   });
 

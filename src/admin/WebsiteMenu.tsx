@@ -5,7 +5,7 @@ import { api } from "./apiFetch";
 import { NAV_DEPTH_MAX, navEntryHolds, navRootLabel, navTrail, type NavTreeEntry } from "../lib/site-nav";
 import { ORPHAN_GROUP } from "../lib/site-page-tree";
 import { planAddresses } from "../lib/page-address";
-import { WebsiteNavTree, descendantsOf, type EditPlace } from "./WebsiteNavTree";
+import { WebsiteNavTree, descendantsOf } from "./WebsiteNavTree";
 
 // The navigation editor: the menu across the top of the public site, with both
 // section rails nested under the items that own them. Where a row's page sits is changed on the page's own
@@ -166,7 +166,6 @@ export function WebsiteNavEditor({
   visible,
   statusOf,
   nameToOf,
-  editOf,
   reordering,
   onTree,
 }: {
@@ -176,8 +175,6 @@ export function WebsiteNavEditor({
   statusOf: (entry: NavTreeEntry) => ReactNode;
   /** Where a row's name goes: the page's own screen (`NavTreeHandlers.nameToOf`). */
   nameToOf: (entry: NavTreeEntry) => string | null;
-  /** Where a row is edited (`NavTreeHandlers.editOf`). */
-  editOf: (entry: NavTreeEntry) => EditPlace | null;
   /** Reorder mode (`NavTreeHandlers.reordering`). */
   reordering: boolean;
   /**
@@ -332,7 +329,6 @@ export function WebsiteNavEditor({
           visible={visible}
           statusOf={statusOf}
           nameToOf={nameToOf}
-          editOf={editOf}
           reordering={reordering}
           onReorder={reorder}
         />

@@ -1,12 +1,16 @@
-import { and, asc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { eventPeople, events, members, type EventSpeaker } from "../db/schema/index.js";
+import { eventPeople, events, members, siteFiles, type EventSpeaker } from "../db/schema/index.js";
 import { type EventPersonRole } from "../lib/event-people.js";
 import { UUID_RE } from "../lib/ids.js";
 import { ServiceError } from "./authz.js";
 import { listedInDirectory } from "./directory.js";
-import { speakerPhotoUrl } from "./speaker-photo.js";
+import { speakerPhotoUrl, uploadSpeakerPhoto } from "./speaker-photo.js";
+import { imageUrl } from "./site-media.js";
+import { getObject } from "./storage.js";
+import type { Actor } from "./authz.js";
+import { assertEventsChange } from "./event-access.js";
 import { initialsFromName } from "../lib/avatar.js";
 import { nameOf } from "../lib/member-name.js";
 
@@ -329,6 +333,9 @@ export type EventPersonCard = {
   /** For `profile`: who confirmed the person's permission, and when (ISO). */
   permissionBy: string | null;
   permissionAt: string | null;
+  /** A just-picked person with no speaker photo: the headshot they had as a
+   *  guest speaker at their latest past event (`pastGuestBilling`). */
+  guestPhotoUrl?: string;
 };
 /** `bio` absent: the person's paragraph is left as it is. */
 export type EventPersonCardInput = { memberId: string; shownName: string; bio?: string };
@@ -351,12 +358,49 @@ export async function eventPersonCardsForEditor(eventId: string): Promise<EventP
  * The card for somebody just picked in the editor, before the event holds
  * them: their own paragraph and photos, with no name for this event yet. So a
  * new card starts from what the person already has, and Save never blanks a
- * paragraph another event gave them. Null for nobody.
+ * paragraph another event gave them. What they have none of starts from their
+ * latest past billing as a guest speaker. Null for nobody.
  */
 export async function personCardFor(memberId: string): Promise<EventPersonCard | null> {
   if (!UUID_RE.test(memberId)) return null;
   const rows = await db.select(cardColumns).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt))).limit(1);
-  return (await toCards(rows.map((r) => ({ ...r, shownName: null }))))[0] ?? null;
+  const card = (await toCards(rows.map((r) => ({ ...r, shownName: null }))))[0];
+  if (!card) return null;
+  const past = await pastGuestBilling(memberId);
+  return {
+    ...card,
+    bio: card.bio || (past?.bio ?? ""),
+    ...(!card.photoUrl && past?.imageId ? { guestPhotoUrl: imageUrl(past.imageId) } : {}),
+  };
+}
+
+/** The paragraph and headshot a person was billed with as a guest speaker at
+ *  their most recent past event, or null where they never were. */
+async function pastGuestBilling(memberId: string): Promise<{ bio: string; imageId: string | null } | null> {
+  const [row] = await db
+    .select({ bio: eventPeople.bio, imageId: eventPeople.imageId })
+    .from(eventPeople)
+    .innerJoin(events, eq(events.id, eventPeople.eventId))
+    .where(and(eq(eventPeople.memberId, memberId), isGuest, eq(events.published, true), isNull(events.cancelledAt), sql`coalesce(${events.endsAt}, ${events.startsAt}) < now()`))
+    .orderBy(desc(events.startsAt))
+    .limit(1);
+  return row ? { bio: (row.bio ?? "").trim().slice(0, MAX_SPEAKER_BIO), imageId: row.imageId } : null;
+}
+
+/** An agent names speakers by person only, so what the editor's card would have
+ *  started from is written for those it has just added. Nothing they already
+ *  have is replaced, and the past event's row is not touched. */
+export async function fillFromPastGuest(actor: Actor, memberIds: readonly string[]): Promise<void> {
+  assertEventsChange(actor);
+  for (const id of memberIds) {
+    const past = await pastGuestBilling(id);
+    if (!past) continue;
+    if (past.bio) await db.update(members).set({ speakerBio: past.bio }).where(and(eq(members.id, id), isNull(members.speakerBio)));
+    if (!past.imageId) continue;
+    const [file] = await db.select({ key: siteFiles.storageKey, mime: siteFiles.contentType }).from(siteFiles).where(eq(siteFiles.id, past.imageId)).limit(1);
+    const bytes = file ? await getObject(file.key) : null;
+    if (file && bytes) await uploadSpeakerPhoto(actor, id, bytes, file.mime, { onlyIfNone: true });
+  }
 }
 
 const cardColumns = {
