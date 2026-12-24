@@ -280,8 +280,9 @@ goes on the person's record while the old address is still subscribed. A mistype
 address so costs nobody their newsletter. The nightly run archives former
 addresses under the same 50-contact stop as other archives, and a note goes on
 the record if one is still failing after a week. Erasure deletes a former address
-for good only with that evidence and while Mailchimp shows it archived; any other
-the audience holds is listed for the office to remove by hand.
+for good only with that evidence and while Mailchimp shows it archived. Any other
+the audience holds is listed for the office: to delete by hand if it is known to
+be theirs and was never archived, and otherwise to check first.
 
 ## 🛑 The webhook NEVER changes a sign-in email
 

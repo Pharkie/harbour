@@ -460,12 +460,15 @@ export async function rememberFormerAddress(tx: Tx, audienceId: string, memberId
     .onConflictDoUpdate(onSameAddress);
 }
 
+type FormerForErasure = { email: string; theirs: boolean; archived: boolean };
+
 /** The former addresses recorded for these people, for erasure. */
-export async function formerAddressesOf(memberIds: string[]): Promise<{ email: string; theirs: boolean }[]> {
-  return db
-    .select({ email: mailchimpFormerAddresses.email, theirs: mailchimpFormerAddresses.theirs })
+export async function formerAddressesOf(memberIds: string[]): Promise<FormerForErasure[]> {
+  const rows = await db
+    .select({ email: mailchimpFormerAddresses.email, theirs: mailchimpFormerAddresses.theirs, archivedFrom: mailchimpFormerAddresses.archivedFrom })
     .from(mailchimpFormerAddresses)
     .where(inArray(mailchimpFormerAddresses.memberId, memberIds));
+  return rows.map(({ email, theirs, archivedFrom }) => ({ email, theirs, archived: archivedFrom !== null }));
 }
 
 async function dropNote(row: FormerAddress): Promise<void> {
@@ -586,31 +589,38 @@ export async function mailchimpErasureApplies(): Promise<boolean> {
 }
 
 /**
- * Permanently delete these addresses from the audience, for erasure. Returns the
- * addresses the office must delete by hand: those Mailchimp refused, and all of
+ * Permanently delete these addresses from the audience, for erasure. Returns
+ * what is left to the office: `byHand`, theirs to delete, and `check`, which may
+ * be somebody else's. Left are those Mailchimp refused, and all of
  * them where a contact may still exist but we may not or cannot reach it (the
  * add-on switched off after syncing, or the live audience off production).
  * A former address is deleted only with evidence it was theirs and while
  * Mailchimp still shows it archived: somebody may have joined with it again.
- * Any other the audience holds goes by hand.
+ * Of the others the audience holds, one is theirs to delete only with that
+ * evidence and never archived here: once archived, whoever is on it now may not
+ * be them.
  * No audience ever set means nothing was synced: nothing to do.
  * Never throws.
  */
-export async function deleteFromMailchimpForErasure(emails: string[], former: { email: string; theirs: boolean }[] = []): Promise<{ byHand: string[] }> {
+export async function deleteFromMailchimpForErasure(emails: string[], former: FormerForErasure[] = []): Promise<{ byHand: string[]; check: string[] }> {
   const current = new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean));
   const earlier = former.filter((f) => !current.has(f.email));
-  const all = [...current, ...earlier.map((f) => f.email)];
   const audienceId = (await extensionConfig(KEY)).audienceId;
-  if (!audienceId) return { byHand: [] };
+  if (!audienceId) return { byHand: [], check: [] };
+  const surelyTheirs = (f: FormerForErasure) => f.theirs && !f.archived;
   // An audience was set, so a contact may exist: a missing key is no reason to skip.
-  if (!(await isMailchimpConfigured()) || !(await extensionLive(KEY)) || refusesLiveWrite(audienceId, undefined)) return { byHand: all };
+  if (!(await isMailchimpConfigured()) || !(await extensionLive(KEY)) || refusesLiveWrite(audienceId, undefined)) {
+    return { byHand: [...current, ...earlier.filter(surelyTheirs).map((f) => f.email)], check: earlier.filter((f) => !surelyTheirs(f)).map((f) => f.email) };
+  }
   const byHand: string[] = [];
+  const check: string[] = [];
   const deletable = [...current];
-  for (const { email, theirs } of earlier) {
+  for (const former of earlier) {
+    const { email, theirs } = former;
     const contact = await contactStatus(audienceId, email).catch(() => null);
     if (contact?.ok && contact.status === null) continue;
     if (theirs && contact?.ok && contact.status === "archived") deletable.push(email);
-    else byHand.push(email);
+    else (surelyTheirs(former) ? byHand : check).push(email);
   }
   for (const email of deletable) {
     try {
@@ -619,7 +629,7 @@ export async function deleteFromMailchimpForErasure(emails: string[], former: { 
       byHand.push(email);
     }
   }
-  return { byHand };
+  return { byHand, check };
 }
 
 /** Sync one person immediately — for the moment their consent changes, so an

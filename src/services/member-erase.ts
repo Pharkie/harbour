@@ -229,7 +229,7 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
  *  checks it and refunds it.
  *  `still_a_member`: the membership is live (or a join is in flight). */
 export type EraseResult =
-  | { ok: true; mailchimpByHand?: string[]; keptFiles?: string[] }
+  | { ok: true; mailchimpByHand?: string[]; mailchimpToCheck?: string[]; keptFiles?: string[] }
   | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "stripe" | "stripe_off" | "still_a_member" }
   /** The invoices to look up in Stripe: not recorded here, or for a period still running. */
   | { ok: false; reason: "paid_mid_erase"; unrecorded: string[]; running: string[] };
@@ -454,7 +454,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // else now holds, because the delete is permanent.
   const former = await formerAddressesOf(recordIds);
   const free = new Set(await heldByNobodyElse(former.map((f) => f.email), recordIds));
-  const { byHand: mailchimpByHand } = await deleteFromMailchimpForErasure(
+  const { byHand: mailchimpByHand, check: mailchimpToCheck } = await deleteFromMailchimpForErasure(
     records.map((r) => r.email).filter((e) => !e.endsWith("@deleted.invalid")),
     former.filter((f) => free.has(f.email)),
   );
@@ -474,7 +474,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     action: "member.deleted",
     subjectId: memberId,
     subjectLabel: nameOf(person),
-    detail: { erased: true, restorable: false, files: keys.length, ...(headshots.free.length || headshots.kept.length ? { headshots: { deleted: headshots.free.map((h) => h.id), kept: headshots.kept.map((h) => h.id) } } : {}), ...(stripeEnded.subscriptions.length || stripeEnded.customers.length ? { stripe: { subscriptions: stripeEnded.subscriptions, customers: stripeEnded.customers } } : {}), ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}), ...(leftAlone.eventPlaces.length || leftAlone.payments.length ? { leftUnderTheirAddress: { eventPlaces: leftAlone.eventPlaces.map((r) => r.id), payments: leftAlone.payments } } : {}) },
+    detail: { erased: true, restorable: false, files: keys.length, ...(headshots.free.length || headshots.kept.length ? { headshots: { deleted: headshots.free.map((h) => h.id), kept: headshots.kept.map((h) => h.id) } } : {}), ...(stripeEnded.subscriptions.length || stripeEnded.customers.length ? { stripe: { subscriptions: stripeEnded.subscriptions, customers: stripeEnded.customers } } : {}), ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}), ...(mailchimpToCheck.length ? { mailchimpToCheck: mailchimpToCheck.length } : {}), ...(leftAlone.eventPlaces.length || leftAlone.payments.length ? { leftUnderTheirAddress: { eventPlaces: leftAlone.eventPlaces.map((r) => r.id), payments: leftAlone.payments } } : {}) },
   });
 
   await scrubUnattached(theirs);
@@ -518,7 +518,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     void noticeStaffRecordEnded({ actor, kind: "erased", name: nameOf(person), roles: heldStaffRoles, email: person.email });
   }
   const keptFiles = headshots.kept.map((h) => h.title);
-  return { ok: true, ...(mailchimpByHand.length ? { mailchimpByHand } : {}), ...(keptFiles.length ? { keptFiles } : {}) };
+  return { ok: true, ...(mailchimpByHand.length ? { mailchimpByHand } : {}), ...(mailchimpToCheck.length ? { mailchimpToCheck } : {}), ...(keptFiles.length ? { keptFiles } : {}) };
 }
 
 type ErasedRecord = { id: string; email: string; sourceRef: string | null; fullName: string | null; firstName: string | null; lastName: string | null };

@@ -25,7 +25,7 @@ vi.mock("../../src/services/mailchimp-sync.js", async (importActual) => ({
   ...(await importActual<typeof import("../../src/services/mailchimp-sync.js")>()),
   deleteFromMailchimpForErasure: async () => {
     await mailchimpGap.run?.();
-    return { byHand: [] };
+    return { byHand: [], check: [] };
   },
 }));
 vi.mock("../../src/services/storage.js", async (importActual) => {

@@ -105,7 +105,7 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
   const erase = async (id = memberId) => {
     const result = await (await import("../../src/services/member-erase.js")).eraseMember(admin, id, "Jane Hollis");
     expect(result).toMatchObject({ ok: true });
-    return result.ok ? (result.mailchimpByHand ?? []) : [];
+    return result.ok ? { byHand: result.mailchimpByHand ?? [], check: result.mailchimpToCheck ?? [] } : null;
   };
   const confirmLink = async () => {
     const { requestEmailChange, confirmEmailChange } = await import("../../src/services/email-change.js");
@@ -166,7 +166,7 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     await night();
     expect(archives()).toEqual([]);
     expect(await notes()).toMatchObject([{ author: "Mailchimp", body: expect.stringContaining(`${TYPO} is still on the Mailchimp list`) }]);
-    expect(await erase()).toEqual([TYPO]);
+    expect(await erase()).toEqual({ byHand: [], check: [TYPO] });
     expect(erasures()).toEqual([OLD]);
     expect(contacts.get(TYPO)).toBe("subscribed");
   });
@@ -221,6 +221,22 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     await prove(memberId);
     await change();
     expect(archives()).toHaveLength(proofs);
+  });
+
+  it("tells the office to delete what is known to be theirs, and to check what is not", async () => {
+    await change();
+    await db.insert(schema.mailchimpFormerAddresses).values([
+      { memberId, audienceId: "office", email: "proved@example.org", theirs: true },
+      { memberId, audienceId: "office", email: TYPO, theirs: false },
+    ]);
+    contacts.set(OLD, "subscribed").set("proved@example.org", "subscribed").set(TYPO, "subscribed");
+    expect(await erase()).toEqual({ byHand: ["proved@example.org"], check: expect.arrayContaining([OLD, TYPO]) });
+  });
+
+  it("splits the same way while Mailchimp is off", async () => {
+    await db.update(schema.extensionSettings).set({ enabled: false });
+    await db.insert(schema.mailchimpFormerAddresses).values({ memberId, audienceId: "office", email: TYPO, theirs: false });
+    expect(await erase()).toEqual({ byHand: [OLD], check: [TYPO] });
   });
 
   it("archives an address Harbour itself put on the list for them", async () => {
@@ -368,7 +384,7 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     await change();
     if (rejoined) contacts.set(OLD, rejoined);
     calls = [];
-    expect(await erase()).toEqual(deleted ? [] : [OLD]);
+    expect(await erase()).toEqual({ byHand: [], check: deleted ? [] : [OLD] });
     expect(erasures()).toEqual(deleted ? [NEW, OLD].sort() : [NEW]);
     expect(await rows()).toEqual([]);
   });
