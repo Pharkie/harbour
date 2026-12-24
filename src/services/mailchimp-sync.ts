@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { db, withDatabaseSessionLock } from "../db/client.js";
 import { emailSuppressions, mailchimpCampaigns, mailchimpFormerAddresses, memberCommunications, memberNotes, members } from "../db/schema/index.js";
@@ -488,7 +488,9 @@ async function formerAddressesDue(audienceId: string, memberId?: string, now: Da
   const rows = await db
     .select()
     .from(mailchimpFormerAddresses)
-    .where(and(sql`${mailchimpFormerAddresses.archivedFrom} is distinct from ${audienceId}`, memberId ? eq(mailchimpFormerAddresses.memberId, memberId) : undefined));
+    // One already dealt with is looked at again while it has a note, which must
+    // not outlive the address being theirs again.
+    .where(and(or(sql`${mailchimpFormerAddresses.archivedFrom} is distinct from ${audienceId}`, isNotNull(mailchimpFormerAddresses.noteId)), memberId ? eq(mailchimpFormerAddresses.memberId, memberId) : undefined));
   const due: FormerAddress[] = [];
   for (const row of rows) {
     const own = eq(mailchimpFormerAddresses.id, row.id);
@@ -507,6 +509,7 @@ async function formerAddressesDue(audienceId: string, memberId?: string, now: Da
       await db.delete(mailchimpFormerAddresses).where(own);
       continue;
     }
+    if (row.archivedFrom === audienceId) continue;
     if (!row.theirs) {
       const contact = await contactStatus(audienceId, row.email);
       if (!contact.ok) continue;

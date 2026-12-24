@@ -167,6 +167,16 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     expect(contacts.get(TYPO)).toBe("subscribed");
   });
 
+  it("takes away the note about their own address once it is corrected back", async () => {
+    await db.delete(schema.auditLog);
+    contacts.delete(NEW);
+    await change(TYPO);
+    expect(await notes()).toMatchObject([{ body: expect.stringContaining(OLD) }]);
+    await change(OLD);
+    expect(await notes()).toEqual([]);
+    expect(archives()).toEqual([]);
+  });
+
   it("archives an address Harbour itself put on the list for them", async () => {
     await db.delete(schema.auditLog);
     contacts.clear();
