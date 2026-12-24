@@ -537,7 +537,7 @@ export function AttendeesPanel({ id, takenLabel }: { id: string; takenLabel?: st
         </div>
       </div>
       {notice && (
-        <p role="status" className={`mt-2 text-ui-xs ${notice.includes("FAILED") ? "font-medium text-danger" : "text-foreground-muted"}`}>
+        <p role="status" className={`mt-2 text-ui-xs ${notice.includes("FAILED") || notice.includes("confirmed the refund") ? "font-medium text-danger" : "text-foreground-muted"}`}>
           {notice}
         </p>
       )}
