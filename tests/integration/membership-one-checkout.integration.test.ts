@@ -410,7 +410,7 @@ describe.skipIf(!hasDb)("membership: one membership, one payment (integration)",
       `pi_${invoiceOf("cs_fake_2")}`,
       subOf("cs_fake_1"),
     ]);
-    expect(refunds.map((r) => r.params), "one refund, of the second payment").toEqual([{ payment_intent: `pi_${invoiceOf("cs_fake_2")}`, amount: PRICE, reason: "requested_by_customer" }]);
+    expect(refunds.map((r) => r.params), "one refund, of the second payment").toEqual([{ payment_intent: `pi_${invoiceOf("cs_fake_2")}`, amount: PRICE, reason: "requested_by_customer", metadata: expect.any(Object) }]);
     expect(sent.filter((s) => s.subject === REFUNDED), "the refund told once").toHaveLength(1);
     expect(sent.find((s) => s.subject === REFUNDED)!.text).toContain("For: Membership");
     expect(new Set(subjects()).size, "no email sent twice").toBe(sent.length);
