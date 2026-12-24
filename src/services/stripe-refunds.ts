@@ -229,7 +229,10 @@ export async function refundContribution(contributionId: string, opts: { note?: 
       // The first refund of a row keeps the key it always had; a later claim is
       // keyed on its own id, so a refusal Stripe has cached, or another part's
       // refund, is never replayed for it.
-      { idempotencyKey: key === "0" ? `harbour-refund-${contributionId}` : `harbour-refund-${contributionId}-after-${key}` },
+      // ONE ATTEMPT (stripe-client.ts): a refusal is then the answer to the only
+      // request sent, so releasing the claim on it is safe. A lost connection
+      // stays unanswered, for `charge.refunded` or the nightly read.
+      { idempotencyKey: key === "0" ? `harbour-refund-${contributionId}` : `harbour-refund-${contributionId}-after-${key}`, maxNetworkRetries: 0 },
     ));
   } catch (e) {
     const detail = e instanceof Error ? e.message : "refund failed";

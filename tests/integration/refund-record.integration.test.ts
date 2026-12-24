@@ -35,7 +35,8 @@ vi.mock("../../src/services/stripe-client.js", async (importActual) => ({
   getStripe: () => ({
     paymentIntents: { retrieve: async () => ({ latest_charge: { amount_refunded: refundedOnStripe } }) },
     refunds: {
-      create: async (params: { amount: number; metadata: Record<string, string> }, options: { idempotencyKey: string }) => {
+      create: async (params: { amount: number; metadata: Record<string, string> }, options: { idempotencyKey: string; maxNetworkRetries?: number }) => {
+        expect(options.maxNetworkRetries).toBe(0);
         calls.push({ ...params, key: options.idempotencyKey });
         const id = `re_${calls.length}`;
         await during?.();

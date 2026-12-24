@@ -47,11 +47,27 @@ export const isStripeConfigured = (): boolean => Boolean(SECRET_KEY) && !LIVE_KE
  */
 const API_BASE = parseStripeApiBase(env("STRIPE_API_BASE"));
 
+/**
+ * 🛑 A REQUEST MADE WITH `maxNetworkRetries: 0` IS SENT ONCE, which the SDK
+ * alone does not promise: it sends again, whatever the limit, when the first
+ * try ends in a closed connection (ECONNRESET, EPIPE; `_shouldRetry` in its
+ * RequestSender). For a refund that was made, the second answer could be a
+ * "rate limited", read as a refusal. So those codes never reach it; with any
+ * other limit it retries them as it did. (`?.` for the suites that stand a
+ * fake in for the whole SDK; stripe-single-attempt.test.ts runs the real one.)
+ */
+const httpClient = () =>
+  Stripe.createFetchHttpClient?.((url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+    fetch(url, init).catch((e: Error & { code?: string }) => {
+      throw e.code === "ECONNRESET" || e.code === "EPIPE" ? new Error(e.message, { cause: e }) : e;
+    }),
+  );
+
 let _stripe: Stripe | null = null;
 /** The lazily-constructed Stripe client. Throws if keys aren't configured. */
 export function getStripe(): Stripe {
   if (LIVE_KEY_ON_PREVIEW) throw new Error(LIVE_KEY_ON_PREVIEW_MESSAGE);
   if (!SECRET_KEY) throw new Error("Stripe is not configured (STRIPE_SECRET_KEY missing)");
-  if (!_stripe) _stripe = new Stripe(SECRET_KEY, { apiVersion: "2026-05-27.dahlia", ...(API_BASE ?? {}) });
+  if (!_stripe) _stripe = new Stripe(SECRET_KEY, { apiVersion: "2026-05-27.dahlia", httpClient: httpClient(), ...(API_BASE ?? {}) });
   return _stripe;
 }
