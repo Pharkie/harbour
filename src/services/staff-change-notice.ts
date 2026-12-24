@@ -8,7 +8,6 @@ import { baseUrl } from "../lib/env.js";
 import { fullDateTime } from "../lib/format.js";
 import { MONITOR_LOGIN_EMAIL } from "../lib/monitor-login.js";
 import { nameOf } from "../lib/member-name.js";
-import { surelyNotSent } from "./email.js";
 import { resolveActor } from "./audit.js";
 import { roleHolderRecipients } from "./staff-roles.js";
 
@@ -227,7 +226,8 @@ export async function staffChangeWording(row: Row): Promise<Wording | null> {
 /**
  * Email each superadmin, and anyone in `alsoTo`, one message of their own. Never
  * throws; every miss, including an email setup that is off, is one line in the log.
- * True when at least one of them was sent it, or may have been.
+ * True when at least one of them was sent it for certain: one SES did not
+ * answer does not count, as a second copy does no harm.
  */
 export async function sendStaffNotice(notice: { headline: string; what: string; at: Date; alsoTo?: string[] }): Promise<boolean> {
   try {
@@ -252,7 +252,7 @@ export async function sendStaffNotice(notice: { headline: string; what: string; 
           const { result } = await sendSystemEmail("staff-change-notice", address, { vars, ctaUrl });
           if (!result.ok) {
             console.error(`[staff-change-notice] not sent: "${notice.headline}" (${result.reason})`);
-            return !surelyNotSent(result);
+            return false;
           }
           if (result.withheld) console.error(`[staff-change-notice] held by EMAIL_ONLY_TO: "${notice.headline}" went to nobody`);
           return !result.withheld;

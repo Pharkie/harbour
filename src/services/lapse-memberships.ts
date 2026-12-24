@@ -5,7 +5,7 @@ import { db } from "../db/client.js";
 import { auditLog, members, membershipTiers, memberships } from "../db/schema/index.js";
 import { recordAuditIn } from "./audit.js";
 import { isEmailConfigured } from "./email.js";
-import { deliverReminder, newSendRun, noteOutcome, tellStaffOfRun, unsent } from "./renewal-reminders.js";
+import { deliverReminder, newSendRun, noteOutcome, tellStaffOfRefused, unsent } from "./renewal-reminders.js";
 import { cancelMandateForLapsedMembership, hasStripePaymentAhead } from "./stripe-mandates.js";
 import { isStripeConfigured } from "./stripe.js";
 import { baseUrl } from "../lib/env.js";
@@ -234,7 +234,7 @@ export async function notifyLapsed(lapsed: Candidate[]): Promise<LapseNoticeResu
   // One line for the batch, carrying the first cause: a line per failure hides
   // the count in the noise.
   if (failed > 0) console.error(`[lapse] ${failed} of ${due.length} membership-ended notices were rejected by the sender — first was "${firstError ?? "on the do-not-email list"}"`);
-  await tellStaffOfRun(run);
+  await tellStaffOfRefused(run);
   const refused = run.refused.length;
   return { emailLive: true, due: due.length, sent, failed, skipped: 0, ...(firstError ? { firstError } : {}), ...(refused ? { refused } : {}), ...(run.stopped ? { stopped: true as const } : {}) };
 }

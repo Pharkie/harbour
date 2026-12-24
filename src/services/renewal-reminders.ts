@@ -790,11 +790,17 @@ export function noteOutcome(run: SendRun, outcome: ReminderOutcome): void {
  *  could not be sent is tried again on later days. */
 const UNCONFIRMED_DAYS = 7;
 
-/** After a run: one notice of those the list refused, and one of those not
- *  confirmed as sent, read from the log so none is lost with a run. Never
+/** Tell staff of those the list refused in a run, in one notice. Never
  *  throws. */
-export async function tellStaffOfRun(run: SendRun): Promise<void> {
+export async function tellStaffOfRefused(run: SendRun): Promise<void> {
   await tellStaffMissed("refused", { one: "A renewal email couldn’t be sent", many: "Renewal emails couldn’t be sent" }, run.refused);
+}
+
+/** One notice of the emails not confirmed as sent, the lapse job's included,
+ *  read from the log so none is lost with a run. Only the reminders job asks,
+ *  so a notice that cannot be sent is tried once a day. Each stage is told of.
+ *  Never throws. */
+async function tellStaffOfUnconfirmed(): Promise<void> {
   try {
     const rows = await db
       .select({ memberId: memberCommunications.memberId, subject: memberCommunications.subject, kind: memberCommunications.kind })
@@ -806,7 +812,7 @@ export async function tellStaffOfRun(run: SendRun): Promise<void> {
           gte(memberCommunications.sentAt, new Date(Date.now() - UNCONFIRMED_DAYS * 86_400_000)),
         ),
       );
-    const missed = rows.map((r) => ({ memberId: r.memberId, subject: r.subject, once: onceFor(r.kind) }));
+    const missed = rows.map((r) => ({ memberId: r.memberId, subject: r.subject, once: r.kind }));
     await tellStaffMissed("unconfirmed", { one: "A renewal email is not confirmed as sent", many: "Renewal emails are not confirmed as sent" }, missed);
   } catch (e) {
     console.error(`[renewal-reminders] unconfirmed emails not read (${e instanceof Error ? e.message : String(e)})`);
@@ -980,7 +986,8 @@ export async function runRenewalReminders(now: Date = new Date(), sources: Remin
   const registration = await sendReminderKind("registration", await sources.registration(now), registrationReminderMail, run);
   const annualCheck = await sendReminderKind("annual-check", await sources.annualCheck(now), annualCheckMail, run);
   const fiveYearHeadsUp = await sendReminderKind("five-year-heads-up", await sources.fiveYearHeadsUp(now), headsUpMail, run);
-  await tellStaffOfRun(run);
+  await tellStaffOfRefused(run);
+  await tellStaffOfUnconfirmed();
 
   return { emailLive: true, membership, cardExpiry, registration, annualCheck, fiveYearHeadsUp, ...(run.stopped ? { stopped: true as const } : {}) };
 }

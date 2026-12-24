@@ -179,9 +179,13 @@ describe.skipIf(!hasDb)("telling staff what the do-not-email list refused (integ
 
     await expect(runLapseJob(opts)).rejects.toThrow(/notices 0\/5, 3 failed, stopped early/);
     expect(await outbox()).toHaveLength(3);
-    expect(toStaff()).toHaveLength(1);
 
     outage = 0;
+    // The morning's reminders job names those not confirmed.
+    const { runRenewalReminders } = await import("../../src/services/renewal-reminders.js");
+    await runRenewalReminders(NOW);
+    expect(toStaff()).toHaveLength(1);
+    expect(toStaff()[0]!.text.match(/ Test: “/g)).toHaveLength(3);
     await expect(runLapseJob({ ...opts, now: new Date(NOW.getTime() + DAY) })).resolves.toContain("notices 2/2");
   });
 
@@ -208,6 +212,34 @@ describe.skipIf(!hasDb)("telling staff what the do-not-email list refused (integ
     await runRenewalReminders(new Date(NOW.getTime() + DAY));
 
     expect(toStaff()).toHaveLength(1);
+  });
+
+  it("tells staff the next day when the outage took the notice too", async () => {
+    const { runRenewalReminders } = await import("../../src/services/renewal-reminders.js");
+    await member("m1@example.org", new Date(NOW.getTime() + 20 * DAY));
+    await member("m2@example.org", new Date(NOW.getTime() + 20 * DAY));
+    outage = officeOutage = 500;
+    await runRenewalReminders(NOW);
+    expect(toStaff()).toEqual([]);
+
+    outage = officeOutage = 0;
+    await runRenewalReminders(new Date(NOW.getTime() + DAY));
+
+    expect(toStaff()).toHaveLength(1);
+    expect(toStaff()[0]!.text).toContain("m1 Test: “");
+    expect(toStaff()[0]!.text).toContain("m2 Test: “");
+  });
+
+  it("tells staff of a second unconfirmed reminder in the same renewal", async () => {
+    const { runRenewalReminders } = await import("../../src/services/renewal-reminders.js");
+    const end = new Date(NOW.getTime() + 20 * DAY);
+    await member(OTHER, end);
+    outage = 500;
+
+    await runRenewalReminders(NOW);
+    await runRenewalReminders(new Date(end.getTime() - 3 * DAY));
+
+    expect(toStaff()).toHaveLength(2);
   });
 
   it("sends the next day a reminder whose do-not-email lookup failed", async () => {
