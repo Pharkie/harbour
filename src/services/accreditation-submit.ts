@@ -10,6 +10,7 @@ import { isCycleFinished, periodLabel, roundYearEnds, type UkcpRound } from "../
 import { type AccreditationView, buildView, type SubmissionRow, sum } from "./accreditation-view.js";
 import { loadOwnSubmission, MEMBER_EDITABLE } from "./accreditation-member.js";
 import { claimEmail, sendClaimedEmail } from "./email-claim.js";
+import { editableEmailDef } from "../lib/system-email-templates.js";
 import { tellStaffMissed } from "./refused-email-notice.js";
 
 // Submitting a renewal: the gates, pay first then submit, the receipt and
@@ -27,7 +28,8 @@ export async function sendSubmissionReceipt(memberId: string, year: number, roun
   const once = `${key}:${year}:${round}`;
   const couldNot = { one: "A registration email couldn’t be sent", many: "Registration emails couldn’t be sent" };
   const unconfirmed = { one: "A registration email is not confirmed as sent", many: "Registration emails are not confirmed as sent" };
-  let subject: string = key;
+  // Until the subject is known, a notice names the email as System emails does.
+  let subject = editableEmailDef(key)!.name;
   const missed = (s: string) => ({ memberId, subject: s, once });
   try {
     const { resolveSystemEmail } = await import("./system-emails.js");

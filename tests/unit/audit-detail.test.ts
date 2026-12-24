@@ -34,6 +34,12 @@ describe("auditDetailLine", () => {
     expect(auditDetailLine(null, "Jo")).toBeNull();
     expect(auditDetailLine({ viaKey: "Claude", key: "Claude" }, "Jo via key Claude")).toBeNull();
   });
+  it("names each person in a list of ids, and says deleted for one erased", () => {
+    const [there, gone] = ["f0000000-0000-4000-8000-000000000001", "f0000000-0000-4000-8000-000000000002"];
+    const line = auditDetailLine({ emailsNotSentTo: [there, gone] }, "Jo", { action: "event.cancelled", names: { [there!]: "Dan Test" } });
+    expect(line).toBe("emails not sent to: Dan Test, deleted");
+  });
+
   it("names an id's record where the row does not already", () => {
     const names = { "f0000000-0000-4000-8000-000000000001": "Accounts" };
     const line = auditDetailLine({ folderId: "f0000000-0000-4000-8000-000000000002", parentId: "f0000000-0000-4000-8000-000000000001" }, "Jo", {

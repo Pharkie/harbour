@@ -42,6 +42,8 @@ export const AUDIT_ID_FIELDS: Record<string, IdField> = {
   survivorId: { noun: "merged into", family: "author", subjectOf: ["journal.author_merged"] },
   // A merged person: journal author merges record the name beside it.
   mergedId: { noun: "merged record", family: "member", recordedAs: "mergedName" },
+  // A list of ids: who an event's cancellation email did not reach.
+  emailsNotSentTo: { noun: "emails not sent to", family: "member" },
   buildId: { noun: null },
   revisionId: { noun: null },
   redirectId: { noun: null },
@@ -87,8 +89,8 @@ function idWords(
   if (id.noun === null) return null;
   if (id.recordedAs && detail[id.recordedAs] != null) return null;
   if (entry.subjectLabel && entry.action && id.subjectOf?.some((p) => entry.action!.startsWith(p))) return null;
-  const name = typeof v === "string" ? entry.names?.[v] : undefined;
-  return `${id.noun}: ${name ?? "deleted"}`;
+  const name = (one: unknown) => (typeof one === "string" ? entry.names?.[one] : undefined) ?? "deleted";
+  return `${id.noun}: ${Array.isArray(v) ? v.map(name).join(", ") : name(v)}`;
 }
 
 const labelOf = (k: string): string => k.replace(/([A-Z])/g, " $1").toLowerCase();

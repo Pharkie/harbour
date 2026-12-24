@@ -7,6 +7,7 @@ import { type Actor } from "./authz.js";
 import { assertEventAccess, assertTicketAccess } from "./event-access.js";
 import { withoutTitle } from "../lib/member-name.js";
 import { eventDays } from "../lib/format.js";
+import { editableEmailDef } from "../lib/system-email-templates.js";
 import { guestWho, type MissedEmail, refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 import { asRefundPolicy, refundOpen, seatShareOf } from "../lib/event-refund.js";
 
@@ -165,8 +166,10 @@ async function cancelTicketRow(actor: Actor, ticketId: string, opts: { reason?: 
   } catch (e) {
     console.error(`[events-cancel] ${ticketId}: the holder was not told (${e instanceof Error ? e.message : String(e)})`);
     const once = `booking-cancelled:${ticketId}`;
-    if (t.memberId) missed.unconfirmed.push({ memberId: t.memberId, subject: "Booking cancelled", once });
-    else if (t.attendeeEmail) missed.unconfirmed.push({ memberId: null, name: t.attendeeName ?? "", who: guestWho(t.attendeeEmail), subject: "Booking cancelled", once });
+    // The subject was never read: the email's name on System emails instead.
+    const subject = editableEmailDef(opts.ownCancel ? "booking-cancelled-own" : "booking-cancelled")!.name;
+    if (t.memberId) missed.unconfirmed.push({ memberId: t.memberId, subject, once });
+    else if (t.attendeeEmail) missed.unconfirmed.push({ memberId: null, name: t.attendeeName ?? "", who: guestWho(t.attendeeEmail), subject, once });
   }
   await tellStaffMissed("refused", BOOKING_HEADLINES.refused, missed.refused);
   await tellStaffMissed("unconfirmed", BOOKING_HEADLINES.unconfirmed, missed.unconfirmed);
@@ -365,8 +368,9 @@ export async function cancelEvent(
       if (await notifyEventCancelled(missed, { ...ev, id: eventId }, to, reason, money)) notified += 1;
     } catch (e) {
       console.error(`[events-cancel] ${eventId}: somebody was not told (${e instanceof Error ? e.message : String(e)})`);
-      if (h.memberId) missed.unconfirmed.push({ memberId: h.memberId, subject: ev.title, once: `event-cancelled:${eventId}` });
-      else if (h.email) missed.unconfirmed.push({ memberId: null, name: h.name ?? "", who: guestWho(h.email), subject: ev.title, once: `event-cancelled:${eventId}` });
+      const subject = editableEmailDef("event-cancelled")!.name;
+      if (h.memberId) missed.unconfirmed.push({ memberId: h.memberId, subject, once: `event-cancelled:${eventId}` });
+      else if (h.email) missed.unconfirmed.push({ memberId: null, name: h.name ?? "", who: guestWho(h.email), subject, once: `event-cancelled:${eventId}` });
     }
   }
   // One notice of each sort for the whole event, however many it names.

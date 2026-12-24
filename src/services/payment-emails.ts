@@ -16,7 +16,7 @@ import { ORG_RECEIPT_LINE } from "../lib/org.js";
 import { ukcpFeeItem } from "../lib/reaccreditation.js";
 import { asRefundPolicy, type RefundPolicy } from "../lib/event-refund.js";
 import { stripeCanRefund } from "./events-cancel.js";
-import { bookingTerms, type SystemEmailKey } from "../lib/system-email-templates.js";
+import { bookingTerms, editableEmailDef, type SystemEmailKey } from "../lib/system-email-templates.js";
 import { loadEventForEmail } from "./event-reminders.js";
 import { canSignIn } from "./member-archive.js";
 import { consume } from "./rate-limit.js";
@@ -185,14 +185,15 @@ async function resend(retry: PaymentEmailRetry): Promise<Outcome> {
  */
 async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKey; kind: string; vars: Record<string, string>; ctaUrl?: string | null; retry?: PaymentEmailRetry }): Promise<Outcome> {
   const unsent = (e: unknown): Extract<SendResult, { ok: false }> => ({ ok: false, reason: "error", cause: "throttled", detail: e instanceof Error ? e.message : String(e) });
-  let subject: string;
+  // Until the subject is known, a notice names the email as System emails does.
+  let subject = editableEmailDef(args.key)!.name;
   let claim: string | null;
   try {
     if (inRetryJob.getStore()) await releaseUnconfirmed(args.memberId, args.kind);
     ({ subject } = await resolveSystemEmail(args.key, { vars: args.vars, ctaUrl: args.ctaUrl }));
     claim = await claimEmail({ memberId: args.memberId, kind: args.kind, subject, externalRef: args.kind });
   } catch (e) {
-    await afterFailedSend(args, args.kind, unsent(e));
+    await afterFailedSend(args, subject, unsent(e));
     return "not_sent";
   }
   if (!claim) return "already_sent";

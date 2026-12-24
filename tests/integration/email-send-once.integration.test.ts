@@ -20,11 +20,16 @@ vi.mock("../../src/services/jobs.js", async (original) => ({
   enqueueCampaignDrain: async (_id: string, _after?: Date, attempt?: number) => void queue.drains.push(attempt),
 }));
 /** The next send to this address throws before SES is asked. */
-const fault = vi.hoisted(() => ({ to: null as string | null }));
+const fault = vi.hoisted(() => ({ to: null as string | null, subject: false }));
 vi.mock("../../src/services/system-emails.js", async (original) => {
   const real = await original<typeof import("../../src/services/system-emails.js")>();
   return {
     ...real,
+    // While `fault.subject`, no caller can read an email's subject.
+    resolveSystemEmail: (async (key, opts) => {
+      if (fault.subject) throw new Error("template read failed");
+      return real.resolveSystemEmail(key, opts);
+    }) as typeof real.resolveSystemEmail,
     sendSystemEmail: (async (key, to, opts) => {
       if (fault.to === to) {
         fault.to = null;
@@ -104,6 +109,7 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
     answered = 0;
     for (const list of Object.values(queue)) list.length = 0;
     fault.to = null;
+    fault.subject = false;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (!url.includes("amazonaws.com")) throw new Error(`unexpected fetch in this test: ${url}`);
@@ -366,6 +372,11 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
     outage = 500;
     await events.cancelEvent({ id: officeId, role: "superadmin" }, ev.id, {});
     expect(await cancellation()).toMatchObject({ emailsNotSent: 2, emailsNotSentTo: ids });
+    // The Activity log names them, never by id.
+    const { auditPage } = await import("../../src/services/audit.js");
+    const { auditDetailLine } = await import("../../src/lib/audit-detail.js");
+    const entry = (await auditPage({ id: officeId, role: "superadmin" })).entries.find((e) => e.action === "event.cancelled")!;
+    expect(auditDetailLine(entry.detail, entry.actorLabel, entry)).toContain("emails not sent to: dan Test");
     expect(queue.notices).toHaveLength(1);
     expect(JSON.stringify(queue.notices)).not.toContain("@");
     outage = 0;
@@ -373,6 +384,25 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
 
     expect(sent.filter((m) => m.to !== STAFF)).toEqual([]);
     expect(subjects()).toEqual(["Event cancellation emails are not confirmed as sent"]);
+  });
+
+  it("names an email by its System emails name when its subject is never known", async () => {
+    const events = await import("../../src/services/events.js");
+    const { sendDonationReceipt } = await import("../../src/services/payment-emails.js");
+    const { ev } = await booked([OTHER]);
+    fault.to = OTHER;
+    await events.cancelEvent({ id: officeId, role: "superadmin" }, ev.id, {});
+    fault.subject = true;
+    const id = await member("eve@example.org");
+    const [gift] = await db.insert(schema.contributions).values({ memberId: id, type: "donation", status: "succeeded", amountPennies: 500, source: "stripe" }).returning({ id: schema.contributions.id });
+    await sendDonationReceipt(gift!.id);
+    await work({ lastAttempt: true });
+
+    const text = toStaff().map((m) => m.text).join("\n");
+    expect(text).toContain("“Event cancelled” to dan Test");
+    expect(text).toContain("“Donation receipt” couldn’t be emailed to eve Test");
+    expect(text).not.toContain(`receipt:${gift!.id}`);
+    expect(text).not.toContain("Workshop");
   });
 
   it("goes on telling an event's bookers, and records it, when one of them fails", async () => {
