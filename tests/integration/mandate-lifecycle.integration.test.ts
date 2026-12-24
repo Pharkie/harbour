@@ -583,6 +583,7 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
 
     it("asks once more about a subscription Stripe had already ended, then never", async () => {
       await endedWith("gone@example.org", "sub_gone");
+      subs.delete("sub_gone");
       await runLapse();
       retrieved.length = 0;
       await nextNight();
