@@ -1218,7 +1218,7 @@ async function applyMoneyReturned(s: ReturnedMoney): Promise<Applied> {
     if (s.outcome !== "lost") return { applied: s.kind, changed: saved.length };
   }
   const result = await db.transaction((tx) => allocateReturn(tx, s));
-  const { changed, refundedNow, refundedRows, harbourOwn, unanswered } = result;
+  const { changed, refundedNow, refundedRows, harbourOwn, failures, unanswered } = result;
   // A chargeback is not a refund issued by staff. No refund email or second payment.
   if (s.kind === "record_dispute") return { applied: s.kind, changed };
   // 🛑 THE PAYER HEARS ABOUT A DASHBOARD REFUND, AND ONLY A DASHBOARD ONE.
@@ -1227,8 +1227,10 @@ async function applyMoneyReturned(s: ReturnedMoney): Promise<Applied> {
   // refunds arrive already carried (above) and stop there, as does a row
   // with `refunded_at` and no amount (an older Harbour claim); the
   // cancellation email has already said what happened to the money. Read off
-  // `sharing`, before this settlement's writes. Keyed on the refund id, else
-  // the running total, which a replay repeats and a second partial changes.
+  // `sharing`, before this settlement's writes. Keyed on the refund id, which
+  // the event's charge no longer carries, else the running total, which a
+  // replay repeats and a second partial changes. A failed refund lets a total
+  // come round again, so the refunds that failed are counted into the key.
   // And whoever was told their refund was not confirmed is told it went.
   const dashboard = harbourOwn ? 0 : refundedNow;
   const tell = dashboard + unanswered.pennies;
@@ -1237,7 +1239,7 @@ async function applyMoneyReturned(s: ReturnedMoney): Promise<Applied> {
       const { payerOf, sendRefundNotice } = await import("./payment-emails.js");
       const rows = [...unanswered.rows, ...(dashboard > 0 ? refundedRows : [])];
       const payer = await payerOf(rows);
-      if (payer) await sendRefundNotice({ memberId: payer, refundedPennies: tell, contributionIds: rows, ref: s.refundId ?? `${s.paymentIntentId}:${s.refundedPennies}` });
+      if (payer) await sendRefundNotice({ memberId: payer, refundedPennies: tell, contributionIds: rows, ref: s.refundId ?? `${s.paymentIntentId}:${s.refundedPennies}${failures ? `:${failures}` : ""}` });
     } catch {
       // The ledger is right; the notice is best-effort, like every send here.
     }
@@ -1298,7 +1300,7 @@ async function reconcileLosses(paymentIntentId: string) {
 }
 
 async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], s: ReturnedMoney) {
-  const empty = { changed: 0, refundedNow: 0, refundedRows: [] as string[], harbourOwn: false, unanswered: { pennies: 0, rows: [] as string[] } };
+  const empty = { changed: 0, refundedNow: 0, refundedRows: [] as string[], harbourOwn: false, failures: 0, unanswered: { pennies: 0, rows: [] as string[] } };
   // Refunds issued outside Harbour (the Stripe dashboard). Stripe sends the
   // running TOTAL refunded on the charge.
   //
@@ -1405,7 +1407,8 @@ async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0
     refundedRows.push(r.id);
   }
 
-  return { changed, refundedNow, refundedRows, harbourOwn: pool.some((r) => r.refundedAt != null), unanswered: finished.unanswered };
+  const failures = sharing.reduce((a, r) => a + Object.keys((r.metadata?.refundFailed as object | undefined) ?? {}).length, 0);
+  return { changed, refundedNow, refundedRows, failures, harbourOwn: pool.some((r) => r.refundedAt != null), unanswered: finished.unanswered };
 }
 
 /** The "refund owed" columns once a refund made outside Harbour took `add` off a row. */

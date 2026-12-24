@@ -203,6 +203,8 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  const sent = (id: string) => ({ payment_intent: "pi_only", amount: 1234, reason: "requested_by_customer", metadata: { harbour_contribution: id, harbour_claim: "0" } });
+
   async function refundable(status: string, action = "membership.missing_member_payment") {
     const client = await import("../../src/services/stripe-client.js");
     const create = vi.fn().mockResolvedValue({ id: "re_example", amount: 1234, currency: "gbp", payment_intent: "pi_only", status });
@@ -235,7 +237,7 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     const result = await svc.updateNotification(secretary, request);
     expect(result.items[0]).toMatchObject({ state: "resolved", canUpdate: false });
     expect(result.items[0]?.canRefund).toBeFalsy();
-    expect(create).toHaveBeenCalledExactlyOnceWith({ payment_intent: "pi_only", amount: 1234 }, { idempotencyKey: `harbour-refund-${row.id}` });
+    expect(create).toHaveBeenCalledExactlyOnceWith(sent(row.id), { idempotencyKey: `harbour-refund-${row.id}` });
     const [requested] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "payment.held_refund_requested"));
     expect(requested).toMatchObject({ actorId: secretary.id, detail: { noticeId: item!.id.slice("payment:".length), invoice: "in_only" } });
     const [confirmed] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "payment.refunded"));
@@ -268,7 +270,7 @@ describe.skipIf(!hasDb)("staff notifications", () => {
 
     const result = await svc.updateNotification(treasurer, request);
     expect(result.items[0]).toMatchObject({ role: "treasurer", state: "resolved" });
-    expect(create).toHaveBeenCalledExactlyOnceWith({ payment_intent: "pi_only", amount: 1234 }, { idempotencyKey: `harbour-refund-${row.id}` });
+    expect(create).toHaveBeenCalledExactlyOnceWith(sent(row.id), { idempotencyKey: `harbour-refund-${row.id}` });
     const [requested] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "payment.held_refund_requested"));
     expect(requested?.actorId).toBe(treasurer.id);
     const [confirmed] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "payment.refunded"));
@@ -308,7 +310,7 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     const request = { id: item!.id, version: item!.version, action: "refund" };
     const results = await Promise.allSettled([svc.updateNotification(secretary, request), svc.updateNotification(treasurer, request)]);
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    expect(create).toHaveBeenCalledExactlyOnceWith({ payment_intent: "pi_only", amount: 1234 }, { idempotencyKey: `harbour-refund-${row.id}` });
+    expect(create).toHaveBeenCalledExactlyOnceWith(sent(row.id), { idempotencyKey: `harbour-refund-${row.id}` });
     const [shared] = (await svc.listNotifications(admin)).items;
     expect(shared).toMatchObject({ id: item!.id, state: "resolved", history: [{ note: "Refund requested." }, { note: "Refund confirmed." }] });
     for (const actor of [secretary, treasurer]) {
@@ -346,12 +348,14 @@ describe.skipIf(!hasDb)("staff notifications", () => {
     expect(item?.canRefund).toBe(true);
     expect(create).not.toHaveBeenCalled();
     const result = await svc.updateNotification(admin, { id: item!.id, version: item!.version, action: "refund" });
-    expect(create).toHaveBeenCalledExactlyOnceWith({ payment_intent: "pi_only", amount: 1234 }, { idempotencyKey: `harbour-refund-${row.id}` });
+    expect(create).toHaveBeenCalledExactlyOnceWith(sent(row.id), { idempotencyKey: `harbour-refund-${row.id}` });
     expect(result.items[0]?.canRefund).toBeFalsy();
     const [ledger] = await db.select().from(schema.contributions);
-    if (status === "failed") expect(ledger?.refundNote).toBeNull();
+    // A refused refund is money still owed, and a waiting one is held as claimed.
+    if (status === "failed") expect(ledger?.refundNote).toMatch(/^Refund FAILED/);
+    if (status === "pending") expect(ledger?.metadata).toMatchObject({ refundUnconfirmed: { "0": 1234 } });
     expect(ledger?.status).toBe(status === "succeeded" ? "refunded" : "succeeded");
-    expect(ledger?.refundAmountPennies).toBe(status === "succeeded" ? 1234 : null);
+    expect(ledger?.refundAmountPennies).toBe(status === "failed" ? null : 1234);
     expect(result.items[0]?.state).toBe(status === "succeeded" ? "resolved" : status === "pending" ? "underway" : "attention");
   });
 

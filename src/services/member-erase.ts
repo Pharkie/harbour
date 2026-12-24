@@ -40,6 +40,7 @@ import { deleteObject } from "./storage.js";
 import { headshotsOfPeople, removeHeadshotRows } from "./site-media.js";
 import { assertMayEndStaffLogin } from "./staff-logins.js";
 import { liveMembership } from "./membership-check.js";
+import { UNCONFIRMED_REFUND_NOTE } from "./stripe-refunds.js";
 import { nameOf } from "../lib/member-name.js";
 
 // Erasing ONE member record (design Rev B §25).
@@ -538,9 +539,10 @@ async function mergedInto(memberId: string): Promise<ErasedRecord[]> {
 /**
  * What a refund note becomes when its words must go. On a payment still
  * `succeeded` a note is what lists it as money owed back (services/reports.ts),
- * so one stays; elsewhere nothing reads it.
+ * so one stays; elsewhere nothing reads it. The "unconfirmed" note has no typed
+ * words and is kept as it is: it is what a later confirmation clears.
  */
-const refundNoteWithoutWords = sql<string | null>`case when ${contributions.status} = 'succeeded' then 'Refund owed' end`;
+const refundNoteWithoutWords = sql<string | null>`case when ${contributions.refundNote} = ${UNCONFIRMED_REFUND_NOTE} then ${contributions.refundNote} when ${contributions.status} = 'succeeded' then 'Refund owed' end`;
 
 /**
  * For people erased before the erase cleared refund notes. The only typed words
