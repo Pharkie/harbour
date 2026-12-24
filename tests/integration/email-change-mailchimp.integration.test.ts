@@ -102,7 +102,11 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
   };
   const add = async (values: Partial<typeof schema.members.$inferInsert>) => (await db.insert(schema.members).values({ email: NEW, firstName: "Jane", lastName: "Hollis", fullName: "Jane Hollis", ...values }).returning())[0]!;
   const merge = async (keep: string, gone: string) => (await import("../../src/services/member-merge.js")).mergeMembers(admin, keep, gone);
-  const erase = async (id = memberId) => expect(await (await import("../../src/services/member-erase.js")).eraseMember(admin, id, "Jane Hollis")).toMatchObject({ ok: true });
+  const erase = async (id = memberId) => {
+    const result = await (await import("../../src/services/member-erase.js")).eraseMember(admin, id, "Jane Hollis");
+    expect(result).toMatchObject({ ok: true });
+    return result.ok ? (result.mailchimpByHand ?? []) : [];
+  };
   const confirmLink = async () => {
     const { requestEmailChange, confirmEmailChange } = await import("../../src/services/email-change.js");
     await db.update(schema.members).set({ emailVerifiedAt: new Date() }).where(eq(schema.members.id, memberId));
@@ -162,7 +166,7 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     await night();
     expect(archives()).toEqual([]);
     expect(await notes()).toMatchObject([{ author: "Mailchimp", body: expect.stringContaining(`${TYPO} is still on the Mailchimp list`) }]);
-    await erase();
+    expect(await erase()).toEqual([TYPO]);
     expect(erasures()).toEqual([OLD]);
     expect(contacts.get(TYPO)).toBe("subscribed");
   });
@@ -175,6 +179,48 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     await change(OLD);
     expect(await notes()).toEqual([]);
     expect(archives()).toEqual([]);
+  });
+
+  it("notes once that it has left both addresses of somebody never asked, until they answer", async () => {
+    contacts.delete(NEW);
+    await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, memberId));
+    await change();
+    await night();
+    await night(1);
+    expect(await notes()).toMatchObject([{ body: expect.stringContaining(`${OLD} is still on the Mailchimp list`) }]);
+    expect(archives()).toEqual([]);
+    await db.update(schema.members).set({ unsubscribedAt: new Date() }).where(eq(schema.members.id, memberId));
+    await night(2);
+    expect(archives()).toContain(`DELETE ${OLD}`);
+    expect(await notes()).toEqual([]);
+  });
+
+  it.each(["never proved", "never asked"])("takes the note away once the office has acted, for an address %s", async (why) => {
+    contacts.delete(NEW);
+    if (why === "never proved") await db.delete(schema.auditLog);
+    else await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, memberId));
+    await change();
+    await night();
+    expect(await notes()).toHaveLength(1);
+    contacts.set(OLD, "archived");
+    await night(1);
+    expect(await notes()).toEqual([]);
+  });
+
+  it("leaves an address nobody has proved out of the export", async () => {
+    await db.delete(schema.auditLog);
+    await change();
+    const { exportMemberRecord } = await import("../../src/services/member-export.js");
+    const data = JSON.parse((await exportMemberRecord(admin, memberId))!.json) as { formerMailingListAddresses: unknown[] };
+    expect(data.formerMailingListAddresses).toEqual([]);
+  });
+
+  it.each([["copy", 0], ["send", 1]])("counts a password set from a reset link staff chose to %s as proof %s times", async (route, proofs) => {
+    await db.delete(schema.auditLog);
+    await db.insert(schema.auditLog).values({ actorLabel: "staff", action: "member.password_reset_link", subjectId: memberId, detail: { route }, createdAt: new Date(Date.now() - 60_000) });
+    await prove(memberId);
+    await change();
+    expect(archives()).toHaveLength(proofs);
   });
 
   it("archives an address Harbour itself put on the list for them", async () => {
@@ -322,7 +368,7 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     await change();
     if (rejoined) contacts.set(OLD, rejoined);
     calls = [];
-    await erase();
+    expect(await erase()).toEqual(deleted ? [] : [OLD]);
     expect(erasures()).toEqual(deleted ? [NEW, OLD].sort() : [NEW]);
     expect(await rows()).toEqual([]);
   });

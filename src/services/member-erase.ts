@@ -449,9 +449,9 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // anyway. A failure does not stop the erase (no retry queue): it is recorded
   // below and told to the office, who remove the contact by hand.
   const { deleteFromMailchimpForErasure, formerAddressesOf } = await import("./mailchimp-sync.js");
-  // Former addresses recorded as their own too: not what campaigns were sent to,
-  // which can hold an address once mistyped onto the record, and never one
-  // somebody else now holds, because the delete is permanent.
+  // Their recorded former addresses too: not what campaigns were sent to, which
+  // can hold an address once mistyped onto the record, and never one somebody
+  // else now holds, because the delete is permanent.
   const former = await formerAddressesOf(recordIds);
   const free = new Set(await heldByNobodyElse(former.map((f) => f.email), recordIds));
   const { byHand: mailchimpByHand } = await deleteFromMailchimpForErasure(

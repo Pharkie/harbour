@@ -322,7 +322,7 @@ export async function memberRecord(memberId: string) {
       .innerJoin(events, eq(events.id, eventPeople.eventId))
       .where(eq(eventPeople.memberId, memberId))
       .orderBy(desc(events.startsAt)),
-    db.select({ email: mailchimpFormerAddresses.email, recordedAt: mailchimpFormerAddresses.createdAt }).from(mailchimpFormerAddresses).where(eq(mailchimpFormerAddresses.memberId, memberId)).orderBy(mailchimpFormerAddresses.createdAt),
+    db.select({ email: mailchimpFormerAddresses.email, recordedAt: mailchimpFormerAddresses.createdAt }).from(mailchimpFormerAddresses).where(and(eq(mailchimpFormerAddresses.memberId, memberId), eq(mailchimpFormerAddresses.theirs, true))).orderBy(mailchimpFormerAddresses.createdAt),
   ]);
 
   // Their conference proposals, each with every answer as it was given.

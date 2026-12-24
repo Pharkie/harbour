@@ -412,15 +412,18 @@ type FormerAddress = typeof mailchimpFormerAddresses.$inferSelect;
 const NOTE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 const formerAddressNote = (email: string): string =>
   `Mailchimp has not archived the former address ${email} after a week of tries. Harbour is still trying each night. Check the audience in Mailchimp.`;
-const notTheirsNote = (email: string): string =>
-  `The former address ${email} is still on the Mailchimp list. Harbour cannot tell that it was theirs, so it has left it alone. If it was, archive it in Mailchimp.`;
+const leftAloneNote = (email: string): string =>
+  `The former address ${email} is still on the Mailchimp list, and Harbour has left it alone. If it was theirs, archive it in Mailchimp.`;
 
 /** A link emailed to the address the record holds now was used, since staff last
- *  changed it. */
+ *  changed it. A password set within an hour of staff copying a reset link (and
+ *  no link emailed since the copy) proves nothing: the link never went there. */
 const provedSql = (memberId: string) => sql<boolean>`exists (
   select 1 from audit_log a where a.subject_id = ${memberId}
     and (a.action = 'member.email_verified'
-      or (a.action = 'auth.password_set' and a.detail->>'via' = 'reset-link')
+      or (a.action = 'auth.password_set' and a.detail->>'via' = 'reset-link'
+        and coalesce((select l.detail->>'route' from audit_log l where l.subject_id = ${memberId} and l.action = 'member.password_reset_link'
+          and l.created_at between a.created_at - interval '1 hour' and a.created_at order by l.created_at desc limit 1), '') <> 'copy')
       or (a.action = 'member.email_changed' and a.detail->>'via' = 'confirm-link'))
     and a.created_at > coalesce((select max(s.created_at) from audit_log s where s.subject_id = ${memberId}
       and s.action = 'member.email_changed' and coalesce(s.detail->>'via', '') <> 'confirm-link'), '-infinity'))`;
@@ -457,14 +460,12 @@ export async function rememberFormerAddress(tx: Tx, audienceId: string, memberId
     .onConflictDoUpdate(onSameAddress);
 }
 
-/** The addresses recorded as these people's own, for erasure; `archived` when
- *  Harbour archived it. */
-export async function formerAddressesOf(memberIds: string[]): Promise<{ email: string; archived: boolean }[]> {
-  const rows = await db
-    .select({ email: mailchimpFormerAddresses.email, archivedFrom: mailchimpFormerAddresses.archivedFrom })
+/** The former addresses recorded for these people, for erasure. */
+export async function formerAddressesOf(memberIds: string[]): Promise<{ email: string; theirs: boolean }[]> {
+  return db
+    .select({ email: mailchimpFormerAddresses.email, theirs: mailchimpFormerAddresses.theirs })
     .from(mailchimpFormerAddresses)
-    .where(and(inArray(mailchimpFormerAddresses.memberId, memberIds), eq(mailchimpFormerAddresses.theirs, true)));
-  return rows.map((r) => ({ email: r.email, archived: r.archivedFrom !== null }));
+    .where(inArray(mailchimpFormerAddresses.memberId, memberIds));
 }
 
 async function dropNote(row: FormerAddress): Promise<void> {
@@ -509,19 +510,40 @@ async function formerAddressesDue(audienceId: string, memberId?: string, now: Da
       await db.delete(mailchimpFormerAddresses).where(own);
       continue;
     }
+    // A note that the address was left alone stands until it is off the list.
+    if (row.noteId && !row.firstFailedAt) {
+      const contact = await contactStatus(audienceId, row.email);
+      if (contact.ok && contact.status !== "subscribed") {
+        await dropNote(row);
+        await db.update(mailchimpFormerAddresses).set({ archivedFrom: audienceId, noteId: null }).where(own);
+        continue;
+      }
+    }
     if (row.archivedFrom === audienceId) continue;
     if (!row.theirs) {
       const contact = await contactStatus(audienceId, row.email);
       if (!contact.ok) continue;
-      const noteId = contact.status === "subscribed" ? (row.noteId ?? (await addNote(row, notTheirsNote(row.email)))) : row.noteId;
+      const noteId = contact.status === "subscribed" ? (row.noteId ?? (await addNote(row, leftAloneNote(row.email)))) : row.noteId;
       await db.update(mailchimpFormerAddresses).set({ archivedFrom: audienceId, noteId }).where(own);
       continue;
     }
     const [person] = await db.select({ email: members.email, saidNo: saidNoSql(), subscribed: newsletterSql() }).from(members).where(eq(members.id, row.memberId));
     if (!person) continue;
+    // Never asked: their new address is not added, so both are left as they are.
+    const neverAsked = !person.saidNo && !person.subscribed;
+    // An answer since makes a left-alone note out of date.
+    if (!neverAsked && row.noteId && !row.firstFailedAt) {
+      await dropNote(row);
+      await db.update(mailchimpFormerAddresses).set({ noteId: null }).where(own);
+      row.noteId = null;
+    }
     if (!person.saidNo || person.subscribed) {
       const current = await contactStatus(audienceId, normalEmail(person.email));
-      if (!current.ok) await failedToArchive(row, now);
+      if (!current.ok && !neverAsked) await failedToArchive(row, now);
+      if (current.ok && current.status !== "subscribed" && neverAsked && !row.noteId) {
+        const old = await contactStatus(audienceId, row.email);
+        if (old.ok && old.status === "subscribed") await db.update(mailchimpFormerAddresses).set({ noteId: await addNote(row, leftAloneNote(row.email)) }).where(own);
+      }
       if (!current.ok || current.status !== "subscribed") continue;
     }
     due.push(row);
@@ -568,12 +590,13 @@ export async function mailchimpErasureApplies(): Promise<boolean> {
  * addresses the office must delete by hand: those Mailchimp refused, and all of
  * them where a contact may still exist but we may not or cannot reach it (the
  * add-on switched off after syncing, or the live audience off production).
- * A former address is deleted only while Mailchimp still shows it archived:
- * somebody may have joined with it again. One never archived goes by hand.
+ * A former address is deleted only with evidence it was theirs and while
+ * Mailchimp still shows it archived: somebody may have joined with it again.
+ * Any other the audience holds goes by hand.
  * No audience ever set means nothing was synced: nothing to do.
  * Never throws.
  */
-export async function deleteFromMailchimpForErasure(emails: string[], former: { email: string; archived: boolean }[] = []): Promise<{ byHand: string[] }> {
+export async function deleteFromMailchimpForErasure(emails: string[], former: { email: string; theirs: boolean }[] = []): Promise<{ byHand: string[] }> {
   const current = new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean));
   const earlier = former.filter((f) => !current.has(f.email));
   const all = [...current, ...earlier.map((f) => f.email)];
@@ -583,11 +606,11 @@ export async function deleteFromMailchimpForErasure(emails: string[], former: { 
   if (!(await isMailchimpConfigured()) || !(await extensionLive(KEY)) || refusesLiveWrite(audienceId, undefined)) return { byHand: all };
   const byHand: string[] = [];
   const deletable = [...current];
-  for (const { email, archived } of earlier) {
+  for (const { email, theirs } of earlier) {
     const contact = await contactStatus(audienceId, email).catch(() => null);
-    if (!contact?.ok) byHand.push(email);
-    else if (contact.status === "archived") deletable.push(email);
-    else if (contact.status !== null && !archived) byHand.push(email);
+    if (contact?.ok && contact.status === null) continue;
+    if (theirs && contact?.ok && contact.status === "archived") deletable.push(email);
+    else byHand.push(email);
   }
   for (const email of deletable) {
     try {
