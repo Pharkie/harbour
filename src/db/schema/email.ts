@@ -1,4 +1,4 @@
-import { boolean, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { boolean, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 
 import { apiKeys } from "./api-keys.js";
 import { events } from "./events.js";
@@ -126,6 +126,32 @@ export const emailSuppressions = pgTable("email_suppressions", {
   detail: text("detail"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * An address the mailing list may hold for a person besides what their record
+ * says now (services/mailchimp-sync.ts): a sign-in email they no longer use, or
+ * one Harbour itself put on the list, which becomes that when it changes.
+ * `theirs` is the evidence that the contact is this person's; without it
+ * Harbour leaves the contact alone. `archivedFrom` is the audience it has been
+ * dealt with in. `noteId` is the office note written about it.
+ */
+export const mailchimpFormerAddresses = pgTable(
+  "mailchimp_former_addresses",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    memberId: uuid("member_id")
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    audienceId: text("audience_id").notNull(),
+    email: text("email").notNull(),
+    noteId: uuid("note_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    archivedFrom: text("archived_from"),
+    firstFailedAt: timestamp("first_failed_at", { withTimezone: true }),
+    theirs: boolean("theirs").notNull().default(false),
+  },
+  (t) => [unique("mailchimp_former_addresses_audience_email").on(t.audienceId, t.email)],
+);
 
 // Per-member, per-category marketing opt-OUT. Absence of a row = subscribed
 // (default true, like a fresh member's marketing_opt_in), so we only store the

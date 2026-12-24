@@ -229,7 +229,7 @@ export async function eraseInventory(actor: Actor, memberId: string): Promise<Er
  *  checks it and refunds it.
  *  `still_a_member`: the membership is live (or a join is in flight). */
 export type EraseResult =
-  | { ok: true; mailchimpByHand?: string[]; keptFiles?: string[] }
+  | { ok: true; mailchimpByHand?: string[]; mailchimpToCheck?: string[]; keptFiles?: string[] }
   | { ok: false; reason: "not_found" | "name_mismatch" | "storage" | "stripe" | "stripe_off" | "still_a_member" }
   /** The invoices to look up in Stripe: not recorded here, or for a period still running. */
   | { ok: false; reason: "paid_mid_erase"; unrecorded: string[]; running: string[] };
@@ -448,7 +448,16 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // sync can find them to archive, and archiving would keep name and email
   // anyway. A failure does not stop the erase (no retry queue): it is recorded
   // below and told to the office, who remove the contact by hand.
-  const { byHand: mailchimpByHand } = await (await import("./mailchimp-sync.js")).deleteFromMailchimpForErasure(records.map((r) => r.email));
+  const { deleteFromMailchimpForErasure, formerAddressesOf } = await import("./mailchimp-sync.js");
+  // Their recorded former addresses too: not what campaigns were sent to, which
+  // can hold an address once mistyped onto the record, and never one somebody
+  // else now holds, because the delete is permanent.
+  const former = await formerAddressesOf(recordIds);
+  const free = new Set(await heldByNobodyElse(former.map((f) => f.email), recordIds));
+  const { byHand: mailchimpByHand, check: mailchimpToCheck } = await deleteFromMailchimpForErasure(
+    records.map((r) => r.email).filter((e) => !e.endsWith("@deleted.invalid")),
+    former.filter((f) => free.has(f.email)),
+  );
 
   // Rows with nobody attached are found by address, so the addresses are read
   // now, while the rows that hold the earlier ones are still there.
@@ -465,7 +474,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     action: "member.deleted",
     subjectId: memberId,
     subjectLabel: nameOf(person),
-    detail: { erased: true, restorable: false, files: keys.length, ...(headshots.free.length || headshots.kept.length ? { headshots: { deleted: headshots.free.map((h) => h.id), kept: headshots.kept.map((h) => h.id) } } : {}), ...(stripeEnded.subscriptions.length || stripeEnded.customers.length ? { stripe: { subscriptions: stripeEnded.subscriptions, customers: stripeEnded.customers } } : {}), ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}), ...(leftAlone.eventPlaces.length || leftAlone.payments.length ? { leftUnderTheirAddress: { eventPlaces: leftAlone.eventPlaces.map((r) => r.id), payments: leftAlone.payments } } : {}) },
+    detail: { erased: true, restorable: false, files: keys.length, ...(headshots.free.length || headshots.kept.length ? { headshots: { deleted: headshots.free.map((h) => h.id), kept: headshots.kept.map((h) => h.id) } } : {}), ...(stripeEnded.subscriptions.length || stripeEnded.customers.length ? { stripe: { subscriptions: stripeEnded.subscriptions, customers: stripeEnded.customers } } : {}), ...(duplicates.length ? { mergedRecords: duplicates.length } : {}), ...(mailchimpByHand.length ? { mailchimpByHand: mailchimpByHand.length } : {}), ...(mailchimpToCheck.length ? { mailchimpToCheck: mailchimpToCheck.length } : {}), ...(leftAlone.eventPlaces.length || leftAlone.payments.length ? { leftUnderTheirAddress: { eventPlaces: leftAlone.eventPlaces.map((r) => r.id), payments: leftAlone.payments } } : {}) },
   });
 
   await scrubUnattached(theirs);
@@ -509,7 +518,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     void noticeStaffRecordEnded({ actor, kind: "erased", name: nameOf(person), roles: heldStaffRoles, email: person.email });
   }
   const keptFiles = headshots.kept.map((h) => h.title);
-  return { ok: true, ...(mailchimpByHand.length ? { mailchimpByHand } : {}), ...(keptFiles.length ? { keptFiles } : {}) };
+  return { ok: true, ...(mailchimpByHand.length ? { mailchimpByHand } : {}), ...(mailchimpToCheck.length ? { mailchimpToCheck } : {}), ...(keptFiles.length ? { keptFiles } : {}) };
 }
 
 type ErasedRecord = { id: string; email: string; sourceRef: string | null; fullName: string | null; firstName: string | null; lastName: string | null };
@@ -565,27 +574,42 @@ const inSql = (column: unknown) => sql`lower(btrim(regexp_replace(coalesce(${col
  *  an address can be shared. */
 type Theirs = { addresses: string[]; names: string[] };
 
-/**
- * Every address Harbour still holds for these records: the one on each, what
- * campaigns were sent to, and a merged duplicate's own, which the merge
- * replaced and wrote into its note (services/member-merge.ts, the only writer
- * of that line, never edited). An address the person changed themselves is
- * held nowhere else.
- */
-async function addressesAndNames(records: ErasedRecord[]): Promise<Theirs> {
+/** A merged duplicate's own address, which the merge replaced and wrote into
+ *  its note (services/member-merge.ts, the only writer of that line, never
+ *  edited). */
+async function mergedAddresses(records: ErasedRecord[]): Promise<string[]> {
   const ids = records.map((r) => r.id);
-  const [sent, notes] = await Promise.all([
-    db.selectDistinct({ email: emailRecipients.email }).from(emailRecipients).where(inArray(emailRecipients.memberId, ids)),
-    db.select({ body: memberNotes.body }).from(memberNotes).where(and(inArray(memberNotes.memberId, ids), eq(memberNotes.author, "Merge"))),
-  ]);
+  const notes = await db.select({ body: memberNotes.body }).from(memberNotes).where(and(inArray(memberNotes.memberId, ids), eq(memberNotes.author, "Merge")));
   // Only a record merged into this one (`records` after the first): a line
   // naming any other id is not the merge's.
   const duplicateIds = ids.slice(1);
-  const merged = notes.flatMap((n) => {
+  return notes.flatMap((n) => {
     const line = /^Merged in duplicate record: .*<([^<>\s]+@[^<>\s]+)> \(was id ([0-9a-f-]{36})\)\./.exec(n.body);
-    return line && duplicateIds.includes(line[2]!) ? [line[1]!] : [];
+    return line && duplicateIds.includes(line[2]!) ? [line[1]!.trim().toLowerCase()] : [];
   });
-  const addresses = [...records.map((r) => r.email), ...sent.map((r) => r.email), ...merged].map((a) => a.trim().toLowerCase()).filter(Boolean);
+}
+
+/** These addresses, less any a record outside these now holds. */
+async function heldByNobodyElse(addresses: string[], ids: string[]): Promise<string[]> {
+  const all = [...new Set(addresses)];
+  if (all.length === 0) return [];
+  const held = await db
+    .select({ email: sql<string>`lower(trim(${members.email}))` })
+    .from(members)
+    .where(and(isNull(members.deletedAt), notInArray(members.id, ids), inArray(sql`lower(trim(${members.email}))`, all)));
+  const taken = new Set(held.map((h) => h.email));
+  return all.filter((a) => !taken.has(a));
+}
+
+/**
+ * Every address Harbour still holds for these records: the one on each, what
+ * campaigns were sent to, and a merged duplicate's own. An address the person
+ * changed themselves is otherwise held only as a former mailing-list address.
+ */
+async function addressesAndNames(records: ErasedRecord[]): Promise<Theirs> {
+  const ids = records.map((r) => r.id);
+  const sent = await db.selectDistinct({ email: emailRecipients.email }).from(emailRecipients).where(inArray(emailRecipients.memberId, ids));
+  const addresses = [...records.map((r) => r.email), ...sent.map((r) => r.email), ...(await mergedAddresses(records))].map((a) => a.trim().toLowerCase()).filter(Boolean);
   const names = records.flatMap((r) => (r.firstName?.trim() && r.lastName?.trim() ? [plain(`${r.firstName} ${r.lastName}`)] : []));
   return { addresses: [...new Set(addresses)], names: [...new Set(names)] };
 }

@@ -270,6 +270,20 @@ office.
   count, and so are the monthly auto-archive's; somebody's own opt-out, or staff
   archiving one person, goes through at once and does not.
 
+A confirmed change of sign-in email, an edit by staff and a merge also archive
+the old address, but only on evidence that the contact was this person's: a link
+emailed to it was used (not one staff copied), or Harbour itself put it on the
+list for them. It waits until the person's current address is on the list,
+unless their record says no. Harbour leaves it alone without that evidence, and
+for somebody never asked, whose new address it does not add; either way a note
+goes on the person's record while the old address is still subscribed. A mistyped
+address so costs nobody their newsletter. The nightly run archives former
+addresses under the same 50-contact stop as other archives, and a note goes on
+the record if one is still failing after a week. Erasure deletes a former address
+for good only with that evidence and while Mailchimp shows it archived. Any other
+the audience holds is listed for the office: to delete by hand if it is known to
+be theirs and was never archived, and otherwise to check first.
+
 ## 🛑 The webhook NEVER changes a sign-in email
 
 `upemail` (a member changing their address inside Mailchimp) is **recorded as a note

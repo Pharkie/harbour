@@ -233,6 +233,12 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
   let mergedMandates: string[] = [];
   const mandateJobs: string[] = [];
 
+  // The merged record's address is retired like a changed one (mailchimp-sync.ts).
+  const { formerAddressAudience, rememberFormerAddress, archiveFormerAddresses } = await import("./mailchimp-sync.js");
+  // Read inside the transaction, as the addresses then are.
+  let formerAudience: string | null = null;
+  let mergedEmail = merged.email;
+
   await db.transaction(async (tx) => {
     // Read the billing rows inside the merge, after locking them, so a
     // settlement that got there first changes what this merge may discard.
@@ -243,6 +249,14 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
     if (survivorLive && mergedLive) throw new ServiceError("invalid", "Both records hold a current membership. Cancel one of them before merging.");
     if (mergedLive && !mergedLiveAtCheckoutClose) throw new ServiceError("invalid", "The membership changed during the merge. Try again shortly.");
     if (mergedLive && survivor.filingState === "archived") throw new ServiceError("invalid", "Reinstate the archived record before merging a current membership into it.");
+    // Addresses are read after the membership lock, the order every writer takes.
+    const both = await tx.select({ id: members.id, email: members.email }).from(members).where(inArray(members.id, [survivorId, mergedId])).orderBy(members.id).for("update");
+    const keptNow = both.find((m) => m.id === survivorId);
+    const goneNow = both.find((m) => m.id === mergedId);
+    if (keptNow && goneNow) {
+      formerAudience = await formerAddressAudience(goneNow.email, keptNow.email);
+      mergedEmail = goneNow.email;
+    }
     const theirs = await supersededMandateIds(mergedId, null, tx);
     const ours = await supersededMandateIds(survivorId, null, tx);
     mergedMandates = survivorLive ? theirs.filter((id) => !ours.includes(id)) : mergedLive ? ours.filter((id) => !theirs.includes(id)) : [];
@@ -423,7 +437,9 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
       .where(and(eq(members.id, mergedId), isNull(members.deletedAt)))
       .returning({ id: members.id });
     if (soft.length === 0) throw new ServiceError("not_found", "One of the records doesn’t exist (or is already merged).");
+    if (formerAudience) await rememberFormerAddress(tx, formerAudience, survivorId, mergedEmail, mergedId);
   });
+  if (formerAudience) await archiveFormerAddresses(survivorId);
 
   // Durable before the merge committed. Try promptly, but a process exit or a
   // Stripe failure leaves the scheduled sweep to finish the work.

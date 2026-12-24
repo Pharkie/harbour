@@ -128,17 +128,26 @@ export async function setMemberTags(audienceId: string, email: string, tags: { n
  * subscriber — losing the very record we're trying to honour. Archiving stops the
  * mail and keeps the history.
  */
-export async function archiveMember(audienceId: string, email: string): Promise<McOk> {
+export async function archiveMember(audienceId: string, email: string): Promise<McOk & { missing?: boolean }> {
   if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
   const res = await api(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}`, { method: "DELETE" });
   // Already gone / never there is success — archiving is meant to be idempotent.
-  if (res.ok || res.status === 404) return { ok: true };
+  // `missing` is for a caller that must tell that from a wrong audience id.
+  if (res.ok || res.status === 404) return res.ok ? { ok: true } : { ok: true, missing: true };
   // A 405 may mean it is archived already, so ask.
   if (res.status === 405) {
     const contact = await api<{ status?: string }>(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}?fields=status`);
     if (contact.ok && contact.data.status === "archived") return { ok: true };
   }
   return { ok: false, reason: "error", detail: res.detail };
+}
+
+/** A contact's status in the audience, or null when it holds no such contact. */
+export async function contactStatus(audienceId: string, email: string): Promise<McResult<{ status: string | null }>> {
+  if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
+  const res = await api<{ status?: string }>(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}?fields=status`);
+  if (res.ok) return { ok: true, status: res.data.status ?? "unknown" };
+  return res.status === 404 ? { ok: true, status: null } : { ok: false, reason: "error", detail: res.detail };
 }
 
 /**
