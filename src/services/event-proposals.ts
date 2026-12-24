@@ -444,7 +444,7 @@ export async function sendProposalReceipt(proposalId: string, now: Date = new Da
     const kind = `proposal-received:${p.id}`;
     await db.insert(memberCommunications).values({ memberId: recipientMemberId, channel: "email", kind, subject, body: result.ok ? text : WELCOME_UNCONFIRMED, sentBy: "system", externalRef: kind }).onConflictDoNothing();
   }
-  if (refusedByList(result)) await tellStaffOfProposalEmail(subject, `proposal-received:${p.id}`, recipientMemberId, p.guestName || to);
+  if (refusedByList(result)) await tellStaffOfProposalEmail(subject, `proposal-received:${p.id}`, recipientMemberId, p.guestName ?? "", to);
   if (!left && result.reason === "error" && result.detail !== SUPPRESSED_DETAIL) throw new Error(`proposal receipt ${p.id}: ${result.detail ?? "send failed"}`);
   return { key, to, subject, text, html, sent: result.ok, ...(claimUrl ? { claimUrl } : {}) };
 }
@@ -780,8 +780,8 @@ export type DecisionSent = {
 };
 
 /** One the do-not-email list refused, to a proposer: staff are told once. */
-async function tellStaffOfProposalEmail(subject: string, once: string, memberId: string | null, name: string): Promise<void> {
-  await tellStaffMissed("refused", { one: "A proposal email couldn’t be sent", many: "Proposal emails couldn’t be sent" }, [memberId ? { memberId, subject, once } : { memberId: null, name, subject, once }]);
+async function tellStaffOfProposalEmail(subject: string, once: string, memberId: string | null, name: string, email: string): Promise<void> {
+  await tellStaffMissed("refused", { one: "A proposal email couldn’t be sent", many: "Proposal emails couldn’t be sent" }, [memberId ? { memberId, subject, once } : { memberId: null, name, email, subject, once }]);
 }
 
 /**
@@ -829,7 +829,7 @@ export async function sendProposalDecision(proposalId: string, decidedAt: string
   if (left && p.memberId) {
     await db.insert(memberCommunications).values({ memberId: p.memberId, channel: "email", kind, subject, body: result.ok ? text : WELCOME_UNCONFIRMED, sentBy: "system", externalRef: kind }).onConflictDoNothing();
   }
-  if (refusedByList(result)) await tellStaffOfProposalEmail(subject, kind, p.memberId, p.guestName || to);
+  if (refusedByList(result)) await tellStaffOfProposalEmail(subject, kind, p.memberId, p.guestName ?? "", to);
   if (!left && result.reason === "error" && result.detail !== SUPPRESSED_DETAIL) throw new Error(`proposal decision ${p.id}: ${result.detail ?? "send failed"}`);
   return { key, to, subject, text, html, sent: result.ok };
 }

@@ -181,7 +181,7 @@ export async function sendSpeakerNote(actor: Actor, eventId: string, subject: st
   const { subj, text } = cleanNote(subject, body);
   const { recipients: people, missingEmail } = await eventProgramme(ev);
   if (missingEmail.length > 0) throw new ServiceError("invalid", speakerEmailMissing(missingEmail[0]!));
-  const recipients = people.flatMap((p) => (p.email ? [{ id: p.memberId, email: p.email }] : []));
+  const recipients = people.flatMap((p) => (p.email ? [{ id: p.memberId, email: p.email, name: p.name }] : []));
   if (recipients.length === 0) throw new ServiceError("invalid", "Nobody on the programme has an email address.");
 
   const rendered = renderEventMessage(ev, subj, text);

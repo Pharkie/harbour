@@ -13,8 +13,9 @@ import { SUPPRESSED_DETAIL } from "./ses.js";
  *  about, the same on every day it is looked at. */
 export type MissedEmail = { subject: string; once: string } & (
   | { memberId: string }
-  /** Somebody with no record: named as given. */
-  | { memberId: null; name: string }
+  /** Somebody with no record: told apart by their address, which the notice
+   *  never prints, and named as given. */
+  | { memberId: null; name: string; email: string }
 );
 
 /** Whether a send failed because the address is on the do-not-email list, so
@@ -48,7 +49,7 @@ export async function tellStaffMissed(why: keyof typeof WHY, headline: { one: st
   try {
     const fresh: MissedEmail[] = [];
     for (const m of missed) {
-      const who = m.memberId ?? createHash("sha256").update(m.name.trim().toLowerCase()).digest("hex").slice(0, 24);
+      const who = m.memberId ?? createHash("sha256").update(m.email.trim().toLowerCase()).digest("hex").slice(0, 24);
       const key = `${YEARLY_KEY}${wording.key}:${who}:${m.once}`;
       if (!(await consume(key, 1, YEAR_SECONDS))) continue;
       claimed.push(key);
@@ -61,7 +62,7 @@ export async function tellStaffMissed(why: keyof typeof WHY, headline: { one: st
       .from(members)
       .where(inArray(members.id, fresh.flatMap((m) => (m.memberId ? [m.memberId] : []))));
     const names = new Map(rows.map((m) => [m.id, noticeText(nameOf(m))]));
-    const name = (m: MissedEmail) => (m.memberId ? names.get(m.memberId) : noticeText(m.name)) || "a member";
+    const name = (m: MissedEmail) => (m.memberId === null ? noticeText(m.name) || "a guest" : names.get(m.memberId) || "a member");
     const [first] = fresh;
     const what = fresh.length === 1 ? wording.one(first!.subject, name(first!)) : [wording.many, ...fresh.map((m) => `${name(m)}: “${m.subject}”`)].join("\n\n");
     told = await sendStaffNotice({ headline: fresh.length === 1 ? headline.one : headline.many, what, at: new Date() });

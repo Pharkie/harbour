@@ -56,26 +56,24 @@ export async function sendMembershipWelcome(memberId: string | null): Promise<vo
     // and the free-year approval.
     const { welcomeListingLine } = await import("./directory-eligibility.js");
     // A contact who joined online has no password yet, so their button sets one.
-    const { accountPathFor } = await import("./password-reset.js");
-    const account = await accountPathFor(memberId);
-    const ctaUrl = `${baseUrl()}${account.path}`;
-    const opts = { vars: { first_name: m.first, listing: await welcomeListingLine(memberId) }, ctaUrl };
-    const { subject, email } = await resolveSystemEmail("membership-welcome", opts);
-    const result = await sendClaimed(
+    const { accountPathFor, discardPasswordLink } = await import("./password-reset.js");
+    const vars = { first_name: m.first, listing: await welcomeListingLine(memberId) };
+    const { subject } = await resolveSystemEmail("membership-welcome", { vars });
+    await sendClaimed(
       { memberId, kind: "membership-welcome", subject },
       async () => {
-        const sent = await sendSystemEmail("membership-welcome", m.email, opts);
+        // 🛑 THE LINK IS ISSUED ONLY BY WHOEVER HOLDS THE CLAIM: issuing one
+        // ends those before it, the other settlement path's included.
+        const account = await accountPathFor(memberId);
+        const ctaUrl = `${baseUrl()}${account.path}`;
+        const sent = await sendSystemEmail("membership-welcome", m.email, { vars, ctaUrl });
+        if (account.setsPassword && surelyNotSent(sent.result)) await discardPasswordLink(account.path);
         // 🛑 THE KEPT COPY NEVER HOLDS A SET-PASSWORD LINK: the timeline is read
         // by staff, and the link opens the account. It keeps the account's address.
         return { result: sent.result, body: account.setsPassword ? sent.text.replaceAll(ctaUrl, `${baseUrl()}/account`) : sent.text };
       },
       { one: "A membership email couldn’t be sent", many: "Membership emails couldn’t be sent" },
     );
-    // No link issued for an email that never left, or that the other path sent.
-    if (account.setsPassword && (!result || surelyNotSent(result))) {
-      const { discardPasswordLink } = await import("./password-reset.js");
-      await discardPasswordLink(account.path);
-    }
   } catch {
     // Welcome is best-effort; never fail the webhook over it.
   }

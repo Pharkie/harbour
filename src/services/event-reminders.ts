@@ -488,13 +488,12 @@ export async function eventAttendeeRecipients(eventId: string): Promise<{ id: st
 type Headline = { one: string; many: string };
 
 /** The office's notices for one send of an event email: one naming all those
- *  the do-not-email list refused, one all those not confirmed as sent. Somebody
- *  with no record is named by their address. */
+ *  the do-not-email list refused, one all those not confirmed as sent. */
 export function eventNotices(subject: string, once: string, refusedHeadline: Headline = { one: "An event email couldn’t be sent", many: "Event emails couldn’t be sent" }, unconfirmedHeadline: Headline = { one: "An event email is not confirmed as sent", many: "Event emails are not confirmed as sent" }) {
   const missed: Record<"refused" | "unconfirmed", MissedEmail[]> = { refused: [], unconfirmed: [] };
   return {
-    onMissed: (why: "refused" | "unconfirmed", m: { id: string | null; email: string }): void => {
-      missed[why].push(m.id ? { memberId: m.id, subject, once } : { memberId: null, name: m.email, subject, once });
+    onMissed: (why: "refused" | "unconfirmed", m: { id: string | null; email: string; name?: string }): void => {
+      missed[why].push(m.id ? { memberId: m.id, subject, once } : { memberId: null, name: m.name ?? "", email: m.email, subject, once });
     },
     tell: async (): Promise<void> => {
       await tellStaffMissed("refused", refusedHeadline, missed.refused);

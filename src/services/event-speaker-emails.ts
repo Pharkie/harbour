@@ -121,7 +121,7 @@ async function sendKind(ev: EventEmailContext, kind: Kind, extra: Record<string,
     let unconfirmed = false;
     notices ??= eventNotices(subject, `event-speaker-${kind}:${ev.id}`);
     const sent = await deliverEventEmail({
-      recipients: [{ id: p.id, email: p.email }],
+      recipients: [{ id: p.id, email: p.email, name: `${p.firstName} ${p.lastName}`.trim() }],
       subject,
       render: () => email,
       kind: kind === "briefing" ? "event-speaker-briefing" : "event-speaker-day-before",
