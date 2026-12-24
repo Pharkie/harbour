@@ -30,6 +30,7 @@ import {
   journalIssues,
   memberAffiliations,
   memberCommunications,
+  mailchimpFormerAddresses,
   memberEmailPrefs,
   memberNotes,
   members,
@@ -195,7 +196,7 @@ export async function memberRecord(memberId: string) {
 
   const fromTier = alias(membershipTiers, "from_tier");
   const toTier = alias(membershipTiers, "to_tier");
-  const [locations, categoryOptOuts, campaignDeliveries, periods, tierChanges, committeeRows, affiliationRows, issueEditorRows, certRows, organised, reviewerRows, submissions, enquiries, listingDays, equalityAsks, onboarding, renewalChecks, eventRoles] = await Promise.all([
+  const [locations, categoryOptOuts, campaignDeliveries, periods, tierChanges, committeeRows, affiliationRows, issueEditorRows, certRows, organised, reviewerRows, submissions, enquiries, listingDays, equalityAsks, onboarding, renewalChecks, eventRoles, formerAddresses] = await Promise.all([
     db
       // accessFeatures rides with the address it describes: a step-free
       // entrance is a fact about one practice, and an export that dropped it
@@ -321,6 +322,7 @@ export async function memberRecord(memberId: string) {
       .innerJoin(events, eq(events.id, eventPeople.eventId))
       .where(eq(eventPeople.memberId, memberId))
       .orderBy(desc(events.startsAt)),
+    db.select({ email: mailchimpFormerAddresses.email, recordedAt: mailchimpFormerAddresses.createdAt }).from(mailchimpFormerAddresses).where(eq(mailchimpFormerAddresses.memberId, memberId)).orderBy(mailchimpFormerAddresses.createdAt),
   ]);
 
   // Their conference proposals, each with every answer as it was given.
@@ -543,6 +545,8 @@ export async function memberRecord(memberId: string) {
     // Uploaded files appear by name, like every other attachment here.
     proposals,
     cpdCertificates: certRows.map((c) => ({ ...c, issuedAt: iso(c.issuedAt) })),
+    // Former only: the current address is under `person`.
+    formerMailingListAddresses: formerAddresses.filter((f) => f.email !== person.email.trim().toLowerCase()).map((f) => ({ ...f, recordedAt: iso(f.recordedAt) })),
     officeNotes: notes.map((n) => ({ body: n.body, author: n.author, createdAt: iso(n.createdAt) })),
     communications: comms.map((c) => ({ channel: c.channel, kind: c.kind, subject: c.subject, body: c.body, sentAt: iso(c.sentAt) })),
     campaignEmails: campaignDeliveries.map((d) => ({ ...d, sentAt: iso(d.sentAt), clickedAt: iso(d.clickedAt), convertedAt: iso(d.convertedAt) })),

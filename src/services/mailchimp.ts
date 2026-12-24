@@ -142,6 +142,14 @@ export async function archiveMember(audienceId: string, email: string): Promise<
   return { ok: false, reason: "error", detail: res.detail };
 }
 
+/** A contact's status in the audience, or null when it holds no such contact. */
+export async function contactStatus(audienceId: string, email: string): Promise<McResult<{ status: string | null }>> {
+  if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
+  const res = await api<{ status?: string }>(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}?fields=status`);
+  if (res.ok) return { ok: true, status: res.data.status ?? "unknown" };
+  return res.status === 404 ? { ok: true, status: null } : { ok: false, reason: "error", detail: res.detail };
+}
+
 /**
  * Permanently delete a contact (Mailchimp's delete-permanent action), for
  * erasure: archiving keeps name, email and activity for good. Already gone

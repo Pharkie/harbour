@@ -96,11 +96,11 @@ export async function hasSignedIn(memberId: string): Promise<boolean> {
  * What each column the merge moves or regroups (services/member-links.ts)
  * means for whether a record is in use. A row in any of them is use, named
  * by its `label`, except where `unless` says the row is nobody's use: a
- * pending join, a payment at £0 or refunded. "counted" is a statistic only
+ * pending join, a payment at £0 or refunded, the address the record holds now. "counted" is a statistic only
  * (an email sent, a preference, an imported message): no use.
  * tests/unit/merge-away.test.ts fails on a moved column missing here.
  */
-export type AwayRule = { label: string; unless?: "pending" | "unpaid" } | "counted";
+export type AwayRule = { label: string; unless?: "pending" | "unpaid" | "current" } | "counted";
 const STAFF_WORK: AwayRule = { label: "has done staff work in Harbour" };
 export const MERGE_AWAY: Record<string, AwayRule> = {
   "contributions.member_id": { label: "holds a payment", unless: "unpaid" },
@@ -119,7 +119,7 @@ export const MERGE_AWAY: Record<string, AwayRule> = {
   "event_waiting_list.member_id": { label: "is waiting for an event place" },
   "cpd_certificate_numbers.member_id": { label: "holds a CPD certificate" },
   "member_notes.member_id": { label: "has staff notes" },
-  "mailchimp_former_addresses.member_id": { label: "has a former email address recorded" },
+  "mailchimp_former_addresses.member_id": { label: "has a former email address recorded", unless: "current" },
   "member_communications.member_id": "counted",
   "email_recipients.member_id": "counted",
   "member_email_prefs.member_id": "counted",
@@ -185,7 +185,8 @@ async function inUse(memberId: string): Promise<string | null> {
       const rule = MERGE_AWAY[ref] ?? { label: `is in use: ${splitRef(ref)[0].replace(/_/g, " ")}` };
       if (rule === "counted") return null;
       const [table, column] = splitRef(ref);
-      const unless = rule.unless === "pending" ? sql` and status <> 'pending'` : rule.unless === "unpaid" ? sql` and amount_pennies > 0 and status <> 'refunded'` : sql``;
+      const unless = rule.unless === "pending" ? sql` and status <> 'pending'` : rule.unless === "unpaid" ? sql` and amount_pennies > 0 and status <> 'refunded'`
+        : rule.unless === "current" ? sql` and email not in (select lower(trim(h.email)) from members h where h.id = ${memberId})` : sql``;
       const rows = await db.execute(sql`select 1 from ${sql.raw(`"${table}"`)} where ${sql.raw(`"${column}"`)} = ${memberId}${unless} limit 1`);
       return rows.length > 0 ? rule.label : null;
     }),

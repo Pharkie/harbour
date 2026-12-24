@@ -32,6 +32,7 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
   const viaKey = { ...admin, viaKey: { id: "k", name: "Claude", grants: { "person.basic": "edit", "person.contact": "read" } as never } };
   const OLD = "jane.hollis@example.org";
   const NEW = "jane@newmail.example";
+  const TYPO = "john.smith@example.org";
 
   beforeAll(async () => {
     db = await getTestDb();
@@ -43,71 +44,168 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     await resetDb();
   });
 
-  const archived = vi.fn(async (_url: string, _opts: RequestInit) => new Response(null, { status: 204 }));
+  // A stand-in for the audience: who is on it, and every request made.
+  const contacts = new Map<string, string>();
+  let calls: string[] = [];
+  let down: string[] = [];
+  let audienceThere = true;
+  const hash = (email: string) => createHash("md5").update(email).digest("hex");
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+  const mailchimp = async (url: string, opts: RequestInit = {}): Promise<Response> => {
+    const method = opts.method ?? "GET";
+    const path = new URL(url).pathname.replace("/3.0/lists", "");
+    const [, audience, , id, action] = path.split("/");
+    const email = [...contacts.keys()].find((e) => hash(e) === id);
+    calls.push(`${method} ${email ?? id ?? audience ?? "lists"}${action ? ` ${action === "actions" ? "delete-permanent" : action}` : ""}`);
+    if (down.includes(method)) return new Response("down", { status: 503 });
+    if (!audience) return json({ lists: [{ stats: { member_count: contacts.size, unsubscribe_count: 0 } }], total_items: 1 });
+    if (!audienceThere) return json({}, 404);
+    if (!path.includes("/members")) return json({ name: "Office", stats: {} });
+    if (!id) return json({ members: [...contacts].map(([email_address, status]) => ({ email_address, status })), total_items: contacts.size });
+    if (action === "tags") return new Response(null, { status: 204 });
+    if (method === "PUT") {
+      const sentBody = JSON.parse(String(opts.body)) as { email_address: string };
+      if (!contacts.has(sentBody.email_address)) contacts.set(sentBody.email_address, "subscribed");
+      return json({});
+    }
+    if (!email) return json({}, 404);
+    if (method === "GET") return json({ status: contacts.get(email) });
+    if (method === "DELETE") contacts.set(email, "archived");
+    if (action === "actions") contacts.delete(email);
+    return new Response(null, { status: 204 });
+  };
+
+  const sync = async () => (await import("../../src/services/mailchimp-sync.js")).syncMailchimpAudience();
+  /** The nightly run, this many days on. */
+  const night = async (days = 0) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + days * 24 * 60 * 60 * 1000);
+    try {
+      return await sync();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+  const archives = () => calls.filter((c) => c.startsWith("DELETE "));
+  const erasures = () => calls.filter((c) => c.endsWith("delete-permanent")).map((c) => c.split(" ")[1]).sort();
   const notes = async () => db.select().from(schema.memberNotes).where(eq(schema.memberNotes.memberId, memberId));
   const rows = () => db.select().from(schema.mailchimpFormerAddresses);
-  const pending = async () => (await rows()).filter((r) => r.archivedFrom === null);
-  const night = async (days: number) => (await import("../../src/services/mailchimp-sync.js")).archiveFormerAddresses(undefined, new Date(Date.now() + days * 24 * 60 * 60 * 1000));
-  const change = () => members.updateMember(admin, memberId, { email: NEW });
-  const expectedUrl = `https://us17.api.mailchimp.com/3.0/lists/office/members/${createHash("md5").update(OLD).digest("hex")}`;
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-  });
-
-  beforeEach(async () => {
-    archived.mockClear();
-    vi.stubEnv("HARBOUR_ENV", "test");
-    vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
-    vi.stubGlobal("fetch", archived);
-    await resetDb();
-    sent.length = 0;
-    await db.insert(schema.members).values({ id: admin.id, email: "office@example.org", firstName: "Office", lastName: "Admin", fullName: "Office Admin" });
-    const [m] = await db.insert(schema.members).values({ email: OLD, firstName: "Jane", lastName: "Hollis", fullName: "Jane Hollis" }).returning();
-    memberId = m!.id;
-    await db.insert(schema.extensionSettings).values({ key: "mailchimp", enabled: true, settings: { audienceId: "office" }, updatedBy: admin.id });
-  });
-
-  it("archives only a committed change by staff, never a case change or rejected edit", async () => {
-    await members.updateMember(admin, memberId, { email: OLD.toUpperCase() });
-    await expect(members.updateMember(admin, memberId, { email: "office@example.org" })).rejects.toThrow();
-    expect(archived).not.toHaveBeenCalled();
-    await members.updateMember(admin, memberId, { email: NEW });
-    expect(archived).toHaveBeenCalledExactlyOnceWith(expectedUrl, expect.objectContaining({ method: "DELETE" }));
-    expect(await notes()).toEqual([]);
-  });
-
-  it("archives once on confirmation, never on request or link replay", async () => {
+  /** Former addresses not yet dealt with. */
+  const pending = async () => {
+    const held = new Set((await db.select({ email: schema.members.email }).from(schema.members)).map((m) => m.email));
+    return (await rows()).filter((r) => r.archivedFrom === null && !held.has(r.email)).map((r) => r.email);
+  };
+  const change = (email = NEW, id = memberId) => members.updateMember(admin, id, { email });
+  /** A link emailed to their address was used. */
+  const prove = async (id: string) => {
+    await db.insert(schema.auditLog).values({ actorLabel: "them", action: "auth.password_set", subjectId: id, detail: { via: "reset-link" } });
+  };
+  const add = async (values: Partial<typeof schema.members.$inferInsert>) => (await db.insert(schema.members).values({ email: NEW, firstName: "Jane", lastName: "Hollis", fullName: "Jane Hollis", ...values }).returning())[0]!;
+  const merge = async (keep: string, gone: string) => (await import("../../src/services/member-merge.js")).mergeMembers(admin, keep, gone);
+  const erase = async (id = memberId) => expect(await (await import("../../src/services/member-erase.js")).eraseMember(admin, id, "Jane Hollis")).toMatchObject({ ok: true });
+  const confirmLink = async () => {
     const { requestEmailChange, confirmEmailChange } = await import("../../src/services/email-change.js");
     await db.update(schema.members).set({ emailVerifiedAt: new Date() }).where(eq(schema.members.id, memberId));
     const request = await requestEmailChange(memberId, NEW);
     if (!request.ok) throw new Error("arrange");
     const token = request.path.split("/").pop()!;
-    expect(archived).not.toHaveBeenCalled();
-    const actor = { id: memberId, role: "member" as const };
-    expect(await confirmEmailChange(actor, token)).toMatchObject({ state: "changed" });
-    await confirmEmailChange(actor, token);
-    expect(archived).toHaveBeenCalledExactlyOnceWith(expectedUrl, expect.objectContaining({ method: "DELETE" }));
+    return () => confirmEmailChange({ id: memberId, role: "member" }, token);
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  beforeEach(async () => {
+    calls = [];
+    down = [];
+    audienceThere = true;
+    contacts.clear();
+    contacts.set(OLD, "subscribed").set(NEW, "subscribed");
+    vi.stubEnv("HARBOUR_ENV", "test");
+    vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
+    vi.stubGlobal("fetch", mailchimp);
+    await resetDb();
+    sent.length = 0;
+    await db.insert(schema.members).values({ id: admin.id, email: "office@example.org", firstName: "Office", lastName: "Admin", fullName: "Office Admin" });
+    memberId = (await add({ email: OLD, marketingOptIn: true })).id;
+    await prove(memberId);
+    await db.insert(schema.extensionSettings).values({ key: "mailchimp", enabled: true, settings: { audienceId: "office" }, updatedBy: admin.id });
+  });
+
+  it("archives only a committed change, never a case change or rejected edit", async () => {
+    await change(OLD.toUpperCase());
+    await expect(change("office@example.org")).rejects.toThrow();
+    expect(calls).toEqual([]);
+    await change();
+    expect(archives()).toEqual([`DELETE ${OLD}`]);
     expect(await notes()).toEqual([]);
   });
 
-  it("archives a merged record's address, keeping the survivor's", async () => {
-    const { mergeMembers } = await import("../../src/services/member-merge.js");
-    const [keep] = await db.insert(schema.members).values({ email: NEW, firstName: "Jane", lastName: "Hollis", fullName: "Jane Hollis" }).returning();
-    await mergeMembers(admin, keep!.id, memberId);
-    expect(archived).toHaveBeenCalledExactlyOnceWith(expectedUrl, expect.objectContaining({ method: "DELETE" }));
-    expect(await pending()).toEqual([]);
+  it("archives once on confirmation, never on request or link replay", async () => {
+    const confirm = await confirmLink();
+    expect(archives()).toEqual([]);
+    expect(await confirm()).toMatchObject({ state: "changed" });
+    await confirm();
+    expect(archives()).toEqual([`DELETE ${OLD}`]);
   });
 
-  it.each([
-    ["the audience answers", 200, 0],
-    ["the audience is not there", 404, 1],
-  ])("takes a contact Mailchimp does not hold as done only if %s", async (_name, status, waiting) => {
-    archived.mockImplementation(async (_url, opts) => new Response("{}", { status: opts.method === "DELETE" ? 404 : status }));
+  it("leaves a mistyped address alone, at the correction and at erasure", async () => {
+    contacts.delete(NEW);
+    contacts.set(TYPO, "subscribed");
+    await change(TYPO);
+    calls = [];
+    await change(OLD);
+    await night();
+    expect(archives()).toEqual([]);
+    expect(await notes()).toMatchObject([{ author: "Mailchimp", body: expect.stringContaining(`${TYPO} is still on the Mailchimp list`) }]);
+    await erase();
+    expect(erasures()).toEqual([OLD]);
+    expect(contacts.get(TYPO)).toBe("subscribed");
+  });
+
+  it("archives an address Harbour itself put on the list for them", async () => {
+    await db.delete(schema.auditLog);
+    contacts.clear();
+    await night();
+    expect(contacts.get(OLD)).toBe("subscribed");
     await change();
-    expect(await pending()).toHaveLength(waiting);
-    archived.mockImplementation(async () => new Response(null, { status: 204 }));
+    await night();
+    expect(archives()).toEqual([`DELETE ${OLD}`]);
+    expect(await notes()).toEqual([]);
+  });
+
+  it("does not take a link used before staff changed the address as proof of the new one", async () => {
+    contacts.set(TYPO, "subscribed");
+    await change(TYPO);
+    calls = [];
+    await change();
+    expect(archives()).toEqual([]);
+  });
+
+  it("never archives the old address before the new one is on the list", async () => {
+    contacts.delete(NEW);
+    down = ["PUT"];
+    await change();
+    await night();
+    expect(archives()).toEqual([]);
+    down = [];
+    await night();
+    expect(archives()).toEqual([`DELETE ${OLD}`]);
+  });
+
+  it("stops the night before archiving more than 50 former addresses, and says so", async () => {
+    for (let i = 0; i < 51; i++) {
+      contacts.set(`gone${i}@example.org`, "subscribed");
+      await db.insert(schema.mailchimpFormerAddresses).values({ memberId, audienceId: "office", email: `gone${i}@example.org`, theirs: true });
+    }
+    await night();
+    expect(archives()).toEqual([]);
+    const [settings] = await db.select().from(schema.extensionSettings);
+    expect(settings!.lastError).toContain("would archive 51");
   });
 
   // A record on the list, merged into one that has said yes, no, or nothing.
@@ -115,124 +213,147 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     ["said yes", { marketingOptIn: true }, 1],
     ["said no", { marketingOptIn: false, unsubscribedAt: new Date() }, 1],
     ["never been asked", { marketingOptIn: false }, 0],
-  ])("merging into a record that has %s", async (_name, kept, calls) => {
-    const { mergeMembers } = await import("../../src/services/member-merge.js");
-    const [keep] = await db.insert(schema.members).values({ email: NEW, firstName: "Jane", lastName: "Hollis", fullName: "Jane Hollis", ...kept }).returning();
-    await mergeMembers(admin, keep!.id, memberId);
-    expect(archived.mock.calls.filter(([url]) => url === expectedUrl)).toHaveLength(calls);
-    expect(await rows()).toHaveLength(calls);
+  ])("merging into a record that has %s", async (_name, kept, archivedNow) => {
+    if (!("marketingOptInAt" in kept) && archivedNow === 0) contacts.delete(NEW);
+    const keep = await add(kept);
+    await merge(keep.id, memberId);
+    expect(archives()).toHaveLength(archivedNow);
+  });
+
+  it.each(["no", "yes"])("after a merge into a record never asked, their later %s retires the old address", async (answer) => {
+    contacts.delete(NEW);
+    const keep = await add({ marketingOptIn: false });
+    await merge(keep.id, memberId);
+    await night();
+    expect(archives()).toEqual([]);
+    const said = answer === "yes" ? { marketingOptIn: true } : { marketingOptIn: false, unsubscribedAt: new Date() };
+    await db.update(schema.members).set(said).where(eq(schema.members.id, keep.id));
+    await night();
+    expect(archives()).toContain(`DELETE ${OLD}`);
   });
 
   it("moves addresses still waiting with a merged record, and tries them for the record kept", async () => {
-    archived.mockImplementation(async () => new Response("down", { status: 503 }));
+    down = ["DELETE"];
     await change();
-    const { mergeMembers } = await import("../../src/services/member-merge.js");
-    const [keep] = await db.insert(schema.members).values({ email: "jane@third.example", firstName: "Jane", lastName: "Hollis", fullName: "Jane Hollis" }).returning();
-    await mergeMembers(admin, keep!.id, memberId);
-    expect((await pending()).map((r) => [r.email, r.memberId]).sort()).toEqual([[OLD, keep!.id], [NEW, keep!.id]].sort());
-    archived.mockImplementation(async () => new Response(null, { status: 204 }));
-    await night(1);
-    expect(await pending()).toEqual([]);
-  });
-
-  it("leaves an address changed back to while it was waiting", async () => {
-    archived.mockImplementation(async () => new Response("down", { status: 503 }));
-    await change();
-    await members.updateMember(admin, memberId, { email: OLD });
-    archived.mockReset();
-    archived.mockImplementation(async () => new Response(null, { status: 204 }));
-    await night(1);
-    expect(archived.mock.calls.map(([url]) => url)).not.toContain(expectedUrl);
-    expect((await rows()).map((r) => r.email)).toEqual([NEW]);
+    await prove(memberId);
+    const keep = await add({ email: "jane@third.example", marketingOptIn: true });
+    await merge(keep.id, memberId);
+    expect((await rows()).map((r) => r.memberId)).toEqual([keep.id, keep.id]);
+    down = [];
+    await night();
+    expect(contacts.get(OLD)).toBe("archived");
+    expect(contacts.get(NEW)).toBe("archived");
   });
 
   it.each([
-    ["nobody else holds", false, true],
-    ["another person holds", true, false],
-  ])("erasing after an archived change deletes the former address %s", async (_name, taken, deleted) => {
+    ["the audience answers", true, 0],
+    ["the audience is not there", false, 1],
+  ])("takes a contact Mailchimp does not hold as done only if %s", async (_name, there, waiting) => {
+    contacts.delete(OLD);
+    await db.update(schema.members).set({ marketingOptIn: false, unsubscribedAt: new Date() }).where(eq(schema.members.id, memberId));
+    audienceThere = there;
     await change();
-    expect(await pending()).toEqual([]);
-    if (taken) await db.insert(schema.members).values({ email: OLD, firstName: "New", lastName: "Holder" });
-    archived.mockClear();
-    const { eraseMember } = await import("../../src/services/member-erase.js");
-    expect(await eraseMember(admin, memberId, "Jane Hollis")).toMatchObject({ ok: true });
-    expect(archived.mock.calls.map(([url]) => url).includes(`${expectedUrl}/actions/delete-permanent`)).toBe(deleted);
+    expect(await pending()).toHaveLength(waiting);
+  });
+
+  it("keeps trying each night, and says nothing when the third works", async () => {
+    down = ["DELETE"];
+    await members.updateMember(viaKey, memberId, { email: NEW });
+    await night(1);
+    await night(2);
+    expect(await pending()).toEqual([OLD]);
+    down = [];
+    await night(3);
+    expect(archives()).toHaveLength(4);
+    expect([await pending(), await notes()]).toEqual([[], []]);
+    expect(sent.filter((s) => s.to === OLD)).toHaveLength(1);
+  });
+
+  it("writes one note after a week of failures, and takes it away once it works", async () => {
+    down = ["DELETE"];
+    await change();
+    await night(6);
+    expect(await notes()).toEqual([]);
+    await night(8);
+    await night(9);
+    expect(await notes()).toMatchObject([{ author: "Mailchimp", body: expect.stringContaining(OLD) }]);
+    down = [];
+    await night(10);
+    expect([await pending(), await notes()]).toEqual([[], []]);
+  });
+
+  it("leaves an address somebody else has taken meanwhile", async () => {
+    down = ["DELETE"];
+    await change();
+    await add({ email: OLD, marketingOptIn: true, firstName: "New", lastName: "Holder" });
+    down = [];
+    calls = [];
+    await night(8);
+    expect(archives()).toEqual([]);
+    expect([await pending(), await notes()]).toEqual([[], []]);
+  });
+
+  it("leaves an address changed back to while it was waiting", async () => {
+    contacts.delete(NEW);
+    down = ["DELETE"];
+    await change();
+    await change(OLD);
+    down = [];
+    calls = [];
+    await night(1);
+    expect(archives()).not.toContain(`DELETE ${OLD}`);
+    expect(await notes()).toEqual([]);
+  });
+
+  it.each([
+    ["is still archived", null, true],
+    ["somebody has joined with again", "subscribed", false],
+  ])("erasing after a change deletes a former address that %s", async (_name, rejoined, deleted) => {
+    await change();
+    if (rejoined) contacts.set(OLD, rejoined);
+    calls = [];
+    await erase();
+    expect(erasures()).toEqual(deleted ? [NEW, OLD].sort() : [NEW]);
     expect(await rows()).toEqual([]);
+  });
+
+  it("erasing leaves a former address another person holds", async () => {
+    await change();
+    await add({ email: OLD, firstName: "New", lastName: "Holder" });
+    calls = [];
+    await erase();
+    expect(erasures()).toEqual([NEW]);
+  });
+
+  it("puts former addresses in the person's export", async () => {
+    await change();
+    const { exportMemberRecord } = await import("../../src/services/member-export.js");
+    const data = JSON.parse((await exportMemberRecord(admin, memberId))!.json) as { formerMailingListAddresses: { email: string }[] };
+    expect(data.formerMailingListAddresses.map((f) => f.email)).toEqual([OLD]);
+  });
+
+  it("lets an agent merge away a record with only its own address listed, not one with a former address", async () => {
+    const { assertMerge } = await import("../../src/services/agent-people-changes.js");
+    const keep = await add({ email: "jane@third.example" });
+    await db.delete(schema.auditLog);
+    const ask = () => assertMerge(admin, memberId, { keep_id: keep.id });
+    await db.insert(schema.mailchimpFormerAddresses).values({ memberId, audienceId: "office", email: OLD, theirs: true });
+    await expect(ask()).resolves.toBeTruthy();
+    await db.update(schema.members).set({ email: NEW }).where(eq(schema.members.id, memberId));
+    await expect(ask()).rejects.toThrow("has a former email address recorded");
   });
 
   // The address moving between the read and the write refuses the change.
   it.each(["staff edit", "confirmation link"])("records nothing when the address moved under a %s", async (how) => {
     const mailingList = await import("../../src/services/mailchimp-sync.js");
-    const moveIt = () =>
-      vi.spyOn(mailingList, "formerAddressAudience").mockImplementationOnce(async () => {
-        await db.update(schema.members).set({ email: "moved@example.org" }).where(eq(schema.members.id, memberId));
-        return "office";
-      });
-    if (how === "staff edit") {
-      moveIt();
-      await expect(change()).rejects.toThrow("The sign-in email changed");
-    } else {
-      const { requestEmailChange, confirmEmailChange } = await import("../../src/services/email-change.js");
-      await db.update(schema.members).set({ emailVerifiedAt: new Date() }).where(eq(schema.members.id, memberId));
-      const request = await requestEmailChange(memberId, NEW);
-      if (!request.ok) throw new Error("arrange");
-      moveIt();
-      expect(await confirmEmailChange({ id: memberId, role: "member" }, request.path.split("/").pop()!)).toEqual({ state: "invalid" });
-    }
-    vi.restoreAllMocks();
+    const confirm = how === "staff edit" ? null : await confirmLink();
+    vi.spyOn(mailingList, "formerAddressAudience").mockImplementationOnce(async () => {
+      await db.update(schema.members).set({ email: "moved@example.org" }).where(eq(schema.members.id, memberId));
+      return "office";
+    });
+    if (!confirm) await expect(change()).rejects.toThrow("The sign-in email changed");
+    else expect(await confirm()).toEqual({ state: "invalid" });
     expect(await rows()).toEqual([]);
-    const [m] = await db.select().from(schema.members).where(eq(schema.members.id, memberId));
-    expect(m!.email).toBe("moved@example.org");
-  });
-
-  it("keeps trying each night, and says nothing when the third works", async () => {
-    archived.mockResolvedValueOnce(new Response("down", { status: 503 }));
-    await members.updateMember(viaKey, memberId, { email: NEW });
-    archived.mockResolvedValueOnce(new Response("down", { status: 503 }));
-    await night(1);
-    archived.mockRejectedValueOnce(new Error("timed out"));
-    await night(2);
-    expect(await pending()).toHaveLength(1);
-    await night(3);
-    expect(archived).toHaveBeenCalledTimes(4);
-    expect([await pending(), await notes()]).toEqual([[], []]);
-    expect(sent.map((s) => s.to)).toEqual([OLD]);
-  });
-
-  it("writes one note after a week of failures, and takes it away once it works", async () => {
-    archived.mockImplementation(async () => new Response("down", { status: 503 }));
-    await change();
-    await night(6);
-    expect(await notes()).toEqual([]);
-    await night(7);
-    await night(8);
-    expect(await notes()).toMatchObject([{ author: "Mailchimp", body: expect.stringContaining(OLD) }]);
-    archived.mockImplementation(async () => new Response(null, { status: 204 }));
-    await night(9);
-    expect([await pending(), await notes()]).toEqual([[], []]);
-  });
-
-  it("leaves an address somebody else has taken meanwhile", async () => {
-    archived.mockResolvedValueOnce(new Response("down", { status: 503 }));
-    await change();
-    await db.insert(schema.members).values({ email: OLD, firstName: "New", lastName: "Holder" });
-    archived.mockClear();
-    await night(8);
-    expect(archived).not.toHaveBeenCalled();
-    expect([await pending(), await notes()]).toEqual([[], []]);
-  });
-
-  it("deletes the former address with a person erased meanwhile, and queues nothing more", async () => {
-    archived.mockResolvedValueOnce(new Response("down", { status: 503 }));
-    await change();
-    archived.mockClear();
-    const { eraseMember } = await import("../../src/services/member-erase.js");
-    expect(await eraseMember(admin, memberId, "Jane Hollis")).toMatchObject({ ok: true });
-    expect(archived.mock.calls.map(([url]) => url)).toContain(`${expectedUrl}/actions/delete-permanent`);
-    archived.mockClear();
-    await night(8);
-    expect(archived).not.toHaveBeenCalled();
-    expect(await pending()).toEqual([]);
   });
 
   it.each(["off", "not set up"])("records a change while Mailchimp is %s, and archives it once on", async (how) => {
@@ -240,39 +361,25 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     else vi.stubEnv("MAILCHIMP_API_KEY", "");
     await change();
     await night(8);
-    expect(archived).not.toHaveBeenCalled();
-    expect([(await pending()).length, await notes()]).toEqual([1, []]);
+    expect(calls).toEqual([]);
+    expect([await pending(), await notes()]).toEqual([[OLD], []]);
     await db.update(schema.extensionSettings).set({ enabled: true });
     vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
     await night(9);
-    expect(archived).toHaveBeenCalledExactlyOnceWith(expectedUrl, expect.objectContaining({ method: "DELETE" }));
+    expect(archives()).toEqual([`DELETE ${OLD}`]);
   });
 
   it("records nothing with no audience ever set", async () => {
     await db.update(schema.extensionSettings).set({ settings: {} });
     await change();
-    expect([await rows(), archived.mock.calls]).toEqual([[], []]);
-  });
-
-  it("waits, saying nothing, while Mailchimp is off, and tries again once it is on", async () => {
-    archived.mockResolvedValueOnce(new Response("down", { status: 503 }));
-    await change();
-    archived.mockClear();
-    await db.update(schema.extensionSettings).set({ enabled: false });
-    await night(8);
-    expect(archived).not.toHaveBeenCalled();
-    expect(await notes()).toEqual([]);
-    await db.update(schema.extensionSettings).set({ enabled: true });
-    await night(9);
-    expect(archived).toHaveBeenCalledExactlyOnceWith(expectedUrl, expect.objectContaining({ method: "DELETE" }));
-    expect(await pending()).toEqual([]);
+    expect([await rows(), calls]).toEqual([[], []]);
   });
 
   it("leaves the live audience alone outside production", async () => {
     const { LIVE_AUDIENCE_ID } = await import("../../src/services/mailchimp-sync.js");
     await db.update(schema.extensionSettings).set({ settings: { audienceId: LIVE_AUDIENCE_ID } });
     await change();
-    expect(archived).not.toHaveBeenCalled();
-    expect([(await pending()).length, await notes()]).toEqual([1, []]);
+    expect(calls).toEqual([]);
+    expect(await pending()).toEqual([OLD]);
   });
 });

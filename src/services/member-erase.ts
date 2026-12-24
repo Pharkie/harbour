@@ -449,12 +449,15 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // anyway. A failure does not stop the erase (no retry queue): it is recorded
   // below and told to the office, who remove the contact by hand.
   const { deleteFromMailchimpForErasure, formerAddressesOf } = await import("./mailchimp-sync.js");
-  // The earlier addresses recorded as theirs too: each they changed from, and a
-  // merged duplicate's own. Not what campaigns were sent to, which can hold an
-  // address once mistyped onto the record. The delete is permanent, so one
-  // somebody else now holds is left.
-  const earlier = await heldByNobodyElse([...(await formerAddressesOf(recordIds)), ...(await mergedAddresses(records))], recordIds);
-  const { byHand: mailchimpByHand } = await deleteFromMailchimpForErasure([...records.map((r) => r.email).filter((e) => !e.endsWith("@deleted.invalid")), ...earlier]);
+  // Former addresses recorded as their own too: not what campaigns were sent to,
+  // which can hold an address once mistyped onto the record, and never one
+  // somebody else now holds, because the delete is permanent.
+  const former = await formerAddressesOf(recordIds);
+  const free = new Set(await heldByNobodyElse(former.map((f) => f.email), recordIds));
+  const { byHand: mailchimpByHand } = await deleteFromMailchimpForErasure(
+    records.map((r) => r.email).filter((e) => !e.endsWith("@deleted.invalid")),
+    former.filter((f) => free.has(f.email)),
+  );
 
   // Rows with nobody attached are found by address, so the addresses are read
   // now, while the rows that hold the earlier ones are still there.

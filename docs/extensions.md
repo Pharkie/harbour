@@ -270,14 +270,16 @@ office.
   count, and so are the monthly auto-archive's; somebody's own opt-out, or staff
   archiving one person, goes through at once and does not.
 
-A confirmed change of sign-in email, or an edit by staff, also archives the
-former address: at once, then every night until Mailchimp confirms. Merging two
-records does the same with the merged record's address, unless that one was
-subscribed and the record kept has no answer. A note goes on the person's record
-only if it is still failing after a week, and is removed when a later try works.
-The address is recorded whenever an audience id is set, and Mailchimp is called
-only while the add-on is on; erasure deletes it there for good. An address
-somebody else holds by then is left alone.
+A confirmed change of sign-in email, an edit by staff and a merge also archive
+the old address, but only on evidence that the contact was this person's: a link
+emailed to it was used, or Harbour itself put it on the list for them. Otherwise
+it is left alone, with a note on the person's record if it is still subscribed,
+so a mistyped address costs nobody their newsletter. It waits until the person's
+current address is on the list, unless their record says no. The nightly run
+archives former addresses under the same 50-contact stop as other archives, and
+a note goes on the record if one is still failing after a week. Erasure deletes
+a former address for good only while Mailchimp shows it archived; one never
+archived is left for the office to remove by hand.
 
 ## 🛑 The webhook NEVER changes a sign-in email
 

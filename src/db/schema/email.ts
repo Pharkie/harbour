@@ -128,11 +128,12 @@ export const emailSuppressions = pgTable("email_suppressions", {
 });
 
 /**
- * A sign-in email somebody no longer uses (services/mailchimp-sync.ts), kept so
- * that erasure can still reach it in the mailing list. `archivedFrom` is the
- * audience that confirmed it archived; until it names the current one, it is
- * tried at the change and every night. `noteId` is the office note written when
- * it has failed for a week since `firstFailedAt`.
+ * An address the mailing list may hold for a person besides what their record
+ * says now (services/mailchimp-sync.ts): a sign-in email they no longer use, or
+ * one Harbour itself put on the list, which becomes that when it changes.
+ * `theirs` is the evidence that the contact is this person's; without it
+ * Harbour leaves the contact alone. `archivedFrom` is the audience it has been
+ * dealt with in. `noteId` is the office note written about it.
  */
 export const mailchimpFormerAddresses = pgTable(
   "mailchimp_former_addresses",
@@ -147,6 +148,7 @@ export const mailchimpFormerAddresses = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     archivedFrom: text("archived_from"),
     firstFailedAt: timestamp("first_failed_at", { withTimezone: true }),
+    theirs: boolean("theirs").notNull().default(false),
   },
   (t) => [unique("mailchimp_former_addresses_audience_email").on(t.audienceId, t.email)],
 );

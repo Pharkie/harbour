@@ -54,8 +54,8 @@ export const MEMBER_LINKS: Record<string, MemberLink> = {
   // keeps the survivor's access.
   "event_recording_tickets.member_id": own("payments", "move", { label: ["recording bought, as a number in Reports", "recordings bought, as a number in Reports"], reason: COUNTED }),
   "member_listing_usage_daily.member_id": own("directoryStatistics", "stay", { label: ["day of Find a therapist listing statistics, as a number in Reports", "days of Find a therapist listing statistics, as a number in Reports"], reason: COUNTED }),
-  // Former sign-in addresses, kept so erasure reaches them in the mailing list.
-  "mailchimp_former_addresses.member_id": not("derived", "move"),
+  // Former sign-in addresses, and those Harbour put on the mailing list.
+  "mailchimp_former_addresses.member_id": own("formerMailingListAddresses", "move"),
   "directory_enquiries.member_id": own("directoryEnquiries", "move", { label: ["Find a therapist enquiry, as a number in Reports", "Find a therapist enquiries, as a number in Reports"], reason: COUNTED }),
 
   // A merged record cannot sign in, so its staff roles go with it rather than
