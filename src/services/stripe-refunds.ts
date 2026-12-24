@@ -33,7 +33,8 @@ import { getStripe, isStripeConfigured } from "./stripe-client.js";
 //
 // `metadata.refundUnconfirmed` holds each claim Stripe has not yet answered for,
 // its pennies keyed on what had gone back before it. It is written WITH the claim, so the
-// event finds it in whichever order the two arrive.
+// event finds it in whichever order the two arrive. `metadata.refundUnanswered`
+// is the pennies Stripe never answered for, which the event tells the payer of.
 
 /** `refund_note` while Stripe's answer is unknown; `charge.refunded` clears it. */
 export const UNCONFIRMED_REFUND_NOTE = "Refund unconfirmed: Stripe did not answer. Check this payment in Stripe.";
@@ -42,9 +43,12 @@ export const UNCONFIRMED_REFUND_NOTE = "Refund unconfirmed: Stripe did not answe
 const STRIPE_REFUSED = new Set(["StripeInvalidRequestError", "StripeCardError", "StripeIdempotencyError", "StripeRateLimitError", "StripeAuthenticationError", "StripePermissionError"]);
 
 export type RefundOutcome =
-  | { ok: true; refunded: true; amountPennies: number; refundId: string }
+  | { ok: true; refunded: true; amountPennies: number; refundId: string | null }
   /** Nothing to refund — free, unpaid, already refunded, or Stripe dormant. */
   | { ok: true; refunded: false; reason: "nothing_to_refund" | "already_refunded" | "not_configured" | "manual_payment" }
+  /** Stripe did not answer: made or not, nobody knows yet. Never said to have
+   *  failed, or somebody would refund it again. */
+  | { ok: false; reason: "unconfirmed"; detail: string }
   | { ok: false; reason: "error"; detail: string };
 
 /**
@@ -62,7 +66,7 @@ export type RefundOutcome =
 export async function recordRefundAudit(
   c: { id: string; memberId: string | null; type: string; amountPennies: number },
   amountPennies: number,
-  refundId: string,
+  refundId: string | null,
   opts: { note?: string; actor?: Actor },
 ): Promise<void> {
   let subjectLabel: string | null = null;
@@ -78,7 +82,7 @@ export async function recordRefundAudit(
     subjectLabel,
     // `note` carries why ("Event cancelled: …"). `detail` is JSONB, which sorts
     // keys by length then bytes, so key order here is not the display order.
-    detail: { amount: pounds(amountPennies), what: c.type, reason: opts.note ?? null, refundId, contributionId: c.id },
+    detail: { amount: pounds(amountPennies), what: c.type, reason: opts.note ?? null, refundId: refundId ?? "Confirmed by Stripe without a refund id", contributionId: c.id },
   });
 }
 
@@ -193,13 +197,15 @@ export async function refundContribution(contributionId: string, opts: { note?: 
       // No answer is not a refusal. An earlier note stays: it may be owed still.
       const [waiting] = await db
         .update(contributions)
-        .set({ refundNote: sql`coalesce(${contributions.refundNote}, ${UNCONFIRMED_REFUND_NOTE})` })
+        .set({
+          refundNote: sql`coalesce(${contributions.refundNote}, ${UNCONFIRMED_REFUND_NOTE})`,
+          metadata: sql`${contributions.metadata} || jsonb_build_object('refundUnanswered', coalesce((${contributions.metadata}->>'refundUnanswered')::int, 0) + ${claim.take}::int)`,
+        })
         .where(and(eq(contributions.id, contributionId), sql`${contributions.metadata}->'refundUnconfirmed'->>${key}::text is not null`))
         .returning({ id: contributions.id });
-      if (waiting) return { ok: false, reason: "error", detail };
+      if (waiting) return { ok: false, reason: "unconfirmed", detail };
       // `charge.refunded` got here first: it was made.
-      const [row] = await db.select({ refundId: contributions.stripeRefundId }).from(contributions).where(eq(contributions.id, contributionId));
-      return recorded(row?.refundId ?? `confirmed-${contributionId}-${key}`);
+      return recorded(null);
     }
     // Stripe refused (already refunded there, a dispute, insufficient balance…).
     // RELEASE the claim and say why, so this surfaces as needing a human rather
@@ -228,7 +234,7 @@ export async function refundContribution(contributionId: string, opts: { note?: 
   return recorded(refundId);
 
   /** The money has gone back, so nothing from here on is a failed refund. */
-  async function recorded(id: string): Promise<RefundOutcome> {
+  async function recorded(id: string | null): Promise<RefundOutcome> {
     const take = claim!.take;
     try {
       // A row covered in full owes nothing, so an earlier "refund owed" goes. A
@@ -240,13 +246,13 @@ export async function refundContribution(contributionId: string, opts: { note?: 
         .set({
           status: sql`case when ${done} then 'refunded' else ${contributions.status} end`,
           refundNote: sql`case when ${done} then null else ${contributions.refundNote} end`,
-          stripeRefundId: id,
+          ...(id ? { stripeRefundId: id } : {}),
           metadata: answered,
         })
         .where(eq(contributions.id, contributionId));
       await recordRefundAudit(c!, take, id, opts);
     } catch (e) {
-      console.error(`[stripe] refund ${id} was made but not recorded on ${contributionId}; charge.refunded finishes it`, e);
+      console.error(`[stripe] refund ${id ?? ""} was made but not recorded on ${contributionId}; charge.refunded finishes it`, e);
     }
     return { ok: true, refunded: true, amountPennies: take, refundId: id };
   }
@@ -288,7 +294,7 @@ export async function refundSecondPaymentLine(contributionId: string, memberId: 
   const refund = await refundContribution(contributionId, { note: `Paid twice: the second payment for ${what}` });
   if (refund.ok && refund.refunded && memberId) {
     const { sendRefundNotice } = await import("./payment-emails.js");
-    await sendRefundNotice({ memberId, refundedPennies: refund.amountPennies, contributionIds: [contributionId], ref: refund.refundId }).catch(() => undefined);
+    await sendRefundNotice({ memberId, refundedPennies: refund.amountPennies, contributionIds: [contributionId], ref: refund.refundId ?? contributionId }).catch(() => undefined);
   }
 }
 

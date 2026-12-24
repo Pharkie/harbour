@@ -1206,7 +1206,7 @@ async function applyMoneyReturned(s: ReturnedMoney): Promise<Applied> {
     if (s.outcome !== "lost") return { applied: s.kind, changed: saved.length };
   }
   const result = await db.transaction((tx) => allocateReturn(tx, s));
-  const { changed, refundedNow, refundedRows, harbourOwn } = result;
+  const { changed, refundedNow, refundedRows, harbourOwn, unanswered } = result;
   // A chargeback is not a refund issued by staff. No refund email or second payment.
   if (s.kind === "record_dispute") return { applied: s.kind, changed };
   // 🛑 THE PAYER HEARS ABOUT A DASHBOARD REFUND, AND ONLY A DASHBOARD ONE.
@@ -1217,11 +1217,15 @@ async function applyMoneyReturned(s: ReturnedMoney): Promise<Applied> {
   // cancellation email has already said what happened to the money. Read off
   // `sharing`, before this settlement's writes. Keyed on the refund id, else
   // the running total, which a replay repeats and a second partial changes.
-  if (changed > 0 && refundedNow > 0 && !harbourOwn) {
+  // And whoever was told their refund was not confirmed is told it went.
+  const dashboard = harbourOwn ? 0 : refundedNow;
+  const tell = dashboard + unanswered.pennies;
+  if (changed > 0 && tell > 0) {
     try {
       const { payerOf, sendRefundNotice } = await import("./payment-emails.js");
-      const payer = await payerOf(refundedRows);
-      if (payer) await sendRefundNotice({ memberId: payer, refundedPennies: refundedNow, contributionIds: refundedRows, ref: s.refundId ?? `${s.paymentIntentId}:${s.refundedPennies}` });
+      const rows = [...unanswered.rows, ...(dashboard > 0 ? refundedRows : [])];
+      const payer = await payerOf(rows);
+      if (payer) await sendRefundNotice({ memberId: payer, refundedPennies: tell, contributionIds: rows, ref: s.refundId ?? `${s.paymentIntentId}:${s.refundedPennies}` });
     } catch {
       // The ledger is right; the notice is best-effort, like every send here.
     }
@@ -1282,7 +1286,7 @@ async function reconcileLosses(paymentIntentId: string) {
 }
 
 async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], s: ReturnedMoney) {
-  const empty = { changed: 0, refundedNow: 0, refundedRows: [] as string[], harbourOwn: false };
+  const empty = { changed: 0, refundedNow: 0, refundedRows: [] as string[], harbourOwn: false, unanswered: { pennies: 0, rows: [] as string[] } };
   // Refunds issued outside Harbour (the Stripe dashboard). Stripe sends the
   // running TOTAL refunded on the charge.
   //
@@ -1324,7 +1328,7 @@ async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0
   // A lost dispute is an incremental debit. Stripe's dashboard refund
   // total excludes chargebacks, whereas our ledger already includes them.
   let unattributed: number;
-  let finished = { changed: 0, told: 0, rows: [] as string[] };
+  let finished = { changed: 0, unanswered: empty.unanswered };
   if (s.kind === "record_dispute") {
     unattributed = s.amountPennies;
   } else {
@@ -1338,7 +1342,7 @@ async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0
   }
   const pool = sharing.filter((r) => room(r) > 0);
   const poolRoom = pool.reduce((a, r) => a + room(r), 0);
-  if (!pool.length || poolRoom <= 0 || unattributed <= 0) return { ...empty, changed: finished.changed, refundedNow: finished.told, refundedRows: finished.rows };
+  if (!pool.length || poolRoom <= 0 || unattributed <= 0) return { ...empty, ...finished };
   const spread = Math.min(unattributed, poolRoom);
 
   // PRO-RATA: a charge-level refund says how much went back, never which of
@@ -1352,8 +1356,8 @@ async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0
   shares.set(biggest.id, shares.get(biggest.id)! + (spread - [...shares.values()].reduce((a, v) => a + v, 0)));
 
   let changed = finished.changed;
-  let refundedNow = finished.told;
-  const refundedRows = [...finished.rows];
+  let refundedNow = 0;
+  const refundedRows: string[] = [];
   for (const r of pool) {
     // Capped at what the row has left: a row can never be refunded more than
     // it took, whatever arithmetic upstream produced.
@@ -1380,19 +1384,19 @@ async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0
     refundedRows.push(r.id);
   }
 
-  return { changed, refundedNow, refundedRows, harbourOwn: pool.some((r) => r.refundedAt != null) };
+  return { changed, refundedNow, refundedRows, harbourOwn: pool.some((r) => r.refundedAt != null), unanswered: finished.unanswered };
 }
 
 /** Rows whose claimed refund Stripe's total now covers: a row covered in full
  *  reads refunded and owes nothing; a part drops only its "unconfirmed".
- *  Where Stripe never answered, the payer has not heard the money went: `told`
- *  is what to tell them, for `rows`. */
+ *  `unanswered` is what Stripe never answered for, which the payer is told of
+ *  now. A refund only still in flight is not: its own cancellation says it. */
 async function confirmClaims(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   rows: { id: string; amountPennies: number; refundAmountPennies: number | null; status: string; refundNote: string | null; metadata: Record<string, unknown> | null }[],
   refundId: string | null,
 ) {
-  const done = { changed: 0, told: 0, rows: [] as string[] };
+  const done = { changed: 0, unanswered: { pennies: 0, rows: [] as string[] } };
   for (const r of rows) {
     const full = r.status === "succeeded" && r.amountPennies > 0 && (r.refundAmountPennies ?? 0) >= r.amountPennies;
     const unconfirmed = r.metadata?.refundUnconfirmed !== undefined;
@@ -1401,14 +1405,15 @@ async function confirmClaims(
       .update(contributions)
       .set({
         ...(full ? { status: "refunded" as const, refundedAt: sql`coalesce(${contributions.refundedAt}, now())`, refundNote: null } : r.refundNote === UNCONFIRMED_REFUND_NOTE ? { refundNote: null } : {}),
-        ...(unconfirmed ? { metadata: sql`${contributions.metadata} - 'refundUnconfirmed'` } : {}),
+        ...(unconfirmed ? { metadata: sql`${contributions.metadata} - array['refundUnconfirmed', 'refundUnanswered']::text[]` } : {}),
         ...(refundId ? { stripeRefundId: sql`coalesce(${contributions.stripeRefundId}, ${refundId}::text)` } : {}),
       })
       .where(eq(contributions.id, r.id));
     done.changed += 1;
-    if (r.refundNote === UNCONFIRMED_REFUND_NOTE) {
-      done.told += Object.values((r.metadata?.refundUnconfirmed ?? {}) as Record<string, number>).reduce((a, v) => a + v, 0);
-      done.rows.push(r.id);
+    const owedNews = Number(r.metadata?.refundUnanswered ?? 0);
+    if (owedNews > 0) {
+      done.unanswered.pennies += owedNews;
+      done.unanswered.rows.push(r.id);
     }
   }
   return done;

@@ -34,6 +34,8 @@ const expired: string[] = [];
 const refunds: { payment_intent?: string; amount?: number }[] = [];
 /** Stripe refuses the next refunds while set (a dispute, an empty balance). */
 let refuse = false;
+/** Stripe answers the next refunds with a 5xx while set: made or not, unknown. */
+let silent = false;
 
 vi.mock("stripe", () => {
   class FakeStripe {
@@ -55,6 +57,7 @@ vi.mock("stripe", () => {
     refunds = {
       create: async (params: { payment_intent?: string; amount?: number }) => {
         if (refuse) throw Object.assign(new FakeStripeError("This charge has been disputed."), { type: "StripeInvalidRequestError" });
+        if (silent) throw Object.assign(new FakeStripeError("An error occurred with Stripe."), { type: "StripeAPIError" });
         refunds.push(params);
         return { id: `re_test_${refunds.length}`, amount: params.amount };
       },
@@ -114,6 +117,7 @@ describe.skipIf(!hasDb)("a booking's money, from payment to refund (integration)
     created.length = 0;
     expired.length = 0;
     refunds.length = 0;
+    silent = false;
     refuse = false;
     sent.length = 0;
     // A real member row: cancelling and refunding write audit lines naming the actor.
@@ -370,6 +374,24 @@ describe.skipIf(!hasDb)("a booking's money, from payment to refund (integration)
     expect(await events.cancelTicket(admin, b.ticketIds[2]!, { reason: "Unwell" })).toMatchObject({ ok: true, refunded: false, refundFailed: true });
     expect(await row(b.contributionId)).toMatchObject({ status: "succeeded", refundAmountPennies: 4500, refundNote: expect.stringMatching(/^Refund FAILED/) });
     expect(await owed()).toMatch(/^1 payment \(£135\.00\) is flagged as refund owed or failed/);
+  });
+
+  it("tells nobody a refund failed when Stripe answered with a 5xx", async () => {
+    const UNCONFIRMED = "Your refund isn’t confirmed yet. We’ll email you when it is. If you haven’t heard within a week, please contact us.";
+    const ev = await paidEvent();
+    const b = await severalPlaces(ev.id, threeStandard);
+    await pay(b);
+    silent = true;
+
+    sent.length = 0;
+    expect(await events.cancelTicket(admin, b.ticketIds[0]!, { reason: "Unwell" })).toMatchObject({ ok: true, refunded: false, refundFailed: false, refundUnconfirmed: true });
+    expect(sent.map((m) => m.text).join()).toContain(UNCONFIRMED);
+
+    sent.length = 0;
+    expect(await events.cancelEvent(admin, ev.id, { reason: "Speaker unwell" })).toMatchObject({ ok: true, refunded: 0, refundFailures: 0, refundsUnconfirmed: 1 });
+    const texts = sent.map((m) => m.text).join();
+    expect(texts).toContain(UNCONFIRMED);
+    expect(texts).not.toContain("didn’t go through");
   });
 
   it("cancelling the event refunds a booking for three once, in full", async () => {

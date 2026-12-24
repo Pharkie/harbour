@@ -12,6 +12,7 @@ export const prerender = false;
  *  press (two tabs) finds the place already cancelled and the refund made, so
  *  it goes back with no notice: the page already shows the booking gone. */
 function cancelFlash(res: Awaited<ReturnType<typeof cancelOwnTicket>>): string {
+  if (res.ok && res.refundUnconfirmed) return "/account?booking=refund-unconfirmed";
   if (res.ok) return res.refunded ? "/account?booking=refunded" : "/account?booking=refund-owed";
   if (res.reason === "already") return "/account";
   if (res.reason === "not_refundable") return "/account?booking=closed";

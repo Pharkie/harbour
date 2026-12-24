@@ -19,5 +19,5 @@ export const POST: APIRoute = jsonRoute(async ({ params, request, locals }) => {
   if (!res.ok) {
     return Response.json({ error: res.reason === "already" ? "This event is already cancelled." : "Event not found." }, { status: res.reason === "already" ? 409 : 404 });
   }
-  return Response.json({ ok: true, notified: res.notified, refunded: res.refunded, refundFailures: res.refundFailures });
+  return Response.json({ ok: true, notified: res.notified, refunded: res.refunded, refundFailures: res.refundFailures, refundsUnconfirmed: res.refundsUnconfirmed });
 });

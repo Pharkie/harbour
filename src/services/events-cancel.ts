@@ -20,7 +20,7 @@ import { asRefundPolicy, refundOpen, seatShareOf } from "../lib/event-refund.js"
 // decides and never throws), and the person is told.
 
 export type CancelResult =
-  | { ok: true; notified: boolean; refunded: boolean; refundFailed: boolean }
+  | { ok: true; notified: boolean; refunded: boolean; refundFailed: boolean; refundUnconfirmed: boolean }
   | { ok: false; reason: "not_found" | "already" };
 
 /** Cancel ONE person's booking. Frees their seat, revokes their Zoom link, tells
@@ -153,11 +153,13 @@ async function cancelTicketRow(actor: Actor, ticketId: string, opts: { reason?: 
   // Told as the person in the place. "We've refunded your payment" only if the
   // payment was theirs: a place somebody else booked for them cost them nothing.
   const theirs = t.memberId != null && t.memberId === t.payerId;
-  const notified = await notifyBookingCancelled(t.eventId, { memberId: t.memberId, name: t.attendeeName, email: t.attendeeEmail }, reason, refunded && theirs, opts.ownCancel && theirs && refund?.ok === false ? REFUND_FAILED_LINE : undefined, !!opts.ownCancel);
+  const refundFailed = refund?.ok === false && refund.reason === "error";
+  const refundUnconfirmed = refund?.ok === false && refund.reason === "unconfirmed";
+  const notified = await notifyBookingCancelled(t.eventId, { memberId: t.memberId, name: t.attendeeName, email: t.attendeeEmail }, reason, refunded && theirs, theirs && refundUnconfirmed ? REFUND_UNCONFIRMED_LINE : opts.ownCancel && theirs && refundFailed ? REFUND_FAILED_LINE : undefined, !!opts.ownCancel);
   // The place is free again: the next person on the waiting list hears first.
   const { offerReturnedPlaces } = await import("./event-waiting-list.js");
   await offerReturnedPlaces(t.eventId, 1);
-  return { ok: true, notified, refunded, refundFailed: refund?.ok === false };
+  return { ok: true, notified, refunded, refundFailed, refundUnconfirmed };
 }
 
 /**
@@ -256,7 +258,7 @@ export async function cancelEvent(
   actor: Actor,
   eventId: string,
   opts: { reason?: string } = {},
-): Promise<{ ok: true; notified: number; refunded: number; refundFailures: number } | { ok: false; reason: "not_found" | "already" }> {
+): Promise<{ ok: true; notified: number; refunded: number; refundFailures: number; refundsUnconfirmed: number } | { ok: false; reason: "not_found" | "already" }> {
   if (!UUID_RE.test(eventId)) return { ok: false, reason: "not_found" };
   await assertEventAccess(actor, eventId, "write");
   const [ev] = await db
@@ -310,13 +312,15 @@ export async function cancelEvent(
   let notified = 0;
   let refunded = 0;
   let refundFailures = 0;
+  let refundsUnconfirmed = 0;
   const refundOf = new Map<string, Awaited<ReturnType<typeof refundContribution>>>();
   for (const h of holders) {
     if (!h.contributionId || refundOf.has(h.contributionId)) continue;
     const r = await refundContribution(h.contributionId, { note: `Event cancelled${reason ? `: ${reason}` : "."}`, actor });
     refundOf.set(h.contributionId, r);
     if (r.ok === true && r.refunded) refunded += 1;
-    if (r.ok === false) refundFailures += 1;
+    if (r.ok === false && r.reason === "error") refundFailures += 1;
+    if (r.ok === false && r.reason === "unconfirmed") refundsUnconfirmed += 1;
     await expireOpenCheckout(h.contributionId);
   }
   // 🛑 ONE EMAIL PER PERSON, not one per place (#801). Each place is its own
@@ -330,13 +334,18 @@ export async function cancelEvent(
     return r?.ok === true && r.refunded;
   };
   const refundedFor = (id: string | null): boolean => id != null && holders.some((x) => x.payerId === id && paidBack(x.contributionId));
+  const unconfirmedFor = (id: string | null): boolean => id != null && holders.some((x) => {
+    const r = x.payerId === id && x.contributionId ? refundOf.get(x.contributionId) : undefined;
+    return r?.ok === false && r.reason === "unconfirmed";
+  });
   const payers = holders.flatMap((h) => (h.payerId ? [{ memberId: h.payerId, name: null, email: null }] : []));
   const told = new Set<string>();
   for (const h of [...holders, ...payers]) {
     const to = await bookingRecipient(h);
     if (!to || told.has(to.email.toLowerCase())) continue;
     told.add(to.email.toLowerCase());
-    if (await notifyEventCancelled(ev, to, reason, refundedFor(to.id))) notified += 1;
+    const money = unconfirmedFor(to.id) ? REFUND_UNCONFIRMED_LINE : refundLine(refundedFor(to.id));
+    if (await notifyEventCancelled(ev, to, reason, money)) notified += 1;
   }
 
   // 🛑 The audit entry for the button that emails everyone booked, refunds
@@ -357,13 +366,17 @@ export async function cancelEvent(
     subjectLabel: ev.title,
     // Key order is not kept: Postgres stores a jsonb object's keys sorted by
     // length then bytes, so the rail prints them in that order whatever we write.
-    detail: { booked: holders.length, notified, refunded, refundFailures, reason, eventId },
+    detail: { booked: holders.length, notified, refunded, refundFailures, ...(refundsUnconfirmed ? { refundsUnconfirmed } : {}), reason, eventId },
   });
-  return { ok: true, notified, refunded, refundFailures };
+  return { ok: true, notified, refunded, refundFailures, refundsUnconfirmed };
 }
 
 /** The same words as the /account notice, for a member's own cancel that Stripe refused. */
 export const REFUND_FAILED_LINE = "The refund didn’t go through. Please contact us and we’ll put it right.";
+
+/** For a refund Stripe did not answer for: the email it promises is
+ *  `charge.refunded`'s (stripe-settlement.ts). The /account notice says the same. */
+export const REFUND_UNCONFIRMED_LINE = "Your refund isn’t confirmed yet. We’ll email you when it is. If you haven’t heard within a week, please contact us.";
 
 /** What to tell them about their money. Only claims a refund when one actually
  *  went through — a free ticket gets no misleading refund promise. */
@@ -403,7 +416,7 @@ async function notifyBookingCancelled(eventId: string, holder: { memberId: strin
 }
 
 /** Tell one attendee the whole event is off. Transactional. */
-async function notifyEventCancelled(ev: { title: string; startsAt: Date; endsAt: Date | null }, to: { email: string; firstName: string }, reason: string | null, refunded = false): Promise<boolean> {
+async function notifyEventCancelled(ev: { title: string; startsAt: Date; endsAt: Date | null }, to: { email: string; firstName: string }, reason: string | null, money: string): Promise<boolean> {
   const { sendSystemEmail } = await import("./system-emails.js");
   const { result } = await sendSystemEmail("event-cancelled", to.email, {
     vars: {
@@ -411,7 +424,7 @@ async function notifyEventCancelled(ev: { title: string; startsAt: Date; endsAt:
       event_title: ev.title,
       event_date: eventDays(ev.startsAt, ev.endsAt),
       note: reason ?? "We’re sorry for the inconvenience.",
-      refund: refundLine(refunded),
+      refund: money,
     },
   });
   return result.ok;

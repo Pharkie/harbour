@@ -8,11 +8,11 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 // when nothing is owed. In either order with `charge.refunded`, delivered twice.
 
 /** Every email handed to SES. */
-const sent: string[] = [];
+const sent: { subject: string; text: string }[] = [];
 vi.mock("../../src/services/email.js", async (importActual) => ({
   ...(await importActual<typeof import("../../src/services/email.js")>()),
-  sendEmail: async (msg: { subject: string }) => {
-    sent.push(msg.subject);
+  sendEmail: async (msg: { subject: string; text: string }) => {
+    sent.push(msg);
     return { ok: true, id: `ses_${sent.length}` };
   },
 }));
@@ -108,7 +108,46 @@ describe.skipIf(!hasDb)("the record of a refund (integration)", () => {
     await webhook(9000);
     expect(await row(id)).toMatchObject(finished);
     // They have not heard the money went back, so they are told, once.
-    expect(sent.filter((s) => s.includes("refunded"))).toHaveLength(1);
+    expect(sent.map((m) => m.subject)).toEqual(["We’ve refunded £90"]);
+  });
+
+  it("a 5xx is no answer; a kept earlier note still leaves the payer told of this part", async () => {
+    const id = await paid("Refund FAILED — needs manual attention in Stripe. earlier");
+    await payer(id);
+    during = async () => {
+      throw stripeError("StripeAPIError");
+    };
+    expect(await stripe.refundContribution(id, { amountPennies: 3000 })).toMatchObject({ reason: "unconfirmed" });
+    await webhook(3000);
+    expect(sent.map((m) => m.subject)).toEqual(["We’ve refunded £30"]);
+    expect((await row(id)).refundNote).toMatch(/earlier/);
+  });
+
+  it("the event confirms a claim on a charge shared with a gift, leaving the gift alone", async () => {
+    const id = await paid();
+    await payer(id);
+    const [gift] = await db.insert(schema.contributions).values({ type: "donation", amountPennies: 1000, status: "succeeded", stripePaymentIntentId: "pi_1" }).returning();
+    during = silent;
+    await stripe.refundContribution(id);
+    await webhook(9000);
+    expect(await row(id)).toMatchObject(finished);
+    expect(await row(gift!.id)).toMatchObject({ status: "succeeded", refundAmountPennies: null });
+    expect(sent.map((m) => m.subject)).toEqual(["We’ve refunded £90"]);
+  });
+
+  it("a confirmation with no refund id writes none, and the audit entry says so", async () => {
+    const id = await paid();
+    await payer(id);
+    during = async () => {
+      await webhook(9000);
+      await silent();
+    };
+    await stripe.refundContribution(id);
+    expect((await row(id)).stripeRefundId).toBeNull();
+    const [entry] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "payment.refunded"));
+    expect(entry!.detail).toMatchObject({ refundId: "Confirmed by Stripe without a refund id" });
+    // The cancellation's own email says it: no second one from the event.
+    expect(sent).toEqual([]);
   });
 
   it.each([9000, 3000])("the event arriving before the timeout leaves nothing unconfirmed (%i)", async (part) => {
