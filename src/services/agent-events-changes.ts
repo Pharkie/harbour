@@ -536,15 +536,15 @@ export async function assertBookingCancel(actor: Actor, ticketId: string, body: 
 /** Cancel it, as the owner allowed: the attendee list's own Cancel booking
  *  (`cancelTicket`), which refunds and emails them (its refund files "Payment
  *  refunded"), filed "Cancelled a booking" via the key. */
-export async function cancelBookingForKey(actor: Actor, ticketId: string, body: Record<string, unknown>): Promise<{ id: string; event_id: string; emailed: boolean; refunded: boolean; refund_failed: boolean }> {
+export async function cancelBookingForKey(actor: Actor, ticketId: string, body: Record<string, unknown>): Promise<{ id: string; event_id: string; emailed: boolean; refunded: boolean; refund_failed: boolean; refund_unconfirmed: boolean }> {
   const { booking, reason } = await assertBookingCancel(actor, ticketId, body);
   const { cancelTicket } = await import("./events.js");
   const done = await cancelTicket(actor, ticketId, { reason: reason ?? undefined });
   if (!done.ok) throw new ServiceError(done.reason === "already" ? "invalid" : "not_found", done.reason === "already" ? "This booking is already cancelled." : "No such booking.");
   const [ev] = await db.select({ title: events.title }).from(events).where(eq(events.id, booking.eventId)).limit(1);
   const { recordAudit } = await import("./audit.js");
-  await recordAudit({ actor, action: "event.booking_cancelled", subjectId: booking.memberId, subjectLabel: ev?.title ?? null, detail: { eventId: booking.eventId, ticketId, refunded: done.refunded, refundFailed: done.refundFailed, emailed: done.notified } });
-  return { id: ticketId, event_id: booking.eventId, emailed: done.notified, refunded: done.refunded, refund_failed: done.refundFailed };
+  await recordAudit({ actor, action: "event.booking_cancelled", subjectId: booking.memberId, subjectLabel: ev?.title ?? null, detail: { eventId: booking.eventId, ticketId, refunded: done.refunded, refundFailed: done.refundFailed, ...(done.refundUnconfirmed ? { refundUnconfirmed: true } : {}), emailed: done.notified } });
+  return { id: ticketId, event_id: booking.eventId, emailed: done.notified, refunded: done.refunded, refund_failed: done.refundFailed, refund_unconfirmed: done.refundUnconfirmed };
 }
 
 // ── Emailing the people on an event ──────────────────────────────────────────
