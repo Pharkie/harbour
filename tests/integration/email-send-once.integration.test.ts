@@ -153,7 +153,7 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
   it("tells staff once of every booking whose cancellation email the list refused", async () => {
     const events = await import("../../src/services/events.js");
     const ev = await event();
-    const booked = [];
+    const booked: string[] = [];
     for (const email of [...LISTED, OTHER]) booked.push(await member(email));
     await db.insert(schema.eventTickets).values(booked.map((memberId) => ({ eventId: ev.id, memberId })));
 
@@ -201,7 +201,7 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
     const { offerReturnedPlaces } = await import("../../src/services/event-waiting-list.js");
     const ev = await event({ capacity: 10 });
     await db.insert(schema.eventTicketTypes).values({ eventId: ev.id, label: "Standard", pricePennies: 0, audience: "public", position: 0 });
-    const ids = [];
+    const ids: string[] = [];
     for (const email of [...LISTED, OTHER]) ids.push(await member(email));
     await db.insert(schema.eventWaitingList).values(ids.map((memberId) => ({ eventId: ev.id, memberId })));
     outage = 500;
@@ -217,7 +217,7 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
 
   it("never sends again an event message SES did not answer for, and names the refused", async () => {
     const { deliverEventEmail, eventNotices } = await import("../../src/services/event-reminders.js");
-    const ids = [];
+    const ids: string[] = [];
     for (const email of [...LISTED, OTHER]) ids.push(await member(email));
     const recipients = [...LISTED, OTHER].map((email, i) => ({ id: ids[i]!, email }));
     const notices = eventNotices("News", "news:1");
