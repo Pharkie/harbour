@@ -11,7 +11,7 @@ import { recordAudit } from "./audit.js";
 import { currentMembershipFirst } from "./membership-check.js";
 import { NO_PENDING_MOVE, renewalTierId } from "./pending-tier-columns.js";
 import { getStripe, isStripeConfigured } from "./stripe-client.js";
-import { ONE_PAYMENT, UNCONFIRMED_REFUND_NOTE, onePaymentOf, refundSecondPayment, refundSecondPaymentLine, repeatPurchaseOf, secondFeePaymentOf } from "./stripe-refunds.js";
+import { ONE_PAYMENT, UNCONFIRMED_REFUND_NOTE, liveRefundedPennies, onePaymentOf, releaseFailedRefund, settleRefund, refundSecondPayment, refundSecondPaymentLine, repeatPurchaseOf, secondFeePaymentOf } from "./stripe-refunds.js";
 import { asString, idOf, subscriptionPeriodEnd, type Settlement } from "./stripe-settlement-plan.js";
 import { cancelMandates, fileSupersededMandate, invoicePaymentIntent, isStaleActivation, recordActivationOn, refundSecondSubscription, refuseIfSuperseded, secondSubscriptionOf, subscriptionHolder, supersededMandateIds } from "./stripe-mandates.js";
 import { fileHeldMembershipPayment, heldMembershipPayment } from "./stripe-held-payment-notice.js";
@@ -235,6 +235,12 @@ export async function applySettlement(s: Settlement): Promise<Applied> {
     case "record_dispute":
     case "record_refund":
       return applyMoneyReturned(s);
+    case "record_refund_outcome": {
+      if (s.outcome === "failed") return { applied: s.kind, changed: await releaseFailedRefund(s) };
+      const held = await settleRefund(s);
+      if (held) await reconcileRefunds(s.paymentIntentId, 1);
+      return { applied: s.kind, changed: held ? 1 : 0 };
+    }
     case "record_card":
       return applyRecordCard(s);
     case "release_expired_booking":
@@ -1334,7 +1340,16 @@ async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0
   } else {
     const lost = await tx.select({ amount: paymentDisputes.amountPennies }).from(paymentDisputes)
       .where(and(eq(paymentDisputes.paymentIntentId, s.paymentIntentId), eq(paymentDisputes.outcome, "lost")));
-    unattributed = s.refundedPennies + lost.reduce((sum, r) => sum + r.amount, 0) - sharing.reduce((a, r) => a + carried(r), 0);
+    // A total sent before a refund failed still counts it, so ask again.
+    let total = s.refundedPennies;
+    if (sharing.some((r) => r.metadata?.refundFailed !== undefined)) {
+      try {
+        total = await liveRefundedPennies(s.paymentIntentId);
+      } catch (err) {
+        throw new RefundReadFailed(`could not read the refunds on ${s.paymentIntentId}: ${err instanceof Error ? err.message : String(err)}`, 0);
+      }
+    }
+    unattributed = total + lost.reduce((sum, r) => sum + r.amount, 0) - sharing.reduce((a, r) => a + carried(r), 0);
     // Stripe's total covers every claim on these rows, so each is confirmed:
     // finish what Harbour's own refund could not (no answer from Stripe, or a
     // write that failed after it).
@@ -1374,9 +1389,9 @@ async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0
         // `refund_amount_pennies` either way.
         ...(full ? { status: "refunded" as const, refundedAt: sql`coalesce(${contributions.refundedAt}, now())` } : {}),
         refundAmountPennies: total,
-        // "Refund owed" goes only with a row covered in full: a part may not
-        // be what was owed, and the row cannot say.
-        ...(s.kind === "record_refund" ? { ...(s.refundId ? { stripeRefundId: s.refundId } : {}), ...(full ? { refundNote: null } : {}) } : {}),
+        // Made outside Harbour, so it counts against what is owed. A note with
+        // no figure goes only with the row covered in full.
+        ...(s.kind === "record_refund" ? { ...(s.refundId ? { stripeRefundId: s.refundId } : {}), ...owedAfter(r.metadata, add, full) } : {}),
       })
       .where(eq(contributions.id, r.id));
     changed += 1;
@@ -1385,6 +1400,18 @@ async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0
   }
 
   return { changed, refundedNow, refundedRows, harbourOwn: pool.some((r) => r.refundedAt != null), unanswered: finished.unanswered };
+}
+
+/** The "refund owed" columns once a refund made outside Harbour took `add` off a row. */
+function owedAfter(metadata: Record<string, unknown> | null, add: number, full: boolean) {
+  const owed = metadata?.refundOwed;
+  if (!full && typeof owed !== "number") return {};
+  const left = full ? 0 : (owed as number) - add;
+  if (left > 0) return { metadata: sql`${contributions.metadata} || jsonb_build_object('refundOwed', ${left}::int)` };
+  return {
+    refundNote: full ? null : sql`case when ${contributions.metadata}->'refundUnconfirmed' is null then null else ${UNCONFIRMED_REFUND_NOTE} end`,
+    metadata: sql`${contributions.metadata} - 'refundOwed'`,
+  };
 }
 
 /** Rows whose claimed refund Stripe's total now covers: a row covered in full
@@ -1398,14 +1425,18 @@ async function confirmClaims(
 ) {
   const done = { changed: 0, unanswered: { pennies: 0, rows: [] as string[] } };
   for (const r of rows) {
+    // A pending refund is in Stripe's total and has not moved: `refund.updated`
+    // or `refund.failed` finishes it (`settleRefund`).
+    if (r.metadata?.refundPending !== undefined) continue;
     const full = r.status === "succeeded" && r.amountPennies > 0 && (r.refundAmountPennies ?? 0) >= r.amountPennies;
     const unconfirmed = r.metadata?.refundUnconfirmed !== undefined;
     if (!full && !unconfirmed) continue;
+    const spent = [...(unconfirmed ? ["refundUnconfirmed", "refundUnanswered"] : []), ...(full ? ["refundOwed"] : [])];
     await tx
       .update(contributions)
       .set({
         ...(full ? { status: "refunded" as const, refundedAt: sql`coalesce(${contributions.refundedAt}, now())`, refundNote: null } : r.refundNote === UNCONFIRMED_REFUND_NOTE ? { refundNote: null } : {}),
-        ...(unconfirmed ? { metadata: sql`${contributions.metadata} - array['refundUnconfirmed', 'refundUnanswered']::text[]` } : {}),
+        ...(spent.length ? { metadata: sql`${contributions.metadata} - array[${sql.join(spent.map((k) => sql`${k}`), sql`, `)}]::text[]` } : {}),
         ...(refundId ? { stripeRefundId: sql`coalesce(${contributions.stripeRefundId}, ${refundId}::text)` } : {}),
       })
       .where(eq(contributions.id, r.id));

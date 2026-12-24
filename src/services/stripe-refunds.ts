@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, ne, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { UUID_RE } from "../lib/ids.js";
-import { accreditationSubmissions, contributions, members } from "../db/schema/index.js";
+import { accreditationSubmissions, contributions, members, paymentDisputes } from "../db/schema/index.js";
 import { pounds } from "../lib/format.js";
 import { nameOf } from "../lib/member-name.js";
 
@@ -31,13 +31,37 @@ import { getStripe, isStripeConfigured } from "./stripe-client.js";
 // (stripe-settlement.ts). Only the Stripe call can fail a refund: once it has
 // answered, a write of ours that fails leaves the claim for that event.
 //
-// `metadata.refundUnconfirmed` holds each claim Stripe has not yet answered for,
-// its pennies keyed on what had gone back before it. It is written WITH the claim, so the
+// `metadata.refundUnconfirmed` holds each claim Stripe has not yet confirmed,
+// its pennies keyed on the claim's id: what had gone back before it, plus how
+// many of the row's claims have been released (`refundReleased`), so no two
+// claims share an id or an idempotency key. It is written WITH the claim, so the
 // event finds it in whichever order the two arrive. `metadata.refundUnanswered`
-// is the pennies Stripe never answered for, which the event tells the payer of.
+// is the pennies Stripe never confirmed, which the event tells the payer of.
+//
+// 🛑 STRIPE CAN ACCEPT A REFUND AND NOT MAKE IT. A `pending` one is held as
+// unconfirmed (`metadata.refundPending`, so `charge.refunded` does not finish
+// it) until `refund.updated` says it went (`refundSettled`). A failed one, at
+// once or up to 30 days on, is released (`releaseFailedRefund`) and remembered
+// (`refundFailed`, refund id to claim id), which makes every later delivery,
+// and our own write if it comes second, do nothing.
+//
+// `metadata.refundOwed` is the pennies a "refund owed or FAILED" note is about.
+// A refund made OUTSIDE Harbour counts against it and clears the note once
+// covered; Harbour's own refunds are each for something else and do not.
 
 /** `refund_note` while Stripe's answer is unknown; `charge.refunded` clears it. */
 export const UNCONFIRMED_REFUND_NOTE = "Refund unconfirmed: Stripe did not answer. Check this payment in Stripe.";
+
+/** `refund_note` for a refund Stripe did not make. */
+const failedRefundNote = (detail: string) => `Refund FAILED — needs manual attention in Stripe. ${detail}`.slice(0, 500);
+
+/** Added to `metadata` in the same write as a new note: the pennies it is
+ *  about. A note already there with no figure keeps none: it clears only once
+ *  the row is covered in full. */
+const owing = (pennies: number | SQL) => {
+  const figure = sql`case when ${contributions.metadata}->>'refundOwed' is not null then (${contributions.metadata}->>'refundOwed')::int + ${pennies}::int when ${contributions.refundNote} is null or ${contributions.refundNote} = ${UNCONFIRMED_REFUND_NOTE} then ${pennies}::int end`;
+  return sql`jsonb_strip_nulls(jsonb_build_object('refundOwed', ${figure}))`;
+};
 
 /** The errors that say Stripe made no refund. Anything else may have. */
 const STRIPE_REFUSED = new Set(["StripeInvalidRequestError", "StripeCardError", "StripeIdempotencyError", "StripeRateLimitError", "StripeAuthenticationError", "StripePermissionError"]);
@@ -141,7 +165,14 @@ export async function refundContribution(contributionId: string, opts: { note?: 
   if (!isStripeConfigured()) {
     // Dormant: record that a refund is owed so it isn't quietly forgotten, but
     // don't claim it happened.
-    await db.update(contributions).set({ refundNote: "Refund owed — Stripe was not configured when this was cancelled." }).where(eq(contributions.id, contributionId));
+    const owed = sql`least(${opts.amountPennies ?? c.amountPennies}::int, ${contributions.amountPennies} - coalesce(${contributions.refundAmountPennies}, 0))`;
+    await db
+      .update(contributions)
+      .set({
+        refundNote: "Refund owed — Stripe was not configured when this was cancelled.",
+        metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || ${owing(owed)}`,
+      })
+      .where(eq(contributions.id, contributionId));
     return { ok: true, refunded: false, reason: "not_configured" };
   }
 
@@ -151,7 +182,7 @@ export async function refundContribution(contributionId: string, opts: { note?: 
   // which a second caller then finds and stops at.
   const claim = await db.transaction(async (tx) => {
     const [row] = await tx
-      .select({ amountPennies: contributions.amountPennies, refundAmountPennies: contributions.refundAmountPennies, refundedAt: contributions.refundedAt })
+      .select({ amountPennies: contributions.amountPennies, refundAmountPennies: contributions.refundAmountPennies, refundedAt: contributions.refundedAt, metadata: contributions.metadata })
       .from(contributions)
       .where(eq(contributions.id, contributionId))
       .for("update");
@@ -160,6 +191,8 @@ export async function refundContribution(contributionId: string, opts: { note?: 
     const take = Math.min(opts.amountPennies ?? Infinity, row.amountPennies - before);
     if (take <= 0) return null;
     const full = before + take >= row.amountPennies;
+    const released = Number(row.metadata?.refundReleased ?? 0);
+    const id = released ? `${before}-r${released}` : String(before);
     // 🛑 NOT THE REASON INTO `refund_note`. That column is what Sales lists as
     // "refund owed or failed" on any row still `succeeded`, and a part refunded
     // (one place of a booking for several) stays `succeeded`, so a reason there
@@ -170,26 +203,28 @@ export async function refundContribution(contributionId: string, opts: { note?: 
       .set({
         refundAmountPennies: before + take,
         ...(full ? { refundedAt: new Date() } : {}),
-        metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || jsonb_build_object('refundUnconfirmed', coalesce(${contributions.metadata}->'refundUnconfirmed', '{}'::jsonb) || jsonb_build_object(${String(before)}::text, ${take}::int))`,
+        metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || jsonb_build_object('refundUnconfirmed', coalesce(${contributions.metadata}->'refundUnconfirmed', '{}'::jsonb) || jsonb_build_object(${id}::text, ${take}::int))`,
       })
       .where(eq(contributions.id, contributionId));
-    return { before, take, full };
+    return { id, take, full };
   });
   if (!claim) return { ok: true, refunded: false, reason: "already_refunded" };
-  const key = String(claim.before);
+  const key = claim.id;
   // The other claims still unanswered once this one is, and the row without it.
   const others = sql`nullif(coalesce(${contributions.metadata}->'refundUnconfirmed', '{}'::jsonb) - ${key}::text, '{}'::jsonb)`;
   const answered = sql<Record<string, unknown>>`case when ${others} is null then coalesce(${contributions.metadata}, '{}'::jsonb) - 'refundUnconfirmed' else ${contributions.metadata} || jsonb_build_object('refundUnconfirmed', ${others}) end`;
 
   let refundId: string;
+  let refundStatus: string | null | undefined;
   try {
-    ({ id: refundId } = await getStripe().refunds.create(
-      { payment_intent: c.paymentIntentId, amount: claim.take, reason: "requested_by_customer" },
+    ({ id: refundId, status: refundStatus } = await getStripe().refunds.create(
+      { payment_intent: c.paymentIntentId, amount: claim.take, reason: "requested_by_customer", metadata: { harbour_contribution: contributionId, harbour_claim: key } },
       // GUARD 2 — Stripe de-duplicates on this key, so even a racing retry that
       // slipped past the claim returns the SAME refund instead of a second one.
-      // The first refund of a row keeps the key it always had; a later part is
-      // keyed on what had gone back before it, which only that part can claim.
-      { idempotencyKey: claim.before === 0 ? `harbour-refund-${contributionId}` : `harbour-refund-${contributionId}-after-${claim.before}` },
+      // The first refund of a row keeps the key it always had; a later claim is
+      // keyed on its own id, so a refusal Stripe has cached, or another part's
+      // refund, is never replayed for it.
+      { idempotencyKey: key === "0" ? `harbour-refund-${contributionId}` : `harbour-refund-${contributionId}-after-${key}` },
     ));
   } catch (e) {
     const detail = e instanceof Error ? e.message : "refund failed";
@@ -204,7 +239,8 @@ export async function refundContribution(contributionId: string, opts: { note?: 
         .where(and(eq(contributions.id, contributionId), sql`${contributions.metadata}->'refundUnconfirmed'->>${key}::text is not null`))
         .returning({ id: contributions.id });
       if (waiting) return { ok: false, reason: "unconfirmed", detail };
-      // `charge.refunded` got here first: it was made.
+      // An event got here first: it was made, or it failed.
+      if (await hasFailed(null)) return { ok: false, reason: "error", detail };
       return recorded(null);
     }
     // Stripe refused (already refunded there, a dispute, insufficient balance…).
@@ -215,47 +251,211 @@ export async function refundContribution(contributionId: string, opts: { note?: 
       .set({
         status: "succeeded",
         refundedAt: null,
-        metadata: answered,
+        metadata: sql`(${answered}) || jsonb_build_object('refundReleased', coalesce((${contributions.metadata}->>'refundReleased')::int, 0) + 1) || ${owing(claim.take)}`,
         refundAmountPennies: sql`nullif(coalesce(${contributions.refundAmountPennies}, 0) - ${claim.take}, 0)`,
-        refundNote: `Refund FAILED — needs manual attention in Stripe. ${detail}`.slice(0, 500),
+        refundNote: failedRefundNote(detail),
       })
       .where(eq(contributions.id, contributionId));
-    // A `charge.refunded` that arrived while the claim was held found nothing
-    // new, so ask Stripe what is refunded. Best-effort.
-    try {
-      const { reconcileRefunds } = await import("./stripe-settlement.js");
-      await reconcileRefunds(c.paymentIntentId, 0);
-    } catch (err) {
-      console.warn(`[stripe] could not re-read refunds on ${c.paymentIntentId}: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    await rereadRefunds();
     return { ok: false, reason: "error", detail };
   }
 
+  if (refundStatus === "failed" || refundStatus === "canceled") {
+    const detail = `Stripe: the refund ${refundStatus}.`;
+    await releaseFailedRefund({ paymentIntentId: c.paymentIntentId, refundId, amountPennies: claim.take, contributionId, claimId: key, reason: detail });
+    await rereadRefunds();
+    return { ok: false, reason: "error", detail };
+  }
+  if (refundStatus === "pending" || refundStatus === "requires_action") return pending(refundId, `Stripe: the refund is ${refundStatus}.`);
+
   return recorded(refundId);
 
-  /** The money has gone back, so nothing from here on is a failed refund. */
+  /** A `charge.refunded` that arrived while a claim since released was held
+   *  found nothing new, so ask Stripe what is refunded. Best-effort. */
+  async function rereadRefunds() {
+    try {
+      const { reconcileRefunds } = await import("./stripe-settlement.js");
+      await reconcileRefunds(c!.paymentIntentId!, 0);
+    } catch (err) {
+      console.warn(`[stripe] could not re-read refunds on ${c!.paymentIntentId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Whether an event has already released this claim as failed. */
+  async function hasFailed(id: string | null): Promise<boolean> {
+    const [row] = await db.select({ metadata: contributions.metadata }).from(contributions).where(eq(contributions.id, contributionId));
+    const failed = (row?.metadata?.refundFailed ?? {}) as Record<string, string>;
+    return Object.entries(failed).some(([refund, claimId]) => refund === id || claimId === key);
+  }
+
+  /** Accepted, and the money has not moved yet: held as unconfirmed until
+   *  `refund.updated` or `refund.failed` says what became of it. */
+  async function pending(id: string, detail: string): Promise<RefundOutcome> {
+    try {
+      const state = await db.transaction(async (tx) => {
+        const [row] = await tx.select({ metadata: contributions.metadata, refundNote: contributions.refundNote }).from(contributions).where(eq(contributions.id, contributionId)).for("update");
+        const meta = row!.metadata ?? {};
+        if ((meta.refundFailed as Record<string, string> | undefined)?.[id] !== undefined) return "failed";
+        if ((meta.refundSettled as Record<string, string> | undefined)?.[id] !== undefined) return "made";
+        await tx
+          .update(contributions)
+          .set({
+            // `charge.refunded` may have finished it before this reply.
+            status: "succeeded",
+            refundNote: row!.refundNote ?? UNCONFIRMED_REFUND_NOTE,
+            stripeRefundId: id,
+            metadata: {
+              ...meta,
+              refundUnconfirmed: { ...(meta.refundUnconfirmed as object | undefined), [key]: claim!.take },
+              refundPending: { ...(meta.refundPending as object | undefined), [id]: key },
+              refundUnanswered: Number(meta.refundUnanswered ?? 0) + claim!.take,
+            },
+          })
+          .where(eq(contributions.id, contributionId));
+        return "waiting";
+      });
+      if (state === "failed") return { ok: false, reason: "error", detail };
+      if (state === "made") return recorded(id);
+    } catch (e) {
+      console.error(`[stripe] pending refund ${id} was not recorded on ${contributionId}`, e);
+    }
+    return { ok: false, reason: "unconfirmed", detail };
+  }
+
+  /** The money has gone back, so nothing from here on is a failed write of the
+   *  refund, unless Stripe's own event has already said it failed. */
   async function recorded(id: string | null): Promise<RefundOutcome> {
     const take = claim!.take;
     try {
       // A row covered in full owes nothing, so an earlier "refund owed" goes. A
-      // part leaves it: the row cannot say whether the rest is still owed. Nor
-      // is a row finished while another claim on it is unanswered.
+      // part leaves it: what is owed was for something else. Nor is a row
+      // finished while another claim on it is unconfirmed.
       const done = sql`${claim!.full}::boolean and ${others} is null`;
-      await db
+      const written = await db
         .update(contributions)
         .set({
           status: sql`case when ${done} then 'refunded' else ${contributions.status} end`,
           refundNote: sql`case when ${done} then null else ${contributions.refundNote} end`,
           ...(id ? { stripeRefundId: id } : {}),
-          metadata: answered,
+          metadata: sql`case when ${done} then (${answered}) - 'refundOwed' else ${answered} end`,
         })
-        .where(eq(contributions.id, contributionId));
+        .where(and(eq(contributions.id, contributionId), sql`${contributions.metadata}->'refundFailed'->>${id ?? ""}::text is null`))
+        .returning({ id: contributions.id });
+      if (!written.length) return { ok: false, reason: "error", detail: "Stripe: the refund failed." };
       await recordRefundAudit(c!, take, id, opts);
     } catch (e) {
       console.error(`[stripe] refund ${id ?? ""} was made but not recorded on ${contributionId}; charge.refunded finishes it`, e);
     }
     return { ok: true, refunded: true, amountPennies: take, refundId: id };
   }
+}
+
+/**
+ * What Stripe says has gone back on a payment: its refunds that are neither
+ * failed nor canceled. Read where one has failed, because a `charge.refunded`
+ * sent before the failure still counts it.
+ */
+export async function liveRefundedPennies(paymentIntentId: string): Promise<number> {
+  const list = await getStripe().refunds.list({ payment_intent: paymentIntentId, limit: 100 }, { timeout: 5000, maxNetworkRetries: 1 });
+  return list.data.reduce((sum, r) => sum + (r.status === "failed" || r.status === "canceled" ? 0 : r.amount), 0);
+}
+
+export type RefundEvent = { paymentIntentId: string; refundId: string; amountPennies: number; contributionId: string | null; claimId: string | null; reason: string | null };
+
+const without = (map: unknown, key: string): Record<string, unknown> | undefined => {
+  const { [key]: _, ...rest } = (map ?? {}) as Record<string, unknown>;
+  return Object.keys(rest).length ? rest : undefined;
+};
+
+/**
+ * A refund Stripe did not make, after all: the money counts as not refunded
+ * again and the row says so to the office. Once per refund id, in any order
+ * with our own write and with `charge.refunded`. No email: the office does the
+ * telling.
+ *
+ * Harbour's own refunds name their row. Another (Dashboard) takes back only
+ * what the rows carry beyond what Stripe now holds, so one never recorded takes
+ * back nothing and Harbour's real refunds stay.
+ */
+export async function releaseFailedRefund(r: RefundEvent): Promise<number> {
+  return db.transaction(async (tx) => {
+    const rows = await tx.select().from(contributions).where(eq(contributions.stripePaymentIntentId, r.paymentIntentId)).orderBy(contributions.id).for("update");
+    if (!rows.length || rows.some((x) => (x.metadata?.refundFailed as Record<string, string> | undefined)?.[r.refundId] !== undefined)) return 0;
+    const carried = (x: (typeof rows)[number]) => x.refundAmountPennies ?? 0;
+    const takes = new Map<string, number>();
+    let target = rows.find((x) => x.id === r.contributionId);
+    if (target) {
+      takes.set(target.id, Math.min(r.amountPennies, carried(target)));
+    } else {
+      const lost = await tx.select({ amount: paymentDisputes.amountPennies }).from(paymentDisputes).where(and(eq(paymentDisputes.paymentIntentId, r.paymentIntentId), eq(paymentDisputes.outcome, "lost")));
+      const excess = rows.reduce((a, x) => a + carried(x), 0) - lost.reduce((a, x) => a + x.amount, 0) - (await liveRefundedPennies(r.paymentIntentId));
+      let left = Math.max(0, Math.min(excess, r.amountPennies));
+      for (const x of [...rows].sort((a, b) => carried(b) - carried(a))) {
+        const take = Math.min(left, carried(x));
+        if (take > 0) takes.set(x.id, take);
+        left -= take;
+      }
+      target = rows.find((x) => takes.has(x.id)) ?? [...rows].sort((a, b) => b.amountPennies - carried(b) - (a.amountPennies - carried(a)))[0]!;
+    }
+    for (const x of rows) {
+      if (x.id !== target.id && !takes.has(x.id)) continue;
+      const take = takes.get(x.id) ?? 0;
+      const meta: Record<string, unknown> = { ...x.metadata };
+      const claimId = x.id === r.contributionId ? r.claimId : null;
+      const set = (key: string, value: unknown) => (value ? (meta[key] = value) : delete meta[key]);
+      if (claimId && (meta.refundUnconfirmed as Record<string, number> | undefined)?.[claimId] !== undefined) {
+        const others = without(meta.refundUnconfirmed, claimId);
+        set("refundUnconfirmed", others);
+        // Never more to tell the payer of than is still unconfirmed.
+        set("refundUnanswered", Math.min(Number(meta.refundUnanswered ?? 0), Object.values((others ?? {}) as Record<string, number>).reduce((a, p) => a + p, 0)));
+      }
+      set("refundPending", without(meta.refundPending, r.refundId));
+      set("refundSettled", without(meta.refundSettled, r.refundId));
+      meta.refundFailed = { ...(meta.refundFailed as object | undefined), [r.refundId]: claimId ?? "" };
+      if (take) meta.refundReleased = Number(meta.refundReleased ?? 0) + 1;
+      // What is owed: what was taken back, or, where nothing was recorded, the refund.
+      const owed = take || (takes.size ? 0 : Math.min(r.amountPennies, x.amountPennies - carried(x)));
+      if (meta.refundOwed !== undefined) meta.refundOwed = Number(meta.refundOwed) + owed;
+      else if (owed && (x.refundNote === null || x.refundNote === UNCONFIRMED_REFUND_NOTE)) meta.refundOwed = owed;
+      await tx
+        .update(contributions)
+        .set({
+          ...(take ? { status: "succeeded" as const, refundedAt: null, refundAmountPennies: carried(x) - take || null } : {}),
+          refundNote: failedRefundNote(r.reason ?? "Stripe: the refund failed."),
+          metadata: meta,
+        })
+        .where(eq(contributions.id, x.id));
+    }
+    return Math.max(1, takes.size);
+  });
+}
+
+/**
+ * `refund.updated` says a refund went through. It matters only for one Harbour
+ * holds as pending or unconfirmed; then the caller re-reads Stripe's total,
+ * which finishes the row and tells the payer. True when that re-read is due,
+ * and again on a redelivery, in case the last one failed.
+ */
+export async function settleRefund(r: RefundEvent): Promise<boolean> {
+  const found = await db.transaction(async (tx) => {
+    const rows = await tx.select().from(contributions).where(eq(contributions.stripePaymentIntentId, r.paymentIntentId)).orderBy(contributions.id).for("update");
+    const held = (x: (typeof rows)[number], key: string) => (x.metadata?.[key] as Record<string, unknown> | undefined)?.[r.refundId] as string | undefined;
+    if (rows.some((x) => held(x, "refundFailed") !== undefined)) return null;
+    if (rows.some((x) => held(x, "refundSettled") !== undefined)) return { row: null };
+    const row = rows.find((x) => held(x, "refundPending") !== undefined)
+      ?? rows.find((x) => x.id === r.contributionId && r.claimId && (x.metadata?.refundUnconfirmed as Record<string, number> | undefined)?.[r.claimId] !== undefined);
+    if (!row) return null;
+    const meta: Record<string, unknown> = { ...row.metadata, refundSettled: { ...(row.metadata?.refundSettled as object | undefined), [r.refundId]: held(row, "refundPending") ?? r.claimId } };
+    const wasPending = held(row, "refundPending") !== undefined;
+    const rest = without(meta.refundPending, r.refundId);
+    if (rest) meta.refundPending = rest;
+    else delete meta.refundPending;
+    await tx.update(contributions).set({ metadata: meta }).where(eq(contributions.id, row.id));
+    return { row: wasPending ? row : null };
+  });
+  if (!found) return false;
+  if (found.row) await recordRefundAudit(found.row, r.amountPennies, r.refundId, {});
+  return true;
 }
 
 /**

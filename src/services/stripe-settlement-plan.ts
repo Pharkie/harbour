@@ -185,6 +185,12 @@ export type Settlement =
   | { kind: "record_dispute"; disputeId: string; paymentIntentId: string; amountPennies: number; outcome: "open" | "won" | "lost" }
   | { kind: "record_refund"; paymentIntentId: string; refundedPennies: number; refundId: string | null }
   /**
+   * What became of one refund after it was made. `contributionId` and `claimId`
+   * are what Harbour wrote on its own refunds (`refundContribution`), null on
+   * one made in the Dashboard.
+   */
+  | { kind: "record_refund_outcome"; outcome: "failed" | "succeeded"; paymentIntentId: string; refundId: string; amountPennies: number; contributionId: string | null; claimId: string | null; reason: string | null }
+  /**
    * The card on file changed: the member replaced it in the Billing Portal, or
    * the networks reissued it and Stripe updated it.
    *
@@ -546,8 +552,8 @@ export function planSettlement(event: Stripe.Event): Settlement {
     }
     // `charge.refunded` fires for full AND partial refunds, and carries the running
     // TOTAL refunded on the charge — which is what we want to store, since a second
-    // partial must not overwrite the first. `charge.refund.updated` catches the
-    // later failure/cancellation of a pending refund.
+    // partial must not overwrite the first. What happens to one refund afterwards
+    // is `refund.failed` / `refund.updated`, below.
     case "charge.refunded": {
       const c = event.data.object as Stripe.Charge;
       const paymentIntentId = idOf((c as unknown as { payment_intent?: unknown }).payment_intent);
@@ -556,6 +562,31 @@ export function planSettlement(event: Stripe.Event): Settlement {
       if (refundedPennies <= 0) return { kind: "ignore", reason: "charge.refunded with nothing refunded" };
       const latest = (c as unknown as { refunds?: { data?: { id?: unknown }[] } }).refunds?.data?.[0];
       return { kind: "record_refund", paymentIntentId, refundedPennies, refundId: asString(latest?.id) };
+    }
+    // 🛑 A REFUND STRIPE ACCEPTED CAN STILL FAIL, up to 30 days later, or sit
+    // pending (https://docs.stripe.com/refunds#failed-refunds). Both carry the
+    // Refund. A failure is `refund.failed`; a cancellation, and a pending one
+    // going through, are `refund.updated`. The deprecated `charge.refund.updated`
+    // says nothing more, so it is not listened for.
+    case "refund.failed":
+    case "refund.updated": {
+      const r = event.data.object as Stripe.Refund;
+      const paymentIntentId = idOf(r.payment_intent);
+      if (!paymentIntentId || !r.id || !Number.isSafeInteger(r.amount) || r.amount <= 0 || r.currency !== "gbp") {
+        return { kind: "ignore", reason: "refund without a GBP payment and amount" };
+      }
+      const outcome = event.type === "refund.failed" || r.status === "failed" || r.status === "canceled" ? "failed" : r.status === "succeeded" ? "succeeded" : null;
+      if (!outcome) return { kind: "ignore", reason: "refund still pending" };
+      return {
+        kind: "record_refund_outcome",
+        outcome,
+        paymentIntentId,
+        refundId: r.id,
+        amountPennies: r.amount,
+        contributionId: asString(r.metadata?.harbour_contribution),
+        claimId: asString(r.metadata?.harbour_claim),
+        reason: asString(r.failure_reason),
+      };
     }
     // 🛑 THE TWO WAYS A CARD ON FILE CHANGES. `payment_method.attached` is the
     // Billing Portal replacing a card (*"Occurs when a customer adds a payment

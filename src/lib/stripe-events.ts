@@ -47,6 +47,12 @@ export const HANDLED_WEBHOOK_EVENTS = [
    *  the payer (`payment-refunded`), since Stripe's own refund email is off;
    *  Harbour's own refunds are recognised and not told twice. */
   "charge.refunded",
+  /** 🛑 WITHOUT THEM A REFUND STRIPE ACCEPTED AND LATER FAILED STAYS RECORDED AS
+   *  MADE, and one still pending stays unconfirmed for good. `refund.failed`
+   *  is the failure; `refund.updated` a cancellation or a pending one going
+   *  through. */
+  "refund.failed",
+  "refund.updated",
   "charge.dispute.created",
   "charge.dispute.closed",
   /** 🛑 THE ONLY EVENT THAT REPORTS A CARD CHANGED IN THE PORTAL (*"Occurs when
