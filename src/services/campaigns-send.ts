@@ -527,7 +527,12 @@ export async function activeSends(actor: Actor): Promise<ActiveSend[]> {
  * catches a row mid-call. A row claimed by a run that died mid-call reads
  * `sent` without a message id rather than being sent again.
  */
-export async function drainCampaign(campaignId: string, opts: { clock?: Clock } = {}): Promise<void> {
+/** Goes at a send SES is not taking, and the wait before the next, times the
+ *  number of the one just made. */
+const DRAIN_ATTEMPTS = 4;
+const DRAIN_AGAIN_MS = 10 * 60_000;
+
+export async function drainCampaign(campaignId: string, opts: { clock?: Clock; attempt?: number } = {}): Promise<void> {
   const [camp] = await db.select().from(emailCampaigns).where(eq(emailCampaigns.id, campaignId)).limit(1);
   if (!camp) return;
   // 🛑 NOTHING LEAVES BEFORE `sendsAt`. The job is queued to wake then, so this
@@ -660,8 +665,6 @@ export async function drainCampaign(campaignId: string, opts: { clock?: Clock } 
       await db.update(emailRecipients).set({ status: "failed", redirectedTo: null, sentAt: null, lastEventAt: new Date() }).where(eq(emailRecipients.id, r.id));
     },
   });
-  // SES stopped answering: the rest stay `queued` and the job tries again.
-  if (report.stoppedBy === "unanswered") throw new Error(`campaign ${camp.id}: stopped, SES not answering; ${report.remaining} still queued`);
   // 🛑 A STOPPED RUN DOES NOT GET TO WRITE THE FINAL STATUS. The office set
   // `paused` or `cancelled`; the tally below would read the queued rows and
   // stamp `sending` back over it, which is the campaign restarting itself.
@@ -670,6 +673,20 @@ export async function drainCampaign(campaignId: string, opts: { clock?: Clock } 
     // Settle whatever never went out. Idempotent with `cancelCampaign`, which
     // has usually already done it — whichever runs second changes nothing.
     await settleCancelledRecipients(campaignId);
+    return;
+  }
+
+  // SES did not take some: they stay `queued` for a later go, and after the last
+  // the send is paused, so the office can press Resume.
+  if (report.unreached.length > 0) {
+    const attempt = opts.attempt ?? 1;
+    if (attempt < DRAIN_ATTEMPTS) {
+      const { enqueueCampaignDrain } = await import("./jobs.js");
+      await enqueueCampaignDrain(campaignId, new Date(Date.now() + attempt * DRAIN_AGAIN_MS), attempt + 1);
+    } else {
+      await db.update(emailCampaigns).set({ status: "paused" }).where(and(eq(emailCampaigns.id, campaignId), eq(emailCampaigns.status, "sending")));
+    }
+    console.warn(`campaign ${camp.id}: ${report.unreached.length} still queued after try ${attempt}`);
     return;
   }
 

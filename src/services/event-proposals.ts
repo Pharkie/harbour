@@ -27,7 +27,7 @@ import { londonDayKey } from "../lib/format.js";
 import { UUID_RE } from "../lib/ids.js";
 import { nameOf, withoutTitle } from "../lib/member-name.js";
 import { SUPPRESSED_DETAIL } from "./ses.js";
-import { type MissedEmail, refusedByList, tellStaffMissed } from "./refused-email-notice.js";
+import { guestWho, type MissedEmail, refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 import { WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 import { recordAudit } from "./audit.js";
 import { ServiceError, type Actor } from "./authz.js";
@@ -782,13 +782,13 @@ export type DecisionSent = {
  *  staff are told. */
 async function proposalEmailGivenUp(subject: string, kind: string, memberId: string | null, name: string, email: string): Promise<void> {
   if (memberId) await db.insert(memberCommunications).values({ memberId, channel: "email", kind, subject, body: WELCOME_UNCONFIRMED, sentBy: "system", externalRef: kind }).onConflictDoNothing();
-  const missed: MissedEmail = memberId ? { memberId, subject, once: kind } : { memberId: null, name, email, subject, once: kind };
+  const missed: MissedEmail = memberId ? { memberId, subject, once: kind } : { memberId: null, name, who: guestWho(email), subject, once: kind };
   await tellStaffMissed("unconfirmed", { one: "A proposal email is not confirmed as sent", many: "Proposal emails are not confirmed as sent" }, [missed]);
 }
 
 /** One the do-not-email list refused, to a proposer: staff are told once. */
 async function tellStaffOfProposalEmail(subject: string, once: string, memberId: string | null, name: string, email: string): Promise<void> {
-  await tellStaffMissed("refused", { one: "A proposal email couldn’t be sent", many: "Proposal emails couldn’t be sent" }, [memberId ? { memberId, subject, once } : { memberId: null, name, email, subject, once }]);
+  await tellStaffMissed("refused", { one: "A proposal email couldn’t be sent", many: "Proposal emails couldn’t be sent" }, [memberId ? { memberId, subject, once } : { memberId: null, name, who: guestWho(email), subject, once }]);
 }
 
 /**

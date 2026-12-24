@@ -685,7 +685,9 @@ async function responseCount(eventId: string): Promise<number> {
 }
 
 /** The email and the reminder: one per person, each with their own link. */
-async function sendToAttendees(ev: EventBits, key: "event-feedback" | "event-feedback-reminder", closeDay: string): Promise<number> {
+/** `stopped`: SES did not take them all, so nothing is marked done and the next
+ *  daily run takes the rest. */
+async function sendToAttendees(ev: EventBits, key: "event-feedback" | "event-feedback-reminder", closeDay: string): Promise<{ sent: number; stopped: boolean }> {
   const recipients = await feedbackRecipients(ev.id);
   const date = eventDays(ev.startsAt, ev.endsAt);
   const rendered = new Map<string, { html: string; text: string }>();
@@ -698,14 +700,18 @@ async function sendToAttendees(ev: EventBits, key: "event-feedback" | "event-fee
     subject = out.subject;
     rendered.set(r.id, { html: out.email.html, text: out.email.text });
   }
-  if (!recipients.length) return 0;
+  if (!recipients.length) return { sent: 0, stopped: false };
   const notices = eventNotices(subject, `${key}:${ev.id}`);
-  return deliverEventEmail({ recipients, subject, render: (m) => rendered.get(m.id)!, kind: key, sentBy: "system", onceKey: `${key}:${ev.id}`, onMissed: notices.onMissed, stopWhenUnanswered: true }).finally(() => notices.tell());
+  let stopped = false;
+  const sent = await deliverEventEmail({ recipients, subject, render: (m) => rendered.get(m.id)!, kind: key, sentBy: "system", onceKey: `${key}:${ev.id}`, onMissed: notices.onMissed, onUnreached: () => void (stopped = true) });
+  await notices.tell();
+  return { sent, stopped };
 }
 
 async function sendFeedbackEmail(ev: EventBits, closeDay: string, now: Date): Promise<number> {
   await ensureFeedbackFormFor(ev.id);
-  const count = await sendToAttendees(ev, "event-feedback", closeDay);
+  const { sent: count, stopped } = await sendToAttendees(ev, "event-feedback", closeDay);
+  if (stopped) return count;
   await db
     .insert(eventFeedback)
     .values({ eventId: ev.id, sentAt: now, recipientCount: count })
@@ -714,7 +720,8 @@ async function sendFeedbackEmail(ev: EventBits, closeDay: string, now: Date): Pr
 }
 
 async function sendFeedbackReminder(ev: EventBits, closeDay: string): Promise<number> {
-  const count = await sendToAttendees(ev, "event-feedback-reminder", closeDay);
+  const { sent: count, stopped } = await sendToAttendees(ev, "event-feedback-reminder", closeDay);
+  if (stopped) return count;
   await db.update(eventFeedback).set({ reminderSentAt: new Date(), updatedAt: new Date() }).where(eq(eventFeedback.eventId, ev.id));
   return count;
 }

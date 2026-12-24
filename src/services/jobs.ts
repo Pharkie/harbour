@@ -17,7 +17,7 @@ import type { ScheduledEmailKind } from "./scheduled-emails.js";
 const CAMPAIGN_SEND_QUEUE = "campaign-send"; // a SCHEDULED campaign falling due
 const CAMPAIGN_DRAIN_QUEUE = "campaign-drain"; // working a campaign's queued recipients through SES
 type CampaignSendData = { campaignId: string; scheduledAtMs: number };
-type CampaignDrainData = { campaignId: string };
+type CampaignDrainData = { campaignId: string; attempt?: number };
 
 // DOI deposit to Crossref — one job per article (or per issue's own DOI) so a
 // single failure retries in isolation. Publishing an issue and the cut-over mass
@@ -71,7 +71,9 @@ type SendJobOutput = { summary: string };
 // carry, so they stay as they are: an event reminder's id is `reminderId`, a
 // call's `callId`.
 const SCHEDULED_EMAIL_KINDS: readonly ScheduledEmailKind[] = ["journal-call", "conference-call", "event-reminder"];
-type ScheduledEmailData = { callId?: string; reminderId?: string; sendAtMs: number };
+type ScheduledEmailData = { callId?: string; reminderId?: string; sendAtMs: number } & ReminderTry;
+/** Which go at a reminder SES stopped this is, and how many went before it. */
+export type ReminderTry = { attempt?: number; sentBefore?: number };
 
 // Once a day, the things that need doing about once a year: the net under the
 // call emails (re-runs an unsent one whose moment has passed, which also sends
@@ -202,13 +204,11 @@ const NEWSLETTER_INDEX_QUEUE = "newsletter-index";
 type NewsletterIndexData = { fileId: string };
 type PaymentEmailRetryData = { retry: import("./payment-emails.js").PaymentEmailRetry };
 
-// A one-off email not known to have gone (services/email-resend.ts), or the
-// office's notice of one. The message is in the job, a link included, so a
-// finished job is deleted after an hour.
-const EMAIL_RESEND_QUEUE = "email-resend";
-export type EmailResendData =
-  | { resend: import("./email-resend.js").EmailResend }
-  | { notice: { why: "refused" | "unconfirmed"; headline: { one: string; many: string }; missed: import("./refused-email-notice.js").MissedEmail[] } };
+// The office's notice of an email that did not go, where it could not be sent
+// (services/refused-email-notice.ts). It holds names and ids, no address or link.
+// A failed one is kept two days, so the daily monitoring check counts it.
+const MISSED_NOTICE_QUEUE = "missed-email-notice";
+export type MissedNotice = { why: "refused" | "unconfirmed"; headline: { one: string; many: string }; missed: import("./refused-email-notice.js").MissedEmail[] };
 
 // The public forms that email an address only if it is on file: forgot
 // password, "email me a welcome link" and the mailing-list sign-up. QUEUED,
@@ -391,7 +391,7 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
   // rows nobody has claimed.
   await boss.work<CampaignDrainData>(CAMPAIGN_DRAIN_QUEUE, { batchSize: 1 }, async (jobs) => {
     const { drainCampaign } = await import("./campaigns.js");
-    for (const job of jobs) await drainCampaign(job.data.campaignId);
+    for (const job of jobs) await drainCampaign(job.data.campaignId, { attempt: job.data.attempt ?? 1 });
   });
   if (journal) {
     await boss.createQueue(DOI_DEPOSIT_QUEUE);
@@ -459,17 +459,12 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
     const { runPaymentEmailRetry } = await import("./payment-emails.js");
     for (const job of jobs) await runPaymentEmailRetry(job.data.retry, { lastAttempt: job.retryCount >= job.retryLimit });
   });
-  await boss.createQueue(EMAIL_RESEND_QUEUE, { deleteAfterSeconds: 3600 });
-  await boss.work<EmailResendData, void, { includeMetadata: true }>(EMAIL_RESEND_QUEUE, { includeMetadata: true }, async (jobs) => {
+  await boss.createQueue(MISSED_NOTICE_QUEUE, { deleteAfterSeconds: 2 * 24 * 60 * 60 });
+  await boss.work<MissedNotice>(MISSED_NOTICE_QUEUE, async (jobs) => {
+    const { tellStaffMissed } = await import("./refused-email-notice.js");
     for (const job of jobs) {
-      if ("resend" in job.data) {
-        const { runEmailResend } = await import("./email-resend.js");
-        await runEmailResend(job.data.resend, { lastAttempt: job.retryCount >= job.retryLimit });
-      } else {
-        const { tellStaffMissed } = await import("./refused-email-notice.js");
-        const { why, headline, missed } = job.data.notice;
-        if (!(await tellStaffMissed(why, headline, missed, { retry: false }))) throw new Error("the office's notice of a missed email did not go");
-      }
+      const { why, headline, missed } = job.data;
+      if (!(await tellStaffMissed(why, headline, missed, { retry: false }))) throw new Error("the office's notice of a missed email did not go");
     }
   });
   await boss.createQueue(PROPOSAL_RECEIPT_QUEUE);
@@ -542,7 +537,7 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
     await createBulkSendQueue(boss, kind);
     await boss.work<ScheduledEmailData>(kind, { batchSize: 1 }, async (jobs) => {
       const { runScheduledEmail } = await import("./scheduled-emails.js");
-      for (const job of jobs) await runScheduledEmail(kind, job.data.reminderId ?? job.data.callId ?? "", job.data.sendAtMs);
+      for (const job of jobs) await runScheduledEmail(kind, job.data.reminderId ?? job.data.callId ?? "", job.data.sendAtMs, job.data);
     });
   }
   await boss.createQueue(MAILCHIMP_SYNC_QUEUE);
@@ -805,7 +800,7 @@ export async function enqueueScheduledSend(campaignId: string, when: Date): Prom
  *  cover a worker dying mid-drain: the drain re-queries the queued rows and
  *  claims each before sending, so a retry, or a second drain of the same
  *  campaign, resumes without sending anyone a second copy. */
-export async function enqueueCampaignDrain(campaignId: string, startAfter?: Date): Promise<void> {
+export async function enqueueCampaignDrain(campaignId: string, startAfter?: Date, attempt?: number): Promise<void> {
   const boss = await ensureJobs();
   if (!boss) return;
   // `startAfter` is the send's countdown, whatever the office has set it to —
@@ -814,18 +809,18 @@ export async function enqueueCampaignDrain(campaignId: string, startAfter?: Date
   // arrives early — a retry, a restart, a clock that disagrees — still waits.
   // Belt and braces, because the thing being prevented is an email that cannot
   // be recalled.
-  await boss.send(CAMPAIGN_DRAIN_QUEUE, { campaignId }, { retryLimit: 3, retryDelay: 300, retryBackoff: true, ...(startAfter ? { startAfter } : {}) });
+  await boss.send(CAMPAIGN_DRAIN_QUEUE, { campaignId, ...(attempt ? { attempt } : {}) }, { retryLimit: 3, retryBackoff: true, ...(startAfter ? { startAfter } : {}) });
 }
 
 /** Queue one scheduled email to fire at `when`. No `singletonKey`: a
  *  reschedule adds a fresh job and the old one no-ops on the `sendAtMs`
  *  mismatch. */
-export async function enqueueScheduledEmail(kind: ScheduledEmailKind, id: string, when: Date): Promise<void> {
+export async function enqueueScheduledEmail(kind: ScheduledEmailKind, id: string, when: Date, again: ReminderTry & { startAfter?: Date } = {}): Promise<void> {
   const boss = await ensureJobs();
   if (!boss) return;
-  const data: ScheduledEmailData = kind === "event-reminder" ? { reminderId: id, sendAtMs: when.getTime() } : { callId: id, sendAtMs: when.getTime() };
-  // A reminder run that SES stops answering throws, and takes the rest later.
-  await boss.send(kind, data, { startAfter: when, ...(kind === "event-reminder" ? { retryLimit: 5, retryDelay: 900, retryBackoff: true } : {}) });
+  const { startAfter = when, ...go } = again;
+  const data: ScheduledEmailData = kind === "event-reminder" ? { reminderId: id, sendAtMs: when.getTime(), ...go } : { callId: id, sendAtMs: when.getTime() };
+  await boss.send(kind, data, { startAfter });
 }
 
 /** Run the Mailchimp projection now (the admin's "Sync now" button). No-ops when
@@ -929,24 +924,12 @@ export async function enqueuePaymentEmailRetry(retry: import("./payment-emails.j
   await boss.send(PAYMENT_EMAIL_RETRY_QUEUE, { retry }, { retryLimit: 6, retryBackoff: true, retryDelay: 60 });
 }
 
-/** Queue a one-off email to be sent again, or a notice about one. A message
- *  is tried for about an hour, as a payment email is; the notice for over a
- *  day, since what stopped the email stops it too. */
-export async function enqueueEmailResend(data: EmailResendData): Promise<void> {
+/** Queue the office's notice to be tried again, for over a day: what stopped
+ *  the email stops it too. */
+export async function enqueueMissedNotice(notice: MissedNotice): Promise<void> {
   const boss = await ensureJobs();
   if (!boss) return;
-  const attempts = "resend" in data ? { retryLimit: 6, retryDelay: 60 } : { retryLimit: 9, retryDelay: 300 };
-  // The first try waits too: one just failed.
-  await boss.send(EMAIL_RESEND_QUEUE, data, { ...attempts, retryBackoff: true, startAfter: attempts.retryDelay });
-}
-
-/** The timeline rows whose email a queued job still has. */
-export async function queuedResendClaims(): Promise<Set<string>> {
-  const boss = await ensureJobs();
-  if (!boss) return new Set();
-  const jobs = await boss.findJobs<EmailResendData>(EMAIL_RESEND_QUEUE);
-  const live = jobs.filter((j) => j.state === "created" || j.state === "retry" || j.state === "active");
-  return new Set(live.flatMap((j) => ("resend" in j.data && j.data.resend.claimId ? [j.data.resend.claimId] : [])));
+  await boss.send(MISSED_NOTICE_QUEUE, notice, { retryLimit: 9, retryDelay: 300, retryBackoff: true, startAfter: 300 });
 }
 
 /**

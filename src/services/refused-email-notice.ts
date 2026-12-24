@@ -15,7 +15,7 @@ export type MissedEmail = { subject: string; once: string } & (
   | { memberId: string }
   /** Somebody with no record: told apart by their address, which the notice
    *  never prints, and named as given. */
-  | { memberId: null; name: string; email: string }
+  | { memberId: null; name: string; who: string }
 );
 
 /** Whether a send failed because the address is on the do-not-email list, so
@@ -43,6 +43,9 @@ const WHY = {
  * emails' counterpart is `tellStaffUnsent` (services/payment-emails.ts). Never
  * throws; false when the notice did not go.
  */
+/** A guest's key in the once-key, so a queued notice holds no address. */
+export const guestWho = (email: string): string => createHash("sha256").update(email.trim().toLowerCase()).digest("hex").slice(0, 24);
+
 export async function tellStaffMissed(why: keyof typeof WHY, headline: { one: string; many: string }, missed: MissedEmail[], { retry = true } = {}): Promise<boolean> {
   const wording = WHY[why];
   const claimed: string[] = [];
@@ -51,7 +54,7 @@ export async function tellStaffMissed(why: keyof typeof WHY, headline: { one: st
   try {
     const fresh: MissedEmail[] = [];
     for (const m of missed) {
-      const who = m.memberId ?? createHash("sha256").update(m.email.trim().toLowerCase()).digest("hex").slice(0, 24);
+      const who = m.memberId ?? m.who;
       const key = `${YEARLY_KEY}${wording.key}:${who}:${m.once}`;
       if (!(await consume(key, 1, YEAR_SECONDS))) continue;
       claimed.push(key);
@@ -77,8 +80,8 @@ export async function tellStaffMissed(why: keyof typeof WHY, headline: { one: st
   // A claim or a lookup that failed is owed too.
   if (retry && !told && (owed || missed.length > 0)) {
     try {
-      const { enqueueEmailResend } = await import("./jobs.js");
-      await enqueueEmailResend({ notice: { why, headline, missed } });
+      const { enqueueMissedNotice } = await import("./jobs.js");
+      await enqueueMissedNotice({ why, headline, missed });
     } catch (e) {
       console.error(`[refused-email-notice] the notice was not queued (${e instanceof Error ? e.message : String(e)})`);
     }

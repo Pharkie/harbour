@@ -14,8 +14,7 @@ import { eventWhen } from "../lib/format.js";
 import { UUID_RE } from "../lib/ids.js";
 import type { Actor } from "./authz.js";
 import { recordAudit } from "./audit.js";
-import { claimEmail } from "./email-claim.js";
-import { sendClaimedOrQueue } from "./email-resend.js";
+import { claimEmail, sendClaimedEmail } from "./email-claim.js";
 import { type MissedEmail, tellStaffMissed } from "./refused-email-notice.js";
 import { assertEventAccess } from "./event-access.js";
 import { loadEventForEmail } from "./event-reminders.js";
@@ -195,6 +194,7 @@ export async function offerReturnedPlaces(eventId: string, places: number, now: 
   const { resolveSystemEmail } = await import("./system-emails.js");
   let sent = 0;
   const refused: MissedEmail[] = [];
+  const unconfirmed: MissedEmail[] = [];
   const couldNot = { one: "A waiting list email couldn’t be sent", many: "Waiting list emails couldn’t be sent" };
   const notConfirmed = { one: "A waiting list email is not confirmed as sent", many: "Waiting list emails are not confirmed as sent" };
   for (const row of rows) {
@@ -210,24 +210,31 @@ export async function offerReturnedPlaces(eventId: string, places: number, now: 
         },
         ctaUrl: `${baseUrl()}/events/${context.slug}#event-booking-panel`,
       };
-      // The timeline row is claimed before the send (services/email-claim.ts);
-      // one that did not go is queued again (services/email-resend.ts).
-      const { subject } = await resolveSystemEmail("waiting-list-place", opts);
+      // The timeline row is claimed before the send (services/email-claim.ts).
+      // One try: staff are told of one that did not go.
       const ref = claimRef(row.id, now);
-      const claimId = await claimEmail({ memberId: row.member_id, kind: "waiting-list-place", subject, externalRef: ref });
-      if (claimId) {
-        const missed = (s: string) => ({ memberId: row.member_id, subject: s, once: ref });
-        const { outcome } = await sendClaimedOrQueue({ claimId, to: m.email, key: "waiting-list-place", opts, missed, refused: couldNot, unconfirmed: notConfirmed });
-        if (outcome === "sent") sent += 1;
-        if (outcome === "refused") refused.push({ ...missed(subject), once: `waiting-list-place:${eventId}` });
-        owed = outcome === "refused" || outcome === "dormant";
+      try {
+        const { subject } = await resolveSystemEmail("waiting-list-place", opts);
+        const claimId = await claimEmail({ memberId: row.member_id, kind: "waiting-list-place", subject, externalRef: ref });
+        if (claimId) {
+          const { outcome } = await sendClaimedEmail(claimId, "waiting-list-place", m.email, opts);
+          if (outcome === "sent") sent += 1;
+          if (outcome === "refused") refused.push({ memberId: row.member_id, subject, once: `waiting-list-place:${eventId}` });
+          if (outcome === "unanswered" || outcome === "unsent") unconfirmed.push({ memberId: row.member_id, subject, once: ref });
+          owed = outcome === "refused" || outcome === "unsent" || outcome === "dormant";
+        }
+      } catch (e) {
+        // Nothing left for this one: the others are still sent to.
+        console.error(`[waiting-list] ${eventId}: not sent (${e instanceof Error ? e.message : String(e)})`);
+        unconfirmed.push({ memberId: row.member_id, subject: context.title, once: ref });
       }
     }
-    // Nothing left, so they are still owed the email. A queued one keeps its
-    // stamp: the same place is not offered to them twice.
+    // Nothing left, so they are still owed the email. One that may have keeps
+    // its stamp: the same place is not offered to them twice.
     if (owed) await db.update(eventWaitingList).set({ notifiedAt: before.get(row.id) ?? null }).where(eq(eventWaitingList.id, row.id));
   }
   await tellStaffMissed("refused", couldNot, refused);
+  await tellStaffMissed("unconfirmed", notConfirmed, unconfirmed);
   return sent;
 }
 

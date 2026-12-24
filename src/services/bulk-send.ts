@@ -189,15 +189,17 @@ export type BulkSendOptions<T> = {
   /** Override the account's rate. Tests pass this; production does not. */
   ratePerSec?: number;
   concurrency?: number;
-  /** Stop dispatching once this many in a row went unanswered, leaving the
-   *  rest for a later try. Omitted: carry on. */
+  /** A send a job can take up later: stop once this many in a row were not
+   *  taken (unanswered, or certainly not sent for no fault of the address), and
+   *  hand back what was not sent (`unreached`). One certainly not sent is then
+   *  skipped (`onSkipped`), not failed. Omitted: carry on. */
   stopAfterUnanswered?: number;
   clock?: Clock;
   /** 0..1, multiplied into the backoff. Deterministic in tests. */
   jitter?: () => number;
 };
 
-export type BulkSendReport = {
+export type BulkSendReport<T = unknown> = {
   sent: number;
   failed: number;
   /** Left untouched because SES is dormant — still `queued`, deliberately. */
@@ -211,6 +213,8 @@ export type BulkSendReport = {
   stoppedBy: "done" | "pause" | "cancel" | "unanswered";
   /** Items never dispatched, because the run was stopped. */
   remaining: number;
+  /** With `stopAfterUnanswered`: those certainly not sent to, for a later try. */
+  unreached: T[];
 };
 
 /**
@@ -298,9 +302,9 @@ function cachedControl(ask: () => Promise<"go" | "pause" | "cancel">, clock: Clo
  * send failure: a failure is an outcome, recorded through `onFailed`. It throws
  * the first error a caller's callback throws, once every worker has stopped.
  */
-export async function bulkSend<T>(items: readonly T[], opts: BulkSendOptions<T>): Promise<BulkSendReport> {
+export async function bulkSend<T>(items: readonly T[], opts: BulkSendOptions<T>): Promise<BulkSendReport<T>> {
   const ratePerSec = opts.ratePerSec ?? (await bulkRatePerSec());
-  const report: BulkSendReport = { sent: 0, failed: 0, skipped: 0, alreadyClaimed: 0, ratePerSec, stoppedBy: "done", remaining: 0 };
+  const report: BulkSendReport<T> = { unreached: [], sent: 0, failed: 0, skipped: 0, alreadyClaimed: 0, ratePerSec, stoppedBy: "done", remaining: 0 };
   if (items.length === 0) return report;
 
   const clock = opts.clock ?? realClock;
@@ -401,9 +405,16 @@ export async function bulkSend<T>(items: readonly T[], opts: BulkSendOptions<T>)
         }
       }
 
-      unanswered = last?.unconfirmed ? unanswered + 1 : 0;
+      // A refusal of this address, by SES or the list, says nothing about the
+      // next one; a 403 is the account's.
+      const held = !!opts.stopAfterUnanswered && !!last && !last.unconfirmed && (last.reason !== "rejected" || !!last.detail?.startsWith("SES 403"));
+      if (!last) unanswered = 0;
+      else if (held || last.unconfirmed) unanswered++;
       if (opts.stopAfterUnanswered && unanswered >= opts.stopAfterUnanswered) stop ??= "unanswered";
-      if (last) {
+      if (held) {
+        await opts.onSkipped?.(item);
+        report.unreached.push(item);
+      } else if (last) {
         await opts.onFailed?.(item, last.reason, last.detail, last.unconfirmed);
         report.failed++;
       }
@@ -427,6 +438,7 @@ export async function bulkSend<T>(items: readonly T[], opts: BulkSendOptions<T>)
     // had not taken an item, and every item it HAD taken is settled by the time
     // `Promise.all` resolves.
     report.remaining = Math.max(0, items.length - Math.min(cursor, items.length));
+    if (stop === "unanswered") report.unreached.push(...items.slice(Math.min(cursor, items.length)));
   }
   return report;
 }

@@ -800,17 +800,16 @@ export async function tellStaffOfRefused(run: SendRun): Promise<void> {
 }
 
 /** How old a claimed row is before the daily read calls it missed: younger,
- *  its send may still be in flight. */
-const UNCONFIRMED_SETTLE_MS = 15 * 60_000;
+ *  its send may still be in flight, or a job may be about to run it again. */
+const UNCONFIRMED_SETTLE_MS = 3 * 60 * 60_000;
 
 /** One notice of the emails not confirmed as sent, every claimed kind's
  *  (the welcome and its reminders report their own), read from the log so none
- *  is lost with a run or a deploy. One still queued to be sent again is left.
+ *  is lost with a run or a deploy.
  *  Only the reminders job asks. Never throws. */
 export async function tellStaffOfUnconfirmed(now: number = Date.now()): Promise<void> {
   try {
     const { WELCOME_KIND } = await import("./onboarding.js");
-    const { queuedResendClaims } = await import("./jobs.js");
     const rows = await db
       .select({ id: memberCommunications.id, memberId: memberCommunications.memberId, subject: memberCommunications.subject, kind: memberCommunications.kind, ref: memberCommunications.externalRef, sentAt: memberCommunications.sentAt })
       .from(memberCommunications)
@@ -821,10 +820,9 @@ export async function tellStaffOfUnconfirmed(now: number = Date.now()): Promise<
           gte(memberCommunications.sentAt, new Date(now - UNCONFIRMED_DAYS * 86_400_000)),
         ),
       );
-    const queued = await queuedResendClaims();
     // The run that asks has finished its own renewal sends.
     const renewal = (kind: string | null) => /^(renewal|card-expiry|membership-lapsed):/.test(kind ?? "");
-    const due = rows.filter((r) => !queued.has(r.id) && (renewal(r.kind) || r.sentAt.getTime() <= now - UNCONFIRMED_SETTLE_MS));
+    const due = rows.filter((r) => (renewal(r.kind) || r.sentAt.getTime() <= now - UNCONFIRMED_SETTLE_MS));
     // The sender's own once-key, so none is told twice.
     const missed = (list: typeof due) => list.map((r) => ({ memberId: r.memberId, subject: r.subject, once: (r.ref ?? r.kind ?? r.id).split(" ")[0]! }));
     await tellStaffMissed("unconfirmed", { one: "A renewal email is not confirmed as sent", many: "Renewal emails are not confirmed as sent" }, missed(due.filter((r) => renewal(r.kind))));

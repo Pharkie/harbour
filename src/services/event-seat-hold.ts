@@ -9,8 +9,7 @@ import { EVENT_SEAT_HOLD_MINUTES, SEAT_HOLD_SWEEP_MARGIN_MINUTES, SEAT_HOLD_UNTR
 import { eventWhen } from "../lib/format.js";
 import { UUID_RE } from "../lib/ids.js";
 import { recordAudit } from "./audit.js";
-import { claimEmail } from "./email-claim.js";
-import { sendClaimedOrQueue } from "./email-resend.js";
+import { claimEmail, sendClaimedEmail } from "./email-claim.js";
 import { tellStaffMissed } from "./refused-email-notice.js";
 import { loadEventForEmail } from "./event-reminders.js";
 import { marketingFooterLinks } from "./unsubscribe.js";
@@ -292,21 +291,15 @@ export async function sendHoldExpiredEmail(memberId: string, eventId: string, ti
     footerLinks: marketingFooterLinks(memberId, HOLD_EXPIRED_CATEGORY),
   };
   // The claim first, then the send (services/email-claim.ts), so one booking is
-  // one email; one that did not go is queued again (services/email-resend.ts).
+  // one email. One try: staff are told of one that did not go.
   const { resolveSystemEmail } = await import("./system-emails.js");
   const { subject } = await resolveSystemEmail("booking-hold-expired", opts);
   const claim = await claimEmail({ memberId, kind: "booking-hold-expired", subject, externalRef: once });
   if (!claim) return false;
-  const { outcome } = await sendClaimedOrQueue({
-    claimId: claim,
-    to: to.email,
-    key: "booking-hold-expired",
-    opts,
-    missed: (s) => ({ memberId, subject: s, once }),
-    refused: notSent,
-    unconfirmed: { one: "A booking email is not confirmed as sent", many: "Booking emails are not confirmed as sent" },
-  });
-  if (outcome === "refused") await tellStaffMissed("refused", notSent, [{ memberId, subject, once }]);
+  const { outcome } = await sendClaimedEmail(claim, "booking-hold-expired", to.email, opts);
+  const missed = [{ memberId, subject, once }];
+  if (outcome === "refused") await tellStaffMissed("refused", notSent, missed);
+  if (outcome === "unanswered" || outcome === "unsent") await tellStaffMissed("unconfirmed", { one: "A booking email is not confirmed as sent", many: "Booking emails are not confirmed as sent" }, missed);
   return outcome === "sent";
 }
 

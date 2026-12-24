@@ -9,8 +9,7 @@ import { CLIENT_SUPERVISION_HOURS_FLOOR, CPD_MIN_ANNUAL, clientSupervisionHours 
 import { isCycleFinished, periodLabel, roundYearEnds, type UkcpRound } from "../lib/registration-cycle.js";
 import { type AccreditationView, buildView, type SubmissionRow, sum } from "./accreditation-view.js";
 import { loadOwnSubmission, MEMBER_EDITABLE } from "./accreditation-member.js";
-import { claimEmail } from "./email-claim.js";
-import { sendClaimedOrQueue } from "./email-resend.js";
+import { claimEmail, sendClaimedEmail } from "./email-claim.js";
 import { tellStaffMissed } from "./refused-email-notice.js";
 
 // Submitting a renewal: the gates, pay first then submit, the receipt and
@@ -36,8 +35,10 @@ export async function sendSubmissionReceipt(memberId: string, year: number, roun
     // A ref of its own each time: a round sent back and submitted again is
     // answered again.
     const claimId = await claimEmail({ memberId, kind: key, subject, externalRef: `${once} ${Date.now()}` });
-    const { outcome } = await sendClaimedOrQueue({ claimId, to: m.email, key, opts: { vars }, missed, refused: couldNot, unconfirmed });
+    if (!claimId) return;
+    const { outcome } = await sendClaimedEmail(claimId, key, m.email, { vars });
     if (outcome === "refused") await tellStaffMissed("refused", couldNot, [missed(subject)]);
+    if (outcome === "unanswered" || outcome === "unsent") await tellStaffMissed("unconfirmed", unconfirmed, [missed(subject)]);
   } catch (e) {
     // The submission stands; staff are told the receipt may not have gone.
     console.error(`[accreditation] receipt not sent (${e instanceof Error ? e.message : String(e)})`);

@@ -7,8 +7,7 @@ import { type Actor } from "./authz.js";
 import { assertEventAccess, assertTicketAccess } from "./event-access.js";
 import { withoutTitle } from "../lib/member-name.js";
 import { eventDays } from "../lib/format.js";
-import { sendClaimedOrQueue } from "./email-resend.js";
-import { type MissedEmail, tellStaffMissed } from "./refused-email-notice.js";
+import { guestWho, type MissedEmail, refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 import { asRefundPolicy, refundOpen, seatShareOf } from "../lib/event-refund.js";
 
 // Cancelling a ticket, deleting and cancelling an event, and telling the people
@@ -158,7 +157,17 @@ async function cancelTicketRow(actor: Actor, ticketId: string, opts: { reason?: 
   const refundFailed = refund?.ok === false && refund.reason === "error";
   const refundUnconfirmed = refund?.ok === false && refund.reason === "unconfirmed";
   const missed: Missed = { refused: [], unconfirmed: [] };
-  const notified = await notifyBookingCancelled(missed, ticketId, t.eventId, { memberId: t.memberId, name: t.attendeeName, email: t.attendeeEmail }, reason, refunded && theirs, theirs && refundUnconfirmed ? REFUND_UNCONFIRMED_LINE : opts.ownCancel && theirs && refundFailed ? REFUND_FAILED_LINE : undefined, !!opts.ownCancel);
+  // An email that throws stops neither the freed place being offered nor this
+  // cancellation's answer.
+  let notified = false;
+  try {
+    notified = await notifyBookingCancelled(missed, ticketId, t.eventId, { memberId: t.memberId, name: t.attendeeName, email: t.attendeeEmail }, reason, refunded && theirs, theirs && refundUnconfirmed ? REFUND_UNCONFIRMED_LINE : opts.ownCancel && theirs && refundFailed ? REFUND_FAILED_LINE : undefined, !!opts.ownCancel);
+  } catch (e) {
+    console.error(`[events-cancel] ${ticketId}: the holder was not told (${e instanceof Error ? e.message : String(e)})`);
+    const once = `booking-cancelled:${ticketId}`;
+    if (t.memberId) missed.unconfirmed.push({ memberId: t.memberId, subject: "Booking cancelled", once });
+    else if (t.attendeeEmail) missed.unconfirmed.push({ memberId: null, name: t.attendeeName ?? "", who: guestWho(t.attendeeEmail), subject: "Booking cancelled", once });
+  }
   await tellStaffMissed("refused", BOOKING_HEADLINES.refused, missed.refused);
   await tellStaffMissed("unconfirmed", BOOKING_HEADLINES.unconfirmed, missed.unconfirmed);
   // The place is free again: the next person on the waiting list hears first.
@@ -357,7 +366,7 @@ export async function cancelEvent(
     } catch (e) {
       console.error(`[events-cancel] ${eventId}: somebody was not told (${e instanceof Error ? e.message : String(e)})`);
       if (h.memberId) missed.unconfirmed.push({ memberId: h.memberId, subject: ev.title, once: `event-cancelled:${eventId}` });
-      else if (h.email) missed.unconfirmed.push({ memberId: null, name: h.name ?? "", email: h.email, subject: ev.title, once: `event-cancelled:${eventId}` });
+      else if (h.email) missed.unconfirmed.push({ memberId: null, name: h.name ?? "", who: guestWho(h.email), subject: ev.title, once: `event-cancelled:${eventId}` });
     }
   }
   // One notice of each sort for the whole event, however many it names.
@@ -420,17 +429,15 @@ const BOOKING_HEADLINES = {
   unconfirmed: { one: "A booking email is not confirmed as sent", many: "Booking emails are not confirmed as sent" },
 };
 
-/**
- * Send one cancellation. One that did not go, or may not have, is named to
- * staff at once by the caller and queued to be sent again
- * (services/email-resend.ts).
- */
-async function sendCancellation(missed: Missed, to: Recipient, key: "booking-cancelled" | "booking-cancelled-own" | "event-cancelled", vars: Record<string, string>, once: string, headlines: typeof BOOKING_HEADLINES): Promise<boolean> {
-  const missedAs = (subject: string): MissedEmail => (to.id ? { memberId: to.id, subject, once } : { memberId: null, name: to.name, email: to.email, subject, once });
-  const { outcome, subject } = await sendClaimedOrQueue({ claimId: null, to: to.email, key, opts: { vars }, missed: missedAs, ...headlines });
-  if (outcome === "refused") missed.refused.push(missedAs(subject));
-  if (outcome === "queued") missed.unconfirmed.push(missedAs(subject));
-  return outcome === "sent";
+/** Send one cancellation, once: one that did not go, or may not have, is named
+ *  to staff by the caller. */
+async function sendCancellation(missed: Missed, to: Recipient, key: "booking-cancelled" | "booking-cancelled-own" | "event-cancelled", vars: Record<string, string>, once: string): Promise<boolean> {
+  const { sendSystemEmail } = await import("./system-emails.js");
+  const { result, subject } = await sendSystemEmail(key, to.email, { vars });
+  const missedAs: MissedEmail = to.id ? { memberId: to.id, subject, once } : { memberId: null, name: to.name, who: guestWho(to.email), subject, once };
+  if (refusedByList(result)) missed.refused.push(missedAs);
+  else if (!result.ok && result.reason === "error") missed.unconfirmed.push(missedAs);
+  return result.ok;
 }
 
 /** Resolve a booking's recipient (name + email), preferring the linked person. */
@@ -457,7 +464,7 @@ async function notifyBookingCancelled(missed: Missed, ticketId: string, eventId:
     note: reason ?? "Your place has been released.",
     refund: refundOverride ?? refundLine(refunded),
   };
-  return sendCancellation(missed, to, own ? "booking-cancelled-own" : "booking-cancelled", vars, `booking-cancelled:${ticketId}`, BOOKING_HEADLINES);
+  return sendCancellation(missed, to, own ? "booking-cancelled-own" : "booking-cancelled", vars, `booking-cancelled:${ticketId}`);
 }
 
 /** Tell one attendee the whole event is off. Transactional. */
@@ -469,8 +476,5 @@ async function notifyEventCancelled(missed: Missed, ev: { id: string; title: str
     note: reason ?? "We’re sorry for the inconvenience.",
     refund: money,
   };
-  return sendCancellation(missed, to, "event-cancelled", vars, `event-cancelled:${ev.id}`, {
-    refused: { one: "An event cancellation email couldn’t be sent", many: "Event cancellation emails couldn’t be sent" },
-    unconfirmed: { one: "An event cancellation email is not confirmed as sent", many: "Event cancellation emails are not confirmed as sent" },
-  });
+  return sendCancellation(missed, to, "event-cancelled", vars, `event-cancelled:${ev.id}`);
 }

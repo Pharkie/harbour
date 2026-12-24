@@ -1,4 +1,4 @@
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { baseUrl } from "../lib/env.js";
@@ -6,8 +6,7 @@ import { members, memberships, membershipTiers } from "../db/schema/index.js";
 import { longDate, longDayKey, pounds } from "../lib/format.js";
 import { lastDayPaidKey } from "../lib/member-admin.js";
 
-import { claimEmail, onceRef } from "./email-claim.js";
-import { type OnceOutcome, sendClaimedOrQueue } from "./email-resend.js";
+import { type ClaimedOutcome, claimEmail, onceRef, releaseUnconfirmed, sendClaimedEmail } from "./email-claim.js";
 import type { PaymentEmailRetry } from "./payment-emails.js";
 import type { SystemEmailKey } from "../lib/system-email-templates.js";
 import { refusedByList, tellStaffMissed } from "./refused-email-notice.js";
@@ -21,15 +20,14 @@ import { alreadySent } from "./renewal-reminders.js";
 // renewal. `tellStaffMissed` never throws, so the webhook is not retried.
 //
 // Each logged one is claimed before it is sent (services/email-claim.ts), since
-// a payment settles from two places at once. One SES did not answer for is sent
-// again, the same message, from a queue (services/email-resend.ts); one that
-// certainly did not leave, or a fault before SES is asked, runs the whole send
-// again from the payment emails' queue.
+// a payment settles from two places at once. One that did not go, or may not
+// have, runs the whole send again from the payment emails' queue, reading the
+// person and the payment afresh.
 
 const PAYMENT_HEADLINE = { one: "A payment email couldn’t be sent", many: "Payment emails couldn’t be sent" };
 const UNCONFIRMED_HEADLINE = { one: "A payment email is not confirmed as sent", many: "Payment emails are not confirmed as sent" };
 
-/** Claim one of these and send it, or queue it. */
+/** Claim one of these and send it. */
 async function sendClaimed(args: {
   memberId: string;
   kind: string;
@@ -40,19 +38,18 @@ async function sendClaimed(args: {
   refused?: { one: string; many: string };
   kept?: (text: string) => string;
   job: RetryJob;
-}): Promise<OnceOutcome | "taken"> {
+}): Promise<ClaimedOutcome | "taken"> {
   const claimId = await claimEmail({ memberId: args.memberId, kind: args.kind, subject: args.subject, externalRef: onceRef(args.kind) });
   if (!claimId) return "taken"; // the other settlement path has it
-  const missed = (subject: string) => ({ memberId: args.memberId, subject, once: args.kind });
-  const refused = args.refused ?? PAYMENT_HEADLINE;
-  const { outcome, subject, result } = await sendClaimedOrQueue({ rerunUnsent: true, claimId, to: args.to, key: args.key, opts: args.opts, missed, refused, unconfirmed: UNCONFIRMED_HEADLINE, ...(args.kept ? { kept: args.kept } : {}) });
-  if (outcome === "refused") await tellStaffMissed("refused", refused, [missed(subject)]);
-  if (outcome === "unsent") {
-    if (args.job?.lastAttempt) await tellStaffMissed("unconfirmed", UNCONFIRMED_HEADLINE, [missed(subject)]);
-    throw new Error(result.ok ? "not sent" : (result.detail ?? result.reason));
-  }
+  const { outcome, subject } = await sendClaimedEmail(claimId, args.key, args.to, args.opts, args.kept);
+  const missed = [{ memberId: args.memberId, subject, once: args.kind }];
+  if (outcome === "refused") await tellStaffMissed("refused", args.refused ?? PAYMENT_HEADLINE, missed);
+  if (args.job?.lastAttempt && owed(outcome)) await tellStaffMissed("unconfirmed", UNCONFIRMED_HEADLINE, missed);
   return outcome;
 }
+
+/** Whether the email is still owed, so the whole send is to run again. */
+const owed = (outcome: ClaimedOutcome | "taken"): boolean => outcome === "unsent" || outcome === "unanswered";
 
 /** The run of the payment emails' queue this is, if it is one. */
 type RetryJob = { lastAttempt: boolean } | undefined;
@@ -76,9 +73,10 @@ async function retryLater(retry: PaymentEmailRetry, job: RetryJob, e: unknown): 
 export async function sendMembershipWelcome(memberId: string | null, job?: RetryJob): Promise<void> {
   if (!memberId) return;
   try {
-    if (await alreadySent(memberId, "membership-welcome")) return;
-    const [m] = await db.select({ email: members.email, first: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
+    const [m] = await db.select({ email: members.email, first: members.firstName }).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt))).limit(1);
     if (!m?.email) return;
+    if (job) await releaseUnconfirmed(memberId, onceRef("membership-welcome"));
+    if (await alreadySent(memberId, "membership-welcome")) return;
     const { resolveSystemEmail } = await import("./system-emails.js");
     // 🛑 THE FIND A THERAPIST BULLET IS PER TIER: the Student tier is not
     // listed. `welcomeListingLine` asks the same question as the account page
@@ -92,7 +90,7 @@ export async function sendMembershipWelcome(memberId: string | null, job?: Retry
     // beside any earlier link: those end only once this one is confirmed gone.
     const account = await accountPathFor(memberId, { keepEarlier: true });
     const ctaUrl = `${baseUrl()}${account.path}`;
-    let outcome: OnceOutcome | "taken" = "taken";
+    let outcome: ClaimedOutcome | "taken" = "taken";
     try {
       outcome = await sendClaimed({
         job,
@@ -110,10 +108,11 @@ export async function sendMembershipWelcome(memberId: string | null, job?: Retry
     } finally {
       if (account.setsPassword) {
         if (outcome === "sent") await endEarlierLinks(memberId, account.path);
-        // A queued one carries the link, so it stays.
-        else if (outcome !== "queued") await discardPasswordLink(account.path);
+        // One that may have arrived carries the link, so it stays.
+        else if (outcome !== "unanswered") await discardPasswordLink(account.path);
       }
     }
+    if (owed(outcome)) throw new Error(`welcome ${outcome}`);
   } catch (e) {
     await retryLater({ fn: "welcome", memberId }, job, e);
   }
@@ -130,10 +129,11 @@ export async function sendMembershipRenewalReceipt(subscriptionId: string, invoi
       .from(memberships)
       .innerJoin(members, eq(members.id, memberships.memberId))
       .leftJoin(membershipTiers, eq(membershipTiers.id, memberships.tierId))
-      .where(or(eq(memberships.stripeSubscriptionId, subscriptionId), and(isNull(memberships.stripeSubscriptionId), eq(memberships.failedRenewalSubscriptionId, subscriptionId))))
+      .where(and(isNull(members.deletedAt), or(eq(memberships.stripeSubscriptionId, subscriptionId), and(isNull(memberships.stripeSubscriptionId), eq(memberships.failedRenewalSubscriptionId, subscriptionId)))))
       .limit(1);
     if (!row?.memberId || !row.email) return;
     const kind = invoiceId ? `membership-renewed:${invoiceId}` : "membership-renewed";
+    if (job) await releaseUnconfirmed(row.memberId, onceRef(kind));
     if (await alreadySent(row.memberId, kind)) return;
     // "Now paid until" the last day paid for (`lastDayPaidKey`), the record's Paid to.
     const date = currentPeriodEnd ? longDayKey(lastDayPaidKey(currentPeriodEnd)) : longDate(new Date());
@@ -141,7 +141,8 @@ export async function sendMembershipRenewalReceipt(subscriptionId: string, invoi
     const { resolveSystemEmail } = await import("./system-emails.js");
     const opts = { vars: { first_name: row.first, tier: row.tier ?? "Membership", date, price } };
     const { subject } = await resolveSystemEmail("membership-renewed", opts);
-    await sendClaimed({ job, memberId: row.memberId, kind, to: row.email, key: "membership-renewed", opts, subject });
+    const outcome = await sendClaimed({ job, memberId: row.memberId, kind, to: row.email, key: "membership-renewed", opts, subject });
+    if (owed(outcome)) throw new Error(`renewal receipt ${outcome}`);
   } catch (e) {
     await retryLater({ fn: "renewal-receipt", subscriptionId, invoiceId, periodEnd: currentPeriodEnd?.toISOString() ?? null, amountPaidPennies }, job, e);
   }
@@ -162,22 +163,37 @@ export async function sendMembershipRenewalReceipt(subscriptionId: string, invoi
  * defensive branch.
  */
 export async function sendRenewalConfirmationAsk(memberId: string | null, invoiceId: string | null, hostedInvoiceUrl: string | null, job?: RetryJob): Promise<void> {
-  if (!memberId || !hostedInvoiceUrl) return;
+  if (!memberId) return;
   try {
+    // A retry reads the link afresh: it is gone once the renewal is paid.
+    const url = job ? await askedPaymentUrl(memberId, invoiceId) : hostedInvoiceUrl;
+    if (!url) return;
     const kind = invoiceId ? `membership-confirm-renewal:${invoiceId}` : "membership-confirm-renewal";
-    if (await alreadySent(memberId, kind)) return;
-    const [m] = await db.select({ email: members.email, first: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
+    const [m] = await db.select({ email: members.email, first: members.firstName }).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt))).limit(1);
     if (!m?.email) return;
+    if (job) await releaseUnconfirmed(memberId, onceRef(kind));
+    if (await alreadySent(memberId, kind)) return;
     const { resolveSystemEmail } = await import("./system-emails.js");
     // 🛑 THE CTA GOES TO STRIPE, the one system email that does not point at a
     // Harbour page: authenticating a card is between the member and their bank,
     // Stripe hosts it, and Harbour loads no Stripe.js (docs/stripe-go-live.md).
-    const opts = { vars: { first_name: m.first }, ctaUrl: hostedInvoiceUrl };
+    const opts = { vars: { first_name: m.first }, ctaUrl: url };
     const { subject } = await resolveSystemEmail("membership-confirm-renewal", opts);
-    await sendClaimed({ job, memberId, kind, to: m.email, key: "membership-confirm-renewal", opts, subject });
+    const outcome = await sendClaimed({ job, memberId, kind, to: m.email, key: "membership-confirm-renewal", opts, subject });
+    if (owed(outcome)) throw new Error(`renewal confirmation ${outcome}`);
   } catch (e) {
-    await retryLater({ fn: "confirm-renewal", memberId, invoiceId, hostedInvoiceUrl }, job, e);
+    await retryLater({ fn: "confirm-renewal", memberId, invoiceId }, job, e);
   }
+}
+
+/** Stripe's page for a renewal still waiting to be confirmed, or null. */
+async function askedPaymentUrl(memberId: string, invoiceId: string | null): Promise<string | null> {
+  const [row] = await db
+    .select({ url: memberships.paymentActionUrl })
+    .from(memberships)
+    .where(and(eq(memberships.memberId, memberId), isNotNull(memberships.paymentActionRequiredAt), ...(invoiceId ? [eq(memberships.paymentActionInvoiceId, invoiceId)] : [])))
+    .limit(1);
+  return row?.url ?? null;
 }
 
 /** Branded "update your card" reminder on a failed renewal. Dormant until SES

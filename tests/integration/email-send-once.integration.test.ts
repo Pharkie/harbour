@@ -1,17 +1,23 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
 const hasDb = await testDbAvailable();
 
-/** The queue, held here: vitest runs no job runner (services/jobs.ts). */
-const queue = vi.hoisted(() => ({ resends: [] as import("../../src/services/jobs.js").EmailResendData[], payments: [] as import("../../src/services/payment-emails.js").PaymentEmailRetry[] }));
+/** The queues, held here: vitest runs no job runner (services/jobs.ts). */
+const queue = vi.hoisted(() => ({
+  notices: [] as import("../../src/services/jobs.js").MissedNotice[],
+  payments: [] as import("../../src/services/payment-emails.js").PaymentEmailRetry[],
+  reminders: [] as { attempt?: number; sentBefore?: number }[],
+  drains: [] as (number | undefined)[],
+}));
 vi.mock("../../src/services/jobs.js", async (original) => ({
   ...(await original<typeof import("../../src/services/jobs.js")>()),
-  enqueueEmailResend: async (data: import("../../src/services/jobs.js").EmailResendData) => void queue.resends.push(data),
+  enqueueMissedNotice: async (notice: import("../../src/services/jobs.js").MissedNotice) => void queue.notices.push(notice),
   enqueuePaymentEmailRetry: async (retry: import("../../src/services/payment-emails.js").PaymentEmailRetry) => void queue.payments.push(retry),
-  queuedResendClaims: async () => new Set(queue.resends.flatMap((d) => ("resend" in d && d.resend.claimId ? [d.resend.claimId] : []))),
+  enqueueScheduledEmail: async (_kind: string, _id: string, _when: Date, again: { attempt?: number; sentBefore?: number }) => void queue.reminders.push(again),
+  enqueueCampaignDrain: async (_id: string, _after?: Date, attempt?: number) => void queue.drains.push(attempt),
 }));
 /** The next send to this address throws before SES is asked. */
 const fault = vi.hoisted(() => ({ to: null as string | null }));
@@ -30,8 +36,9 @@ vi.mock("../../src/services/system-emails.js", async (original) => {
 });
 
 /**
- * A one-off email that did not go, or may not have, is sent again from a queue
- * and arrives; mail to many is never repeated; and one the do-not-email list
+ * A payment or settlement email that did not go, or may not have, is run again
+ * from its queue and arrives; other one-off emails are tried once and the office
+ * is told; mail to many is never repeated; and one the do-not-email list
  * refuses is told to staff once. An outage stops the office's own notices too. Nothing reaches SES: the
  * keys are strings and `globalThis.fetch` records. Set before the services are
  * imported, because services/ses.ts reads them once.
@@ -95,8 +102,7 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
     asked = [];
     outage = 0;
     answered = 0;
-    queue.resends.length = 0;
-    queue.payments.length = 0;
+    for (const list of Object.values(queue)) list.length = 0;
     fault.to = null;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -130,15 +136,14 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
   /** Work the queues once, as the job runner would; what fails stays. */
   async function work({ lastAttempt = false } = {}): Promise<void> {
     const { runPaymentEmailRetry } = await import("../../src/services/payment-emails.js");
-    const { runEmailResend } = await import("../../src/services/email-resend.js");
     const { tellStaffMissed } = await import("../../src/services/refused-email-notice.js");
-    for (const retry of queue.payments.splice(0)) await runPaymentEmailRetry(retry, { lastAttempt }).catch(() => queue.payments.push(retry));
-    for (const data of queue.resends.splice(0)) {
-      if ("resend" in data) {
-        await runEmailResend(data.resend, { lastAttempt }).catch(() => {
-          if (!lastAttempt) queue.resends.push(data);
-        });
-      } else if (!(await tellStaffMissed(data.notice.why, data.notice.headline, data.notice.missed, { retry: false }))) queue.resends.push(data);
+    for (const retry of queue.payments.splice(0)) {
+      await runPaymentEmailRetry(retry, { lastAttempt }).catch(() => {
+        if (!lastAttempt) queue.payments.push(retry);
+      });
+    }
+    for (const n of queue.notices.splice(0)) {
+      if (!(await tellStaffMissed(n.why, n.headline, n.missed, { retry: false }))) queue.notices.push(n);
     }
   }
   const subjects = () => toStaff().map((m) => m.subject).sort();
@@ -224,15 +229,72 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
     expect(await links()).not.toEqual(earlier);
   });
 
-  it("tells staff of claimed emails a run died holding, once they are old enough and not queued", async () => {
+  it("keeps the link a welcome carried when its record cannot be written after SES takes it", async () => {
+    const { sendMembershipWelcome } = await import("../../src/services/stripe-settlement-emails.js");
+    const id = await member(OTHER);
+    await db.execute(sql`create function refuse_update() returns trigger language plpgsql as $$ begin raise exception 'no'; end $$`);
+    await db.execute(sql`create trigger refuse_update before update on member_communications for each row execute function refuse_update()`);
+    try {
+      await sendMembershipWelcome(id);
+    } finally {
+      await db.execute(sql`drop trigger refuse_update on member_communications`);
+      await db.execute(sql`drop function refuse_update`);
+    }
+
+    expect(sent.map((m) => m.to)).toEqual([OTHER]);
+    expect(await db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, id))).toHaveLength(1);
+    expect(queue.payments).toEqual([]);
+  });
+
+  /** A paid booking whose confirmation SES did not answer for. */
+  async function unansweredConfirmation() {
+    const { sendBookingConfirmation } = await import("../../src/services/payment-emails.js");
+    const ev = await event();
+    const id = await member(OTHER);
+    const [c] = await db.insert(schema.contributions).values({ memberId: id, type: "event_ticket", amountPennies: 2000, status: "succeeded", metadata: { eventId: ev.id } }).returning({ id: schema.contributions.id });
+    await db.insert(schema.eventTickets).values({ eventId: ev.id, memberId: id, contributionId: c!.id });
+    outage = 500;
+    await sendBookingConfirmation(c!.id);
+    outage = 0;
+    return { ev, id };
+  }
+
+  it("runs a booking confirmation SES did not answer for again", async () => {
+    const { id } = await unansweredConfirmation();
+    await work();
+    expect(sent.map((m) => m.to)).toEqual([OTHER]);
+    expect(await rows(id)).toHaveLength(1);
+  });
+
+  it("sends no confirmation of a booking cancelled before the retry", async () => {
+    const { ev } = await unansweredConfirmation();
+    await db.update(schema.eventTickets).set({ cancelledAt: new Date() }).where(eq(schema.eventTickets.eventId, ev.id));
+    await work();
+    expect(sent).toEqual([]);
+    expect(queue.payments).toEqual([]);
+  });
+
+  it("stops asking to confirm a renewal once it is paid", async () => {
+    const { sendRenewalConfirmationAsk } = await import("../../src/services/stripe-settlement-emails.js");
+    const id = await member(OTHER);
+    await db.update(schema.memberships).set({ paymentActionRequiredAt: new Date(), paymentActionInvoiceId: "in_9", paymentActionUrl: "https://stripe.example/in_9" }).where(eq(schema.memberships.memberId, id));
+    outage = 500;
+    await sendRenewalConfirmationAsk(id, "in_9", "https://stripe.example/in_9");
+    expect(JSON.stringify(queue.payments)).not.toContain("stripe.example");
+    await db.update(schema.memberships).set({ paymentActionRequiredAt: null, paymentActionInvoiceId: null, paymentActionUrl: null }).where(eq(schema.memberships.memberId, id));
+    outage = 0;
+    await work();
+
+    expect(sent).toEqual([]);
+    expect(queue.payments).toEqual([]);
+  });
+
+  it("tells staff of claimed emails a run died holding, once they are old enough", async () => {
     const { tellStaffOfUnconfirmed } = await import("../../src/services/renewal-reminders.js");
-    const row = async (email: string, minutes: number) => {
-      const [r] = await db.insert(schema.memberCommunications).values({ memberId: await member(email), channel: "email", kind: "event-attend-reminder", externalRef: "event-attend-reminder:r1", subject: "You’re booked", body: UNCONFIRMED, sentBy: "system", sentAt: new Date(Date.now() - minutes * 60_000) }).returning({ id: schema.memberCommunications.id });
-      return r!.id;
-    };
-    await row(OTHER, 20);
-    await row("eve@example.org", 5);
-    queue.resends.push({ resend: { claimId: await row("fay@example.org", 20) } as never });
+    const row = async (email: string, hours: number) =>
+      db.insert(schema.memberCommunications).values({ memberId: await member(email), channel: "email", kind: "event-attend-reminder", externalRef: "event-attend-reminder:r1", subject: "You’re booked", body: UNCONFIRMED, sentBy: "system", sentAt: new Date(Date.now() - hours * 3_600_000) });
+    await row(OTHER, 4);
+    await row("eve@example.org", 1);
 
     await tellStaffOfUnconfirmed();
 
@@ -287,17 +349,20 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
   }
   const cancellation = async () => (await db.select({ detail: schema.auditLog.detail }).from(schema.auditLog).where(eq(schema.auditLog.action, "event.cancelled")))[0]?.detail;
 
-  it("sends a cancellation SES did not answer for once it recovers, and tells staff once of them all", async () => {
+  it("tries each cancellation once, and tells staff of those not confirmed when their own email works", async () => {
     const events = await import("../../src/services/events.js");
-    const { ev, ids } = await booked([OTHER, "eve@example.org"]);
+    const ev = await event();
+    const ids = [await member(OTHER)];
+    await db.insert(schema.eventTickets).values([{ eventId: ev.id, memberId: ids[0]! }, { eventId: ev.id, attendeeName: "Gale Guest", attendeeEmail: "gale@example.org" }]);
     outage = 500;
     await events.cancelEvent({ id: officeId, role: "superadmin" }, ev.id, {});
-    expect(await cancellation()).toMatchObject({ emailsNotSent: 2, emailsNotSentTo: expect.arrayContaining(ids) });
+    expect(await cancellation()).toMatchObject({ emailsNotSent: 2, emailsNotSentTo: ids });
+    expect(queue.notices).toHaveLength(1);
+    expect(JSON.stringify(queue.notices)).not.toContain("@");
     outage = 0;
     await work();
-    await work();
 
-    expect(sent.filter((m) => m.to !== STAFF).map((m) => m.to).sort()).toEqual([OTHER, "eve@example.org"]);
+    expect(sent.filter((m) => m.to !== STAFF)).toEqual([]);
     expect(subjects()).toEqual(["Event cancellation emails are not confirmed as sent"]);
   });
 
@@ -334,24 +399,39 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
     expect(toStaff().map((m) => m.subject)).toEqual(["A booking email couldn’t be sent"]);
   });
 
-  it("says a waiting-list place was emailed only once it is, and names the refused once", async () => {
-    const { offerReturnedPlaces, listWaitingList } = await import("../../src/services/event-waiting-list.js");
-    const ev = await event({ capacity: 10 });
+  async function waiting(emails: string[], extra: Record<string, unknown> = {}) {
+    const ev = await event({ capacity: 10, ...extra });
     await db.insert(schema.eventTicketTypes).values({ eventId: ev.id, label: "Standard", pricePennies: 0, audience: "public", position: 0 });
-    const ids: string[] = [];
-    for (const email of [...LISTED, OTHER]) ids.push(await member(email));
-    await db.insert(schema.eventWaitingList).values(ids.map((memberId) => ({ eventId: ev.id, memberId })));
-    const emailed = async () => (await listWaitingList({ id: officeId, role: "superadmin" }, ev.id)).find((w) => w.email === OTHER)!.emailedAt;
+    for (const email of emails) await db.insert(schema.eventWaitingList).values({ eventId: ev.id, memberId: await member(email) });
+    return ev;
+  }
+
+  it("does not call a waiting-list place emailed when it was refused or not confirmed", async () => {
+    const { offerReturnedPlaces, listWaitingList } = await import("../../src/services/event-waiting-list.js");
+    const ev = await waiting([LISTED[0]!, OTHER]);
+    answered = 0;
     outage = 500;
     await offerReturnedPlaces(ev.id, 3);
-    await offerReturnedPlaces(ev.id, 3);
-    expect(await emailed()).toBeNull();
     outage = 0;
+    await offerReturnedPlaces(ev.id, 3);
     await work();
 
-    expect(sent.filter((m) => m.to === OTHER)).toHaveLength(1);
-    expect(await emailed()).not.toBeNull();
-    expect(subjects()).toEqual(["Waiting list emails couldn’t be sent"]);
+    expect((await listWaitingList({ id: officeId, role: "superadmin" }, ev.id)).map((w) => w.emailedAt)).toEqual([null, null]);
+    expect(asked).toEqual([OTHER]);
+    expect(subjects()).toEqual(["A waiting list email couldn’t be sent", "A waiting list email is not confirmed as sent"]);
+  });
+
+  it("offers a freed place even when the cancellation email throws", async () => {
+    const events = await import("../../src/services/events.js");
+    const ev = await waiting([OTHER]);
+    const holder = await member("eve@example.org");
+    const [ticket] = await db.insert(schema.eventTickets).values({ eventId: ev.id, memberId: holder }).returning({ id: schema.eventTickets.id });
+    fault.to = "eve@example.org";
+
+    await events.cancelTicket({ id: officeId, role: "superadmin" }, ticket!.id, {});
+
+    expect(sent.map((m) => m.to)).toContain(OTHER);
+    expect(subjects()).toEqual(["A booking email is not confirmed as sent"]);
   });
 
   it("never sends again an event message SES did not answer for, and names the refused", async () => {
@@ -373,52 +453,62 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
     expect(toStaff().map((m) => m.subject).sort()).toEqual(["An event email is not confirmed as sent", "Event emails couldn’t be sent"]);
   });
 
-  it("stops an event reminder after three unanswered, and the next try takes the rest only", async () => {
-    const { deliverEventEmail } = await import("../../src/services/event-reminders.js");
-    const emails = Array.from({ length: 12 }, (_, i) => `r${i}@example.org`);
-    const recipients: { id: string; email: string }[] = [];
-    for (const email of emails) recipients.push({ id: await member(email), email });
-    const send = () => deliverEventEmail({ recipients, subject: "Reminder", render: () => ({ html: "<p>x</p>", text: "x" }), kind: "event-reminder", sentBy: "system", onceKey: "event-reminder:r1", stopWhenUnanswered: true });
-    outage = 500;
-    answered = 1;
-    await expect(send()).rejects.toThrow("SES not answering");
-    const first = [...asked];
-    expect(first.length).toBeLessThan(emails.length);
+  for (const [status, how] of [[500, "stops answering"], [429, "throttles everything"]] as const) {
+    it(`leaves a campaign's rest queued when SES ${how}, and pauses it after the last go`, async () => {
+      const { drainCampaign } = await import("../../src/services/campaigns.js");
+      const emails = Array.from({ length: 12 }, (_, i) => `c${i}@example.org`);
+      const [camp] = await db.insert(schema.emailCampaigns).values({ subject: "News", blocks: [{ type: "text", text: "Hello" }], status: "sending" }).returning({ id: schema.emailCampaigns.id });
+      await db.insert(schema.emailRecipients).values(emails.map((email) => ({ campaignId: camp!.id, email })));
+      const count = async (s: string) => (await db.select({ status: schema.emailRecipients.status }).from(schema.emailRecipients)).filter((r) => r.status === s).length;
+      outage = status;
+      const clock = { t: 0, now: () => clock.t, sleep: async (ms: number) => void (clock.t += ms) };
+      await drainCampaign(camp!.id, { clock });
+      expect(queue.drains).toEqual([2]);
+      // One SES may have accepted reads failed; one it never took stays queued.
+      expect(await count("queued")).toBe(status === 429 ? 12 : 12 - (await count("failed")));
+      expect(await count("queued")).toBeGreaterThan(0);
+      await drainCampaign(camp!.id, { clock, attempt: 4 });
+
+      expect((await db.select({ status: schema.emailCampaigns.status }).from(schema.emailCampaigns))[0]!.status).toBe("paused");
+    });
+  }
+
+  it("takes an event reminder's rest later, then names those never reached, and emails the speakers anyway", async () => {
+    const { runEventReminder } = await import("../../src/services/event-reminders.js");
+    const ev = await event({ speakers: [{ name: "Gale Guest", email: "gale@example.org" }] });
+    const emails = Array.from({ length: 8 }, (_, i) => `r${i}@example.org`);
+    for (const email of emails) await db.insert(schema.eventTickets).values({ eventId: ev.id, memberId: await member(email) });
+    const sendAt = new Date();
+    const [r] = await db.insert(schema.eventReminders).values({ eventId: ev.id, kind: "attend", offsetDays: 0, sendAt }).returning({ id: schema.eventReminders.id });
+    const sentAt = async () => (await db.select({ at: schema.eventReminders.sentAt }).from(schema.eventReminders))[0]!.at;
+    outage = 429;
+
+    await runEventReminder(r!.id, sendAt.getTime());
+    expect(queue.reminders).toMatchObject([{ attempt: 2, sentBefore: 0 }]);
+    expect(asked).toContain("gale@example.org");
+    expect(await sentAt()).toBeNull();
+    await runEventReminder(r!.id, sendAt.getTime(), { attempt: 4 });
+    expect(await sentAt()).not.toBeNull();
     outage = 0;
-    await send();
+    await work();
 
-    expect(asked.slice(first.length).sort()).toEqual(emails.filter((e) => !first.includes(e)).sort());
-  });
+    const text = toStaff().map((m) => m.text).join("\n");
+    expect(text).toContain("r0 Test");
+    expect(text).toContain("r7 Test");
+  }, 120_000);
 
-  it("leaves a campaign's rest queued when SES stops answering, and finishes it on the next try", async () => {
-    const { drainCampaign } = await import("../../src/services/campaigns.js");
-    const emails = Array.from({ length: 12 }, (_, i) => `c${i}@example.org`);
-    const [camp] = await db.insert(schema.emailCampaigns).values({ subject: "News", blocks: [{ type: "text", text: "Hello" }], status: "sending" }).returning({ id: schema.emailCampaigns.id });
-    await db.insert(schema.emailRecipients).values(emails.map((email) => ({ campaignId: camp!.id, email })));
-    const statuses = async () => (await db.select({ status: schema.emailRecipients.status }).from(schema.emailRecipients)).map((r) => r.status);
-    outage = 500;
-    answered = 1;
-    await expect(drainCampaign(camp!.id)).rejects.toThrow("still queued");
-    expect(await statuses()).toContain("queued");
-    outage = 0;
-    await drainCampaign(camp!.id);
-
-    expect([...asked].sort()).toEqual([...emails].sort());
-    expect(await statuses()).not.toContain("queued");
-  });
-
-  it("sends a speaker's email SES did not answer for once it recovers, and no later save repeats it", async () => {
+  it("tries a speaker's email once, so no later save repeats it, and tells staff", async () => {
     const { sendSpeakerBriefings } = await import("../../src/services/event-speaker-emails.js");
-    const ev = await event({ speakers: [{ name: "Gale Guest", email: OTHER }, { name: "Bella Byrne", email: LISTED[0]! }] });
+    const ev = await event({ speakers: [{ name: "Gale Guest", email: OTHER }] });
     outage = 500;
     await sendSpeakerBriefings(ev.id);
     outage = 0;
     await sendSpeakerBriefings(ev.id);
     await work();
 
-    expect(sent.filter((m) => m.to === OTHER)).toHaveLength(1);
-    expect(subjects()).toEqual(["An event email couldn’t be sent"]);
-    expect(toStaff()[0]!.text).toContain("couldn’t be emailed to Bella Byrne:");
+    expect(asked).toEqual([OTHER]);
+    expect(subjects()).toEqual(["An event email is not confirmed as sent"]);
+    expect(JSON.stringify(queue.notices)).not.toContain("@");
   });
 
   it("fails a proposal's decision job while SES does not answer, and says so at its last try", async () => {

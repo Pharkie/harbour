@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { accreditationSubmissions, authCredentials, contributions, eventTickets, events, giftAidDeclarations, journalArticles, journalIssues, memberCommunications, members } from "../db/schema/index.js";
@@ -22,8 +22,8 @@ import { canSignIn } from "./member-archive.js";
 import { consume } from "./rate-limit.js";
 import { resolveSystemEmail, sendSystemEmail } from "./system-emails.js";
 import { type SendResult, surelyNotSent } from "./email.js";
-import { claimEmail, settleClaim } from "./email-claim.js";
-import { queueResend } from "./email-resend.js";
+import { claimEmail, releaseUnconfirmed, settleClaim } from "./email-claim.js";
+import { tellStaffMissed } from "./refused-email-notice.js";
 import { SUPPRESSED_DETAIL } from "./ses.js";
 
 // The three emails that follow money: a booking confirmation, a receipt for a
@@ -74,7 +74,7 @@ export type PaymentEmailRetry =
   | { fn: "refund"; memberId: string; refundedPennies: number; contributionIds: string[]; ref: string }
   | { fn: "welcome"; memberId: string }
   | { fn: "renewal-receipt"; subscriptionId: string; invoiceId: string | null; periodEnd: string | null; amountPaidPennies: number | null }
-  | { fn: "confirm-renewal"; memberId: string; invoiceId: string | null; hostedInvoiceUrl: string };
+  | { fn: "confirm-renewal"; memberId: string; invoiceId: string | null };
 
 /**
  * 🛑 A SEND THAT CERTAINLY DID NOT LEAVE IS RE-TRIED BY A JOB. Its claim below
@@ -86,8 +86,8 @@ export type PaymentEmailRetry =
  * the webhook over a mail fault risks Stripe disabling the endpoint during the
  * very outage the retries exist for.
  *
- * One SES did not answer for (`surelyNotSent` is false) keeps its claim, and
- * the same message is sent again from its queue (services/email-resend.ts).
+ * One SES did not answer for (`surelyNotSent` is false) keeps its claim until
+ * the job runs the whole send again.
  *
  * 🛑 NEVER FOR A LISTED ADDRESS. The do-not-email list will refuse it again, so
  * staff are told instead. Every other failure is retried, an SES refusal
@@ -120,7 +120,8 @@ async function afterFailedSend(args: { memberId: string; kind: string; retry?: P
       return;
     }
   }
-  await tellStaffUnsent(args.memberId, args.kind, subject, listed ? "their address is on the do-not-email list" : "every attempt to send it failed");
+  if (listed || surelyNotSent(result)) await tellStaffUnsent(args.memberId, args.kind, subject, listed ? "their address is on the do-not-email list" : "every attempt to send it failed");
+  else await tellStaffMissed("unconfirmed", { one: "A payment email is not confirmed as sent", many: "Payment emails are not confirmed as sent" }, [{ memberId: args.memberId, subject, once: args.kind }]);
   // The job's last attempt fails too, so monitoring counts it: the notice above
   // goes by the same email service and may not arrive.
   if (job && !listed) throw new Error(`payment email ${args.kind}: ${result.detail ?? "send failed"}`);
@@ -160,7 +161,7 @@ async function resend(retry: PaymentEmailRetry): Promise<Outcome> {
       const settlement = await import("./stripe-settlement-emails.js");
       const job = inRetryJob.getStore() ?? { lastAttempt: false };
       if (retry.fn === "welcome") await settlement.sendMembershipWelcome(retry.memberId, job);
-      else if (retry.fn === "confirm-renewal") await settlement.sendRenewalConfirmationAsk(retry.memberId, retry.invoiceId, retry.hostedInvoiceUrl, job);
+      else if (retry.fn === "confirm-renewal") await settlement.sendRenewalConfirmationAsk(retry.memberId, retry.invoiceId, null, job);
       else await settlement.sendMembershipRenewalReceipt(retry.subscriptionId, retry.invoiceId, retry.periodEnd ? new Date(retry.periodEnd) : null, retry.amountPaidPennies, job);
       return "sent";
     }
@@ -187,6 +188,7 @@ async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKe
   let subject: string;
   let claim: string | null;
   try {
+    if (inRetryJob.getStore()) await releaseUnconfirmed(args.memberId, args.kind);
     ({ subject } = await resolveSystemEmail(args.key, { vars: args.vars, ctaUrl: args.ctaUrl }));
     claim = await claimEmail({ memberId: args.memberId, kind: args.kind, subject, externalRef: args.kind });
   } catch (e) {
@@ -203,10 +205,10 @@ async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKe
     await afterFailedSend(args, subject, unsent(e));
     return "not_sent";
   }
-  const { result, text, html } = answer;
+  const { result, text } = answer;
+  // One SES did not answer for keeps its claim until the job runs it again.
   if (!result.ok && !surelyNotSent(result)) {
-    const headline = (tail: string) => ({ one: `A payment email ${tail}`, many: `Payment emails ${tail.replace(/^is/, "are")}` });
-    await queueResend({ claimId: claim, message: { to: args.to, subject, html, text }, kept: text, missed: { memberId: args.memberId, subject, once: args.kind }, refused: headline("couldn’t be sent"), unconfirmed: headline("is not confirmed as sent") });
+    await afterFailedSend(args, subject, result);
     return "not_sent";
   }
   // 🛑 THE CLAIM IS RELEASED FIRST, THEN THE RETRY IS QUEUED, and that order is
@@ -223,7 +225,7 @@ async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKe
  *  Stripe collected before it reaches the receipt, and a booking makes its
  *  person at the point of booking. */
 async function recipient(memberId: string): Promise<{ email: string; firstName: string } | null> {
-  const [m] = await db.select({ email: members.email, first: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
+  const [m] = await db.select({ email: members.email, first: members.firstName }).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt))).limit(1);
   return m?.email ? { email: m.email, firstName: m.first } : null;
 }
 
@@ -301,6 +303,16 @@ async function giftOn(donationContributionId: string): Promise<{ amountPennies: 
   return { amountPennies: d.amountPennies, giftAid: !!decl };
 }
 
+/** Whether a booking still stands, hours after it was paid for: the event is on,
+ *  and the booker's own place (or, with none, any place of theirs) is live. */
+async function stillBooked(contributionId: string, memberId: string, eventId: string): Promise<boolean> {
+  const [ev] = await db.select({ cancelledAt: events.cancelledAt }).from(events).where(eq(events.id, eventId)).limit(1);
+  if (!ev || ev.cancelledAt) return false;
+  const seats = await db.select({ memberId: eventTickets.memberId, cancelledAt: eventTickets.cancelledAt }).from(eventTickets).where(eq(eventTickets.contributionId, contributionId));
+  const own = seats.filter((s) => s.memberId === memberId);
+  return (own.length ? own : seats).some((s) => !s.cancelledAt);
+}
+
 /**
  * Confirm a booking to the person who made it. Once per ticket contribution —
  * the money row the place points at — so a redelivered webhook, a reloaded
@@ -330,6 +342,7 @@ export async function sendBookingConfirmation(ticketContributionId: string, dona
   if (!ev) return "not_sent";
   const to = await recipient(ticket.memberId);
   if (!to) return "not_sent";
+  if (inRetryJob.getStore() && ticket.metadata?.recording !== true && !(await stillBooked(ticket.id, ticket.memberId, eventId))) return "not_sent";
 
   // A bought recording has no date, place or joining link: its own, shorter
   // email. Same claim, same retry.

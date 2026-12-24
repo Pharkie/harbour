@@ -1,11 +1,13 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { memberCommunications } from "../db/schema/index.js";
 import { deliveryStamp } from "../lib/email-only-to.js";
+import type { SystemEmailKey } from "../lib/system-email-templates.js";
 import { WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 
 import { type SendResult, surelyNotSent } from "./email.js";
+import { refusedByList } from "./refused-email-notice.js";
 
 // A claim on an automatic email: its timeline row, written BEFORE the send, so
 // two callers cannot both send it and an email SES may have accepted is never
@@ -45,4 +47,48 @@ export async function settleClaim(id: string, result: SendResult, body: string):
   if (!surelyNotSent(result)) return "unconfirmed";
   await db.delete(memberCommunications).where(eq(memberCommunications.id, id));
   return "released";
+}
+
+/** A retry of a send that was not confirmed: its claim goes, so the whole send
+ *  can run afresh. */
+export async function releaseUnconfirmed(memberId: string, externalRef: string): Promise<void> {
+  await db.delete(memberCommunications).where(and(eq(memberCommunications.memberId, memberId), eq(memberCommunications.externalRef, externalRef), eq(memberCommunications.body, WELCOME_UNCONFIRMED)));
+}
+
+/** `unanswered`: it may have arrived, and its claim stays. `unsent`: it
+ *  certainly did not leave. */
+export type ClaimedOutcome = "sent" | "unanswered" | "unsent" | "refused" | "dormant";
+
+/** Send a claimed system email once, and close the claim on the answer.
+ *  Anything thrown before SES is asked gives the claim back and is thrown on. */
+export async function sendClaimedEmail(
+  claimId: string,
+  key: SystemEmailKey,
+  to: string,
+  opts: { vars?: Record<string, string>; ctaUrl?: string | null; footerLinks?: import("./email-templates.js").FooterLinks },
+  kept?: (text: string) => string,
+): Promise<{ outcome: ClaimedOutcome; subject: string }> {
+  const release = () => db.delete(memberCommunications).where(eq(memberCommunications.id, claimId));
+  let answer;
+  try {
+    const { sendSystemEmail } = await import("./system-emails.js");
+    answer = await sendSystemEmail(key, to, opts);
+  } catch (e) {
+    await release();
+    throw e;
+  }
+  const { result, subject, text } = answer;
+  if (result.ok) {
+    // It has gone: a fault here leaves the row not confirmed, and must not read
+    // to the caller as a send that failed.
+    try {
+      await settleClaim(claimId, result, kept ? kept(text) : text);
+    } catch (e) {
+      console.error(`[email-claim] sent, but the record was not updated (${e instanceof Error ? e.message : String(e)})`);
+    }
+    return { outcome: "sent", subject };
+  }
+  if (!refusedByList(result) && result.reason === "error" && !surelyNotSent(result)) return { outcome: "unanswered", subject };
+  await release();
+  return { outcome: refusedByList(result) ? "refused" : result.reason === "error" ? "unsent" : "dormant", subject };
 }
