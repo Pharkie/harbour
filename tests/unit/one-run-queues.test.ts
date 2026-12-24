@@ -75,6 +75,9 @@ describe("the one-run queues", () => {
   it("never retries a welcome-reminder run, which would claim more people into an outage", async () => {
     await jobsWithRunner();
     expect(called("updateQueue")).toContainEqual(["welcome-reminders", { retryLimit: 0 }]);
+    // A run that gave up must end failed, not be retried into the same outage.
+    expect(called("updateQueue")).toContainEqual(["renewal-reminders", { retryLimit: 0 }]);
+    expect(called("updateQueue")).toContainEqual(["lapse-memberships", { retryLimit: 0 }]);
   });
 
   it("a press that queues says so", async () => {

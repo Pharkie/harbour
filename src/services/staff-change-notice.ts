@@ -226,8 +226,10 @@ export async function staffChangeWording(row: Row): Promise<Wording | null> {
 /**
  * Email each superadmin, and anyone in `alsoTo`, one message of their own. Never
  * throws; every miss, including an email setup that is off, is one line in the log.
+ * True when at least one of them was sent it for certain: one SES did not
+ * answer does not count, as a second copy does no harm.
  */
-export async function sendStaffNotice(notice: { headline: string; what: string; at: Date; alsoTo?: string[] }): Promise<void> {
+export async function sendStaffNotice(notice: { headline: string; what: string; at: Date; alsoTo?: string[] }): Promise<boolean> {
   try {
     const supers = (await roleHolderRecipients("superadmin")).map((r) => r.email);
     const seen = new Set<string>();
@@ -239,24 +241,31 @@ export async function sendStaffNotice(notice: { headline: string; what: string; 
     });
     if (to.length === 0) {
       console.error(`[staff-change-notice] not sent: "${notice.headline}", nobody to send it to`);
-      return;
+      return false;
     }
     const { sendSystemEmail } = await import("./system-emails.js");
     const vars = { headline: notice.headline, what: notice.what, when: whenText(notice.at) };
     const ctaUrl = `${baseUrl()}/admin/reports/activity`;
-    await Promise.all(
+    const went = await Promise.all(
       to.map(async (address) => {
         try {
           const { result } = await sendSystemEmail("staff-change-notice", address, { vars, ctaUrl });
-          if (!result.ok) console.error(`[staff-change-notice] not sent: "${notice.headline}" (${result.reason})`);
-          else if (result.withheld) console.error(`[staff-change-notice] held by EMAIL_ONLY_TO: "${notice.headline}" went to nobody`);
+          if (!result.ok) {
+            console.error(`[staff-change-notice] not sent: "${notice.headline}" (${result.reason})`);
+            return false;
+          }
+          if (result.withheld) console.error(`[staff-change-notice] held by EMAIL_ONLY_TO: "${notice.headline}" went to nobody`);
+          return !result.withheld;
         } catch (e) {
           console.error(`[staff-change-notice] not sent: "${notice.headline}" (${e instanceof Error ? e.message : String(e)})`);
+          return false;
         }
       }),
     );
+    return went.some(Boolean);
   } catch (e) {
     console.error(`[staff-change-notice] not sent: "${notice.headline}" (${e instanceof Error ? e.message : String(e)})`);
+    return false;
   }
 }
 

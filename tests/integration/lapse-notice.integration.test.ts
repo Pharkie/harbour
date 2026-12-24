@@ -44,7 +44,7 @@ vi.mock("../../src/services/email.js", async (importActual) => {
     isEmailConfigured: () => emailLive,
     sendEmail: async (msg: Sent) => {
       if (!emailLive) return { ok: false, reason: "not_configured" };
-      if (refuse) return { ok: false, reason: "error", detail: "Throttling" };
+      if (refuse) return { ok: false, reason: "error", cause: "throttled", detail: "Throttling" };
       sent.push({ to: msg.to, subject: msg.subject, text: msg.text });
       return { ok: true, id: `ses_${sent.length}` };
     },

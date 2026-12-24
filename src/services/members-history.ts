@@ -1,6 +1,7 @@
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { firstJoinedByMember } from "./membership-history.js";
 import { db } from "../db/client.js";
+import { WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 import { ONLY_TO_NOTE, onlyToStampAddresses, reachedMember, STAFF_ONLY_NOTE, STAFF_ONLY_STAMP } from "../lib/email-only-to.js";
 import { fullDate } from "../lib/format.js";
 import { issueName } from "../lib/issue-name.js";
@@ -189,6 +190,8 @@ export async function getMemberHistory(actor: Actor, memberId: string): Promise<
           sentAt: memberCommunications.sentAt,
           campaignId: memberCommunications.campaignId,
           redirectedTo: memberCommunications.redirectedTo,
+          // A send SES did not answer keeps only these words as its body.
+          unconfirmed: sql<boolean>`${memberCommunications.body} = ${WELCOME_UNCONFIRMED}`,
         })
         .from(memberCommunications)
         .where(eq(memberCommunications.memberId, memberId));
@@ -215,7 +218,9 @@ export async function getMemberHistory(actor: Actor, memberId: string): Promise<
       group: "emails",
       kind: "Email",
       detail: reachedMember(e.redirectedTo, staffNow, signIn)
-        ? e.subject
+        ? e.unconfirmed
+          ? `${e.subject} · ${WELCOME_UNCONFIRMED}`
+          : e.subject
         : e.redirectedTo === STAFF_ONLY_STAMP
           ? `${e.subject} · ${STAFF_ONLY_NOTE}`
           : onlyToStampAddresses(e.redirectedTo)
