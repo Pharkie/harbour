@@ -162,7 +162,7 @@ describe.skipIf(!hasDb)("refund audit trail (integration)", () => {
   // no `payment.refunded` row. A trail that files a refund which did not
   // happen is worse than silence.
   describe("Stripe refuses the refund", () => {
-    const refusal = () => Object.assign(new Error("Charge ch_123 has already been refunded."), { code: "charge_already_refunded" });
+    const refusal = () => Object.assign(new Error("Charge ch_123 has already been refunded."), { type: "StripeInvalidRequestError", code: "charge_already_refunded" });
 
     it("releases the claim, so the row does not sit there looking refunded", async () => {
       const id = await paidContribution(null);
@@ -208,7 +208,7 @@ describe.skipIf(!hasDb)("refund audit trail (integration)", () => {
 
     it("a very long Stripe message is truncated rather than rejected by the column", async () => {
       const id = await paidContribution(null);
-      refundRefusal = new Error("x".repeat(2000));
+      refundRefusal = Object.assign(new Error("x".repeat(2000)), { type: "StripeInvalidRequestError" });
       const res = await stripe.refundContribution(id, { actor: staff });
       expect(res.ok).toBe(false);
       const [row] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, id));
@@ -222,7 +222,7 @@ describe.skipIf(!hasDb)("refund audit trail (integration)", () => {
       // payout — has to leave the refund possible, and the idempotency key means
       // a genuine double is still refused by Stripe rather than by us.
       const id = await paidContribution(null);
-      refundRefusal = new Error("Insufficient funds in your Stripe balance.");
+      refundRefusal = Object.assign(new Error("Insufficient funds in your Stripe balance."), { type: "StripeInvalidRequestError" });
       expect((await stripe.refundContribution(id, { actor: staff })).ok).toBe(false);
 
       refundRefusal = null;
