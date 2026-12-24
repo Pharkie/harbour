@@ -472,7 +472,7 @@ describe.skipIf(!hasDb)("UKCP renewals: pay first, then submit (integration)", (
     const second = rows.find((c) => c.id !== fee!.id)!;
     expect([first.status, first.stripePaymentIntentId], "the first payment is the fee").toEqual(["succeeded", "pi_cs_fake_1"]);
     expect([second.status, second.stripePaymentIntentId, second.amountPennies, second.refundAmountPennies], "the second is on the ledger, refunded").toEqual(["refunded", "pi_cs_fake_2", 5500, 5500]);
-    expect(refunds.map((r) => r.params), "one refund, of the second payment").toEqual([{ payment_intent: "pi_cs_fake_2", amount: 5500, reason: "requested_by_customer" }]);
+    expect(refunds.map((r) => r.params), "one refund, of the second payment").toEqual([{ payment_intent: "pi_cs_fake_2", amount: 5500, reason: "requested_by_customer", metadata: expect.any(Object) }]);
     expect((await row(id)).status).toBe("submitted");
     expect(subjects(), "one of each, and the refund told").toEqual([PAYMENT_RECEIPT, RECEIVED, REFUNDED].sort());
     expect(line(sent.find((s) => s.subject === REFUNDED)!, "For")).toBe(`UKCP registration renewal fee, ${PERIOD}`);
@@ -504,7 +504,7 @@ describe.skipIf(!hasDb)("UKCP renewals: pay first, then submit (integration)", (
       5500,
       recorded.id,
     ]);
-    expect(refunds.map((r) => r.params), "one refund, of the card payment").toEqual([{ payment_intent: "pi_cs_fake_1", amount: 5500, reason: "requested_by_customer" }]);
+    expect(refunds.map((r) => r.params), "one refund, of the card payment").toEqual([{ payment_intent: "pi_cs_fake_1", amount: 5500, reason: "requested_by_customer", metadata: expect.any(Object) }]);
     const audit = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "payment.refunded"));
     expect(audit.map((a) => a.subjectId), "one refund entry, on the member").toEqual([(member as { id: string }).id]);
     expect(subjects(), "no receipt for the refunded payment; the refund told").not.toContain(PAYMENT_RECEIPT);
@@ -529,7 +529,7 @@ describe.skipIf(!hasDb)("UKCP renewals: pay first, then submit (integration)", (
     const rows = await feeRows(id);
     expect(rows.find((c) => c.id === first!.id)?.status, "the first payment is the fee").toBe("succeeded");
     expect(rows.find((c) => c.id === second.id)?.status, "the second is refunded").toBe("refunded");
-    expect(refunds.map((r) => r.params)).toEqual([{ payment_intent: "pi_cs_fake_2", amount: 5500, reason: "requested_by_customer" }]);
+    expect(refunds.map((r) => r.params)).toEqual([{ payment_intent: "pi_cs_fake_2", amount: 5500, reason: "requested_by_customer", metadata: expect.any(Object) }]);
     expect((await row(id)).status).toBe("submitted");
   });
 });
