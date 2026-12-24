@@ -399,10 +399,9 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
     await work({ lastAttempt: true });
 
     const text = toStaff().map((m) => m.text).join("\n");
-    expect(text).toContain("“Event cancelled” to dan Test");
+    expect(text).toContain("“Event cancelled: Workshop” to dan Test");
     expect(text).toContain("“Donation receipt” couldn’t be emailed to eve Test");
     expect(text).not.toContain(`receipt:${gift!.id}`);
-    expect(text).not.toContain("Workshop");
   });
 
   it("goes on telling an event's bookers, and records it, when one of them fails", async () => {

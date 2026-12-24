@@ -368,7 +368,7 @@ export async function cancelEvent(
       if (await notifyEventCancelled(missed, { ...ev, id: eventId }, to, reason, money)) notified += 1;
     } catch (e) {
       console.error(`[events-cancel] ${eventId}: somebody was not told (${e instanceof Error ? e.message : String(e)})`);
-      const subject = editableEmailDef("event-cancelled")!.name;
+      const subject = `${editableEmailDef("event-cancelled")!.name}: ${ev.title}`;
       if (h.memberId) missed.unconfirmed.push({ memberId: h.memberId, subject, once: `event-cancelled:${eventId}` });
       else if (h.email) missed.unconfirmed.push({ memberId: null, name: h.name ?? "", who: guestWho(h.email), subject, once: `event-cancelled:${eventId}` });
     }

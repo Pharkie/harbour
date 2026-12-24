@@ -215,7 +215,7 @@ export async function offerReturnedPlaces(eventId: string, places: number, now: 
       // One try: staff are told of one that did not go.
       const ref = claimRef(row.id, now);
       // Until the subject is known, a notice names the email as System emails does.
-      let subject = editableEmailDef("waiting-list-place")!.name;
+      let subject = `${editableEmailDef("waiting-list-place")!.name}: ${context.title}`;
       try {
         ({ subject } = await resolveSystemEmail("waiting-list-place", opts));
         const claimId = await claimEmail({ memberId: row.member_id, kind: "waiting-list-place", subject, externalRef: ref });
