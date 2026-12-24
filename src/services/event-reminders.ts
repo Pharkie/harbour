@@ -1,4 +1,4 @@
-import { and, count, eq, isNull } from "drizzle-orm";
+import { and, count, eq, isNull, ne } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { baseUrl } from "../lib/env.js";
@@ -631,8 +631,12 @@ export async function runEventReminder(reminderId: string, sendAtMs: number, aga
   const markSent = (recipientCount: number) => db.update(eventReminders).set({ sentAt: new Date(), recipientCount }).where(eq(eventReminders.id, reminderId));
 
   if (!ev) return; // event deleted (cascade would remove the row anyway)
-  if (!ev.published || ev.cancelled || ev.startsAt.getTime() <= Date.now()) {
-    await markSent(0); // draft / cancelled / past — nothing to send, but don't retry
+  const sentBefore = again.sentBefore ?? 0;
+  // Begun by a later go: nothing more is sent, and staff are still told who was
+  // never reached.
+  const started = ev.startsAt.getTime() <= Date.now();
+  if (!ev.published || ev.cancelled || (started && !again.attempt)) {
+    await markSent(sentBefore); // draft / cancelled / past — nothing to send, but don't retry
     return;
   }
 
@@ -642,14 +646,20 @@ export async function runEventReminder(reminderId: string, sendAtMs: number, aga
   const unreached: { id: string | null; email: string }[] = [];
   const onUnreached = (rest: { id: string | null; email: string }[]) => void unreached.push(...rest);
   const finish = async (sent: number, subject: string) => {
-    const total = (again.sentBefore ?? 0) + sent;
-    if (unreached.length > 0 && attempt < REMINDER_ATTEMPTS) {
+    const total = sentBefore + sent;
+    if (!started && unreached.length > 0 && attempt < REMINDER_ATTEMPTS) {
       const { enqueueScheduledEmail } = await import("./jobs.js");
       await enqueueScheduledEmail("event-reminder", reminderId, r.sendAt, { attempt: attempt + 1, sentBefore: total, startAfter: new Date(Date.now() + attempt * REMINDER_AGAIN_MS) });
       return;
     }
     const notices = eventNotices(subject, `event-reminder-unreached:${reminderId}`, undefined, { one: "An event reminder is not confirmed as sent", many: "Event reminders are not confirmed as sent" });
-    for (const m of unreached) notices.onMissed("unsent", m);
+    // Those left untried include people an earlier go did reach.
+    const reached = new Set(
+      unreached.length === 0
+        ? []
+        : (await db.select({ memberId: memberCommunications.memberId }).from(memberCommunications).where(and(eq(memberCommunications.externalRef, `${r.kind === "attend" ? "event-attend-reminder" : "event-reminder"}:${reminderId}`), ne(memberCommunications.body, WELCOME_UNCONFIRMED)))).map((c) => c.memberId),
+    );
+    for (const m of unreached) if (!reached.has(m.id ?? "")) notices.onMissed("unsent", m);
     await notices.tell();
     await markSent(total);
   };
@@ -659,12 +669,17 @@ export async function runEventReminder(reminderId: string, sendAtMs: number, aga
     // Speakers and hosts who booked get their own day-before email instead.
     const { speakerAndHostIds } = await import("./event-speaker-emails.js");
     const theirs = await speakerAndHostIds(ev.id);
-    const recipients = (await eventAttendeeRecipients(ev.id)).filter((r) => !theirs.has(r.id));
+    const recipients = (await eventAttendeeRecipients(ev.id)).filter((r) => !theirs.has(r.id)).sort((a, b) => a.id.localeCompare(b.id));
     // Each person gets THEIR own Zoom link where we have one (the organiser/host
     // and pre-meeting bookings fall back to the shared link).
     const joinUrls = await personalJoinUrls(ev.id);
     const subject = `You’re booked: ${ev.title}`;
     const notices = eventNotices(subject, `event-attend-reminder:${reminderId}`, { one: "An event reminder couldn’t be sent", many: "Event reminders couldn’t be sent" }, { one: "An event reminder is not confirmed as sent", many: "Event reminders are not confirmed as sent" });
+    if (started) {
+      unreached.push(...recipients);
+      await finish(0, subject);
+      return;
+    }
     let sent = 0;
     try {
       sent = await deliverEventEmail({
@@ -697,15 +712,20 @@ export async function runEventReminder(reminderId: string, sendAtMs: number, aga
 
   // Book (marketing): never nudge a full event; skip anyone already booked.
   const full = ev.capacity != null && (await ticketCount(ev.id)) >= ev.capacity;
-  if (full) {
-    await markSent(0);
+  if (full && !started) {
+    await markSent(sentBefore);
     return;
   }
   const audience = await audienceRecipientsFor({ viewId: r.audienceViewId }, REMINDER_CATEGORY);
   const booked = new Set(
     (await db.select({ memberId: eventTickets.memberId }).from(eventTickets).where(and(eq(eventTickets.eventId, ev.id), isNull(eventTickets.cancelledAt)))).map((t) => t.memberId).filter((id): id is string => id != null),
   );
-  const recipients = audience.filter((m) => !booked.has(m.id));
+  const recipients = audience.filter((m) => !booked.has(m.id)).sort((a, b) => a.id.localeCompare(b.id));
+  if (started) {
+    unreached.push(...recipients);
+    await finish(0, `Reminder: ${ev.title}`);
+    return;
+  }
   const sent = await deliverEventEmail({
     onUnreached,
     recipients,

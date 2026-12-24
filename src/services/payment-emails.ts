@@ -23,7 +23,7 @@ import { consume } from "./rate-limit.js";
 import { resolveSystemEmail, sendSystemEmail } from "./system-emails.js";
 import { type SendResult, surelyNotSent } from "./email.js";
 import { claimEmail, releaseUnconfirmed, settleClaim } from "./email-claim.js";
-import { tellStaffMissed } from "./refused-email-notice.js";
+import { neverChase, tellStaffMissed } from "./refused-email-notice.js";
 import { SUPPRESSED_DETAIL } from "./ses.js";
 
 // The three emails that follow money: a booking confirmation, a receipt for a
@@ -220,6 +220,12 @@ async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKe
   return "not_sent";
 }
 
+/** A retry that stops because its email is no longer true. */
+async function noLongerTrue(memberId: string, kind: string): Promise<Outcome> {
+  if (inRetryJob.getStore()) await neverChase(memberId, kind);
+  return "not_sent";
+}
+
 /** Who the email goes to: the member's own address. A guest has one by the time
  *  any of this runs — `settle_contribution` materialises them from the address
  *  Stripe collected before it reaches the receipt, and a booking makes its
@@ -335,14 +341,15 @@ export async function sendBookingConfirmation(ticketContributionId: string, dona
     .from(contributions)
     .where(eq(contributions.id, ticketContributionId))
     .limit(1);
-  if (!ticket || ticket.type !== "event_ticket" || ticket.status !== "succeeded" || !ticket.memberId) return "not_sent";
+  if (!ticket || ticket.type !== "event_ticket" || !ticket.memberId) return "not_sent";
+  if (ticket.status !== "succeeded") return noLongerTrue(ticket.memberId, bookingKind(ticket.id));
   const eventId = str(ticket.metadata, "eventId");
   if (!eventId) return "not_sent";
   const ev = await loadEventForEmail(eventId);
   if (!ev) return "not_sent";
   const to = await recipient(ticket.memberId);
   if (!to) return "not_sent";
-  if (inRetryJob.getStore() && ticket.metadata?.recording !== true && !(await stillBooked(ticket.id, ticket.memberId, eventId))) return "not_sent";
+  if (inRetryJob.getStore() && ticket.metadata?.recording !== true && !(await stillBooked(ticket.id, ticket.memberId, eventId))) return noLongerTrue(ticket.memberId, bookingKind(ticket.id));
 
   // A bought recording has no date, place or joining link: its own, shorter
   // email. Same claim, same retry.
@@ -418,7 +425,8 @@ export async function sendDonationReceipt(contributionId: string): Promise<Outco
     .from(contributions)
     .where(eq(contributions.id, contributionId))
     .limit(1);
-  if (!c || c.type !== "donation" || c.status !== "succeeded" || !c.memberId) return "not_sent";
+  if (!c || c.type !== "donation" || !c.memberId) return "not_sent";
+  if (c.status !== "succeeded") return noLongerTrue(c.memberId, receiptKind(c.id));
   const to = await recipient(c.memberId);
   if (!to) return "not_sent";
   const [decl] = await db.select({ id: giftAidDeclarations.id }).from(giftAidDeclarations).where(eq(giftAidDeclarations.contributionId, c.id)).limit(1);
@@ -448,8 +456,9 @@ export async function sendPurchaseReceipt(contributionId: string): Promise<Outco
     .from(contributions)
     .where(eq(contributions.id, contributionId))
     .limit(1);
-  if (!c || c.status !== "succeeded" || !c.memberId) return "not_sent";
+  if (!c || !c.memberId) return "not_sent";
   if (c.type !== "article_purchase" && c.type !== "issue_purchase" && c.type !== "registration_fee") return "not_sent";
+  if (c.status !== "succeeded") return noLongerTrue(c.memberId, receiptKind(c.id));
   const to = await recipient(c.memberId);
   if (!to) return "not_sent";
   return sendOnce({

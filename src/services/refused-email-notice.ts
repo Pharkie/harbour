@@ -36,6 +36,13 @@ const WHY = {
   },
 };
 
+/** An unconfirmed email that is no longer true (cancelled, refunded or paid
+ *  since): its row stays, and nobody is asked to chase it. Counted as already
+ *  reported, so no later read names it. */
+export async function neverChase(memberId: string, once: string): Promise<void> {
+  await consume(`${YEARLY_KEY}${WHY.unconfirmed.key}:${memberId}:${once}`, 1, YEAR_SECONDS);
+}
+
 /**
  * Tell staff which automatic emails were missed: one notice for a whole run,
  * naming only those not already reported. One nobody could be sent is not

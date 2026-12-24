@@ -9,7 +9,7 @@ import { lastDayPaidKey } from "../lib/member-admin.js";
 import { type ClaimedOutcome, claimEmail, onceRef, releaseUnconfirmed, sendClaimedEmail } from "./email-claim.js";
 import type { PaymentEmailRetry } from "./payment-emails.js";
 import type { SystemEmailKey } from "../lib/system-email-templates.js";
-import { refusedByList, tellStaffMissed } from "./refused-email-notice.js";
+import { neverChase, refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 import { alreadySent } from "./renewal-reminders.js";
 
 // ── Settlement emails ────────────────────────────────────────────────────────
@@ -167,8 +167,11 @@ export async function sendRenewalConfirmationAsk(memberId: string | null, invoic
   try {
     // A retry reads the link afresh: it is gone once the renewal is paid.
     const url = job ? await askedPaymentUrl(memberId, invoiceId) : hostedInvoiceUrl;
-    if (!url) return;
     const kind = invoiceId ? `membership-confirm-renewal:${invoiceId}` : "membership-confirm-renewal";
+    if (!url) {
+      if (job) await neverChase(memberId, kind);
+      return;
+    }
     const [m] = await db.select({ email: members.email, first: members.firstName }).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt))).limit(1);
     if (!m?.email) return;
     if (job) await releaseUnconfirmed(memberId, onceRef(kind));

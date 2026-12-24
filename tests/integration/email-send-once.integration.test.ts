@@ -146,6 +146,11 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
       if (!(await tellStaffMissed(n.why, n.headline, n.missed, { retry: false }))) queue.notices.push(n);
     }
   }
+  /** The daily read, once every claimed row is old enough to be called missed. */
+  async function dailyRead(): Promise<void> {
+    const { tellStaffOfUnconfirmed } = await import("../../src/services/renewal-reminders.js");
+    await tellStaffOfUnconfirmed(Date.now() + DAY);
+  }
   const subjects = () => toStaff().map((m) => m.subject).sort();
   const toStaff = () => sent.filter((m) => m.to === STAFF);
   const rows = (memberId: string) => db.select({ kind: schema.memberCommunications.kind, body: schema.memberCommunications.body }).from(schema.memberCommunications).where(eq(schema.memberCommunications.memberId, memberId));
@@ -267,11 +272,13 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
   });
 
   it("sends no confirmation of a booking cancelled before the retry", async () => {
-    const { ev } = await unansweredConfirmation();
+    const { ev, id } = await unansweredConfirmation();
     await db.update(schema.eventTickets).set({ cancelledAt: new Date() }).where(eq(schema.eventTickets.eventId, ev.id));
     await work();
+    await dailyRead();
     expect(sent).toEqual([]);
     expect(queue.payments).toEqual([]);
+    expect(await rows(id)).toHaveLength(1);
   });
 
   it("stops asking to confirm a renewal once it is paid", async () => {
@@ -284,9 +291,11 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
     await db.update(schema.memberships).set({ paymentActionRequiredAt: null, paymentActionInvoiceId: null, paymentActionUrl: null }).where(eq(schema.memberships.memberId, id));
     outage = 0;
     await work();
+    await dailyRead();
 
     expect(sent).toEqual([]);
     expect(queue.payments).toEqual([]);
+    expect(await rows(id)).toHaveLength(1);
   });
 
   it("tells staff of claimed emails a run died holding, once they are old enough", async () => {
@@ -476,8 +485,14 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
   it("takes an event reminder's rest later, then names those never reached, and emails the speakers anyway", async () => {
     const { runEventReminder } = await import("../../src/services/event-reminders.js");
     const ev = await event({ speakers: [{ name: "Gale Guest", email: "gale@example.org" }] });
-    const emails = Array.from({ length: 8 }, (_, i) => `r${i}@example.org`);
-    for (const email of emails) await db.insert(schema.eventTickets).values({ eventId: ev.id, memberId: await member(email) });
+    const emails = Array.from({ length: 12 }, (_, i) => `r${i}@example.org`);
+    const booked: { id: string; name: string }[] = [];
+    for (const [i, email] of emails.entries()) {
+      booked.push({ id: await member(email), name: `r${i} Test` });
+      await db.insert(schema.eventTickets).values({ eventId: ev.id, memberId: booked[i]!.id });
+    }
+    // The order a go takes them in.
+    booked.sort((a, b) => a.id.localeCompare(b.id));
     const sendAt = new Date();
     const [r] = await db.insert(schema.eventReminders).values({ eventId: ev.id, kind: "attend", offsetDays: 0, sendAt }).returning({ id: schema.eventReminders.id });
     const sentAt = async () => (await db.select({ at: schema.eventReminders.sentAt }).from(schema.eventReminders))[0]!.at;
@@ -487,15 +502,38 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
     expect(queue.reminders).toMatchObject([{ attempt: 2, sentBefore: 0 }]);
     expect(asked).toContain("gale@example.org");
     expect(await sentAt()).toBeNull();
+    // As an earlier go leaves them: the last reached, the one before unconfirmed.
+    const [unconfirmed, reached] = booked.slice(-2);
+    for (const [who, body] of [[reached!, "Dear member"], [unconfirmed!, UNCONFIRMED]] as const) {
+      await db.insert(schema.memberCommunications).values({ memberId: who.id, channel: "email", kind: "event-attend-reminder", externalRef: `event-attend-reminder:${r!.id}`, subject: "You’re booked: Workshop", body, sentBy: "system" });
+    }
     await runEventReminder(r!.id, sendAt.getTime(), { attempt: 4 });
     expect(await sentAt()).not.toBeNull();
     outage = 0;
     await work();
 
     const text = toStaff().map((m) => m.text).join("\n");
-    expect(text).toContain("r0 Test");
-    expect(text).toContain("r7 Test");
+    for (const who of booked.slice(0, -1)) expect(text).toContain(who.name);
+    expect(text).not.toContain(reached!.name);
   }, 120_000);
+
+  it("still names those never reached when the event has begun by a later go", async () => {
+    const { runEventReminder } = await import("../../src/services/event-reminders.js");
+    const ev = await event({ startsAt: new Date(Date.now() - 60_000) });
+    const got = await member("got@example.org");
+    for (const memberId of [got, await member(OTHER)]) await db.insert(schema.eventTickets).values({ eventId: ev.id, memberId });
+    const sendAt = new Date();
+    const [r] = await db.insert(schema.eventReminders).values({ eventId: ev.id, kind: "attend", offsetDays: 0, sendAt }).returning({ id: schema.eventReminders.id });
+    await db.insert(schema.memberCommunications).values({ memberId: got, channel: "email", kind: "event-attend-reminder", externalRef: `event-attend-reminder:${r!.id}`, subject: "You’re booked: Workshop", body: "Dear member", sentBy: "system" });
+
+    await runEventReminder(r!.id, sendAt.getTime(), { attempt: 2, sentBefore: 1 });
+
+    expect(asked).toEqual([]);
+    expect(queue.reminders).toEqual([]);
+    expect(subjects()).toEqual(["An event reminder is not confirmed as sent"]);
+    expect(toStaff()[0]!.text).toContain("to dan Test");
+    expect((await db.select({ count: schema.eventReminders.recipientCount }).from(schema.eventReminders))[0]!.count).toBe(1);
+  });
 
   it("tries a speaker's email once, so no later save repeats it, and tells staff", async () => {
     const { sendSpeakerBriefings } = await import("../../src/services/event-speaker-emails.js");
