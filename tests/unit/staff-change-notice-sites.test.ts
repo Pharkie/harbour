@@ -55,6 +55,7 @@ const DYNAMIC_IN_TRANSACTION = new Map<string, string>([
   ["services/notifications.ts", "held payment refund request, no staff access change"],
   ["services/stripe-held-payment-notice.ts", "archived and superseded payment refusals, neither changes staff access"],
   ["services/journal-retire.ts", "a journal retirement verb, none of them watched"],
+  ["services/lapse-memberships.ts", "the lapse run's cancel verbs, neither changes staff access"],
 ]);
 
 const writes: Write[] = [];
