@@ -11,12 +11,13 @@ import { assertCan, ServiceError, type Actor } from "./authz.js";
 import { assertEventAccess, assertReminderAccess } from "./event-access.js";
 import { audienceRecipientsFor, listReminderAudiences } from "./campaigns.js";
 import { detailsEmail, type FooterLinks } from "./email-templates.js";
-import { bulkSend } from "./bulk-send.js";
+import { bulkSend, UNANSWERED_STOP } from "./bulk-send.js";
 import { isEmailConfigured, sendEmail } from "./email.js";
 import { recordSystemEmailSend, sendWasHeld } from "./system-emails.js";
 import { type EmailAttachment, SUPPRESSED_DETAIL } from "./ses.js";
 import { queueSend } from "./scheduled-emails.js";
 import { marketingFooterLinks } from "./unsubscribe.js";
+import { queueResend } from "./email-resend.js";
 import { type MissedEmail, tellStaffMissed } from "./refused-email-notice.js";
 import { WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 
@@ -531,6 +532,13 @@ export async function deliverEventEmail<R extends { id: string | null; email: st
   /** Told of each recipient who may not have had it: refused by the
    *  do-not-email list, or not confirmed as sent (`eventNotices`). */
   onMissed?: (why: "refused" | "unconfirmed", m: R) => void;
+  /** A one-off email (a speaker's or host's): one that did not go is queued to
+   *  be sent again (services/email-resend.ts), and this is told. Mail to many
+   *  is never repeated. */
+  resend?: { headlines: { refused: Headline; unconfirmed: Headline }; queued: () => void };
+  /** A job's send to many: stop when SES stops answering, and throw so the job
+   *  takes the rest later. */
+  stopWhenUnanswered?: boolean;
 }): Promise<number> {
   // 🛑 THE KILL SWITCH, AS THE CAMPAIGN DRAIN HAS IT. Dormant, nothing can go,
   // so nothing is claimed, paced or attempted. Without this the sender paces
@@ -547,6 +555,7 @@ export async function deliverEventEmail<R extends { id: string | null; email: st
   // few in flight, a throttle retried rather than recorded as a member who never
   // got the email. services/bulk-send.ts carries the reasoning.
   const report = await bulkSend(opts.recipients, {
+    ...(opts.stopWhenUnanswered ? { stopAfterUnanswered: UNANSWERED_STOP } : {}),
     // 🛑 THE COMMS ROW IS THE CLAIM, written before the message leaves, and
     // taken back when nothing left: deleted on a failure (or a skip), so the
     // timeline holds only what SES accepted and a later run is not passed
@@ -586,12 +595,21 @@ export async function deliverEventEmail<R extends { id: string | null; email: st
     onSkipped: release,
     onFailed: async (m, reason, detail, unconfirmed) => {
       console.warn(`event email (${opts.kind}): send ${reason} for ${m.id ? `member ${m.id}` : "a guest speaker"}${detail ? ` — ${detail}` : ""}`);
+      if (opts.resend && detail !== SUPPRESSED_DETAIL) {
+        const { html, text } = opts.render(m);
+        const name = (m as { name?: string }).name ?? "";
+        const who = m.id ? { memberId: m.id } : { memberId: null, name, email: m.email };
+        opts.resend.queued();
+        await queueResend({ claimId: rows.get(m) ?? null, message: { to: m.email, subject: opts.subject, html, text }, kept: text, missed: { ...who, subject: opts.subject, once: opts.onceKey ?? opts.kind }, ...opts.resend.headlines });
+        return;
+      }
       // One that may have arrived keeps its claim, not confirmed.
       if (unconfirmed) return opts.onMissed?.("unconfirmed", m);
       await release(m);
       if (detail === SUPPRESSED_DETAIL) opts.onMissed?.("refused", m);
     },
   });
+  if (report.stoppedBy === "unanswered") throw new Error(`event email (${opts.kind}): stopped, SES not answering; ${report.remaining} still to send`);
   return report.sent;
 }
 
@@ -634,6 +652,7 @@ export async function runEventReminder(reminderId: string, sendAtMs: number): Pr
     const subject = `You’re booked: ${ev.title}`;
     const notices = eventNotices(subject, `event-attend-reminder:${reminderId}`, { one: "An event reminder couldn’t be sent", many: "Event reminders couldn’t be sent" }, { one: "An event reminder is not confirmed as sent", many: "Event reminders are not confirmed as sent" });
     const sent = await deliverEventEmail({
+      stopWhenUnanswered: true,
       recipients,
       subject,
       render: (m) => renderAttendReminder(ev, joinUrls.get(m.id) ?? null),
@@ -641,8 +660,7 @@ export async function runEventReminder(reminderId: string, sendAtMs: number): Pr
       sentBy: "system",
       onceKey: `event-attend-reminder:${reminderId}`,
       onMissed: notices.onMissed,
-    });
-    await notices.tell();
+    }).finally(() => notices.tell());
     // The speakers and hosts' one email, the same day: its own ledger makes a
     // second run (or a person already sent it) a no-op.
     // Best-effort: a failure here must not stop the reminder being marked sent,
@@ -669,6 +687,7 @@ export async function runEventReminder(reminderId: string, sendAtMs: number): Pr
   );
   const recipients = audience.filter((m) => !booked.has(m.id));
   const sent = await deliverEventEmail({
+    stopWhenUnanswered: true,
     recipients,
     subject: `Reminder: ${ev.title}`,
     render: (m) => renderEventReminder(ev, marketingFooterLinks(m.id, REMINDER_CATEGORY)),

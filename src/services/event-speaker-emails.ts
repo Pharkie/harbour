@@ -118,21 +118,26 @@ async function sendKind(ev: EventEmailContext, kind: Kind, extra: Record<string,
     const personal = online(ev) ? await speakerJoinUrl(ev.id, p) : null;
     const { vars, ctaUrl } = eventVars(ev, p, personal, meeting?.url ?? null);
     const { subject, email } = await resolveSystemEmail(kind === "briefing" ? "event-speaker-briefing" : "event-speaker-day-before", { vars: { ...vars, ...extra }, ctaUrl });
-    let unconfirmed = false;
-    notices ??= eventNotices(subject, `event-speaker-${kind}:${ev.id}`);
+    let queued = false;
+    const once = `event-speaker-${kind}:${ev.id}`;
+    notices ??= eventNotices(subject, once);
     const sent = await deliverEventEmail({
       recipients: [{ id: p.id, email: p.email, name: `${p.firstName} ${p.lastName}`.trim() }],
       subject,
       render: () => email,
       kind: kind === "briefing" ? "event-speaker-briefing" : "event-speaker-day-before",
       sentBy: "system",
-      onMissed: (why, m) => {
-        if (why === "unconfirmed") unconfirmed = true;
-        notices!.onMissed(why, m);
+      onceKey: once,
+      onMissed: notices.onMissed,
+      resend: {
+        headlines: { refused: { one: "An event email couldn’t be sent", many: "Event emails couldn’t be sent" }, unconfirmed: { one: "An event email is not confirmed as sent", many: "Event emails are not confirmed as sent" } },
+        queued: () => {
+          queued = true;
+        },
       },
     });
-    // One that may have arrived keeps its ledger row, so no later save sends it again.
-    if (sent === 0 && !unconfirmed) await db.delete(eventSpeakerEmails).where(eq(eventSpeakerEmails.id, claim.id));
+    // A queued one keeps its ledger row, so no later save sends it too.
+    if (sent === 0 && !queued) await db.delete(eventSpeakerEmails).where(eq(eventSpeakerEmails.id, claim.id));
     went += sent;
   }
   await notices?.tell();

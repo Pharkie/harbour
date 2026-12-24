@@ -39,13 +39,15 @@ const WHY = {
 /**
  * Tell staff which automatic emails were missed: one notice for a whole run,
  * naming only those not already reported. One nobody could be sent is not
- * counted as reported. The payment emails' counterpart is `tellStaffUnsent`
- * (services/payment-emails.ts). Never throws.
+ * counted as reported, and is queued to be tried again (`retry`). The payment
+ * emails' counterpart is `tellStaffUnsent` (services/payment-emails.ts). Never
+ * throws; false when the notice did not go.
  */
-export async function tellStaffMissed(why: keyof typeof WHY, headline: { one: string; many: string }, missed: MissedEmail[]): Promise<void> {
+export async function tellStaffMissed(why: keyof typeof WHY, headline: { one: string; many: string }, missed: MissedEmail[], { retry = true } = {}): Promise<boolean> {
   const wording = WHY[why];
   const claimed: string[] = [];
   let told = false;
+  let owed = false;
   try {
     const fresh: MissedEmail[] = [];
     for (const m of missed) {
@@ -55,7 +57,8 @@ export async function tellStaffMissed(why: keyof typeof WHY, headline: { one: st
       claimed.push(key);
       fresh.push(m);
     }
-    if (fresh.length === 0) return;
+    if (fresh.length === 0) return true;
+    owed = true;
     const { noticeText, sendStaffNotice } = await import("./staff-change-notice.js");
     const rows = await db
       .select({ id: members.id, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName })
@@ -71,4 +74,14 @@ export async function tellStaffMissed(why: keyof typeof WHY, headline: { one: st
   } finally {
     if (!told) for (const key of claimed) await refund(key);
   }
+  // A claim or a lookup that failed is owed too.
+  if (retry && !told && (owed || missed.length > 0)) {
+    try {
+      const { enqueueEmailResend } = await import("./jobs.js");
+      await enqueueEmailResend({ notice: { why, headline, missed } });
+    } catch (e) {
+      console.error(`[refused-email-notice] the notice was not queued (${e instanceof Error ? e.message : String(e)})`);
+    }
+  }
+  return told;
 }

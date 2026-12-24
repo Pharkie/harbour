@@ -202,6 +202,14 @@ const NEWSLETTER_INDEX_QUEUE = "newsletter-index";
 type NewsletterIndexData = { fileId: string };
 type PaymentEmailRetryData = { retry: import("./payment-emails.js").PaymentEmailRetry };
 
+// A one-off email not known to have gone (services/email-resend.ts), or the
+// office's notice of one. The message is in the job, a link included, so a
+// finished job is deleted after an hour.
+const EMAIL_RESEND_QUEUE = "email-resend";
+export type EmailResendData =
+  | { resend: import("./email-resend.js").EmailResend }
+  | { notice: { why: "refused" | "unconfirmed"; headline: { one: string; many: string }; missed: import("./refused-email-notice.js").MissedEmail[] } };
+
 // The public forms that email an address only if it is on file: forgot
 // password, "email me a welcome link" and the mailing-list sign-up. QUEUED,
 // for the proposal receipt's reason: the request answers at once and the same
@@ -451,19 +459,32 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
     const { runPaymentEmailRetry } = await import("./payment-emails.js");
     for (const job of jobs) await runPaymentEmailRetry(job.data.retry, { lastAttempt: job.retryCount >= job.retryLimit });
   });
+  await boss.createQueue(EMAIL_RESEND_QUEUE, { deleteAfterSeconds: 3600 });
+  await boss.work<EmailResendData, void, { includeMetadata: true }>(EMAIL_RESEND_QUEUE, { includeMetadata: true }, async (jobs) => {
+    for (const job of jobs) {
+      if ("resend" in job.data) {
+        const { runEmailResend } = await import("./email-resend.js");
+        await runEmailResend(job.data.resend, { lastAttempt: job.retryCount >= job.retryLimit });
+      } else {
+        const { tellStaffMissed } = await import("./refused-email-notice.js");
+        const { why, headline, missed } = job.data.notice;
+        if (!(await tellStaffMissed(why, headline, missed, { retry: false }))) throw new Error("the office's notice of a missed email did not go");
+      }
+    }
+  });
   await boss.createQueue(PROPOSAL_RECEIPT_QUEUE);
-  await boss.work<ProposalReceiptData>(PROPOSAL_RECEIPT_QUEUE, async (jobs) => {
+  await boss.work<ProposalReceiptData, void, { includeMetadata: true }>(PROPOSAL_RECEIPT_QUEUE, { includeMetadata: true }, async (jobs) => {
     const { sendProposalReceipt } = await import("./event-proposals.js");
-    for (const job of jobs) await sendProposalReceipt(job.data.proposalId);
+    for (const job of jobs) await sendProposalReceipt(job.data.proposalId, new Date(), job.retryCount >= job.retryLimit);
   });
   await boss.createQueue(ADDRESS_REQUEST_QUEUE, { deleteAfterSeconds: 3600 });
   await boss.work<AddressRequestData>(ADDRESS_REQUEST_QUEUE, async (jobs) => {
     for (const job of jobs) await runAddressRequest(job.data.request);
   });
   await boss.createQueue(PROPOSAL_DECISION_QUEUE);
-  await boss.work<ProposalDecisionData>(PROPOSAL_DECISION_QUEUE, async (jobs) => {
+  await boss.work<ProposalDecisionData, void, { includeMetadata: true }>(PROPOSAL_DECISION_QUEUE, { includeMetadata: true }, async (jobs) => {
     const { sendProposalDecision } = await import("./event-proposals.js");
-    for (const job of jobs) await sendProposalDecision(job.data.proposalId, job.data.decidedAt);
+    for (const job of jobs) await sendProposalDecision(job.data.proposalId, job.data.decidedAt, job.retryCount >= job.retryLimit);
   });
   await boss.createQueue(NEWSLETTER_INDEX_QUEUE);
   await boss.work<NewsletterIndexData>(NEWSLETTER_INDEX_QUEUE, async (jobs) => {
@@ -793,7 +814,7 @@ export async function enqueueCampaignDrain(campaignId: string, startAfter?: Date
   // arrives early — a retry, a restart, a clock that disagrees — still waits.
   // Belt and braces, because the thing being prevented is an email that cannot
   // be recalled.
-  await boss.send(CAMPAIGN_DRAIN_QUEUE, { campaignId }, { retryLimit: 3, retryBackoff: true, ...(startAfter ? { startAfter } : {}) });
+  await boss.send(CAMPAIGN_DRAIN_QUEUE, { campaignId }, { retryLimit: 3, retryDelay: 300, retryBackoff: true, ...(startAfter ? { startAfter } : {}) });
 }
 
 /** Queue one scheduled email to fire at `when`. No `singletonKey`: a
@@ -803,7 +824,8 @@ export async function enqueueScheduledEmail(kind: ScheduledEmailKind, id: string
   const boss = await ensureJobs();
   if (!boss) return;
   const data: ScheduledEmailData = kind === "event-reminder" ? { reminderId: id, sendAtMs: when.getTime() } : { callId: id, sendAtMs: when.getTime() };
-  await boss.send(kind, data, { startAfter: when });
+  // A reminder run that SES stops answering throws, and takes the rest later.
+  await boss.send(kind, data, { startAfter: when, ...(kind === "event-reminder" ? { retryLimit: 5, retryDelay: 900, retryBackoff: true } : {}) });
 }
 
 /** Run the Mailchimp projection now (the admin's "Sync now" button). No-ops when
@@ -905,6 +927,26 @@ export async function enqueuePaymentEmailRetry(retry: import("./payment-emails.j
   const boss = await ensureJobs();
   if (!boss) return;
   await boss.send(PAYMENT_EMAIL_RETRY_QUEUE, { retry }, { retryLimit: 6, retryBackoff: true, retryDelay: 60 });
+}
+
+/** Queue a one-off email to be sent again, or a notice about one. A message
+ *  is tried for about an hour, as a payment email is; the notice for over a
+ *  day, since what stopped the email stops it too. */
+export async function enqueueEmailResend(data: EmailResendData): Promise<void> {
+  const boss = await ensureJobs();
+  if (!boss) return;
+  const attempts = "resend" in data ? { retryLimit: 6, retryDelay: 60 } : { retryLimit: 9, retryDelay: 300 };
+  // The first try waits too: one just failed.
+  await boss.send(EMAIL_RESEND_QUEUE, data, { ...attempts, retryBackoff: true, startAfter: attempts.retryDelay });
+}
+
+/** The timeline rows whose email a queued job still has. */
+export async function queuedResendClaims(): Promise<Set<string>> {
+  const boss = await ensureJobs();
+  if (!boss) return new Set();
+  const jobs = await boss.findJobs<EmailResendData>(EMAIL_RESEND_QUEUE);
+  const live = jobs.filter((j) => j.state === "created" || j.state === "retry" || j.state === "active");
+  return new Set(live.flatMap((j) => ("resend" in j.data && j.data.resend.claimId ? [j.data.resend.claimId] : [])));
 }
 
 /**

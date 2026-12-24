@@ -112,8 +112,8 @@ export async function requestPasswordReset(email: string, opts: { baseUrl: strin
  * credential requirement) for account messages that replace earlier links.
  * Returns the path to link to.
  */
-export async function issueSetPasswordToken(memberId: string): Promise<string> {
-  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, memberId));
+export async function issueSetPasswordToken(memberId: string, { keepEarlier = false } = {}): Promise<string> {
+  if (!keepEarlier) await db.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, memberId));
   const token = randomBytes(32).toString("base64url");
   await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE["set-password"]), purpose: "set-password" });
   return `/reset-password/${token}`;
@@ -157,9 +157,16 @@ export async function linkRequestsSpent(memberId: string): Promise<boolean> {
  * 🛑 Issuing the link REPLACES their outstanding tokens; the email carrying it
  * is the one they will open.
  */
-export async function accountPathFor(memberId: string): Promise<{ path: string; setsPassword: boolean }> {
+export async function accountPathFor(memberId: string, opts: { keepEarlier?: boolean } = {}): Promise<{ path: string; setsPassword: boolean }> {
   if (await hasPassword(memberId)) return { path: "/account", setsPassword: false };
-  return { path: await issueSetPasswordToken(memberId), setsPassword: true };
+  return { path: await issueSetPasswordToken(memberId, opts), setsPassword: true };
+}
+
+/** After the email carrying `keptPath` went: the links made before it end. */
+export async function endEarlierLinks(memberId: string, keptPath: string): Promise<void> {
+  const kept = tokenId(keptPath.split("/").pop() ?? "");
+  // Compared in the database: a JavaScript date drops the microseconds.
+  await db.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, memberId), sql`${passwordResetTokens.createdAt} < (select created_at from password_reset_tokens where id = ${kept})`));
 }
 
 /**

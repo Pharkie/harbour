@@ -700,9 +700,7 @@ async function sendToAttendees(ev: EventBits, key: "event-feedback" | "event-fee
   }
   if (!recipients.length) return 0;
   const notices = eventNotices(subject, `${key}:${ev.id}`);
-  const sent = await deliverEventEmail({ recipients, subject, render: (m) => rendered.get(m.id)!, kind: key, sentBy: "system", onceKey: `${key}:${ev.id}`, onMissed: notices.onMissed });
-  await notices.tell();
-  return sent;
+  return deliverEventEmail({ recipients, subject, render: (m) => rendered.get(m.id)!, kind: key, sentBy: "system", onceKey: `${key}:${ev.id}`, onMissed: notices.onMissed, stopWhenUnanswered: true }).finally(() => notices.tell());
 }
 
 async function sendFeedbackEmail(ev: EventBits, closeDay: string, now: Date): Promise<number> {

@@ -47,6 +47,9 @@ export { BULK_CONCURRENCY, BULK_RATE_SHARE } from "../lib/bulk-send-limits.js";
  *  backoff, which outlasts the throttling AWS actually applies. */
 export const BULK_MAX_ATTEMPTS = 5;
 
+/** Unanswered sends in a row after which mail to many stops for now. */
+export const UNANSWERED_STOP = 3;
+
 /** 1s → 2s → 4s → 8s between the five attempts, before jitter. */
 const BACKOFF_BASE_MS = 1000;
 
@@ -186,6 +189,9 @@ export type BulkSendOptions<T> = {
   /** Override the account's rate. Tests pass this; production does not. */
   ratePerSec?: number;
   concurrency?: number;
+  /** Stop dispatching once this many in a row went unanswered, leaving the
+   *  rest for a later try. Omitted: carry on. */
+  stopAfterUnanswered?: number;
   clock?: Clock;
   /** 0..1, multiplied into the backoff. Deterministic in tests. */
   jitter?: () => number;
@@ -202,7 +208,7 @@ export type BulkSendReport = {
   ratePerSec: number;
   /** Why the run ended. `"done"` means every item was settled; the other two
    *  mean `shouldContinue` stopped it and items remain undispatched. */
-  stoppedBy: "done" | "pause" | "cancel";
+  stoppedBy: "done" | "pause" | "cancel" | "unanswered";
   /** Items never dispatched, because the run was stopped. */
   remaining: number;
 };
@@ -304,7 +310,8 @@ export async function bulkSend<T>(items: readonly T[], opts: BulkSendOptions<T>)
 
   let cursor = 0;
   /** Set once, by whichever worker saw the stop first. */
-  let stop: "pause" | "cancel" | null = null;
+  let stop: "pause" | "cancel" | "unanswered" | null = null;
+  let unanswered = 0;
   /** The first error a caller's callback threw. Every worker stops taking items
    *  once it is set; it is rethrown after they have all finished. */
   // `as`, so the compiler does not narrow it to `null` for good: it is set
@@ -394,6 +401,8 @@ export async function bulkSend<T>(items: readonly T[], opts: BulkSendOptions<T>)
         }
       }
 
+      unanswered = last?.unconfirmed ? unanswered + 1 : 0;
+      if (opts.stopAfterUnanswered && unanswered >= opts.stopAfterUnanswered) stop ??= "unanswered";
       if (last) {
         await opts.onFailed?.(item, last.reason, last.detail, last.unconfirmed);
         report.failed++;

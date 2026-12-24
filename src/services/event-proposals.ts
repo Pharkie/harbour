@@ -27,8 +27,7 @@ import { londonDayKey } from "../lib/format.js";
 import { UUID_RE } from "../lib/ids.js";
 import { nameOf, withoutTitle } from "../lib/member-name.js";
 import { SUPPRESSED_DETAIL } from "./ses.js";
-import { surelyNotSent } from "./email.js";
-import { refusedByList, tellStaffMissed } from "./refused-email-notice.js";
+import { type MissedEmail, refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 import { WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 import { recordAudit } from "./audit.js";
 import { ServiceError, type Actor } from "./authz.js";
@@ -365,7 +364,7 @@ export type ReceiptSent = {
  * Dormant email is not an error: the receipt is simply not sent. A transient
  * SES failure throws, so the queue retries it.
  */
-export async function sendProposalReceipt(proposalId: string, now: Date = new Date()): Promise<ReceiptSent | null> {
+export async function sendProposalReceipt(proposalId: string, now: Date = new Date(), lastAttempt = false): Promise<ReceiptSent | null> {
   if (!UUID_RE.test(proposalId)) return null;
   const [p] = await db
     .select({
@@ -437,15 +436,15 @@ export async function sendProposalReceipt(proposalId: string, now: Date = new Da
   // Logged on the record of the member it reached, like every other system
   // email — and only when it really went (contact-messages.ts: `sent` means
   // delivered).
-  // One SES did not answer for may have arrived: logged as not confirmed, and
-  // never sent again.
-  const left = result.ok || !surelyNotSent(result);
-  if (left && recipientMemberId) {
-    const kind = `proposal-received:${p.id}`;
-    await db.insert(memberCommunications).values({ memberId: recipientMemberId, channel: "email", kind, subject, body: result.ok ? text : WELCOME_UNCONFIRMED, sentBy: "system", externalRef: kind }).onConflictDoNothing();
+  const kind = `proposal-received:${p.id}`;
+  if (result.ok && recipientMemberId) {
+    await db.insert(memberCommunications).values({ memberId: recipientMemberId, channel: "email", kind, subject, body: text, sentBy: "system", externalRef: kind }).onConflictDoNothing();
   }
-  if (refusedByList(result)) await tellStaffOfProposalEmail(subject, `proposal-received:${p.id}`, recipientMemberId, p.guestName ?? "", to);
-  if (!left && result.reason === "error" && result.detail !== SUPPRESSED_DETAIL) throw new Error(`proposal receipt ${p.id}: ${result.detail ?? "send failed"}`);
+  if (refusedByList(result)) await tellStaffOfProposalEmail(subject, kind, recipientMemberId, p.guestName ?? "", to);
+  if (!result.ok && result.reason === "error" && result.detail !== SUPPRESSED_DETAIL) {
+    if (lastAttempt) await proposalEmailGivenUp(subject, kind, recipientMemberId, p.guestName ?? "", to);
+    throw new Error(`proposal receipt ${p.id}: ${result.detail ?? "send failed"}`);
+  }
   return { key, to, subject, text, html, sent: result.ok, ...(claimUrl ? { claimUrl } : {}) };
 }
 
@@ -779,6 +778,14 @@ export type DecisionSent = {
   sent: boolean;
 };
 
+/** The job's last try failed: a member's record says it is not confirmed, and
+ *  staff are told. */
+async function proposalEmailGivenUp(subject: string, kind: string, memberId: string | null, name: string, email: string): Promise<void> {
+  if (memberId) await db.insert(memberCommunications).values({ memberId, channel: "email", kind, subject, body: WELCOME_UNCONFIRMED, sentBy: "system", externalRef: kind }).onConflictDoNothing();
+  const missed: MissedEmail = memberId ? { memberId, subject, once: kind } : { memberId: null, name, email, subject, once: kind };
+  await tellStaffMissed("unconfirmed", { one: "A proposal email is not confirmed as sent", many: "Proposal emails are not confirmed as sent" }, [missed]);
+}
+
 /** One the do-not-email list refused, to a proposer: staff are told once. */
 async function tellStaffOfProposalEmail(subject: string, once: string, memberId: string | null, name: string, email: string): Promise<void> {
   await tellStaffMissed("refused", { one: "A proposal email couldn’t be sent", many: "Proposal emails couldn’t be sent" }, [memberId ? { memberId, subject, once } : { memberId: null, name, email, subject, once }]);
@@ -791,7 +798,7 @@ async function tellStaffOfProposalEmail(subject: string, once: string, memberId:
  * was queued for, and a proposal decided again since has its own job. Null
  * when there is nothing to send.
  */
-export async function sendProposalDecision(proposalId: string, decidedAt: string): Promise<DecisionSent | null> {
+export async function sendProposalDecision(proposalId: string, decidedAt: string, lastAttempt = false): Promise<DecisionSent | null> {
   if (!UUID_RE.test(proposalId)) return null;
   const [p] = await db
     .select({
@@ -825,12 +832,14 @@ export async function sendProposalDecision(proposalId: string, decidedAt: string
     vars: { first_name: firstName, event_title: p.eventTitle, session_title: p.title, session_kind: SESSION_KIND_LABEL[p.sessionKind], note: p.decisionNote ?? "" },
   });
   const kind = `${key}:${p.id}:${p.decidedAt.getTime()}`;
-  const left = result.ok || !surelyNotSent(result);
-  if (left && p.memberId) {
-    await db.insert(memberCommunications).values({ memberId: p.memberId, channel: "email", kind, subject, body: result.ok ? text : WELCOME_UNCONFIRMED, sentBy: "system", externalRef: kind }).onConflictDoNothing();
+  if (result.ok && p.memberId) {
+    await db.insert(memberCommunications).values({ memberId: p.memberId, channel: "email", kind, subject, body: text, sentBy: "system", externalRef: kind }).onConflictDoNothing();
   }
   if (refusedByList(result)) await tellStaffOfProposalEmail(subject, kind, p.memberId, p.guestName ?? "", to);
-  if (!left && result.reason === "error" && result.detail !== SUPPRESSED_DETAIL) throw new Error(`proposal decision ${p.id}: ${result.detail ?? "send failed"}`);
+  if (!result.ok && result.reason === "error" && result.detail !== SUPPRESSED_DETAIL) {
+    if (lastAttempt) await proposalEmailGivenUp(subject, kind, p.memberId, p.guestName ?? "", to);
+    throw new Error(`proposal decision ${p.id}: ${result.detail ?? "send failed"}`);
+  }
   return { key, to, subject, text, html, sent: result.ok };
 }
 

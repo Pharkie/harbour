@@ -9,7 +9,7 @@ import { assertSection, ServiceError, type Actor } from "./authz.js";
 import { assertEventAccess } from "./event-access.js";
 import { recordAudit, recordAuditIn } from "./audit.js";
 import { listSavedViews } from "./saved-views.js";
-import { bulkSend, runningRate, type Clock } from "./bulk-send.js";
+import { bulkSend, UNANSWERED_STOP, runningRate, type Clock } from "./bulk-send.js";
 import { renderCampaign } from "./email-templates.js";
 import { isEmailConfigured } from "./email.js";
 import { sendSes } from "./ses.js";
@@ -584,6 +584,7 @@ export async function drainCampaign(campaignId: string, opts: { clock?: Clock } 
   // mid-send leaves the rest `queued` for the re-drain to finish.
   const report = await bulkSend(queued, {
     key: campaignId,
+    stopAfterUnanswered: UNANSWERED_STOP,
     // Tests pass a fake clock to pace a real rate without waiting it out.
     ...(opts.clock ? { clock: opts.clock } : {}),
     // Asked before each dispatch (cached for a quarter-second inside the
@@ -659,6 +660,8 @@ export async function drainCampaign(campaignId: string, opts: { clock?: Clock } 
       await db.update(emailRecipients).set({ status: "failed", redirectedTo: null, sentAt: null, lastEventAt: new Date() }).where(eq(emailRecipients.id, r.id));
     },
   });
+  // SES stopped answering: the rest stay `queued` and the job tries again.
+  if (report.stoppedBy === "unanswered") throw new Error(`campaign ${camp.id}: stopped, SES not answering; ${report.remaining} still queued`);
   // 🛑 A STOPPED RUN DOES NOT GET TO WRITE THE FINAL STATUS. The office set
   // `paused` or `cancelled`; the tally below would read the queued rows and
   // stamp `sending` back over it, which is the campaign restarting itself.

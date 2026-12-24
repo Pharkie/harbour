@@ -1,4 +1,4 @@
-import { and, eq, gt, gte, inArray, isNotNull, isNull, like, lte, or } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, isNotNull, isNull, lte, notInArray, or } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { accreditationSubmissions, memberCommunications, members, memberships, membershipTiers } from "../db/schema/index.js";
@@ -36,7 +36,7 @@ import {
   REGISTRATION_OFFSETS,
 } from "../lib/renewal-reminders.js";
 import type { SystemEmailKey } from "../lib/system-email-templates.js";
-import { WELCOME_REMINDER_TRANSIENT_STOP, WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
+import { WELCOME_REMINDER_KINDS, WELCOME_REMINDER_TRANSIENT_STOP, WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 import { isCycleFinished, periodLabel, submittableRegistrationYear } from "./accreditation.js";
 import { isEmailConfigured } from "./email.js";
 import { claimEmail, onceRef, settleClaim } from "./email-claim.js";
@@ -799,24 +799,36 @@ export async function tellStaffOfRefused(run: SendRun): Promise<void> {
   await tellStaffMissed("refused", { one: "A renewal email couldn’t be sent", many: "Renewal emails couldn’t be sent" }, run.refused);
 }
 
-/** One notice of the emails not confirmed as sent, the lapse job's included,
- *  read from the log so none is lost with a run. Only the reminders job asks,
- *  so a notice that cannot be sent is tried once a day. Each stage is told of.
- *  Never throws. */
-async function tellStaffOfUnconfirmed(): Promise<void> {
+/** How old a claimed row is before the daily read calls it missed: younger,
+ *  its send may still be in flight. */
+const UNCONFIRMED_SETTLE_MS = 15 * 60_000;
+
+/** One notice of the emails not confirmed as sent, every claimed kind's
+ *  (the welcome and its reminders report their own), read from the log so none
+ *  is lost with a run or a deploy. One still queued to be sent again is left.
+ *  Only the reminders job asks. Never throws. */
+export async function tellStaffOfUnconfirmed(now: number = Date.now()): Promise<void> {
   try {
+    const { WELCOME_KIND } = await import("./onboarding.js");
+    const { queuedResendClaims } = await import("./jobs.js");
     const rows = await db
-      .select({ memberId: memberCommunications.memberId, subject: memberCommunications.subject, kind: memberCommunications.kind })
+      .select({ id: memberCommunications.id, memberId: memberCommunications.memberId, subject: memberCommunications.subject, kind: memberCommunications.kind, ref: memberCommunications.externalRef, sentAt: memberCommunications.sentAt })
       .from(memberCommunications)
       .where(
         and(
           eq(memberCommunications.body, WELCOME_UNCONFIRMED),
-          or(like(memberCommunications.kind, "renewal:%"), like(memberCommunications.kind, "card-expiry:%"), like(memberCommunications.kind, "membership-lapsed:%")),
-          gte(memberCommunications.sentAt, new Date(Date.now() - UNCONFIRMED_DAYS * 86_400_000)),
+          notInArray(memberCommunications.kind, [WELCOME_KIND, ...WELCOME_REMINDER_KINDS]),
+          gte(memberCommunications.sentAt, new Date(now - UNCONFIRMED_DAYS * 86_400_000)),
         ),
       );
-    const missed = rows.map((r) => ({ memberId: r.memberId, subject: r.subject, once: r.kind }));
-    await tellStaffMissed("unconfirmed", { one: "A renewal email is not confirmed as sent", many: "Renewal emails are not confirmed as sent" }, missed);
+    const queued = await queuedResendClaims();
+    // The run that asks has finished its own renewal sends.
+    const renewal = (kind: string | null) => /^(renewal|card-expiry|membership-lapsed):/.test(kind ?? "");
+    const due = rows.filter((r) => !queued.has(r.id) && (renewal(r.kind) || r.sentAt.getTime() <= now - UNCONFIRMED_SETTLE_MS));
+    // The sender's own once-key, so none is told twice.
+    const missed = (list: typeof due) => list.map((r) => ({ memberId: r.memberId, subject: r.subject, once: (r.ref ?? r.kind ?? r.id).split(" ")[0]! }));
+    await tellStaffMissed("unconfirmed", { one: "A renewal email is not confirmed as sent", many: "Renewal emails are not confirmed as sent" }, missed(due.filter((r) => renewal(r.kind))));
+    await tellStaffMissed("unconfirmed", { one: "An email is not confirmed as sent", many: "Emails are not confirmed as sent" }, missed(due.filter((r) => !renewal(r.kind))));
   } catch (e) {
     console.error(`[renewal-reminders] unconfirmed emails not read (${e instanceof Error ? e.message : String(e)})`);
   }

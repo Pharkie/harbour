@@ -122,8 +122,9 @@ export async function sendEventMessage(actor: Actor, eventId: string, subject: s
   if (recipients.length === 0) throw new ServiceError("invalid", "Nobody at this event has an email address in Harbour yet.");
 
   const rendered = renderEventMessage(ev, subj, text);
-  const notices = eventNotices(subj, `event-message:${ev.id}:${Date.now()}`);
-  const sent = await deliverEventEmail({ recipients, subject: subj, render: () => rendered, kind: "event-message", sentBy: actor?.id ?? "system", onMissed: notices.onMissed });
+  const once = `event-message:${ev.id}:${Date.now()}`;
+  const notices = eventNotices(subj, once);
+  const sent = await deliverEventEmail({ recipients, subject: subj, render: () => rendered, kind: "event-message", sentBy: actor?.id ?? "system", onceKey: once, onMissed: notices.onMissed });
   await notices.tell();
   const id = await logNote(ev, actor, "attendees", subj, text, sent);
   return { id, sent, addressed: recipients.length };
@@ -191,8 +192,9 @@ export async function sendSpeakerNote(actor: Actor, eventId: string, subject: st
   const [flags] = await db.select({ catered: events.catered, asksDietary: events.asksDietary }).from(events).where(eq(events.id, ev.id)).limit(1);
   const asks = !!flags && eventAsksDietary(flags);
   const render = (m: { id: string | null }) => (asks && m.id ? renderEventMessage(ev, subj, text, `${baseUrl()}${speakerDietaryPath(ev.slug, ev.id, m.id)}`) : rendered);
-  const notices = eventNotices(subj, `event-speaker-note:${ev.id}:${Date.now()}`);
-  const sent = await deliverEventEmail({ recipients, subject: subj, render, kind: "event-speaker-note", sentBy: actor?.id ?? "system", onMissed: notices.onMissed });
+  const once = `event-speaker-note:${ev.id}:${Date.now()}`;
+  const notices = eventNotices(subj, once);
+  const sent = await deliverEventEmail({ recipients, subject: subj, render, kind: "event-speaker-note", sentBy: actor?.id ?? "system", onceKey: once, onMissed: notices.onMissed });
   await notices.tell();
   const id = await logNote(ev, actor, "speakers", subj, text, sent);
   return { id, sent, addressed: recipients.length };
