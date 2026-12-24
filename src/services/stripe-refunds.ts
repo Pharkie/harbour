@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { and, eq, ne, sql, type SQL } from "drizzle-orm";
+import type Stripe from "stripe";
 
 import { db } from "../db/client.js";
 import { UUID_RE } from "../lib/ids.js";
@@ -44,6 +45,10 @@ import { getStripe, isStripeConfigured } from "./stripe-client.js";
 // once or weeks later, is released (`releaseFailedRefund`) and remembered
 // (`refundFailed`, refund id to claim id), which makes every later delivery,
 // and our own write if it comes second, do nothing.
+//
+// A claim whose event never arrives is read from Stripe at night
+// (refund-sweep.ts); `metadata.refundClaimedAt`, claim id to time, says how
+// long each has waited.
 //
 // `metadata.refundOwed` is the pennies a "refund owed or FAILED" note is about.
 // A refund made OUTSIDE Harbour counts against it and clears the note once
@@ -203,7 +208,7 @@ export async function refundContribution(contributionId: string, opts: { note?: 
       .set({
         refundAmountPennies: before + take,
         ...(full ? { refundedAt: new Date() } : {}),
-        metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || jsonb_build_object('refundUnconfirmed', coalesce(${contributions.metadata}->'refundUnconfirmed', '{}'::jsonb) || jsonb_build_object(${id}::text, ${take}::int))`,
+        metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || jsonb_build_object('refundUnconfirmed', coalesce(${contributions.metadata}->'refundUnconfirmed', '{}'::jsonb) || jsonb_build_object(${id}::text, ${take}::int), 'refundClaimedAt', coalesce(${contributions.metadata}->'refundClaimedAt', '{}'::jsonb) || jsonb_build_object(${id}::text, ${new Date().toISOString()}::text))`,
       })
       .where(eq(contributions.id, contributionId));
     return { id, take };
@@ -224,7 +229,10 @@ export async function refundContribution(contributionId: string, opts: { note?: 
       // The first refund of a row keeps the key it always had; a later claim is
       // keyed on its own id, so a refusal Stripe has cached, or another part's
       // refund, is never replayed for it.
-      { idempotencyKey: key === "0" ? `harbour-refund-${contributionId}` : `harbour-refund-${contributionId}-after-${key}` },
+      // ONE ATTEMPT (stripe-client.ts): a refusal is then the answer to the only
+      // request sent, so releasing the claim on it is safe. A lost connection
+      // stays unanswered, for `charge.refunded` or the nightly read.
+      { idempotencyKey: key === "0" ? `harbour-refund-${contributionId}` : `harbour-refund-${contributionId}-after-${key}`, maxNetworkRetries: 0 },
     ));
   } catch (e) {
     const detail = e instanceof Error ? e.message : "refund failed";
@@ -351,14 +359,26 @@ export async function refundContribution(contributionId: string, opts: { note?: 
   }
 }
 
+/** Every refund on a payment, through every page. */
+export async function everyRefund(paymentIntentId: string, timeout: number): Promise<Stripe.Refund[]> {
+  const all: Stripe.Refund[] = [];
+  for (;;) {
+    const after = all.at(-1)?.id;
+    const page = await getStripe().refunds.list({ payment_intent: paymentIntentId, limit: 100, ...(after ? { starting_after: after } : {}) }, { timeout, maxNetworkRetries: 1 });
+    all.push(...page.data);
+    if (!page.has_more) return all;
+    if (!page.data.length) throw new Error(`Stripe gave an empty page of refunds for ${paymentIntentId} and said there are more`);
+  }
+}
+
 /**
  * What Stripe says has gone back on a payment: its refunds that are neither
  * failed nor canceled. Read where one has failed, because a `charge.refunded`
  * sent before the failure still counts it.
  */
 export async function liveRefundedPennies(paymentIntentId: string): Promise<number> {
-  const list = await getStripe().refunds.list({ payment_intent: paymentIntentId, limit: 100 }, { timeout: 5000, maxNetworkRetries: 1 });
-  return list.data.reduce((sum, r) => sum + (r.status === "failed" || r.status === "canceled" ? 0 : r.amount), 0);
+  const all = await everyRefund(paymentIntentId, 5000);
+  return all.reduce((sum, r) => sum + (r.status === "failed" || r.status === "canceled" ? 0 : r.amount), 0);
 }
 
 export type RefundEvent = { paymentIntentId: string; refundId: string; amountPennies: number; contributionId: string | null; claimId: string | null; reason: string | null };
@@ -377,14 +397,18 @@ const without = (map: unknown, key: string): Record<string, unknown> | undefined
  * Harbour's own refunds name their row. Another (Dashboard) takes back only
  * what the rows carry beyond what Stripe now holds, so one never recorded takes
  * back nothing and Harbour's real refunds stay.
+ *
+ * `claimedOnly` is for a claim Stripe never received (refund-sweep.ts): it
+ * releases nothing unless the claim is still waiting, under the lock.
  */
-export async function releaseFailedRefund(r: RefundEvent): Promise<number> {
+export async function releaseFailedRefund(r: RefundEvent, claimedOnly = false): Promise<number> {
   return db.transaction(async (tx) => {
     const rows = await tx.select().from(contributions).where(eq(contributions.stripePaymentIntentId, r.paymentIntentId)).orderBy(contributions.id).for("update");
     if (!rows.length || rows.some((x) => (x.metadata?.refundFailed as Record<string, string> | undefined)?.[r.refundId] !== undefined)) return 0;
     const carried = (x: (typeof rows)[number]) => x.refundAmountPennies ?? 0;
     const takes = new Map<string, number>();
     let target = rows.find((x) => x.id === r.contributionId);
+    if (claimedOnly && ((target?.metadata?.refundUnconfirmed as Record<string, number> | undefined)?.[r.claimId!] === undefined || Object.values((target!.metadata!.refundPending ?? {}) as Record<string, string>).includes(r.claimId!))) return 0;
     if (target) {
       takes.set(target.id, Math.min(r.amountPennies, carried(target)));
     } else {

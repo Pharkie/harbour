@@ -697,6 +697,13 @@ export async function dailyHousekeeping(now: Date = new Date()): Promise<void> {
     ],
   ];
   const steps: Step[] = [
+    [
+      "refunds",
+      async () => {
+        const { asked, released } = await (await import("./refund-sweep.js")).sweepWaitingRefunds(now);
+        return asked ? `asked Stripe about ${asked} payment(s) with a refund waiting; ${released} never received` : null;
+      },
+    ],
     ...(moduleOn("journal") ? journal : []),
     [
       "conference-calls",

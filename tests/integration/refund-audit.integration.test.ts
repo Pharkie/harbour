@@ -234,7 +234,7 @@ describe.skipIf(!hasDb)("refund audit trail (integration)", () => {
       // 🛑 A NEW KEY AFTER A REFUSAL. Stripe replays a cached answer for 24 hours
       // on the same key, so the old one would refuse again. Safe because a
       // refusal made no refund; an unanswered claim is never sent again.
-      expect(refundAttempts.map((a) => a.opts)).toEqual([{ idempotencyKey: `harbour-refund-${id}` }, { idempotencyKey: `harbour-refund-${id}-after-0-r1` }]);
+      expect(refundAttempts.map((a) => a.opts)).toEqual([{ idempotencyKey: `harbour-refund-${id}`, maxNetworkRetries: 0 }, { idempotencyKey: `harbour-refund-${id}-after-0-r1`, maxNetworkRetries: 0 }]);
     });
   });
 });

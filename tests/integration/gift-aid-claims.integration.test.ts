@@ -125,6 +125,18 @@ describe.skipIf(!hasDb)("Gift Aid claims (integration)", () => {
     expect((await svc.giftAidClaimsView(treasurer)).next.donationCount).toBe(0);
   });
 
+  it("leaves a gift whose refund is owed or unconfirmed out of a claim until it is settled", async () => {
+    const owed = await gift(2500, 5, mary());
+    const waiting = await gift(4000, 5, mary());
+    await gift(1000, 5, mary());
+    await db.update(schema.contributions).set({ refundNote: "Refund FAILED — needs manual attention in Stripe." }).where(eq(schema.contributions.id, owed));
+    await db.update(schema.contributions).set({ refundAmountPennies: 500, metadata: { refundUnconfirmed: { "0": 500 } } }).where(eq(schema.contributions.id, waiting));
+    expect((await svc.giftAidClaimsView(treasurer)).next).toMatchObject({ donationCount: 1, amountPennies: 1000 });
+    expect((await svc.giftAidSchedule(treasurer, svc.latestClaimableDay())).amountPennies).toBe(1000);
+    await db.update(schema.contributions).set({ metadata: {} }).where(eq(schema.contributions.id, waiting));
+    expect((await svc.giftAidClaimsView(treasurer)).next).toMatchObject({ donationCount: 2, amountPennies: 4500 });
+  });
+
   const auditOf = (action: string) => db.select().from(schema.auditLog).where(eq(schema.auditLog.action, action));
 
   it("exports HMRC's schedule for the gifts up to a day, oldest first, in the spreadsheet's columns", async () => {
