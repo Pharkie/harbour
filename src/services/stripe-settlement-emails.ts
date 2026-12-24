@@ -7,11 +7,17 @@ import { longDate, longDayKey, pounds } from "../lib/format.js";
 import { lastDayPaidKey } from "../lib/member-admin.js";
 
 import { surelyNotSent } from "./email.js";
+import { refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 import { alreadySent } from "./renewal-reminders.js";
 
 // ── Settlement emails ────────────────────────────────────────────────────────
 // The membership emails a settlement sends: the welcome, the renewal receipt,
 // the ask to confirm a renewal, and the card update reminder.
+//
+// One the do-not-email list refuses is told to staff, once per member and
+// renewal. `tellStaffMissed` never throws, so the webhook is not retried.
+
+const PAYMENT_HEADLINE = { one: "A payment email couldn’t be sent", many: "Payment emails couldn’t be sent" };
 
 /** Welcome a newly-activated member. Fires once per member (guarded on the logged
  *  communication so a webhook re-delivery can't double-send). Best-effort +
@@ -39,9 +45,12 @@ export async function sendMembershipWelcome(memberId: string | null): Promise<vo
     // staff, and the link opens the account. It keeps the account's address.
     const body = account.setsPassword ? text.replaceAll(ctaUrl, `${baseUrl()}/account`) : text;
     if (result.ok) await db.insert(memberCommunications).values({ memberId, channel: "email", kind: "membership-welcome", subject, body, sentBy: "system" });
-    else if (account.setsPassword && surelyNotSent(result)) {
-      const { discardPasswordLink } = await import("./password-reset.js");
-      await discardPasswordLink(account.path);
+    else {
+      if (account.setsPassword && surelyNotSent(result)) {
+        const { discardPasswordLink } = await import("./password-reset.js");
+        await discardPasswordLink(account.path);
+      }
+      if (refusedByList(result)) await tellStaffMissed("refused", { one: "A membership email couldn’t be sent", many: "Membership emails couldn’t be sent" }, [{ memberId, subject, once: "membership-welcome" }]);
     }
   } catch {
     // Welcome is best-effort; never fail the webhook over it.
@@ -70,6 +79,7 @@ export async function sendMembershipRenewalReceipt(subscriptionId: string, invoi
     const { sendSystemEmail } = await import("./system-emails.js");
     const { result, subject, text } = await sendSystemEmail("membership-renewed", row.email, { vars: { first_name: row.first, tier: row.tier ?? "Membership", date, price } });
     if (result.ok) await db.insert(memberCommunications).values({ memberId: row.memberId, channel: "email", kind, subject, body: text, sentBy: "system" });
+    else if (refusedByList(result)) await tellStaffMissed("refused", PAYMENT_HEADLINE, [{ memberId: row.memberId, subject, once: kind }]);
   } catch {
     // Receipt is best-effort; never fail the webhook over it.
   }
@@ -102,6 +112,7 @@ export async function sendRenewalConfirmationAsk(memberId: string | null, invoic
     // Stripe hosts it, and Harbour loads no Stripe.js (docs/stripe-go-live.md).
     const { result, subject, text } = await sendSystemEmail("membership-confirm-renewal", m.email, { vars: { first_name: m.first }, ctaUrl: hostedInvoiceUrl });
     if (result.ok) await db.insert(memberCommunications).values({ memberId, channel: "email", kind, subject, body: text, sentBy: "system" });
+    else if (refusedByList(result)) await tellStaffMissed("refused", PAYMENT_HEADLINE, [{ memberId, subject, once: kind }]);
   } catch {
     // Best-effort, like every other send here: the flag is written and the
     // office has the audit entry, so a mail fault never fails the webhook.
@@ -117,10 +128,18 @@ export async function sendRenewalConfirmationAsk(memberId: string | null, invoic
 export async function sendCardUpdateReminder(memberId: string | null): Promise<void> {
   if (!memberId) return;
   try {
-    const [m] = await db.select({ email: members.email, first: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
+    // The paid-to date does not move while Stripe retries, so it names the
+    // renewal that failed.
+    const [m] = await db
+      .select({ email: members.email, first: members.firstName, paidTo: memberships.currentPeriodEnd })
+      .from(members)
+      .leftJoin(memberships, and(eq(memberships.memberId, members.id), eq(memberships.status, "active")))
+      .where(eq(members.id, memberId))
+      .limit(1);
     if (!m?.email) return;
     const { sendSystemEmail } = await import("./system-emails.js");
-    await sendSystemEmail("payment-failed", m.email, { vars: { first_name: m.first }, ctaUrl: `${baseUrl()}/account` });
+    const { result, subject } = await sendSystemEmail("payment-failed", m.email, { vars: { first_name: m.first }, ctaUrl: `${baseUrl()}/account` });
+    if (refusedByList(result)) await tellStaffMissed("refused", PAYMENT_HEADLINE, [{ memberId, subject, once: `payment-failed:${m.paidTo?.toISOString().slice(0, 10) ?? ""}` }]);
   } catch {
     // Reminder is best-effort.
   }
