@@ -461,13 +461,18 @@ describe.skipIf(!hasDb)("the record of a refund (integration)", () => {
     expect((await row(id)).refundAmountPennies).toBe(2100);
   });
 
-  it("a claim with no time kept is never released", async () => {
+  it("a claim with no time kept is timed when first met, and released 72 hours after that", async () => {
     const id = await paid();
     during = silent;
     await stripe.refundContribution(id);
     await db.execute(sql`update contributions set metadata = metadata - 'refundClaimedAt'`);
+    const waiting = { refundAmountPennies: 9000, refundNote: expect.stringMatching(/^Refund unconfirmed/) };
     await sweep(30);
-    expect(await row(id)).toMatchObject({ refundAmountPennies: 9000, refundNote: expect.stringMatching(/^Refund unconfirmed/) });
+    expect(await row(id)).toMatchObject(waiting);
+    await sweep(32);
+    expect(await row(id)).toMatchObject(waiting);
+    await sweep(34);
+    expect(await row(id)).toMatchObject(owedAgain);
   });
 
   it("a refund pending at Stripe whose reply was lost is left until it is final", async () => {
@@ -485,6 +490,45 @@ describe.skipIf(!hasDb)("the record of a refund (integration)", () => {
     await payer(id);
     await webhook(3000);
     await refundEvent("refund.failed", "failed", 3000, "re_dash");
+    listed = [{ amount: 3000, status: "succeeded" }];
+    await webhook(3000);
+    expect(sent.map((m) => m.subject)).toEqual(["We’ve refunded £30", "We’ve refunded £30"]);
+  });
+
+  it("a part recorded as made that later failed with no event is released, and its sibling confirmed", async () => {
+    const id = await paid();
+    await payer(id);
+    await stripe.refundContribution(id, { amountPennies: 3000 });
+    during = silent;
+    await stripe.refundContribution(id, { amountPennies: 3000 });
+    listed = [held(1, "failed"), held(2)];
+    refundedOnStripe = 3000;
+    await sweep(2);
+    expect(await row(id)).toMatchObject({ status: "succeeded", refundAmountPennies: 3000, refundNote: expect.stringMatching(/^Refund FAILED/) });
+    expect((await row(id)).metadata).not.toHaveProperty("refundUnconfirmed");
+    expect(sent.map((m) => m.subject)).toEqual(["We’ve refunded £30"]);
+  });
+
+  it("failed refunds are applied before succeeded ones, so the payer is told only of money that went", async () => {
+    const id = await paid();
+    await payer(id);
+    during = silent;
+    await stripe.refundContribution(id, { amountPennies: 3000 });
+    await stripe.refundContribution(id, { amountPennies: 2000 });
+    // The £20 failed and the office made it from the Dashboard instead.
+    listed = [held(1), held(2, "failed"), { id: "re_dash", amount: 2000, status: "succeeded" }];
+    refundedOnStripe = 5000;
+    await sweep(2);
+    expect(sent.map((m) => m.subject)).toEqual(["We’ve refunded £50"]);
+  });
+
+  it("a confirmation that brings a total round again after a failure is still told to the payer", async () => {
+    const id = await paid();
+    await payer(id);
+    await webhook(3000);
+    await refundEvent("refund.failed", "failed", 3000, "re_dash");
+    during = silent;
+    await stripe.refundContribution(id, { amountPennies: 3000 });
     listed = [{ amount: 3000, status: "succeeded" }];
     await webhook(3000);
     expect(sent.map((m) => m.subject)).toEqual(["We’ve refunded £30", "We’ve refunded £30"]);

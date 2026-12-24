@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 
 import { db } from "../db/client.js";
@@ -30,7 +30,7 @@ const waitingRows = (paymentIntentId?: string): Promise<Row[]> =>
     .where(sql`${contributions.metadata}->'refundUnconfirmed' is not null ${paymentIntentId ? sql`and ${contributions.stripePaymentIntentId} = ${paymentIntentId}` : sql``}`);
 
 const claimsOf = (r: Row) => Object.keys((r.metadata?.refundUnconfirmed ?? {}) as Claims);
-/** When a claim was made; undefined on one made before the time was kept. */
+/** When a claim was made, or first met by the sweep if made before that was kept. */
 const claimedAt = (r: Row, claim: string) => (r.metadata?.refundClaimedAt as Record<string, string> | undefined)?.[claim];
 const pendingOf = (r: Row) => (r.metadata?.refundPending ?? {}) as Record<string, string>;
 
@@ -44,8 +44,12 @@ async function settlePayment(paymentIntentId: string, now: Date): Promise<number
   if (refunds.some((f) => (f.status === "pending" || f.status === "requires_action") && !rows.some((r) => f.id in pendingOf(r)))) return 0;
   const carries = (f: Stripe.Refund, r: Row, claim: string) => f.metadata?.harbour_contribution === r.id && f.metadata.harbour_claim === claim;
 
-  for (const f of refunds) {
-    if (!rows.some((r) => f.id in pendingOf(r) || claimsOf(r).some((claim) => carries(f, r, claim)))) continue;
+  // Every failed or cancelled one, waiting or not: a part recorded as made that
+  // failed since keeps its sibling from ever being confirmed. Those go first, so
+  // nobody is told of money that is about to be taken back.
+  const gone = (f: Stripe.Refund) => f.status === "failed" || f.status === "canceled";
+  const waited = (f: Stripe.Refund) => rows.some((r) => f.id in pendingOf(r) || claimsOf(r).some((claim) => carries(f, r, claim)));
+  for (const f of [...refunds.filter(gone), ...refunds.filter((f) => !gone(f) && waited(f))]) {
     await applySettlement(planSettlement({ type: "refund.updated", data: { object: f } } as unknown as Stripe.Event));
   }
   // A total that covers a claim confirms it, as `charge.refunded` would (a
@@ -68,6 +72,14 @@ async function settlePayment(paymentIntentId: string, now: Date): Promise<number
   return released;
 }
 
+/** A claim made before the time was kept starts its wait when first met. */
+async function timeClaim(id: string, claim: string, now: Date): Promise<void> {
+  await db
+    .update(contributions)
+    .set({ metadata: sql`${contributions.metadata} || jsonb_build_object('refundClaimedAt', coalesce(${contributions.metadata}->'refundClaimedAt', '{}'::jsonb) || jsonb_build_object(${claim}::text, ${now.toISOString()}::text))` })
+    .where(eq(contributions.id, id));
+}
+
 /**
  * The nightly read (jobs.ts, daily housekeeping). A payment Stripe cannot
  * answer for is left exactly as it is and the job fails, so it is seen; one
@@ -78,7 +90,12 @@ export async function sweepWaitingRefunds(now: Date = new Date()): Promise<{ ask
   if (!isStripeConfigured()) return result;
   const intents = new Set<string>();
   for (const r of await waitingRows()) {
-    if (r.intent && claimsOf(r).some((claim) => !(now.getTime() - Date.parse(claimedAt(r, claim) ?? "") < ASK_AFTER))) intents.add(r.intent);
+    if (!r.intent) continue;
+    for (const claim of claimsOf(r)) {
+      const at = claimedAt(r, claim);
+      if (!at) await timeClaim(r.id, claim, now);
+      if (!at || now.getTime() - Date.parse(at) >= ASK_AFTER) intents.add(r.intent);
+    }
   }
   const failed: string[] = [];
   for (const intent of intents) {

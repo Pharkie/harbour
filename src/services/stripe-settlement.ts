@@ -1363,9 +1363,11 @@ async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0
     // write that failed after it).
     if (unattributed >= 0) finished = await confirmClaims(tx, sharing, s.refundId);
   }
+  // How many refunds on this payment have failed: part of the notice's key.
+  const failures = sharing.reduce((a, r) => a + Object.keys((r.metadata?.refundFailed as object | undefined) ?? {}).length, 0);
   const pool = sharing.filter((r) => room(r) > 0);
   const poolRoom = pool.reduce((a, r) => a + room(r), 0);
-  if (!pool.length || poolRoom <= 0 || unattributed <= 0) return { ...empty, ...finished };
+  if (!pool.length || poolRoom <= 0 || unattributed <= 0) return { ...empty, ...finished, failures };
   const spread = Math.min(unattributed, poolRoom);
 
   // PRO-RATA: a charge-level refund says how much went back, never which of
@@ -1407,7 +1409,6 @@ async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0
     refundedRows.push(r.id);
   }
 
-  const failures = sharing.reduce((a, r) => a + Object.keys((r.metadata?.refundFailed as object | undefined) ?? {}).length, 0);
   return { changed, refundedNow, refundedRows, failures, harbourOwn: pool.some((r) => r.refundedAt != null), unanswered: finished.unanswered };
 }
 
