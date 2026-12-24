@@ -57,6 +57,7 @@ const ENV = {
   EMAIL_REDIRECT_TO: "",
   EMAIL_DESPITE_SUPPRESSION: "",
   UNSUBSCRIBE_SECRET: "test-unsubscribe-secret",
+  STRIPE_SECRET_KEY: "", // dormant: auto-renewal is switched on the row alone
 } as const;
 
 const STAFF = "office@example.org";
@@ -160,6 +161,46 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
   const subjects = () => toStaff().map((m) => m.subject).sort();
   const toStaff = () => sent.filter((m) => m.to === STAFF);
   const rows = (memberId: string) => db.select({ kind: schema.memberCommunications.kind, body: schema.memberCommunications.body }).from(schema.memberCommunications).where(eq(schema.memberCommunications.memberId, memberId));
+
+  /** The office turns a member's auto-renewal off, asking for the email. */
+  async function turnOff(memberId: string) {
+    const { turnOffAutoRenewalForMember } = await import("../../src/services/membership.js");
+    await db.update(schema.memberships).set({ renewalType: "auto", cancelAt: null }).where(eq(schema.memberships.memberId, memberId));
+    return turnOffAutoRenewalForMember({ id: officeId, role: "superadmin" }, memberId, { reason: "member_asked", email: true });
+  }
+  const emailedDetail = async () => (await db.select({ action: schema.auditLog.action, detail: schema.auditLog.detail }).from(schema.auditLog)).filter((a) => a.action === "member.autorenewal_turned_off").map((a) => (a.detail as { emailed: string }).emailed);
+
+  it("tells staff of each auto-renewal-off email the list refuses, a second in the year included", async () => {
+    const id = await member(LISTED[0]!);
+
+    expect(await turnOff(id)).toEqual({ ok: true, emailed: false });
+    expect(await turnOff(id)).toEqual({ ok: true, emailed: false });
+
+    expect(subjects()).toEqual(["A renewal email couldn’t be sent", "A renewal email couldn’t be sent"]);
+    expect(await emailedDetail()).toEqual(["no", "no"]);
+  });
+
+  it("tells staff of an auto-renewal-off email SES did not answer for, tried once", async () => {
+    const id = await member(OTHER);
+    outage = 500;
+    expect(await turnOff(id)).toEqual({ ok: true, emailed: false });
+    outage = 0;
+    await work();
+
+    expect(subjects()).toEqual(["A renewal email is not confirmed as sent"]);
+    expect(sent.map((m) => m.to)).toEqual([STAFF]);
+    expect(await emailedDetail()).toEqual(["no"]);
+  });
+
+  it("tells staff of an auto-renewal-off email that threw, and still turns it off", async () => {
+    const id = await member(OTHER);
+    fault.to = OTHER;
+
+    expect(await turnOff(id)).toEqual({ ok: true, emailed: false });
+
+    expect(subjects()).toEqual(["A renewal email is not confirmed as sent"]);
+    expect(await emailedDetail()).toEqual(["no"]);
+  });
 
   it("sends a renewal receipt once when two settlements arrive together", async () => {
     const { sendMembershipRenewalReceipt } = await import("../../src/services/stripe-settlement-emails.js");

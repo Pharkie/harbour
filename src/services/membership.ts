@@ -22,6 +22,8 @@ import { recordTierChange } from "./membership-tier-history.js";
 import { cancelPendingTierMove, closeOpenCheckoutOrRefuse } from "./pending-tier-move.js";
 import { NO_PENDING_MOVE, renewalTierId } from "./pending-tier-columns.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
+import { refusedByList, tellStaffMissed } from "./refused-email-notice.js";
+import { editableEmailDef } from "../lib/system-email-templates.js";
 import {
   claimCardSetupSession,
   closeEarlierMembershipCheckout,
@@ -1108,7 +1110,8 @@ export type AutoRenewalOffResult = { ok: true; emailed: boolean } | { ok: false;
  * the member box is ticked (`email`), and only with a date to give them: the
  * record's Paid to, as in the dialog. Left out, `email` takes the reason's
  * default (`autoRenewalOffEmailDefault`: not after a bereavement). Activity
- * records the reason and whether the email went.
+ * records the reason and whether the email went; one that did not, or may not
+ * have, is told to the office (`tellStaffMissed`).
  *
  * When live Stripe refuses, nothing changes and nobody is emailed: the dialog
  * shows `AUTO_RENEWAL_OFF_REFUSED` and stays open, and Activity records the
@@ -1135,27 +1138,43 @@ export async function turnOffAutoRenewalForMember(actor: Actor, memberId: string
   // The record's Paid to (`lastDayPaidKey`), the day the dialog gave the office.
   const runsTo = ms.periodEnd ? lastDayPaidKey(ms.periodEnd) : null;
   if (email && runsTo) {
-    const [to] = await db
-      .select({ email: members.email, first: members.firstName, tier: membershipTiers.name })
-      .from(memberships)
-      .innerJoin(members, eq(members.id, memberships.memberId))
-      .leftJoin(membershipTiers, eq(membershipTiers.id, memberships.tierId))
-      .where(eq(memberships.id, ms.id))
-      .limit(1);
-    // Best-effort, like every notice: Stripe and the row are already done, and
-    // Activity says whether the email went.
-    if (to?.email) {
-      try {
+    // Best-effort, like every notice: Stripe and the row are already done. It is
+    // tried once, and the office is told of one that did not go or may not have.
+    // Until the subject is known, a notice names the email as System emails does.
+    let subject = editableEmailDef("membership-autorenewal-off")!.name;
+    let missed: "refused" | "unconfirmed" | null = null;
+    try {
+      const [to] = await db
+        .select({ email: members.email, first: members.firstName, tier: membershipTiers.name })
+        .from(memberships)
+        .innerJoin(members, eq(members.id, memberships.memberId))
+        .leftJoin(membershipTiers, eq(membershipTiers.id, memberships.tierId))
+        .where(eq(memberships.id, ms.id))
+        .limit(1);
+      if (to?.email) {
         const { sendSystemEmail } = await import("./system-emails.js");
-        const { result, subject, text } = await sendSystemEmail("membership-autorenewal-off", to.email, {
+        const sent = await sendSystemEmail("membership-autorenewal-off", to.email, {
           vars: { first_name: to.first, tier: to.tier ?? "Membership", date: longDayKey(runsTo) },
           ctaUrl: `${baseUrl()}/account`,
         });
-        emailed = result.ok;
-        if (result.ok) await db.insert(memberCommunications).values({ memberId, channel: "email", kind: "membership-autorenewal-off", subject, body: text, sentBy: "system" });
-      } catch (e) {
-        console.error("[membership] auto-renewal-off email failed", e);
+        subject = sent.subject;
+        emailed = sent.result.ok;
+        if (refusedByList(sent.result)) missed = "refused";
+        else if (!sent.result.ok && sent.result.reason === "error") missed = "unconfirmed";
+        if (emailed) await db.insert(memberCommunications).values({ memberId, channel: "email", kind: "membership-autorenewal-off", subject, body: sent.text, sentBy: "system" });
       }
+    } catch (e) {
+      console.error("[membership] auto-renewal-off email failed", e);
+      // A fault after it went is the record's, not the email's.
+      if (!emailed) missed = "unconfirmed";
+    }
+    if (missed) {
+      const headline =
+        missed === "refused"
+          ? { one: "A renewal email couldn’t be sent", many: "Renewal emails couldn’t be sent" }
+          : { one: "A renewal email is not confirmed as sent", many: "Renewal emails are not confirmed as sent" };
+      // Once per switch-off: a later one the same year is reported too.
+      await tellStaffMissed(missed, headline, [{ memberId, subject, once: `membership-autorenewal-off:${now.toISOString()}` }]);
     }
   }
 
