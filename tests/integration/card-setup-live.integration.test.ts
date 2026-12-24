@@ -147,6 +147,7 @@ vi.mock("stripe", () => {
  *  same trace as a right one — no trace. */
 const systemEmails: string[] = [];
 vi.mock("../../src/services/system-emails.js", () => ({
+  resolveSystemEmail: async () => ({ subject: "Subject" }),
   sendSystemEmail: async (key: string) => {
     systemEmails.push(key);
     return { result: { ok: false, reason: "not_configured" }, subject: "", text: "" };

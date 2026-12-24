@@ -1,7 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { UUID_RE } from "../lib/ids.js";
-import { accreditationSubmissions, contributions, memberCommunications, members } from "../db/schema/index.js";
+import { accreditationSubmissions, contributions, members } from "../db/schema/index.js";
 import { type Actor } from "./authz.js";
 import { fiveYearBlockers, ukcpFeeItem, type RenewalKind } from "../lib/reaccreditation.js";
 import { closeEarlierCheckout, createContributionCheckout, type CheckoutResult } from "./stripe.js";
@@ -9,6 +9,9 @@ import { CLIENT_SUPERVISION_HOURS_FLOOR, CPD_MIN_ANNUAL, clientSupervisionHours 
 import { isCycleFinished, periodLabel, roundYearEnds, type UkcpRound } from "../lib/registration-cycle.js";
 import { type AccreditationView, buildView, type SubmissionRow, sum } from "./accreditation-view.js";
 import { loadOwnSubmission, MEMBER_EDITABLE } from "./accreditation-member.js";
+import { claimEmail, sendClaimedEmail } from "./email-claim.js";
+import { editableEmailDef } from "../lib/system-email-templates.js";
+import { tellStaffMissed } from "./refused-email-notice.js";
 
 // Submitting a renewal: the gates, pay first then submit, the receipt and
 // the member's fee payment.
@@ -21,11 +24,27 @@ export async function sendSubmissionReceipt(memberId: string, year: number, roun
   const [m] = await db.select({ first: members.firstName, email: members.email }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m?.email) return;
   const vars = { first_name: m.first, period: periodLabel(year, round) };
-  const { sendSystemEmail } = await import("./system-emails.js");
   const key = kind === "five_year" ? "reaccreditation-received" : "registration-renewal-received";
-  const sent = await sendSystemEmail(key, m.email, { vars }).catch(() => null);
-  if (sent?.result.ok) {
-    await db.insert(memberCommunications).values({ memberId, channel: "email", kind: "direct", subject: sent.subject, body: sent.text, sentBy: "Harbour" });
+  const once = `${key}:${year}:${round}`;
+  const couldNot = { one: "A registration email couldn’t be sent", many: "Registration emails couldn’t be sent" };
+  const unconfirmed = { one: "A registration email is not confirmed as sent", many: "Registration emails are not confirmed as sent" };
+  // Until the subject is known, a notice names the email as System emails does.
+  let subject = editableEmailDef(key)!.name;
+  const missed = (s: string) => ({ memberId, subject: s, once });
+  try {
+    const { resolveSystemEmail } = await import("./system-emails.js");
+    ({ subject } = await resolveSystemEmail(key, { vars }));
+    // A ref of its own each time: a round sent back and submitted again is
+    // answered again.
+    const claimId = await claimEmail({ memberId, kind: key, subject, externalRef: `${once} ${Date.now()}` });
+    if (!claimId) return;
+    const { outcome } = await sendClaimedEmail(claimId, key, m.email, { vars });
+    if (outcome === "refused") await tellStaffMissed("refused", couldNot, [missed(subject)]);
+    if (outcome === "unanswered" || outcome === "unsent") await tellStaffMissed("unconfirmed", unconfirmed, [missed(subject)]);
+  } catch (e) {
+    // The submission stands; staff are told the receipt may not have gone.
+    console.error(`[accreditation] receipt not sent (${e instanceof Error ? e.message : String(e)})`);
+    await tellStaffMissed("unconfirmed", unconfirmed, [missed(subject)]);
   }
 }
 

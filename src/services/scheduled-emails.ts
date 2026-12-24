@@ -58,10 +58,10 @@ export async function queueSend(kind: ScheduledEmailKind, id: string, sendAt: Da
 }
 
 /** The pg-boss worker body for every kind. */
-export async function runScheduledEmail(kind: ScheduledEmailKind, id: string, sendAtMs: number): Promise<void> {
+export async function runScheduledEmail(kind: ScheduledEmailKind, id: string, sendAtMs: number, again: import("./jobs.js").ReminderTry = {}): Promise<void> {
   if (kind === "journal-call") return (await import("./journal-calls.js")).runJournalCall(id, sendAtMs);
   if (kind === "conference-call") return (await import("./conference-calls.js")).runConferenceCall(id, sendAtMs);
-  return (await import("./event-reminders.js")).runEventReminder(id, sendAtMs);
+  return (await import("./event-reminders.js")).runEventReminder(id, sendAtMs, again);
 }
 
 // ── A call ───────────────────────────────────────────────────────────────────

@@ -8,6 +8,7 @@
 export {
   filterMemberIds,
   consentingPeople,
+  consentingButListed,
   consentingPerson,
   type AudienceSummary,
   viewNarrowsNothing,

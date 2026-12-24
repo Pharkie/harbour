@@ -1,4 +1,4 @@
-import { and, eq, gt, gte, inArray, isNotNull, isNull, like, lte, or } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, isNotNull, isNull, lte, notInArray, or } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { accreditationSubmissions, memberCommunications, members, memberships, membershipTiers } from "../db/schema/index.js";
@@ -36,11 +36,12 @@ import {
   REGISTRATION_OFFSETS,
 } from "../lib/renewal-reminders.js";
 import type { SystemEmailKey } from "../lib/system-email-templates.js";
-import { WELCOME_REMINDER_TRANSIENT_STOP, WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
+import { WELCOME_REMINDER_KINDS, WELCOME_REMINDER_TRANSIENT_STOP, WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 import { isCycleFinished, periodLabel, submittableRegistrationYear } from "./accreditation.js";
-import { isEmailConfigured, surelyNotSent } from "./email.js";
+import { isEmailConfigured } from "./email.js";
+import { claimEmail, onceRef, settleClaim } from "./email-claim.js";
 import { hasConfirmedThisCycle, renewalCycleEnd } from "./member-wizard.js";
-import { sendSystemEmail } from "./system-emails.js";
+import { resolveSystemEmail, sendSystemEmail } from "./system-emails.js";
 import { type MissedEmail, refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 import { isStaffMember } from "./staff-roles.js";
 import { canSeeUkcpRenewals, ukcpRenewalViewers } from "./settings.js";
@@ -762,7 +763,8 @@ export async function unsent<T extends { memberId: string; kind: string }>(due: 
   return due.filter((d) => !sent.has(sentKey(d.memberId, d.kind)));
 }
 
-export type ReminderOutcome = { ok: true } | { ok: false; error: string; refused?: MissedEmail; unanswered?: true };
+/** `taken`: another run has this reminder; nothing was tried. */
+export type ReminderOutcome = { ok: true } | { ok: false; error: string; refused?: MissedEmail; unanswered?: true; taken?: true };
 
 /** What the sends of one run have met, across every kind of it. */
 export type SendRun = {
@@ -778,6 +780,7 @@ export const newSendRun = (): SendRun => ({ refused: [], unansweredInARow: 0, st
  *  service is down, and each further one could use up another member's
  *  reminder. A refusal by the list never reached SES, so it says nothing. */
 export function noteOutcome(run: SendRun, outcome: ReminderOutcome): void {
+  if (!outcome.ok && outcome.taken) return;
   if (!outcome.ok && outcome.refused) {
     run.refused.push(outcome.refused);
     return;
@@ -796,24 +799,34 @@ export async function tellStaffOfRefused(run: SendRun): Promise<void> {
   await tellStaffMissed("refused", { one: "A renewal email couldn’t be sent", many: "Renewal emails couldn’t be sent" }, run.refused);
 }
 
-/** One notice of the emails not confirmed as sent, the lapse job's included,
- *  read from the log so none is lost with a run. Only the reminders job asks,
- *  so a notice that cannot be sent is tried once a day. Each stage is told of.
- *  Never throws. */
-async function tellStaffOfUnconfirmed(): Promise<void> {
+/** How old a claimed row is before the daily read calls it missed: younger,
+ *  its send may still be in flight, or a job may be about to run it again. */
+const UNCONFIRMED_SETTLE_MS = 3 * 60 * 60_000;
+
+/** One notice of the emails not confirmed as sent, every claimed kind's
+ *  (the welcome and its reminders report their own), read from the log so none
+ *  is lost with a run or a deploy.
+ *  Only the reminders job asks. Never throws. */
+export async function tellStaffOfUnconfirmed(now: number = Date.now()): Promise<void> {
   try {
+    const { WELCOME_KIND } = await import("./onboarding.js");
     const rows = await db
-      .select({ memberId: memberCommunications.memberId, subject: memberCommunications.subject, kind: memberCommunications.kind })
+      .select({ id: memberCommunications.id, memberId: memberCommunications.memberId, subject: memberCommunications.subject, kind: memberCommunications.kind, ref: memberCommunications.externalRef, sentAt: memberCommunications.sentAt })
       .from(memberCommunications)
       .where(
         and(
           eq(memberCommunications.body, WELCOME_UNCONFIRMED),
-          or(like(memberCommunications.kind, "renewal:%"), like(memberCommunications.kind, "card-expiry:%"), like(memberCommunications.kind, "membership-lapsed:%")),
-          gte(memberCommunications.sentAt, new Date(Date.now() - UNCONFIRMED_DAYS * 86_400_000)),
+          notInArray(memberCommunications.kind, [WELCOME_KIND, ...WELCOME_REMINDER_KINDS]),
+          gte(memberCommunications.sentAt, new Date(now - UNCONFIRMED_DAYS * 86_400_000)),
         ),
       );
-    const missed = rows.map((r) => ({ memberId: r.memberId, subject: r.subject, once: r.kind }));
-    await tellStaffMissed("unconfirmed", { one: "A renewal email is not confirmed as sent", many: "Renewal emails are not confirmed as sent" }, missed);
+    // The run that asks has finished its own renewal sends.
+    const renewal = (kind: string | null) => /^(renewal|card-expiry|membership-lapsed):/.test(kind ?? "");
+    const due = rows.filter((r) => (renewal(r.kind) || r.sentAt.getTime() <= now - UNCONFIRMED_SETTLE_MS));
+    // The sender's own once-key, so none is told twice.
+    const missed = (list: typeof due) => list.map((r) => ({ memberId: r.memberId, subject: r.subject, once: (r.ref ?? r.kind ?? r.id).split(" ")[0]! }));
+    await tellStaffMissed("unconfirmed", { one: "A renewal email is not confirmed as sent", many: "Renewal emails are not confirmed as sent" }, missed(due.filter((r) => renewal(r.kind))));
+    await tellStaffMissed("unconfirmed", { one: "An email is not confirmed as sent", many: "Emails are not confirmed as sent" }, missed(due.filter((r) => !renewal(r.kind))));
   } catch (e) {
     console.error(`[renewal-reminders] unconfirmed emails not read (${e instanceof Error ? e.message : String(e)})`);
   }
@@ -825,12 +838,14 @@ const onceFor = (kind: string): string => kind.replace(/:T-\d+/, "");
 /** Send one reminder through the system-email chokepoint and log it (the log row
  *  is the idempotency key). Exported for the integration test's delivery path.
  *
- *  🛑 A send that may have left (`surelyNotSent` is false: SES did not answer) is
- *  logged as not confirmed, as a welcome is, so it is never sent again.
+ *  🛑 The row is claimed BEFORE the send (services/email-claim.ts), so two runs
+ *  that overlap send one, and one SES did not answer for is left not confirmed,
+ *  as a welcome is, and never sent again.
  *
- *  🛑 A failure returns its reason. A rejected send writes no communications row,
- *  so without it a run that was refused wholesale reads like a run with nothing
- *  to do. Callers count these and log ONE line per kind, not one per failure.
+ *  🛑 A failure returns its reason. A send that certainly did not leave gives its
+ *  row back, so without it a run that was refused wholesale reads like a run with
+ *  nothing to do. Callers count these and log ONE line per kind, not one per
+ *  failure.
  *
  *  `refused`: the do-not-email list stopped it, so it will be refused again
  *  tomorrow and the caller tells staff. `unanswered`: SES or the network
@@ -839,12 +854,12 @@ export async function deliverReminder(
   to: { memberId: string; email: string; kind: string },
   mail: ReminderMail,
 ): Promise<ReminderOutcome> {
-  const { result, subject, text } = await sendSystemEmail(mail.key, to.email, { vars: mail.vars, ctaUrl: mail.ctaUrl, needsTwoFactor: mail.needsTwoFactor });
-  if (result.ok || !surelyNotSent(result)) {
-    const kept = mail.keptCtaUrl === undefined ? text : text.replaceAll(mail.ctaUrl, mail.keptCtaUrl);
-    const body = result.ok ? kept : WELCOME_UNCONFIRMED;
-    await db.insert(memberCommunications).values({ memberId: to.memberId, subject, body, channel: "email", kind: to.kind, sentBy: "system" });
-  }
+  const opts = { vars: mail.vars, ctaUrl: mail.ctaUrl, needsTwoFactor: mail.needsTwoFactor };
+  const { subject } = await resolveSystemEmail(mail.key, opts);
+  const claim = await claimEmail({ memberId: to.memberId, kind: to.kind, externalRef: onceRef(to.kind), subject });
+  if (!claim) return { ok: false, error: "another run has it", taken: true };
+  const { result, text } = await sendSystemEmail(mail.key, to.email, opts);
+  await settleClaim(claim, result, mail.keptCtaUrl === undefined ? text : text.replaceAll(mail.ctaUrl, mail.keptCtaUrl));
   if (result.ok) return { ok: true };
   const error = result.detail ? `${result.reason}: ${result.detail}` : result.reason;
   if (!refusedByList(result)) return { ok: false, error, ...(result.reason === "error" && result.cause === "transient" ? { unanswered: true as const } : {}) };
@@ -904,7 +919,7 @@ export async function sendReminderKind<T extends Recipient>(label: string, due: 
     const outcome = await deliverReminder(r, toMail(r));
     noteOutcome(run, outcome);
     if (outcome.ok) sent += 1;
-    else {
+    else if (!outcome.taken) {
       failed += 1;
       firstError ??= outcome.error;
     }

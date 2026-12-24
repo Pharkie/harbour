@@ -214,12 +214,21 @@ describe("bulkSend — what happens to one recipient", () => {
     expect(h.failed).toEqual([]);
   });
 
-  it("retries a transient fault the same way", async () => {
+  it("retries a fault that certainly sent nothing", async () => {
     const h = harness();
-    const send = vi.fn().mockResolvedValueOnce(fail("transient", "socket hang up")).mockResolvedValueOnce(ok);
+    const send = vi.fn().mockResolvedValueOnce(fail("transient", "getaddrinfo ENOTFOUND email.example")).mockResolvedValueOnce(ok);
     const report = await bulkSend(["a"], { send, onSent: h.onSent, onFailed: h.onFailed, ratePerSec: 100, clock: h.clock, jitter: h.jitter });
     expect(send).toHaveBeenCalledTimes(2);
     expect(report.sent).toBe(1);
+  });
+
+  it("🛑 never tries again a send SES did not answer for", async () => {
+    const send = vi.fn().mockResolvedValue(fail("transient", "socket hang up"));
+    const failed: boolean[] = [];
+    const report = await bulkSend(["a"], { send, onFailed: async (_item, _reason, _detail, unconfirmed) => void failed.push(unconfirmed), ratePerSec: 100, clock: virtualClock(), jitter: () => 1 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(report.failed).toBe(1);
+    expect(failed).toEqual([true]);
   });
 
   it("does NOT retry a rejection — the same message earns the same refusal", async () => {
@@ -438,7 +447,7 @@ describe("bulkSend — each item claimed before it is sent", () => {
 
   it("claims each item once, however many attempts its send takes", async () => {
     const claim = vi.fn(async () => true);
-    const send = vi.fn().mockResolvedValueOnce(fail("throttled")).mockResolvedValueOnce(fail("transient")).mockResolvedValueOnce(ok);
+    const send = vi.fn().mockResolvedValueOnce(fail("throttled")).mockResolvedValueOnce(fail("throttled")).mockResolvedValueOnce(ok);
     await bulkSend(["a"], { claim, send, ratePerSec: 100, clock: virtualClock(), jitter: () => 1 });
     expect(send).toHaveBeenCalledTimes(3);
     expect(claim).toHaveBeenCalledTimes(1);
