@@ -974,6 +974,7 @@ const priorRegYear = registrationYears.find((y) => y.year < (reg0?.year ?? 0)) ?
       {/* "contact us" opens the contact page with the events topic chosen. */}
       {bookingFlash === "refunded" && <p class="notice notice-success mt-4 text-caption">Your place is cancelled and your refund is on its way.</p>}
       {bookingFlash === "refund-owed" && <p class="notice notice-danger mt-4 text-caption">Your place is cancelled, but the refund didn’t go through. Please <a href={REFUND_CONTACT_HREF}>contact us</a> and we’ll put it right.</p>}
+      {bookingFlash === "refund-unconfirmed" && <p class="notice notice-danger mt-4 text-caption">Your place is cancelled. Your refund isn’t confirmed yet. We’ll email you when it is. If you haven’t heard within a week, please <a href={REFUND_CONTACT_HREF}>contact us</a>.</p>}
       {bookingFlash === "closed" && <p class="notice notice-danger mt-4 text-caption">The refund period for that event has ended. Please <a href={REFUND_CONTACT_HREF}>contact us</a>.</p>}
       {bookingFlash === "office" && <p class="notice notice-danger mt-4 text-caption">That booking can’t be cancelled here. Please <a href={REFUND_CONTACT_HREF}>contact us</a> to cancel it.</p>}
       {bookingFlash === "error" && <p class="notice notice-danger mt-4 text-caption">That booking couldn’t be cancelled. Please try again or <a href={REFUND_CONTACT_HREF}>contact us</a>.</p>}
