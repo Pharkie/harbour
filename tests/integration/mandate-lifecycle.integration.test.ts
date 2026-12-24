@@ -538,6 +538,80 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       expect((await auditFor(id)).some((r) => r.action === "membership.old_mandate_not_cancelled")).toBe(true);
     });
 
+    const endedWith = (email: string, subscriptionId: string) =>
+      aMemberWith(email, { status: "active", subscriptionId, endsAt: new Date(now.getTime() - 45 * DAY) });
+    const nextNight = () => lapse.runLapseMemberships({ now: new Date(now.getTime() + DAY), graceDaysOverride: 30, force: true });
+    const actions = async (id: string, action: string) => (await auditFor(id)).filter((r) => r.action === action);
+
+    /** The state a run leaves when it dies between ending the membership and
+     *  cancelling: ended, on the record, and nothing asked of Stripe. */
+    const lapseAndDie = async () => {
+      stripeOff = true;
+      await runLapse();
+      stripeOff = false;
+    };
+
+    it("🛑 cancels on the next night what a run that died never got to, and asks Stripe no more", async () => {
+      const id = await endedWith("died@example.org", "sub_left");
+      subs.set("sub_left", { status: "active" });
+      await lapseAndDie();
+      expect(cancelled).toEqual([]);
+
+      await nextNight();
+      expect(cancelled).toEqual(["sub_left"]);
+      expect(await actions(id, "membership.old_mandate_cancelled")).toHaveLength(1);
+
+      retrieved.length = 0;
+      await nextNight();
+      expect(retrieved).toEqual([]);
+    });
+
+    it("🛑 tries a failed cancel again each night, telling the office once", async () => {
+      const id = await endedWith("again@example.org", "sub_again");
+      subs.set("sub_again", { status: "active" });
+      cancelRefusedWith.set("sub_again", new Error("no answer"));
+      await runLapse();
+      await nextNight();
+      await nextNight();
+      expect(await actions(id, "membership.old_mandate_not_cancelled")).toHaveLength(1);
+
+      cancelRefusedWith.clear();
+      await nextNight();
+      expect(cancelled).toEqual(["sub_again"]);
+      expect(await actions(id, "membership.old_mandate_cancelled")).toHaveLength(1);
+    });
+
+    it("asks once more about a subscription Stripe had already ended, then never", async () => {
+      await endedWith("gone@example.org", "sub_gone");
+      await runLapse();
+      retrieved.length = 0;
+      await nextNight();
+      await nextNight();
+      expect(retrieved).toEqual(["sub_gone"]);
+    });
+
+    it("🛑 leaves alone anyone whose position has changed since the run ended their membership", async () => {
+      const rejoined = await endedWith("rejoined@example.org", "sub_rejoined");
+      const changed = await endedWith("changed@example.org", "sub_before");
+      const merged = await endedWith("merged@example.org", "sub_merged");
+      const survivor = await aMemberWith("survivor@example.org", { status: "lapsed" });
+      await endedWith("retrying@example.org", "sub_retrying");
+      await endedWith("paid@example.org", "sub_paid");
+      await lapseAndDie();
+
+      for (const sub of ["sub_rejoined", "sub_before", "sub_after", "sub_merged"]) subs.set(sub, { status: "active" });
+      subs.set("sub_retrying", { status: "past_due" });
+      const later = Math.floor(now.getTime() / 1000) + 300 * 86400;
+      subs.set("sub_paid", { status: "active", items: { data: [{ current_period_end: later }] }, latest_invoice: { status: "paid", lines: { data: [{ period: { end: later } }] } } });
+      await db.insert(schema.memberships).values({ memberId: rejoined, tierId, status: "active" });
+      await db.update(schema.memberships).set({ stripeSubscriptionId: "sub_after" }).where(eq(schema.memberships.memberId, changed));
+      await db.delete(schema.memberships).where(eq(schema.memberships.memberId, survivor));
+      await db.update(schema.memberships).set({ memberId: survivor }).where(eq(schema.memberships.memberId, merged));
+
+      await nextNight();
+      expect(cancelled).toEqual([]);
+    });
+
     it("leaves a membership that is not lapsing alone entirely", async () => {
       await aMemberWith("current@example.org", {
         status: "active",
