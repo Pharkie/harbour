@@ -190,11 +190,12 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
     const { sendHoldExpiredEmail } = await import("../../src/services/event-seat-hold.js");
     const ev = await event();
     const id = await member(LISTED[0]!);
+    await db.update(schema.members).set({ marketingOptIn: true }).where(eq(schema.members.id, id));
 
     expect(await sendHoldExpiredEmail(id, ev.id, "6f9619ff-8b86-4d01-b42d-00cf4fc964ff")).toBe(false);
 
-    // Somebody on the list is not asked for at all where consent already says so.
     expect(asked).toEqual([]);
+    expect(toStaff().map((m) => m.subject)).toEqual(["A booking email couldn’t be sent"]);
   });
 
   it("tells staff once of refused waiting-list emails, and keeps one SES did not answer for as told", async () => {

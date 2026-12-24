@@ -265,9 +265,19 @@ export async function sendHoldExpiredEmail(memberId: string, eventId: string, ti
   if (!open?.bookingOpen) return false;
   const { ownTicketsFor } = await import("./events.js");
   if ((await ownTicketsFor(eventId, memberId, { countHolds: true })).count > 0) return false;
-  const { consentingPerson } = await import("./campaigns.js");
+  const { consentingPerson, consentingButListed } = await import("./campaigns.js");
   const to = await consentingPerson(memberId, HOLD_EXPIRED_CATEGORY);
-  if (!to) return false;
+  const once = `booking-hold-expired:${ticketContributionId}`;
+  const notSent = { one: "A booking email couldn’t be sent", many: "Booking emails couldn’t be sent" };
+  if (!to) {
+    // The list is one of that gate's own conditions, so it never reaches SES.
+    if (await consentingButListed(memberId, HOLD_EXPIRED_CATEGORY)) {
+      const { resolveSystemEmail } = await import("./system-emails.js");
+      const { subject } = await resolveSystemEmail("booking-hold-expired", { vars: { event_title: ev.title } });
+      await tellStaffMissed("refused", notSent, [{ memberId, subject, once }]);
+    }
+    return false;
+  }
 
   const online = ev.format === "online" || ev.format === "hybrid";
   const opts = {
@@ -284,12 +294,11 @@ export async function sendHoldExpiredEmail(memberId: string, eventId: string, ti
   // one email.
   const { resolveSystemEmail, sendSystemEmail } = await import("./system-emails.js");
   const { subject } = await resolveSystemEmail("booking-hold-expired", opts);
-  const once = `booking-hold-expired:${ticketContributionId}`;
   const claim = await claimEmail({ memberId, kind: "booking-hold-expired", subject, externalRef: once });
   if (!claim) return false;
   const { result, text } = await sendSystemEmail("booking-hold-expired", to.email, opts);
   await settleClaim(claim, result, text);
-  if (refusedByList(result)) await tellStaffMissed("refused", { one: "A booking email couldn’t be sent", many: "Booking emails couldn’t be sent" }, [{ memberId, subject, once }]);
+  if (refusedByList(result)) await tellStaffMissed("refused", notSent, [{ memberId, subject, once }]);
   return result.ok;
 }
 
