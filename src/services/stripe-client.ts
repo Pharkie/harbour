@@ -57,11 +57,10 @@ const API_BASE = parseStripeApiBase(env("STRIPE_API_BASE"));
  * fake in for the whole SDK; stripe-single-attempt.test.ts runs the real one.)
  */
 const httpClient = () =>
-  Stripe.createFetchHttpClient?.((url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+  Stripe.createFetchHttpClient?.(((url, init) =>
     fetch(url, init).catch((e: Error & { code?: string }) => {
       throw e.code === "ECONNRESET" || e.code === "EPIPE" ? new Error(e.message, { cause: e }) : e;
-    }),
-  );
+    })) as typeof fetch);
 
 let _stripe: Stripe | null = null;
 /** The lazily-constructed Stripe client. Throws if keys aren't configured. */
