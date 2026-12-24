@@ -530,8 +530,9 @@ export async function refundSecondSubscription(memberId: string, keptSubscriptio
 type MandateCancelOutcome =
   | { kind: "cancelled" }
   | { kind: "protected" }
-  /** Already cancelled, or no such subscription in this Stripe account. */
-  | { kind: "already_gone" }
+  /** Already cancelled (`status`, Stripe's), or no such subscription in this
+   *  Stripe account (no `status`). */
+  | { kind: "already_gone"; status?: Stripe.Subscription.Status }
   /** Stripe is still retrying it and may yet succeed. Left alone on purpose. */
   | { kind: "still_recovering" }
   | { kind: "paid_ahead" }
@@ -561,7 +562,7 @@ export async function cancelOneMandate(subscriptionId: string, lapseGraceCutoff?
     if (lapseGraceCutoff && paymentCoversGraceCutoff(sub, lapseGraceCutoff)) return { kind: "paid_ahead" };
     // `incomplete_expired` is Stripe's own dead end for a first payment that
     // never succeeded: nothing to cancel, and cancelling it is refused.
-    if (sub.status === "canceled" || sub.status === "incomplete_expired") return { kind: "already_gone" };
+    if (sub.status === "canceled" || sub.status === "incomplete_expired") return { kind: "already_gone", status: sub.status };
     // Anything that is not plainly live is left alone: `past_due` and `unpaid`
     // are mid-recovery, and `incomplete` / `incomplete_expired` / `paused` are
     // not collecting anyway, so ending them buys nothing and can only surprise.

@@ -1,12 +1,13 @@
 import { and, eq, gte, inArray, isNotNull, lt, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { db } from "../db/client.js";
+import { db, type DbOrTx } from "../db/client.js";
 import { auditLog, members, membershipTiers, memberships } from "../db/schema/index.js";
 import { recordAuditIn } from "./audit.js";
 import { isEmailConfigured } from "./email.js";
 import { deliverReminder, newSendRun, noteOutcome, tellStaffOfRefused, unsent } from "./renewal-reminders.js";
-import { cancelMandateForLapsedMembership, hasStripePaymentAhead } from "./stripe-mandates.js";
+import { liveMembership } from "./membership-check.js";
+import { cancelMandateForLapsedMembership, cancelOneMandate, hasStripePaymentAhead } from "./stripe-mandates.js";
 import { isStripeConfigured } from "./stripe.js";
 import { baseUrl } from "../lib/env.js";
 import { longDayKey } from "../lib/format.js";
@@ -61,6 +62,8 @@ export type LapseReport = {
   sample: string[];
   /** What the members whose membership just ended were TOLD. */
   notice: LapseNoticeResult;
+  /** Why this run could not look for earlier lapses' subscriptions still live. */
+  mandatesNotChecked?: string;
 };
 
 const SAMPLE_CAP = 10;
@@ -261,6 +264,18 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
     return { ...empty, ranWhileDormant: true };
   }
 
+  // First, so a row that stops this run cannot also stop the earlier ones'.
+  const graceCutoff = new Date(now.getTime() - graceDays * 24 * 3600 * 1000);
+  // A failure here must not stop tonight's lapses or notices; the job fails
+  // afterwards (`runLapseJob`).
+  let mandatesNotChecked: string | undefined;
+  try {
+    await finishLapsedMandates(graceCutoff);
+  } catch (err) {
+    mandatesNotChecked = err instanceof Error ? err.message : String(err);
+    console.error("[lapse] could not check earlier lapses' subscriptions", err);
+  }
+
   const rows = await db
     .select({
       id: memberships.id,
@@ -281,7 +296,7 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
     .leftJoin(membershipTiers, eq(membershipTiers.id, memberships.tierId))
     .where(and(eq(memberships.status, "active"), sql`${members.deletedAt} is null`));
 
-  const report: LapseReport = { ...empty };
+  const report: LapseReport = { ...empty, ...(mandatesNotChecked ? { mandatesNotChecked } : {}) };
   const toLapse: typeof rows = [];
   const gate = await welcomeGate(rows.map((c) => c.memberId));
   for (const c of rows) {
@@ -290,7 +305,6 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
     else report.skipped[v] += 1;
   }
 
-  const graceCutoff = new Date(now.getTime() - graceDays * 24 * 3600 * 1000);
   const lapsedIds: string[] = [];
   for (const c of toLapse) {
     // A cancelled mandate may still have a paid invoice in flight. Check
@@ -321,7 +335,9 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
         action: "membership.lapsed",
         subjectId: c.memberId,
         subjectLabel,
-        detail: { membershipId: c.id, endedAt: c.endsAtSnapshot, graceDays },
+        // The subscription is what lets a later run finish the cancel
+        // (`finishLapsedMandates`).
+        detail: { membershipId: c.id, endedAt: c.endsAtSnapshot, graceDays, ...(c.subscriptionId ? { subscriptionId: c.subscriptionId } : {}) },
       });
       return { ...changed, auditId };
     });
@@ -380,6 +396,100 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
       `, ${report.skipped.changedSinceRead} changed during the sweep, ${report.skipped.paidAhead} paid ahead in Stripe · ${describeLapseNotices(report.notice)}`,
   );
   return report;
+}
+
+/**
+ * Cancel what an earlier run ended and did not cancel: it died in between, or
+ * Stripe refused or did not answer. No time limit; each run asks until the
+ * subscription is cancelled or gone.
+ *
+ * 🛑 ONLY A SUBSCRIPTION THE JOB'S OWN LAPSE LINE NAMES, still on that
+ * membership, lapsed, on the same end date and the same person (a merge moves
+ * the person), who holds no live membership. `cancelOneMandate` keeps the lapse
+ * path's own exceptions: a payment ahead, or Stripe still retrying.
+ *
+ * The `old_mandate_cancelled` line is what stops the asking. A failure is filed
+ * once per subscription, however many nights it lasts. An id Stripe has never
+ * heard of files nothing and is asked again: a wrong key would answer the same.
+ */
+async function finishLapsedMandates(graceCutoff: Date): Promise<void> {
+  if (!isStripeConfigured()) return;
+  const cancelled = alias(auditLog, "mandate_cancelled");
+  const subscription = sql<string>`${auditLog.detail}->>'subscriptionId'`;
+  const stillOwed = (tx: DbOrTx) => and(
+      eq(auditLog.action, "membership.lapsed"),
+      eq(memberships.status, "lapsed"),
+      sql`(${auditLog.detail}->>'endedAt')::timestamptz = ${memberships.currentPeriodEnd}`,
+      sql`${members.deletedAt} is null`,
+      // Their own live membership, or anybody's on this subscription.
+      notExists(tx.select({ id: memberships.id }).from(memberships).where(and(
+        or(eq(memberships.memberId, members.id), eq(memberships.stripeSubscriptionId, subscription)),
+        liveMembership(new Date()),
+      ))),
+    );
+  const owed = (tx: DbOrTx) => tx
+    .selectDistinct({ subscriptionId: subscription, membershipId: memberships.id, memberId: members.id, fullName: members.fullName, first: members.firstName, last: members.lastName })
+    .from(auditLog)
+    .innerJoin(members, eq(members.id, auditLog.subjectId))
+    .innerJoin(memberships, and(
+      eq(memberships.memberId, members.id),
+      sql`${memberships.id}::text = ${auditLog.detail}->>'membershipId'`,
+      eq(memberships.stripeSubscriptionId, subscription),
+    ));
+
+  const pending = await owed(db).where(and(
+    stillOwed(db),
+    notExists(db.select({ id: cancelled.id }).from(cancelled).where(and(
+      eq(cancelled.action, "membership.old_mandate_cancelled"),
+      sql`${cancelled.detail}->>'subscriptionId' = ${subscription}`,
+    ))),
+  ));
+
+  for (const p of pending) {
+    try {
+      // One transaction, so a second run waits at the lock and then finds the
+      // line this one wrote.
+      await db.transaction(async (tx) => {
+        // In the order a merge locks them.
+        const lock = () => tx.select({ id: memberships.id }).from(memberships).where(eq(memberships.memberId, p.memberId)).orderBy(memberships.id).for("update");
+        const filed = async (action: string) => (await tx.select({ id: auditLog.id }).from(auditLog)
+          .where(and(eq(auditLog.action, action), sql`${auditLog.detail}->>'subscriptionId' = ${p.subscriptionId}`))
+          .limit(1)).length > 0;
+
+        // Asked again under the lock, after Stripe has answered: a renewal or a
+        // rejoin may have landed since the list was read.
+        const outcome = await cancelOneMandate(p.subscriptionId, graceCutoff, async () => {
+          await lock();
+          const [still] = await owed(tx).where(and(stillOwed(tx), eq(memberships.id, p.membershipId)));
+          return Boolean(still);
+        });
+        if (outcome.kind === "already_gone" && !outcome.status) {
+          console.warn(`[lapse] Stripe has no subscription ${p.subscriptionId}; the next run asks again`);
+          return;
+        }
+        if (outcome.kind !== "cancelled" && outcome.kind !== "already_gone" && outcome.kind !== "failed") return;
+
+        await lock();
+        const action = outcome.kind === "failed" ? "membership.old_mandate_not_cancelled" : "membership.old_mandate_cancelled";
+        if ((await filed("membership.old_mandate_cancelled")) || (await filed(action))) return;
+        await recordAuditIn(tx, {
+          actor: null,
+          action,
+          subjectId: p.memberId,
+          subjectLabel: nameOf({ fullName: p.fullName, firstName: p.first, lastName: p.last }),
+          detail: {
+            subscriptionId: p.subscriptionId,
+            context: "lapse",
+            // Stripe's word for one that had ended without this run ending it.
+            ...(outcome.kind === "already_gone" ? { status: outcome.status } : {}),
+            ...(outcome.kind === "failed" ? { error: outcome.detail } : {}),
+          },
+        });
+      });
+    } catch (err) {
+      console.error(`[lapse] could not finish subscription ${p.subscriptionId}; the next run tries again`, err);
+    }
+  }
 }
 
 /** How many days after the job lapses a membership it keeps trying to send the
@@ -446,6 +556,7 @@ export async function runLapseJob(opts: Parameters<typeof runLapseMemberships>[0
   if (r.ranWhileDormant) return `skipped: billing is not configured${movesNote}`;
   const summary = `${r.lapsed} lapsed · ${describeLapseNotices(r.notice)}${movesNote}`;
   if (r.notice.failed > (r.notice.refused ?? 0)) throw new Error(`[lapse] ${summary} (first refusal: ${r.notice.firstError ?? "unknown"})`);
+  if (r.mandatesNotChecked) throw new Error(`[lapse] ${summary} · earlier lapses' subscriptions not checked: ${r.mandatesNotChecked}`);
   return summary;
 }
 
