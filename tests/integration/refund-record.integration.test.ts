@@ -331,13 +331,19 @@ describe.skipIf(!hasDb)("the record of a refund (integration)", () => {
     const id = await paid();
     await db.update(schema.contributions).set({ amountPennies: 6000 }).where(eq(schema.contributions.id, id));
     let second: Promise<unknown> | undefined;
+    let answerSecond = () => {};
+    const held = new Promise<void>((resolve) => (answerSecond = resolve));
+    // The first is refused while the second is with Stripe, then the second answers.
     during = async () => {
-      during = null;
+      if (calls.length === 2) return held;
       second = stripe.refundContribution(id, { amountPennies: 3000 });
-      await second;
+      await vi.waitFor(() => expect(calls).toHaveLength(2));
       await refused();
     };
     await stripe.refundContribution(id, { amountPennies: 3000 });
+    answerSecond();
+    await second;
+    during = null;
     // Half has gone back: the row is not refunded, and stays on the office's list.
     expect(await row(id)).toMatchObject({ status: "succeeded", refundAmountPennies: 3000, refundNote: expect.stringMatching(/^Refund FAILED/) });
     await stripe.refundContribution(id, { amountPennies: 3000 });
