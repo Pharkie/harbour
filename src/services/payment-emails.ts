@@ -158,9 +158,10 @@ async function resend(retry: PaymentEmailRetry): Promise<Outcome> {
     case "renewal-receipt":
     case "confirm-renewal": {
       const settlement = await import("./stripe-settlement-emails.js");
-      if (retry.fn === "welcome") await settlement.sendMembershipWelcome(retry.memberId, true);
-      else if (retry.fn === "confirm-renewal") await settlement.sendRenewalConfirmationAsk(retry.memberId, retry.invoiceId, retry.hostedInvoiceUrl, true);
-      else await settlement.sendMembershipRenewalReceipt(retry.subscriptionId, retry.invoiceId, retry.periodEnd ? new Date(retry.periodEnd) : null, retry.amountPaidPennies, true);
+      const job = inRetryJob.getStore() ?? { lastAttempt: false };
+      if (retry.fn === "welcome") await settlement.sendMembershipWelcome(retry.memberId, job);
+      else if (retry.fn === "confirm-renewal") await settlement.sendRenewalConfirmationAsk(retry.memberId, retry.invoiceId, retry.hostedInvoiceUrl, job);
+      else await settlement.sendMembershipRenewalReceipt(retry.subscriptionId, retry.invoiceId, retry.periodEnd ? new Date(retry.periodEnd) : null, retry.amountPaidPennies, job);
       return "sent";
     }
     case "refund":

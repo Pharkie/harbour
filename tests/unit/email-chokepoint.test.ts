@@ -38,6 +38,7 @@ const ALLOW_SEND_SES = new Set([
 
 // Files allowed to call sendEmail() — the transactional wrapper.
 const ALLOW_SEND_EMAIL = new Set([
+  "services/email-resend.ts", // sends again a system email already rendered, unchanged
   "services/email.ts", // defines it
   "services/system-emails.ts", // sendSystemEmail — THE chokepoint for catalogued mail
   "services/event-reminders.ts", // event mail is code-templated (join details); no editable copy

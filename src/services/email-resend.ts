@@ -5,7 +5,7 @@ import { memberCommunications } from "../db/schema/index.js";
 import type { SystemEmailKey } from "../lib/system-email-templates.js";
 import { WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 
-import { type SendResult, sendEmail } from "./email.js";
+import { type SendResult, sendEmail, surelyNotSent } from "./email.js";
 import { settleClaim } from "./email-claim.js";
 import { type MissedEmail, refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 
@@ -30,7 +30,7 @@ export type EmailResend = {
 
 /** `queued`: not known to have gone; a job has it, or (with the queue out of
  *  reach) its row is reported by the daily read. `dormant`: email is off. */
-export type OnceOutcome = "sent" | "queued" | "refused" | "dormant";
+export type OnceOutcome = "sent" | "queued" | "refused" | "dormant" | "unsent";
 
 async function queue(resend: EmailResend): Promise<void> {
   try {
@@ -64,6 +64,9 @@ export async function sendClaimedOrQueue(args: {
   unconfirmed: Headline;
   refused: Headline;
   kept?: (text: string) => string;
+  /** The caller runs the whole send again for one that certainly did not leave,
+   *  so only one that may have left is queued. */
+  rerunUnsent?: boolean;
 }): Promise<{ outcome: OnceOutcome; subject: string; text: string; result: SendResult }> {
   let sent;
   try {
@@ -87,6 +90,10 @@ export async function sendClaimedOrQueue(args: {
   if (result.reason !== "error") {
     await release(args.claimId);
     return done("dormant");
+  }
+  if (args.rerunUnsent && surelyNotSent(result)) {
+    await release(args.claimId);
+    return done("unsent");
   }
   await queue({ claimId: args.claimId, message: { to: args.to, subject, html, text }, kept, missed: args.missed(subject), refused: args.refused, unconfirmed: args.unconfirmed });
   return done("queued");

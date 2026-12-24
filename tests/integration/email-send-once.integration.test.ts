@@ -167,7 +167,8 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
       const id = await member(OTHER);
       outage = status;
       await send();
-      expect(await rows(id)).toEqual([{ kind: "membership-renewed:in_1", body: UNCONFIRMED }]);
+      // One never taken holds no claim: the whole send is queued to run again.
+      expect(await rows(id)).toEqual(status === 500 ? [{ kind: "membership-renewed:in_1", body: UNCONFIRMED }] : []);
       await work();
       await send(); // Stripe's redelivery, while it is still queued
       outage = 0;

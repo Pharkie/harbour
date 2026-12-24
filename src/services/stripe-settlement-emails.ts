@@ -21,9 +21,10 @@ import { alreadySent } from "./renewal-reminders.js";
 // renewal. `tellStaffMissed` never throws, so the webhook is not retried.
 //
 // Each logged one is claimed before it is sent (services/email-claim.ts), since
-// a payment settles from two places at once. One not known to have gone is sent
-// again from a queue (services/email-resend.ts); a fault before SES is asked
-// runs the whole send again from the payment emails' queue.
+// a payment settles from two places at once. One SES did not answer for is sent
+// again, the same message, from a queue (services/email-resend.ts); one that
+// certainly did not leave, or a fault before SES is asked, runs the whole send
+// again from the payment emails' queue.
 
 const PAYMENT_HEADLINE = { one: "A payment email couldn’t be sent", many: "Payment emails couldn’t be sent" };
 const UNCONFIRMED_HEADLINE = { one: "A payment email is not confirmed as sent", many: "Payment emails are not confirmed as sent" };
@@ -38,21 +39,29 @@ async function sendClaimed(args: {
   subject: string;
   refused?: { one: string; many: string };
   kept?: (text: string) => string;
+  job: RetryJob;
 }): Promise<OnceOutcome | "taken"> {
   const claimId = await claimEmail({ memberId: args.memberId, kind: args.kind, subject: args.subject, externalRef: onceRef(args.kind) });
   if (!claimId) return "taken"; // the other settlement path has it
   const missed = (subject: string) => ({ memberId: args.memberId, subject, once: args.kind });
   const refused = args.refused ?? PAYMENT_HEADLINE;
-  const { outcome, subject } = await sendClaimedOrQueue({ claimId, to: args.to, key: args.key, opts: args.opts, missed, refused, unconfirmed: UNCONFIRMED_HEADLINE, ...(args.kept ? { kept: args.kept } : {}) });
+  const { outcome, subject, result } = await sendClaimedOrQueue({ rerunUnsent: true, claimId, to: args.to, key: args.key, opts: args.opts, missed, refused, unconfirmed: UNCONFIRMED_HEADLINE, ...(args.kept ? { kept: args.kept } : {}) });
   if (outcome === "refused") await tellStaffMissed("refused", refused, [missed(subject)]);
+  if (outcome === "unsent") {
+    if (args.job?.lastAttempt) await tellStaffMissed("unconfirmed", UNCONFIRMED_HEADLINE, [missed(subject)]);
+    throw new Error(result.ok ? "not sent" : (result.detail ?? result.reason));
+  }
   return outcome;
 }
 
+/** The run of the payment emails' queue this is, if it is one. */
+type RetryJob = { lastAttempt: boolean } | undefined;
+
 /** A fault outside the send: the payment emails' queue runs it all again, and a
  *  run from there throws so the job is retried. */
-async function retryLater(retry: PaymentEmailRetry, inJob: boolean, e: unknown): Promise<void> {
+async function retryLater(retry: PaymentEmailRetry, job: RetryJob, e: unknown): Promise<void> {
   console.error(`[settlement-emails] ${retry.fn} not sent (${e instanceof Error ? e.message : String(e)})`);
-  if (inJob) throw e;
+  if (job) throw e;
   try {
     const { enqueuePaymentEmailRetry } = await import("./jobs.js");
     await enqueuePaymentEmailRetry(retry);
@@ -64,7 +73,7 @@ async function retryLater(retry: PaymentEmailRetry, inJob: boolean, e: unknown):
 /** Welcome a newly-activated member. Fires once per member (guarded on the logged
  *  communication so a webhook re-delivery can't double-send). Best-effort +
  *  dormant-safe: while email is off it logs nothing and simply no-ops. */
-export async function sendMembershipWelcome(memberId: string | null, inJob = false): Promise<void> {
+export async function sendMembershipWelcome(memberId: string | null, job?: RetryJob): Promise<void> {
   if (!memberId) return;
   try {
     if (await alreadySent(memberId, "membership-welcome")) return;
@@ -86,6 +95,7 @@ export async function sendMembershipWelcome(memberId: string | null, inJob = fal
     let outcome: OnceOutcome | "taken" = "taken";
     try {
       outcome = await sendClaimed({
+        job,
         memberId,
         kind: "membership-welcome",
         to: m.email,
@@ -105,13 +115,13 @@ export async function sendMembershipWelcome(memberId: string | null, inJob = fal
       }
     }
   } catch (e) {
-    await retryLater({ fn: "welcome", memberId }, inJob, e);
+    await retryLater({ fn: "welcome", memberId }, job, e);
   }
 }
 
 /** Confirm a renewal charge to the member. Fires once per invoice (guarded on the
  *  logged communication). Best-effort + dormant-safe. */
-export async function sendMembershipRenewalReceipt(subscriptionId: string, invoiceId: string | null, currentPeriodEnd: Date | null, amountPaidPennies: number | null, inJob = false): Promise<void> {
+export async function sendMembershipRenewalReceipt(subscriptionId: string, invoiceId: string | null, currentPeriodEnd: Date | null, amountPaidPennies: number | null, job?: RetryJob): Promise<void> {
   try {
     const [row] = await db
       // `first` for the salutation: every email the Society sends a member by
@@ -131,9 +141,9 @@ export async function sendMembershipRenewalReceipt(subscriptionId: string, invoi
     const { resolveSystemEmail } = await import("./system-emails.js");
     const opts = { vars: { first_name: row.first, tier: row.tier ?? "Membership", date, price } };
     const { subject } = await resolveSystemEmail("membership-renewed", opts);
-    await sendClaimed({ memberId: row.memberId, kind, to: row.email, key: "membership-renewed", opts, subject });
+    await sendClaimed({ job, memberId: row.memberId, kind, to: row.email, key: "membership-renewed", opts, subject });
   } catch (e) {
-    await retryLater({ fn: "renewal-receipt", subscriptionId, invoiceId, periodEnd: currentPeriodEnd?.toISOString() ?? null, amountPaidPennies }, inJob, e);
+    await retryLater({ fn: "renewal-receipt", subscriptionId, invoiceId, periodEnd: currentPeriodEnd?.toISOString() ?? null, amountPaidPennies }, job, e);
   }
 }
 
@@ -151,7 +161,7 @@ export async function sendMembershipRenewalReceipt(subscriptionId: string, invoi
  * `hosted_invoice_url` is null only before finalization, so this is the
  * defensive branch.
  */
-export async function sendRenewalConfirmationAsk(memberId: string | null, invoiceId: string | null, hostedInvoiceUrl: string | null, inJob = false): Promise<void> {
+export async function sendRenewalConfirmationAsk(memberId: string | null, invoiceId: string | null, hostedInvoiceUrl: string | null, job?: RetryJob): Promise<void> {
   if (!memberId || !hostedInvoiceUrl) return;
   try {
     const kind = invoiceId ? `membership-confirm-renewal:${invoiceId}` : "membership-confirm-renewal";
@@ -164,9 +174,9 @@ export async function sendRenewalConfirmationAsk(memberId: string | null, invoic
     // Stripe hosts it, and Harbour loads no Stripe.js (docs/stripe-go-live.md).
     const opts = { vars: { first_name: m.first }, ctaUrl: hostedInvoiceUrl };
     const { subject } = await resolveSystemEmail("membership-confirm-renewal", opts);
-    await sendClaimed({ memberId, kind, to: m.email, key: "membership-confirm-renewal", opts, subject });
+    await sendClaimed({ job, memberId, kind, to: m.email, key: "membership-confirm-renewal", opts, subject });
   } catch (e) {
-    await retryLater({ fn: "confirm-renewal", memberId, invoiceId, hostedInvoiceUrl }, inJob, e);
+    await retryLater({ fn: "confirm-renewal", memberId, invoiceId, hostedInvoiceUrl }, job, e);
   }
 }
 
