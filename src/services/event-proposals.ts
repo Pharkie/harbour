@@ -27,6 +27,9 @@ import { londonDayKey } from "../lib/format.js";
 import { UUID_RE } from "../lib/ids.js";
 import { nameOf, withoutTitle } from "../lib/member-name.js";
 import { SUPPRESSED_DETAIL } from "./ses.js";
+import { surelyNotSent } from "./email.js";
+import { refusedByList, tellStaffMissed } from "./refused-email-notice.js";
+import { WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 import { recordAudit } from "./audit.js";
 import { ServiceError, type Actor } from "./authz.js";
 import { assertEventAccess, eventRefusal } from "./event-access.js";
@@ -434,11 +437,15 @@ export async function sendProposalReceipt(proposalId: string, now: Date = new Da
   // Logged on the record of the member it reached, like every other system
   // email — and only when it really went (contact-messages.ts: `sent` means
   // delivered).
-  if (result.ok && recipientMemberId) {
+  // One SES did not answer for may have arrived: logged as not confirmed, and
+  // never sent again.
+  const left = result.ok || !surelyNotSent(result);
+  if (left && recipientMemberId) {
     const kind = `proposal-received:${p.id}`;
-    await db.insert(memberCommunications).values({ memberId: recipientMemberId, channel: "email", kind, subject, body: text, sentBy: "system", externalRef: kind }).onConflictDoNothing();
+    await db.insert(memberCommunications).values({ memberId: recipientMemberId, channel: "email", kind, subject, body: result.ok ? text : WELCOME_UNCONFIRMED, sentBy: "system", externalRef: kind }).onConflictDoNothing();
   }
-  if (!result.ok && result.reason === "error" && result.detail !== SUPPRESSED_DETAIL) throw new Error(`proposal receipt ${p.id}: ${result.detail ?? "send failed"}`);
+  if (refusedByList(result)) await tellStaffOfProposalEmail(subject, `proposal-received:${p.id}`, recipientMemberId, p.guestName || to);
+  if (!left && result.reason === "error" && result.detail !== SUPPRESSED_DETAIL) throw new Error(`proposal receipt ${p.id}: ${result.detail ?? "send failed"}`);
   return { key, to, subject, text, html, sent: result.ok, ...(claimUrl ? { claimUrl } : {}) };
 }
 
@@ -772,6 +779,11 @@ export type DecisionSent = {
   sent: boolean;
 };
 
+/** One the do-not-email list refused, to a proposer: staff are told once. */
+async function tellStaffOfProposalEmail(subject: string, once: string, memberId: string | null, name: string): Promise<void> {
+  await tellStaffMissed("refused", { one: "A proposal email couldn’t be sent", many: "Proposal emails couldn’t be sent" }, [memberId ? { memberId, subject, once } : { memberId: null, name, subject, once }]);
+}
+
 /**
  * Email the proposer the decision. Runs from the job queue, like the receipt.
  *
@@ -812,11 +824,13 @@ export async function sendProposalDecision(proposalId: string, decidedAt: string
   const { result, subject, text, html } = await sendSystemEmail(key, to, {
     vars: { first_name: firstName, event_title: p.eventTitle, session_title: p.title, session_kind: SESSION_KIND_LABEL[p.sessionKind], note: p.decisionNote ?? "" },
   });
-  if (result.ok && p.memberId) {
-    const kind = `${key}:${p.id}:${p.decidedAt.getTime()}`;
-    await db.insert(memberCommunications).values({ memberId: p.memberId, channel: "email", kind, subject, body: text, sentBy: "system", externalRef: kind }).onConflictDoNothing();
+  const kind = `${key}:${p.id}:${p.decidedAt.getTime()}`;
+  const left = result.ok || !surelyNotSent(result);
+  if (left && p.memberId) {
+    await db.insert(memberCommunications).values({ memberId: p.memberId, channel: "email", kind, subject, body: result.ok ? text : WELCOME_UNCONFIRMED, sentBy: "system", externalRef: kind }).onConflictDoNothing();
   }
-  if (!result.ok && result.reason === "error" && result.detail !== SUPPRESSED_DETAIL) throw new Error(`proposal decision ${p.id}: ${result.detail ?? "send failed"}`);
+  if (refusedByList(result)) await tellStaffOfProposalEmail(subject, kind, p.memberId, p.guestName || to);
+  if (!left && result.reason === "error" && result.detail !== SUPPRESSED_DETAIL) throw new Error(`proposal decision ${p.id}: ${result.detail ?? "send failed"}`);
   return { key, to, subject, text, html, sent: result.ok };
 }
 

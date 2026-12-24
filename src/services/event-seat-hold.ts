@@ -3,12 +3,14 @@ import { and, eq, inArray, lt, or, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { eventSaleOver } from "../lib/event-attendance.js";
-import { contributions, eventTickets, events, memberCommunications } from "../db/schema/index.js";
+import { contributions, eventTickets, events } from "../db/schema/index.js";
 import { baseUrl } from "../lib/env.js";
 import { EVENT_SEAT_HOLD_MINUTES, SEAT_HOLD_SWEEP_MARGIN_MINUTES, SEAT_HOLD_UNTRACKED_DAYS } from "../lib/event-seat-hold.js";
 import { eventWhen } from "../lib/format.js";
 import { UUID_RE } from "../lib/ids.js";
 import { recordAudit } from "./audit.js";
+import { claimEmail, settleClaim } from "./email-claim.js";
+import { refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 import { loadEventForEmail } from "./event-reminders.js";
 import { marketingFooterLinks } from "./unsubscribe.js";
 import { applySettlement, RefundReadFailed, getStripe, isStripeConfigured, planSettlement, type Settlement } from "./stripe.js";
@@ -278,21 +280,17 @@ export async function sendHoldExpiredEmail(memberId: string, eventId: string, ti
     ctaUrl: `${baseUrl()}/events/${ev.slug}#event-booking-panel`,
     footerLinks: marketingFooterLinks(memberId, HOLD_EXPIRED_CATEGORY),
   };
-  // The claim first, then the send, then the claim given back if nothing left:
-  // `sendOnce` in services/payment-emails.ts, whose note says why. So the row
-  // on their timeline is an email they received, and one booking is one email.
+  // The claim first, then the send (services/email-claim.ts), so one booking is
+  // one email.
   const { resolveSystemEmail, sendSystemEmail } = await import("./system-emails.js");
-  const { subject, email } = await resolveSystemEmail("booking-hold-expired", opts);
-  const [claim] = await db
-    .insert(memberCommunications)
-    .values({ memberId, channel: "email", kind: "booking-hold-expired", subject, body: email.text, sentBy: "system", externalRef: `booking-hold-expired:${ticketContributionId}` })
-    .onConflictDoNothing()
-    .returning({ id: memberCommunications.id });
+  const { subject } = await resolveSystemEmail("booking-hold-expired", opts);
+  const once = `booking-hold-expired:${ticketContributionId}`;
+  const claim = await claimEmail({ memberId, kind: "booking-hold-expired", subject, externalRef: once });
   if (!claim) return false;
-  const { result } = await sendSystemEmail("booking-hold-expired", to.email, opts);
-  if (result.ok) return true;
-  await db.delete(memberCommunications).where(eq(memberCommunications.id, claim.id));
-  return false;
+  const { result, text } = await sendSystemEmail("booking-hold-expired", to.email, opts);
+  await settleClaim(claim, result, text);
+  if (refusedByList(result)) await tellStaffMissed("refused", { one: "A booking email couldn’t be sent", many: "Booking emails couldn’t be sent" }, [{ memberId, subject, once }]);
+  return result.ok;
 }
 
 /**

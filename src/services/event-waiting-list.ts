@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNull, lt, or } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { eventSaleOver } from "../lib/event-attendance.js";
 import { liveUntil } from "./event-attendance-sql.js";
-import { eventTickets, eventWaitingList, events, memberCommunications, members } from "../db/schema/index.js";
+import { eventTickets, eventWaitingList, events, members } from "../db/schema/index.js";
 import { forKey } from "../lib/api-key-grants.js";
 import { isEmailAddress } from "../lib/email-address.js";
 import { baseUrl } from "../lib/env.js";
@@ -13,6 +13,8 @@ import { eventWhen } from "../lib/format.js";
 import { UUID_RE } from "../lib/ids.js";
 import type { Actor } from "./authz.js";
 import { recordAudit } from "./audit.js";
+import { claimEmail, settleClaim } from "./email-claim.js";
+import { type MissedEmail, refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 import { assertEventAccess } from "./event-access.js";
 import { loadEventForEmail } from "./event-reminders.js";
 import { findOrCreatePerson, getEventById, type EventDetail } from "./events.js";
@@ -188,29 +190,43 @@ export async function offerReturnedPlaces(eventId: string, places: number, now: 
   const context = await loadEventForEmail(eventId);
   if (!context) return 0;
   const online = context.format === "online" || context.format === "hybrid";
-  const { sendSystemEmail } = await import("./system-emails.js");
+  const { resolveSystemEmail, sendSystemEmail } = await import("./system-emails.js");
   let sent = 0;
+  const refused: MissedEmail[] = [];
+  const unconfirmed: MissedEmail[] = [];
   for (const row of rows) {
     const [m] = await db.select({ email: members.email, first: members.firstName }).from(members).where(eq(members.id, row.member_id)).limit(1);
-    const out = m?.email
-      ? await sendSystemEmail("waiting-list-place", m.email, {
-          vars: {
-            first_name: m.first,
-            event_title: context.title,
-            event_when: eventWhen(context.startsAt, context.endsAt),
-            where: context.venue ?? (online ? "Online" : "To be confirmed"),
-          },
-          ctaUrl: `${baseUrl()}/events/${context.slug}#event-booking-panel`,
-        })
-      : null;
-    if (out?.result.ok) {
-      sent += 1;
-      // A row on their timeline, only for an email that left (docs/email-crm.md).
-      await db.insert(memberCommunications).values({ memberId: row.member_id, channel: "email", kind: "waiting-list-place", subject: out.subject, body: out.text, sentBy: "system" });
-    } else {
-      await db.update(eventWaitingList).set({ notifiedAt: before.get(row.id) ?? null }).where(eq(eventWaitingList.id, row.id));
+    const opts = m && {
+      vars: {
+        first_name: m.first,
+        event_title: context.title,
+        event_when: eventWhen(context.startsAt, context.endsAt),
+        where: context.venue ?? (online ? "Online" : "To be confirmed"),
+      },
+      ctaUrl: `${baseUrl()}/events/${context.slug}#event-booking-panel`,
+    };
+    let kept = false;
+    if (m?.email && opts) {
+      // The timeline row is claimed before the send (services/email-claim.ts),
+      // and goes back where nothing left (docs/email-crm.md).
+      const { subject } = await resolveSystemEmail("waiting-list-place", opts);
+      const claim = await claimEmail({ memberId: row.member_id, kind: "waiting-list-place", subject, externalRef: `waiting-list-place:${row.id}:${now.getTime()}` });
+      if (claim) {
+        const { result, text } = await sendSystemEmail("waiting-list-place", m.email, opts);
+        const settled = await settleClaim(claim, result, text);
+        kept = settled !== "released";
+        if (result.ok) sent += 1;
+        const missed = { memberId: row.member_id, subject, once: `waiting-list-place:${eventId}` };
+        if (settled === "unconfirmed") unconfirmed.push({ ...missed, once: `${missed.once}:${now.getTime()}` });
+        else if (refusedByList(result)) refused.push(missed);
+      }
     }
+    // Nothing left, so they are still owed the email. One that may have keeps
+    // its stamp: the same place is not offered to them twice.
+    if (!kept) await db.update(eventWaitingList).set({ notifiedAt: before.get(row.id) ?? null }).where(eq(eventWaitingList.id, row.id));
   }
+  await tellStaffMissed("refused", { one: "A waiting list email couldn’t be sent", many: "Waiting list emails couldn’t be sent" }, refused);
+  await tellStaffMissed("unconfirmed", { one: "A waiting list email is not confirmed as sent", many: "Waiting list emails are not confirmed as sent" }, unconfirmed);
   return sent;
 }
 

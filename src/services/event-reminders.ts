@@ -18,6 +18,7 @@ import { type EmailAttachment, SUPPRESSED_DETAIL } from "./ses.js";
 import { queueSend } from "./scheduled-emails.js";
 import { marketingFooterLinks } from "./unsubscribe.js";
 import { type MissedEmail, tellStaffMissed } from "./refused-email-notice.js";
+import { WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 
 // Automated event reminders. An event carries 0..n reminders to book (who = a
 // saved view, when = a fixed offset before the start); each is a
@@ -484,6 +485,24 @@ export async function eventAttendeeRecipients(eventId: string): Promise<{ id: st
   return eventBookedRecipients(eventId);
 }
 
+type Headline = { one: string; many: string };
+
+/** The office's notices for one send of an event email: one naming all those
+ *  the do-not-email list refused, one all those not confirmed as sent. Somebody
+ *  with no record is named by their address. */
+export function eventNotices(subject: string, once: string, refusedHeadline: Headline = { one: "An event email couldn’t be sent", many: "Event emails couldn’t be sent" }, unconfirmedHeadline: Headline = { one: "An event email is not confirmed as sent", many: "Event emails are not confirmed as sent" }) {
+  const missed: Record<"refused" | "unconfirmed", MissedEmail[]> = { refused: [], unconfirmed: [] };
+  return {
+    onMissed: (why: "refused" | "unconfirmed", m: { id: string | null; email: string }): void => {
+      missed[why].push(m.id ? { memberId: m.id, subject, once } : { memberId: null, name: m.email, subject, once });
+    },
+    tell: async (): Promise<void> => {
+      await tellStaffMissed("refused", refusedHeadline, missed.refused);
+      await tellStaffMissed("unconfirmed", unconfirmedHeadline, missed.unconfirmed);
+    },
+  };
+}
+
 /** Send one rendered email per recipient, SES-paced, logging each one SES
  *  accepted to the member's comms history: a row there is an email somebody
  *  received. Returns the count this run sent. Shared by the book/attend
@@ -510,8 +529,9 @@ export async function deliverEventEmail<R extends { id: string | null; email: st
   onceKey?: string;
   /** Files sent with every message: the organisers' feedback report. */
   attachments?: EmailAttachment[];
-  /** Told of each recipient the do-not-email list refused. */
-  onRefused?: (m: R) => void;
+  /** Told of each recipient who may not have had it: refused by the
+   *  do-not-email list, or not confirmed as sent (`eventNotices`). */
+  onMissed?: (why: "refused" | "unconfirmed", m: R) => void;
 }): Promise<number> {
   // 🛑 THE KILL SWITCH, AS THE CAMPAIGN DRAIN HAS IT. Dormant, nothing can go,
   // so nothing is claimed, paced or attempted. Without this the sender paces
@@ -539,7 +559,7 @@ export async function deliverEventEmail<R extends { id: string | null; email: st
       if (!m.id) return true; // a guest speaker: no record to log or claim on
       const [row] = await db
         .insert(memberCommunications)
-        .values({ memberId: m.id, subject: opts.subject, body: opts.render(m).text, channel: "email", kind: opts.kind, sentBy: opts.sentBy, externalRef: opts.onceKey ?? null })
+        .values({ memberId: m.id, subject: opts.subject, body: WELCOME_UNCONFIRMED, channel: "email", kind: opts.kind, sentBy: opts.sentBy, externalRef: opts.onceKey ?? null })
         // Bare, as in payment-emails.ts: the only unique constraint is the
         // partial (member_id, external_ref) index.
         .onConflictDoNothing()
@@ -552,6 +572,9 @@ export async function deliverEventEmail<R extends { id: string | null; email: st
       const rendered = opts.render(m);
       const res = await sendEmail({ to: m.email, subject: opts.subject, html: rendered.html, text: rendered.text, ...(opts.attachments ? { attachments: opts.attachments } : {}) });
       if (res.ok) {
+        // The claim read "Not confirmed as sent." until now.
+        const id = rows.get(m);
+        if (id) await db.update(memberCommunications).set({ body: rendered.text }).where(eq(memberCommunications.id, id));
         void recordSystemEmailSend(opts.kind, sendWasHeld(res.withheld === true));
         return { ok: true, messageId: res.id };
       }
@@ -559,13 +582,15 @@ export async function deliverEventEmail<R extends { id: string | null; email: st
       // No deliverable address is this message's own problem for ever; anything
       // else carries the transport's own classification.
       if (res.reason === "no_recipients") return { ok: false, reason: "rejected", detail: "no deliverable address" };
-      return { ok: false, reason: res.cause ?? "transient", ...(res.detail !== undefined ? { detail: res.detail } : {}) };
+      return { ok: false, reason: res.cause ?? "transient", ...(res.detail !== undefined ? { detail: res.detail } : {}), ...(res.neverLeft ? { neverLeft: true as const } : {}) };
     },
     onSkipped: release,
-    onFailed: async (m, reason, detail) => {
+    onFailed: async (m, reason, detail, unconfirmed) => {
       console.warn(`event email (${opts.kind}): send ${reason} for ${m.id ? `member ${m.id}` : "a guest speaker"}${detail ? ` — ${detail}` : ""}`);
+      // One that may have arrived keeps its claim, not confirmed.
+      if (unconfirmed) return opts.onMissed?.("unconfirmed", m);
       await release(m);
-      if (detail === SUPPRESSED_DETAIL) opts.onRefused?.(m);
+      if (detail === SUPPRESSED_DETAIL) opts.onMissed?.("refused", m);
     },
   });
   return report.sent;
@@ -608,7 +633,7 @@ export async function runEventReminder(reminderId: string, sendAtMs: number): Pr
     // and pre-meeting bookings fall back to the shared link).
     const joinUrls = await personalJoinUrls(ev.id);
     const subject = `You’re booked: ${ev.title}`;
-    const refused: MissedEmail[] = [];
+    const notices = eventNotices(subject, `event-attend-reminder:${reminderId}`, { one: "An event reminder couldn’t be sent", many: "Event reminders couldn’t be sent" }, { one: "An event reminder is not confirmed as sent", many: "Event reminders are not confirmed as sent" });
     const sent = await deliverEventEmail({
       recipients,
       subject,
@@ -616,9 +641,9 @@ export async function runEventReminder(reminderId: string, sendAtMs: number): Pr
       kind: "event-attend-reminder",
       sentBy: "system",
       onceKey: `event-attend-reminder:${reminderId}`,
-      onRefused: (m) => refused.push({ memberId: m.id, subject, once: `event-attend-reminder:${reminderId}` }),
+      onMissed: notices.onMissed,
     });
-    await tellStaffMissed("refused", { one: "An event reminder couldn’t be sent", many: "Event reminders couldn’t be sent" }, refused);
+    await notices.tell();
     // The speakers and hosts' one email, the same day: its own ledger makes a
     // second run (or a person already sent it) a no-op.
     // Best-effort: a failure here must not stop the reminder being marked sent,

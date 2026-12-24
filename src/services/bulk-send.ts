@@ -1,4 +1,5 @@
 import { BULK_CONCURRENCY, BULK_RATE_SHARE } from "../lib/bulk-send-limits.js";
+import { surelyNotSent } from "./email.js";
 import { isSesConfigured, sesSendRate, type SesFailure } from "./ses.js";
 
 /**
@@ -11,9 +12,10 @@ import { isSesConfigured, sesSendRate, type SesFailure } from "./ses.js";
  * flight. A serial loop with a fixed sleep never reaches its rate: the ~100 ms
  * round trip to eu-west-2 is added to every gap it chooses.
  *
- * 🛑 A throttle or a transient fault is retried with backoff; `SesFailure`
- * splits them from a rejection, which is not. A throttle recorded as `failed`
- * is a member who never gets the email.
+ * 🛑 A throttle, or a fault that certainly sent nothing (`surelyNotSent`), is
+ * retried with backoff; a rejection is not, and nor is a send SES did not
+ * answer for, which may have arrived. A throttle recorded as `failed` is a
+ * member who never gets the email.
  *
  * 🛑 EACH ITEM IS CLAIMED BEFORE IT IS SENT (`claim`), so a second run over the
  * same list, whether a pg-boss retry, a job re-run after it expired, or a
@@ -130,7 +132,7 @@ export class RateLimiter {
 
 /** What one attempt at one item came back with. `not_configured` is SES being
  *  dormant — nothing was attempted, so the item is left alone. */
-export type SendAttempt = { ok: true; messageId: string; withheld?: true } | { ok: false; reason: SesFailure; detail?: string };
+export type SendAttempt = { ok: true; messageId: string; withheld?: true } | { ok: false; reason: SesFailure; detail?: string; neverLeft?: true };
 
 export type BulkSendOptions<T> = {
   /**
@@ -157,8 +159,10 @@ export type BulkSendOptions<T> = {
    *  `withheld`: the send's own flag (sendSes under EMAIL_ONLY_TO), never
    *  inferred from an empty message id, which SES can return for a real send. */
   onSent?: (item: T, messageId: string, withheld: boolean) => Promise<void>;
-  /** Record a permanent failure, with the reason. */
-  onFailed?: (item: T, reason: SesFailure, detail: string | undefined) => Promise<void>;
+  /** Record a permanent failure, with the reason. `unconfirmed`: SES did not
+   *  answer, so the message may have arrived. It is never tried again, and a
+   *  claim on it is kept. */
+  onFailed?: (item: T, reason: SesFailure, detail: string | undefined, unconfirmed: boolean) => Promise<void>;
   /** The item was skipped because email is dormant (`not_configured`): nothing
    *  was attempted. For a caller whose claim marked the row, to put it back. */
   onSkipped?: (item: T) => Promise<void>;
@@ -279,7 +283,7 @@ function cachedControl(ask: () => Promise<"go" | "pause" | "cancel">, clock: Clo
 
 /**
  * Work `items` through `send`, admitting each through the limiter, retrying
- * `throttled` and `transient` with backoff, and recording each outcome as it
+ * what certainly did not leave with backoff, and recording each outcome as it
  * happens.
  *
  * Returns when every item has been settled or skipped — or when
@@ -354,7 +358,7 @@ export async function bulkSend<T>(items: readonly T[], opts: BulkSendOptions<T>)
       const item = await takeClaimed();
       if (item === undefined) return;
 
-      let last: { reason: SesFailure; detail?: string } | null = null;
+      let last: { reason: SesFailure; detail?: string; unconfirmed: boolean } | null = null;
       for (let attempt = 1; attempt <= BULK_MAX_ATTEMPTS; attempt++) {
         // The first attempt already holds a token, taken above; a RETRY is a
         // second message on the wire and needs its own.
@@ -375,7 +379,10 @@ export async function bulkSend<T>(items: readonly T[], opts: BulkSendOptions<T>)
           last = null;
           break;
         }
-        last = { reason: res.reason, ...(res.detail !== undefined ? { detail: res.detail } : {}) };
+        const unconfirmed = !surelyNotSent({ ok: false, reason: "error", cause: res.reason, detail: res.detail, ...(res.neverLeft ? { neverLeft: true as const } : {}) });
+        last = { reason: res.reason, unconfirmed, ...(res.detail !== undefined ? { detail: res.detail } : {}) };
+        // SES may have accepted it: a second try could be a second copy.
+        if (unconfirmed) break;
         // SES read the message and refused it. The same message will be refused
         // again; retrying only delays telling the operator.
         if (res.reason === "rejected") break;
@@ -388,7 +395,7 @@ export async function bulkSend<T>(items: readonly T[], opts: BulkSendOptions<T>)
       }
 
       if (last) {
-        await opts.onFailed?.(item, last.reason, last.detail);
+        await opts.onFailed?.(item, last.reason, last.detail, last.unconfirmed);
         report.failed++;
       }
     }

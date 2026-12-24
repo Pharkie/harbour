@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { accreditationSubmissions, authCredentials, contributions, eventTickets, events, giftAidDeclarations, journalArticles, journalIssues, memberCommunications, members } from "../db/schema/index.js";
+import { accreditationSubmissions, authCredentials, contributions, eventTickets, events, giftAidDeclarations, journalArticles, journalIssues, members } from "../db/schema/index.js";
 import { contributionLabel } from "../lib/contributions.js";
 import { donationFundLabel } from "../lib/donations.js";
 import { issueName } from "../lib/issue-name.js";
@@ -22,6 +22,8 @@ import { canSignIn } from "./member-archive.js";
 import { consume } from "./rate-limit.js";
 import { resolveSystemEmail, sendSystemEmail } from "./system-emails.js";
 import type { SendResult } from "./email.js";
+import { claimEmail, settleClaim } from "./email-claim.js";
+import { tellStaffMissed } from "./refused-email-notice.js";
 import { SUPPRESSED_DETAIL } from "./ses.js";
 
 // The three emails that follow money: a booking confirmation, a receipt for a
@@ -72,14 +74,17 @@ export type PaymentEmailRetry =
   | { fn: "refund"; memberId: string; refundedPennies: number; contributionIds: string[]; ref: string };
 
 /**
- * 🛑 A SEND THAT FAILS IS RE-TRIED BY A JOB. The claim below is deleted when
- * the send fails, but the next delivery never comes: the webhook has already
+ * 🛑 A SEND THAT CERTAINLY DID NOT LEAVE IS RE-TRIED BY A JOB. Its claim below
+ * is deleted, but the next delivery never comes: the webhook has already
  * answered 200, and a concurrent caller has been told `already_sent`. So one
  * SES timeout would lose the buyer's only receipt.
  *
  * A job, rather than failing the settlement: the money is recorded, and 500ing
  * the webhook over a mail fault risks Stripe disabling the endpoint during the
  * very outage the retries exist for.
+ *
+ * 🛑 NEVER ONE SES MAY HAVE ACCEPTED (`surelyNotSent`). Its claim stays, not
+ * confirmed, and staff are told.
  *
  * 🛑 NEVER FOR A LISTED ADDRESS. The do-not-email list will refuse it again, so
  * staff are told instead. Every other failure is retried, an SES refusal
@@ -157,35 +162,25 @@ async function resend(retry: PaymentEmailRetry): Promise<Outcome> {
  * 🛑 THE CLAIM COMES BEFORE THE SEND. A one-off payment is settled from two
  * places at once (the success page's `claimCheckoutSession` and the webhook),
  * and a check-then-send in each would let both send. So the log row is written
- * first, as the claim, on the partial unique index over (member_id,
- * external_ref) (migration 0103); the loser of the race gets no row back and
- * stops. If the send then fails (SES dormant, or a fault) the claim is
- * released, so a row here is an email somebody received.
- *
- * The subject and text are resolved before the claim so the row is never blank
- * between claim and send; `sendSystemEmail` resolves them again, which is one
- * extra read of the override table.
+ * first, as the claim (services/email-claim.ts); the loser of the race gets no
+ * row back and stops. A send that certainly did not leave gives the claim back.
+ * One SES did not answer for keeps it, not confirmed, and is never sent again.
  *
  * `retry` is what a failure is re-tried with (see `afterFailedSend`).
  */
 async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKey; kind: string; vars: Record<string, string>; ctaUrl?: string | null; retry?: PaymentEmailRetry }): Promise<Outcome> {
-  const { subject, email } = await resolveSystemEmail(args.key, { vars: args.vars, ctaUrl: args.ctaUrl });
-  const claimed = await db
-    .insert(memberCommunications)
-    .values({ memberId: args.memberId, channel: "email", kind: args.kind, subject, body: email.text, sentBy: "system", externalRef: args.kind })
-    // Bare, deliberately: the only unique constraint on the table is the partial
-    // (member_id, external_ref) index, and naming a partial index's columns as
-    // the target needs its predicate restated beside them.
-    .onConflictDoNothing()
-    .returning({ id: memberCommunications.id });
-  if (!claimed[0]) return "already_sent";
-  const { result } = await sendSystemEmail(args.key, args.to, { vars: args.vars, ctaUrl: args.ctaUrl });
-  if (result.ok) return "sent";
+  const { subject } = await resolveSystemEmail(args.key, { vars: args.vars, ctaUrl: args.ctaUrl });
+  const claim = await claimEmail({ memberId: args.memberId, kind: args.kind, subject, externalRef: args.kind });
+  if (!claim) return "already_sent";
+  const { result, text } = await sendSystemEmail(args.key, args.to, { vars: args.vars, ctaUrl: args.ctaUrl });
   // 🛑 THE CLAIM IS RELEASED FIRST, THEN THE RETRY IS QUEUED, and that order is
   // the whole of it: the job re-enters here and would find its own claim if the
   // row were still standing.
-  await db.delete(memberCommunications).where(eq(memberCommunications.id, claimed[0].id));
-  await afterFailedSend(args, subject, result);
+  const settled = await settleClaim(claim, result, text);
+  if (result.ok) return "sent";
+  if (settled === "unconfirmed") {
+    await tellStaffMissed("unconfirmed", { one: "A payment email is not confirmed as sent", many: "Payment emails are not confirmed as sent" }, [{ memberId: args.memberId, subject, once: args.kind }]);
+  } else await afterFailedSend(args, subject, result);
   return "not_sent";
 }
 

@@ -9,6 +9,7 @@ import { CLIENT_SUPERVISION_HOURS_FLOOR, CPD_MIN_ANNUAL, clientSupervisionHours 
 import { isCycleFinished, periodLabel, roundYearEnds, type UkcpRound } from "../lib/registration-cycle.js";
 import { type AccreditationView, buildView, type SubmissionRow, sum } from "./accreditation-view.js";
 import { loadOwnSubmission, MEMBER_EDITABLE } from "./accreditation-member.js";
+import { refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 
 // Submitting a renewal: the gates, pay first then submit, the receipt and
 // the member's fee payment.
@@ -26,6 +27,8 @@ export async function sendSubmissionReceipt(memberId: string, year: number, roun
   const sent = await sendSystemEmail(key, m.email, { vars }).catch(() => null);
   if (sent?.result.ok) {
     await db.insert(memberCommunications).values({ memberId, channel: "email", kind: "direct", subject: sent.subject, body: sent.text, sentBy: "Harbour" });
+  } else if (sent && refusedByList(sent.result)) {
+    await tellStaffMissed("refused", { one: "A registration email couldn’t be sent", many: "Registration emails couldn’t be sent" }, [{ memberId, subject: sent.subject, once: `${key}:${year}:${round}` }]);
   }
 }
 

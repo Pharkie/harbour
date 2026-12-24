@@ -8,7 +8,7 @@ import { eventSpeakerEmails, events, eventTickets, members } from "../db/schema/
 import { eventOrganiserRecipients } from "./event-organisers.js";
 import { eventProgramme } from "./event-messages.js";
 import { speakerJoinUrl } from "./event-zoom.js";
-import { deliverEventEmail, loadEventForEmail, type EventEmailContext } from "./event-reminders.js";
+import { deliverEventEmail, eventNotices, loadEventForEmail, type EventEmailContext } from "./event-reminders.js";
 import { resolveSystemEmail } from "./system-emails.js";
 
 // The two emails an event sends to the people who run it: its speakers and
@@ -106,6 +106,7 @@ function eventVars(ev: EventEmailContext, p: Person, personal: string | null, zo
 /** Send one kind to everyone who has not had it. Returns how many went. */
 async function sendKind(ev: EventEmailContext, kind: Kind, extra: Record<string, string> = {}): Promise<number> {
   let went = 0;
+  let notices: ReturnType<typeof eventNotices> | undefined;
   const [meeting] = await db.select({ url: events.zoomJoinUrl }).from(events).where(eq(events.id, ev.id)).limit(1);
   for (const p of await speakersAndHosts(ev)) {
     const recipientKey = p.id ?? `guest:${addressKey(p.email)}`;
@@ -117,16 +118,24 @@ async function sendKind(ev: EventEmailContext, kind: Kind, extra: Record<string,
     const personal = online(ev) ? await speakerJoinUrl(ev.id, p) : null;
     const { vars, ctaUrl } = eventVars(ev, p, personal, meeting?.url ?? null);
     const { subject, email } = await resolveSystemEmail(kind === "briefing" ? "event-speaker-briefing" : "event-speaker-day-before", { vars: { ...vars, ...extra }, ctaUrl });
+    let unconfirmed = false;
+    notices ??= eventNotices(subject, `event-speaker-${kind}:${ev.id}`);
     const sent = await deliverEventEmail({
       recipients: [{ id: p.id, email: p.email }],
       subject,
       render: () => email,
       kind: kind === "briefing" ? "event-speaker-briefing" : "event-speaker-day-before",
       sentBy: "system",
+      onMissed: (why, m) => {
+        if (why === "unconfirmed") unconfirmed = true;
+        notices!.onMissed(why, m);
+      },
     });
-    if (sent === 0) await db.delete(eventSpeakerEmails).where(eq(eventSpeakerEmails.id, claim.id));
+    // One that may have arrived keeps its ledger row, so no later save sends it again.
+    if (sent === 0 && !unconfirmed) await db.delete(eventSpeakerEmails).where(eq(eventSpeakerEmails.id, claim.id));
     went += sent;
   }
+  await notices?.tell();
   return went;
 }
 

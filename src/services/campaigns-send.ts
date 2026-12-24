@@ -650,12 +650,12 @@ export async function drainCampaign(campaignId: string, opts: { clock?: Clock } 
     onSkipped: async (r) => {
       await db.update(emailRecipients).set({ status: "queued", redirectedTo: null, sentAt: null, lastEventAt: null }).where(and(eq(emailRecipients.id, r.id), eq(emailRecipients.status, "sent")));
     },
-    onFailed: async (r, reason, detail) => {
+    onFailed: async (r, reason, detail, unconfirmed) => {
       // The row carries no reason column, so the reason goes to the log — the
       // difference between "SES refused this address" and "we gave up after
       // five throttled attempts" is the whole diagnosis, and a bare `failed`
       // row does not hold it.
-      console.warn(`campaign ${camp.id}: recipient send ${reason}${detail ? ` — ${detail}` : ""}`);
+      console.warn(`campaign ${camp.id}: recipient send ${reason}${unconfirmed ? ", not confirmed as sent" : ""}${detail ? ` — ${detail}` : ""}`);
       await db.update(emailRecipients).set({ status: "failed", redirectedTo: null, sentAt: null, lastEventAt: new Date() }).where(eq(emailRecipients.id, r.id));
     },
   });

@@ -51,7 +51,7 @@ import { recordAudit } from "./audit.js";
 import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
 import { assertEventAccess } from "./event-access.js";
 import { isEmailConfigured } from "./email.js";
-import { deliverEventEmail } from "./event-reminders.js";
+import { deliverEventEmail, eventNotices } from "./event-reminders.js";
 import { activeQuestions, readSubmissions, saveSubmission, type Tx } from "./forms.js";
 import { resolveSystemEmail } from "./system-emails.js";
 import { feedbackReportFilename, feedbackReportPdf, type FeedbackReportContent } from "./event-feedback-report.js";
@@ -698,9 +698,11 @@ async function sendToAttendees(ev: EventBits, key: "event-feedback" | "event-fee
     subject = out.subject;
     rendered.set(r.id, { html: out.email.html, text: out.email.text });
   }
-  return recipients.length
-    ? deliverEventEmail({ recipients, subject, render: (m) => rendered.get(m.id)!, kind: key, sentBy: "system", onceKey: `${key}:${ev.id}` })
-    : 0;
+  if (!recipients.length) return 0;
+  const notices = eventNotices(subject, `${key}:${ev.id}`);
+  const sent = await deliverEventEmail({ recipients, subject, render: (m) => rendered.get(m.id)!, kind: key, sentBy: "system", onceKey: `${key}:${ev.id}`, onMissed: notices.onMissed });
+  await notices.tell();
+  return sent;
 }
 
 async function sendFeedbackEmail(ev: EventBits, closeDay: string, now: Date): Promise<number> {
@@ -764,7 +766,9 @@ async function sendFeedbackReport(ev: EventBits, closeDay: string): Promise<numb
       subject = out.subject;
       rendered.set(r.id, { html: out.email.html, text: out.email.text });
     }
+    const notices = eventNotices(subject, `event-feedback-report:${ev.id}`);
     count = await deliverEventEmail({
+      onMissed: notices.onMissed,
       recipients,
       subject,
       render: (m) => rendered.get(m.id)!,
@@ -773,6 +777,7 @@ async function sendFeedbackReport(ev: EventBits, closeDay: string): Promise<numb
       onceKey: `event-feedback-report:${ev.id}`,
       attachments: [{ filename: feedbackReportFilename(ev.slug), contentType: "application/pdf", content: pdf }],
     });
+    await notices.tell();
   }
   await db
     .insert(eventFeedback)
