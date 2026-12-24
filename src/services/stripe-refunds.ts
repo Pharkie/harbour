@@ -41,7 +41,7 @@ import { getStripe, isStripeConfigured } from "./stripe-client.js";
 // 🛑 STRIPE CAN ACCEPT A REFUND AND NOT MAKE IT. A `pending` one is held as
 // unconfirmed (`metadata.refundPending`, so `charge.refunded` does not finish
 // it) until `refund.updated` says it went (`refundSettled`). A failed one, at
-// once or up to 30 days on, is released (`releaseFailedRefund`) and remembered
+// once or weeks later, is released (`releaseFailedRefund`) and remembered
 // (`refundFailed`, refund id to claim id), which makes every later delivery,
 // and our own write if it comes second, do nothing.
 //
@@ -206,7 +206,7 @@ export async function refundContribution(contributionId: string, opts: { note?: 
         metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || jsonb_build_object('refundUnconfirmed', coalesce(${contributions.metadata}->'refundUnconfirmed', '{}'::jsonb) || jsonb_build_object(${id}::text, ${take}::int))`,
       })
       .where(eq(contributions.id, contributionId));
-    return { id, take, full };
+    return { id, take };
   });
   if (!claim) return { ok: true, refunded: false, reason: "already_refunded" };
   const key = claim.id;
@@ -329,8 +329,9 @@ export async function refundContribution(contributionId: string, opts: { note?: 
     try {
       // A row covered in full owes nothing, so an earlier "refund owed" goes. A
       // part leaves it: what is owed was for something else. Nor is a row
-      // finished while another claim on it is unconfirmed.
-      const done = sql`${claim!.full}::boolean and ${others} is null`;
+      // finished while another claim on it is unconfirmed. Covered is read off
+      // the row as it stands: another part may have been released since.
+      const done = sql`${contributions.refundAmountPennies} >= ${contributions.amountPennies} and ${others} is null`;
       const written = await db
         .update(contributions)
         .set({

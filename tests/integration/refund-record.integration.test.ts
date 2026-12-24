@@ -327,8 +327,9 @@ describe.skipIf(!hasDb)("the record of a refund (integration)", () => {
     expect(await row(id)).toMatchObject({ status: "succeeded", refundNote: null, metadata: { refundReleased: 1 } });
   });
 
-  it("two parts at once, the first refused: nothing later replays a key", async () => {
+  it("two parts at once, the first refused and the second the full one: still owed, and no key replayed", async () => {
     const id = await paid();
+    await db.update(schema.contributions).set({ amountPennies: 6000 }).where(eq(schema.contributions.id, id));
     let second: Promise<unknown> | undefined;
     during = async () => {
       during = null;
@@ -337,9 +338,33 @@ describe.skipIf(!hasDb)("the record of a refund (integration)", () => {
       await refused();
     };
     await stripe.refundContribution(id, { amountPennies: 3000 });
+    // Half has gone back: the row is not refunded, and stays on the office's list.
+    expect(await row(id)).toMatchObject({ status: "succeeded", refundAmountPennies: 3000, refundNote: expect.stringMatching(/^Refund FAILED/) });
     await stripe.refundContribution(id, { amountPennies: 3000 });
     expect(new Set(calls.map((c) => c.key)).size).toBe(3);
-    expect(await row(id)).toMatchObject({ refundAmountPennies: 6000 });
+    expect(await row(id)).toMatchObject({ status: "refunded", refundAmountPennies: 6000, refundNote: null });
+  });
+
+  it("an earlier part failing while the last is in flight does not leave the row refunded", async () => {
+    const id = await paid();
+    await stripe.refundContribution(id, { amountPennies: 3000 });
+    during = () => refundEvent("refund.failed", "failed", 3000, "re_1", 0);
+    await stripe.refundContribution(id);
+    expect(await row(id)).toMatchObject({ status: "succeeded", refundAmountPennies: 6000, refundNote: expect.stringMatching(/^Refund FAILED/) });
+  });
+
+  it("two pending, one goes and one fails: the payer of the one that went is told", async () => {
+    const id = await paid();
+    await payer(id);
+    answer = "pending";
+    await stripe.refundContribution(id, { amountPennies: 3000 });
+    await stripe.refundContribution(id, { amountPennies: 3000 });
+    refundedOnStripe = 6000;
+    await refundEvent("refund.updated", "succeeded", 3000, "re_1", 0);
+    listed = [{ amount: 3000, status: "succeeded" }, { amount: 3000, status: "failed" }];
+    await refundEvent("refund.failed", "failed", 3000, "re_2", 1);
+    expect(await row(id)).toMatchObject({ refundAmountPennies: 3000, refundNote: expect.stringMatching(/^Refund FAILED/) });
+    expect(sent.map((m) => m.subject)).toEqual(["We’ve refunded £30"]);
   });
 
   it("a refused refund is retried under a new key, not Stripe's cached refusal", async () => {

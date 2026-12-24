@@ -563,7 +563,7 @@ export function planSettlement(event: Stripe.Event): Settlement {
       const latest = (c as unknown as { refunds?: { data?: { id?: unknown }[] } }).refunds?.data?.[0];
       return { kind: "record_refund", paymentIntentId, refundedPennies, refundId: asString(latest?.id) };
     }
-    // 🛑 A REFUND STRIPE ACCEPTED CAN STILL FAIL, up to 30 days later, or sit
+    // 🛑 A REFUND STRIPE ACCEPTED CAN STILL FAIL, weeks later, or sit
     // pending (https://docs.stripe.com/refunds#failed-refunds). Both carry the
     // Refund. A failure is `refund.failed`; a cancellation, and a pending one
     // going through, are `refund.updated`. The deprecated `charge.refund.updated`

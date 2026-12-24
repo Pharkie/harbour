@@ -236,7 +236,13 @@ export async function applySettlement(s: Settlement): Promise<Applied> {
     case "record_refund":
       return applyMoneyReturned(s);
     case "record_refund_outcome": {
-      if (s.outcome === "failed") return { applied: s.kind, changed: await releaseFailedRefund(s) };
+      if (s.outcome === "failed") {
+        const changed = await releaseFailedRefund(s);
+        // Another claim waiting on this payment may be finishable now. Also on a
+        // redelivery, in case the last re-read failed.
+        await reconcileRefunds(s.paymentIntentId, changed);
+        return { applied: s.kind, changed };
+      }
       const held = await settleRefund(s);
       if (held) await reconcileRefunds(s.paymentIntentId, 1);
       return { applied: s.kind, changed: held ? 1 : 0 };
