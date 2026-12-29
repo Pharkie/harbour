@@ -4,11 +4,44 @@
  */
 export type RefundState = "owed" | "failed" | "unconfirmed";
 
-export const REFUND_STATE_LABEL: Record<RefundState, string> = {
-  owed: "Refund owed",
-  failed: "Refund failed",
-  unconfirmed: "Refund unconfirmed",
+/** ONE status for a payment: where its money stands now. Staff screens say
+ *  these; the stored values are unchanged. */
+export function paymentStatusLabel(status: string, refund: RefundState | null): string {
+  if (refund) return refund === "unconfirmed" ? "Refund not confirmed" : "Refund owed";
+  return PAYMENT_STATUS_LABEL[status] ?? status;
+}
+
+const PAYMENT_STATUS_LABEL: Record<string, string> = { succeeded: "Paid", pending: "Pending", failed: "Payment failed", refunded: "Refunded" };
+
+export const PAYMENT_STATUS_TONE: Record<string, string> = {
+  Paid: "tag-good",
+  "Refund owed": "tag-bad",
+  "Refund not confirmed": "tag-warn",
+  Refunded: "",
+  Pending: "tag-warn",
+  "Payment failed": "tag-bad",
 };
+
+/** Stripe's `failure_reason` values that are the bank's or card's doing. */
+const BANK_REASON = /\. (declined|expired_or_canceled_card|lost_or_stolen_card)$/;
+
+/** In a few words, why a refund is waiting; only what Harbour knows. A note it
+ *  did not write is given as written. */
+export function refundWhy(note: string | null, status: string, metadata: Record<string, unknown> | null): string | null {
+  const state = refundStateOf(note, status);
+  if (!state || !note) return null;
+  if (state === "unconfirmed") return metadata?.refundPending ? "Stripe is still processing it." : "No answer from Stripe.";
+  if (state === "failed") {
+    if (BANK_REASON.test(note)) return "The bank rejected it.";
+    if (note.endsWith("Stripe never received it.")) return "Harbour couldn’t send it.";
+    return /\. ([a-z_]+|Stripe: the refund .*)$/.test(note) ? "Stripe says it failed." : "Harbour couldn’t send it.";
+  }
+  if (note === "Refund owed") return null;
+  if (note.startsWith("Refund owed — this payment was recorded by the office")) return "The office took this payment.";
+  if (note.startsWith("Refund owed — Stripe was not configured")) return "Harbour couldn’t send it.";
+  if (note.startsWith("Refund owed: paid twice")) return "Paid twice for one membership.";
+  return note;
+}
 
 /** A note counts only on a payment still `succeeded` (Reports → Sales). */
 export function refundStateOf(note: string | null, status: string): RefundState | null {

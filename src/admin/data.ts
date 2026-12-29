@@ -289,6 +289,8 @@ export interface AdminContributionDetail extends AdminContribution {
   message: string | null;
   /** What the refund note is about, in pennies; null with no note. */
   refundOutstandingPennies: number | null;
+  /** In a few words, why it is waiting, where Harbour knows. */
+  refundWhy: string | null;
   /** The note never recorded its figure, so staff may say it. */
   refundAmountEditable: boolean;
   /** What Stripe has refunded beyond what the payment had left, if anything. */

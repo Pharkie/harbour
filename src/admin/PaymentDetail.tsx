@@ -5,7 +5,7 @@ import { KV } from "./Shell";
 import type { AdminContributionDetail, Me } from "./data";
 import { can, opensRecord, roleCan } from "../lib/capabilities";
 import { fullDate, fullDayKey, pounds } from "../lib/format";
-import { REFUND_STATE_LABEL, SETTLED_OUTCOME_LABEL } from "../lib/refund-state";
+import { PAYMENT_STATUS_TONE, paymentStatusLabel, SETTLED_OUTCOME_LABEL } from "../lib/refund-state";
 import { RefundSettle } from "./RefundSettle";
 
 // One payment's record. Reads :id from the URL. Links to the member where the
@@ -47,7 +47,7 @@ export function PaymentDetail({ me }: { me: Me }) {
   // A role without the whole money list arrived from one person's list, so
   // that is the way back (PaymentsList).
   const back = roleCan(me.roles, "donations", "read") || !d.memberId ? "/donations" : `/donations?member=${d.memberId}`;
-  const statusCls = d.status === "Succeeded" ? "tag-good" : d.status === "Refunded" ? "" : d.status === "Failed" ? "tag-bad" : "tag-warn";
+  const status = paymentStatusLabel(d.status, d.refund);
 
   return (
     <div className="flex-1">
@@ -64,8 +64,7 @@ export function PaymentDetail({ me }: { me: Me }) {
       <section className="flex flex-col items-start gap-4 border-b border-border px-7 py-7 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="mb-1.5 flex flex-wrap gap-2">
-            <span className={`tag ${statusCls}`}>{d.status}</span>
-            {d.refund && <span className={`tag ${d.refund === "failed" ? "tag-bad" : "tag-warn"}`}>{REFUND_STATE_LABEL[d.refund]}</span>}
+            <span className={`tag ${PAYMENT_STATUS_TONE[status] ?? ""}`}>{status}</span>
             {d.giftAid && <span className="tag tag-primary">Gift Aid</span>}
           </div>
           <h1 className="font-mono text-ui-page leading-none tabular-nums">{d.amount}</h1>
@@ -110,31 +109,24 @@ export function PaymentDetail({ me }: { me: Me }) {
         <KV k="Amount" v={d.amount} />
         {/* Shown only where money actually went back. A "Refunded —" row against
             every settled payment states an absence nobody asked about, and the
-            status tag above already says when one was refunded. */}
+            status tag above already says when one was refunded in full. */}
         {d.refundedPennies != null && <KV k="Refunded" v={pounds(d.refundedPennies)} />}
-        <KV k="Status" v={d.status} />
-        {d.refund && d.refundOutstandingPennies != null && <KV k={REFUND_STATE_LABEL[d.refund]} v={pounds(d.refundOutstandingPennies)} />}
+        {d.refund && d.refundOutstandingPennies != null && <KV k={status} v={d.refundWhy ? `${pounds(d.refundOutstandingPennies)}. ${d.refundWhy}` : pounds(d.refundOutstandingPennies)} />}
         {!d.refund && d.settled && (
           <>
             <KV k="Refund settled" v={`${fullDate(new Date(d.settled.at))} · ${d.settled.by}`} />
             <KV k="The money" v={`${SETTLED_OUTCOME_LABEL[d.settled.outcome]} · ${pounds(d.settled.pennies)}`} />
             {d.settled.reason && <KV k="Reason" v={d.settled.reason} />}
-            {can(me.roles, "money", "edit") && (
-              <div className="mt-4">
-                <RefundSettle
-                  paymentId={d.id}
-                  pennies={d.settled.pennies}
-                  current={d.settled}
-                  actorName={me.name}
-                  onDone={() => setVersion((v) => v + 1)}
-                />
-              </div>
-            )}
           </>
         )}
         {d.refundExcessPennies != null && <KV k="Also refunded in Stripe" v={pounds(d.refundExcessPennies)} />}
         {isGift && !d.declaration && <KV k="Gift Aid" v={d.giftAid ? "Declared" : "Not declared"} />}
         <KV k="Payment ref" v={d.stripePaymentIntentId ?? "—"} mono />
+        {!d.refund && d.settled && can(me.roles, "money", "edit") && (
+          <div className="mt-4">
+            <RefundSettle paymentId={d.id} pennies={d.settled.pennies} current={d.settled} actorName={me.name} onDone={() => setVersion((v) => v + 1)} />
+          </div>
+        )}
         {d.refund && can(me.roles, "money", "edit") && (
           <div className="mt-4">
             <RefundSettle

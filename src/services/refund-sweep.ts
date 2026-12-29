@@ -61,7 +61,7 @@ export async function settlePayment(paymentIntentId: string, now: Date, byHand =
       const at = claimedAt(r, claim);
       if (!at || now.getTime() - Date.parse(at) < NEVER_RECEIVED_AFTER || refunds.some((f) => carries(f, r, claim))) continue;
       released += await releaseFailedRefund(
-        { paymentIntentId, refundId: `never-received:${r.id}:${claim}`, amountPennies: (r.metadata!.refundUnconfirmed as Claims)[claim]!, contributionId: r.id, claimId: claim, reason: null },
+        { paymentIntentId, refundId: `never-received:${r.id}:${claim}`, amountPennies: (r.metadata!.refundUnconfirmed as Claims)[claim]!, contributionId: r.id, claimId: claim, reason: "Stripe never received it." },
         true,
       );
     }

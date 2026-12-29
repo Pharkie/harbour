@@ -12,7 +12,7 @@ import { downloadCsv } from "./download";
 import { MeContext } from "./me-context";
 import { StackedCard, StackedCards } from "./StackedCard";
 import { pounds } from "../lib/format";
-import { REFUND_STATE_LABEL } from "../lib/refund-state";
+import { PAYMENT_STATUS_TONE, paymentStatusLabel } from "../lib/refund-state";
 import { isMoneyKind, MONEY_KINDS, netPennies, type MoneyKind } from "../lib/contributions";
 import { inReportPeriod } from "../lib/reports";
 import { roleCan } from "../lib/capabilities";
@@ -46,19 +46,9 @@ import { SortHeader as SortHead } from "./SortHeader";
 // that decides the row, which here is the amount.
 const COLS = "grid grid-cols-[0.8fr_1.3fr_1.2fr_0.7fr_0.7fr] gap-4";
 
-const STATUS_CLS: Record<string, string> = {
-  Succeeded: "tag-good",
-  Pending: "tag-warn",
-  Refunded: "",
-  Failed: "tag-bad",
-  "Refund owed": "tag-warn",
-  "Refund failed": "tag-bad",
-  "Refund unconfirmed": "tag-warn",
-};
-
-// The status column says what needs somebody: a refund waiting reads as such,
-// on the row and in the Status filter. The money rule still reads `status`.
-const shownStatus = (d: AdminContribution): string => (d.refund ? REFUND_STATE_LABEL[d.refund] : d.status);
+// One status each, on the row, in the Status filter and in the file. The money
+// rule still reads the stored `status`.
+const shownStatus = (d: AdminContribution): string => paymentStatusLabel(d.status, d.refund);
 
 const gbp = pounds;
 
@@ -438,7 +428,7 @@ export function PaymentsList() {
             title={d.donor}
             qualifiers={[d.typeLabel, d.event?.title, d.fund, payerOf(d), d.giftAid && "Gift Aid", d.refundedPennies ? `−${gbp(d.refundedPennies)} back` : null]}
             figures={[{ value: d.amount, label: "Amount" }]}
-            status={<span className={`tag ${STATUS_CLS[shownStatus(d)] ?? ""}`}>{shownStatus(d)}</span>}
+            status={<span className={`tag ${PAYMENT_STATUS_TONE[shownStatus(d)] ?? ""}`}>{shownStatus(d)}</span>}
           />
         ))}
       </StackedCards>
@@ -493,7 +483,7 @@ export function PaymentsList() {
             )}
           </span>
           <span className="text-right">
-            <span className={`tag ${STATUS_CLS[shownStatus(d)] ?? ""}`}>{shownStatus(d)}</span>
+            <span className={`tag ${PAYMENT_STATUS_TONE[shownStatus(d)] ?? ""}`}>{shownStatus(d)}</span>
           </span>
         </Link>
       ))}

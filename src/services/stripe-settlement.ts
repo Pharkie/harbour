@@ -1430,6 +1430,8 @@ async function noteExcess(
   pennies: number,
 ): Promise<Confirmed | null> {
   const row = rows.find((r) => r.metadata?.refundSettledByHand !== undefined) ?? rows[0]!;
+  // An imported order's fee has no row here, so its refund has no room either.
+  if (row.metadata?.wpOrderId !== undefined && row.metadata.refundSettledByHand === undefined) return null;
   if (pennies <= 0 || Number(row.metadata?.refundExcess ?? 0) === pennies) return null;
   await tx
     .update(contributions)

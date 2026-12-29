@@ -8,6 +8,7 @@ import { DONATION_FUNDS, donationFundLabel } from "../lib/donations.js";
 import { baseUrl } from "../lib/env.js";
 import { londonDayKey } from "../lib/format.js";
 import { AUTO_RENEWAL_OFF_REASONS } from "../lib/member-status.js";
+import { paymentStatusLabel } from "../lib/refund-state.js";
 import { assertCan, assertSection, ServiceError, type Actor } from "./authz.js";
 import { countPeople, day, READ_ONLY, screened, untrusted, UNTRUSTED_NOTE, uuid, WRITE_ARGS, type McpCaller } from "./mcp-shared.js";
 import { moduleOn } from "../lib/modules.js";
@@ -265,7 +266,7 @@ export function registerMembershipTools(server: McpServer, caller: McpCaller): v
     "list_payments",
     {
       description:
-        `Payments, newest first, by kind (${PAYMENT_KINDS.join(", ")}), a donation's fund, and a period from and to (YYYY-MM-DD, London days): each one's payer, amount and any refund in pence, status, any refund waiting (owed, failed or unconfirmed) or settled by hand with its reason, and Gift Aid flag, with the count and the total net of refunds. A payer's name and email are sent only to a key with Name and email. ${UNTRUSTED_NOTE}`,
+        `Payments, newest first, by kind (${PAYMENT_KINDS.join(", ")}), a donation's fund, and a period from and to (YYYY-MM-DD, London days): each one's payer, amount and any refund in pence, status (Paid, Refund owed, Refund not confirmed, Refunded, Pending or Payment failed), any refund waiting (owed, failed or unconfirmed) or settled by hand with its reason, and Gift Aid flag, with the count and the total net of refunds. A payer's name and email are sent only to a key with Name and email. ${UNTRUSTED_NOTE}`,
       annotations: READ_ONLY,
       inputSchema: { kind: z.enum(PAYMENT_KINDS).optional(), fund: z.enum(DONATION_FUNDS).optional(), from: day.optional(), to: day.optional(), dry_run: WRITE_ARGS.dry_run },
     },
@@ -292,7 +293,7 @@ export function registerMembershipTools(server: McpServer, caller: McpCaller): v
   server.registerTool(
     "get_payment",
     {
-      description: `One payment by its id (from list_payments or a person's record): its payer, kind, amount, any refund (and one owed, failed or unconfirmed, or settled by hand with its reason; marking one settled is done in Harbour), status, fund, event (with the event's Harbour link), the donor's message and whether Gift Aid was declared. A ticket bought on the old WordPress site for an event not in Harbour has no event: old_site_event names it. harbour_link opens the payment on Harbour's Payments screen. A payer's name and email are sent only to a key with Name and email. ${UNTRUSTED_NOTE}`,
+      description: `One payment by its id (from list_payments or a person's record): its payer, kind, amount, any refund (and one owed, failed or unconfirmed, or settled by hand with its reason; marking one settled is done in Harbour), status (Paid, Refund owed, Refund not confirmed, Refunded, Pending or Payment failed), fund, event (with the event's Harbour link), the donor's message and whether Gift Aid was declared. A ticket bought on the old WordPress site for an event not in Harbour has no event: old_site_event names it. harbour_link opens the payment on Harbour's Payments screen. A payer's name and email are sent only to a key with Name and email. ${UNTRUSTED_NOTE}`,
       annotations: READ_ONLY,
       inputSchema: { payment_id: uuid },
     },
@@ -476,7 +477,7 @@ function paymentOf(r: import("./donations.js").ContributionRow) {
     paid_as_member: r.paidAsMember,
     amount_pennies: r.amountPennies,
     refunded_pennies: r.refundedPennies,
-    status: r.status,
+    status: paymentStatusLabel(r.status, r.refund),
     refund: r.refund,
     refund_settled: r.settled ? { when: r.settled.at, outcome: r.settled.outcome, amount_pennies: r.settled.pennies, reason: untrusted(r.settled.reason ?? null) } : null,
     fund: r.fund,

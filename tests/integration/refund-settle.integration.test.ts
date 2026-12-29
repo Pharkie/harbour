@@ -291,4 +291,21 @@ describe.skipIf(!hasDb)("a refund settled by hand, and the wider read (integrati
     await change(treasurer, id, { outcome: "not_due", reason: "No" });
     expect((await row(id)).metadata).toMatchObject({ refundReleased: 1 });
   });
+
+  it("one status each, with the reason Harbour knows", async () => {
+    const id = await paid({ refundNote: "Refund FAILED — needs manual attention in Stripe. lost_or_stolen_card", metadata: { refundOwed: 4500 } });
+    const { getContribution } = await import("../../src/services/donations.js");
+    const { paymentStatusLabel } = await import("../../src/lib/refund-state.js");
+    const seen = (await getContribution(treasurer, id))!;
+    expect(paymentStatusLabel(seen.status, seen.refund)).toBe("Refund owed");
+    expect(seen.refundWhy).toBe("The bank rejected it.");
+  });
+
+  it("an imported order's fee difference is not said to be refunded twice", async () => {
+    const id = await paid({ type: "event_ticket", status: "refunded", refundAmountPennies: 9000, refundedAt: new Date(), metadata: { wpOrderId: "1" } });
+    listed = [refund("succeeded", 9500)];
+    await sweep();
+    expect((await row(id)).metadata).not.toHaveProperty("refundExcess");
+    expect(await actions()).not.toContain("payment.refund_excess");
+  });
 });

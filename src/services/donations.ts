@@ -11,7 +11,7 @@ import { createContributionCheckout, isStripeConfigured } from "./stripe.js";
 import { donationFundLabel, MAX_DONATION_PENNIES, MIN_DONATION_PENNIES } from "../lib/donations.js";
 import { contributionLabel, moneyKindOf, type MoneyKind } from "../lib/contributions.js";
 import { nameOf } from "../lib/member-name.js";
-import { amountEditable, outstandingRefund, refundStateOf, type RefundSettled, type RefundState } from "../lib/refund-state.js";
+import { amountEditable, outstandingRefund, paymentStatusLabel, refundStateOf, refundWhy, type RefundSettled, type RefundState } from "../lib/refund-state.js";
 import { memberAtInstant } from "./membership-history.js";
 import type { DeclarantDetails } from "../lib/gift-aid.js";
 import type { DeclarationRecord } from "./gift-aid.js";
@@ -93,17 +93,12 @@ export type ContributionDetail = ContributionRow & {
   declaration: DeclarationRecord | null;
   /** What the refund note is about, in pennies; null with no note. */
   refundOutstandingPennies: number | null;
+  /** In a few words, why it is waiting, where Harbour knows. */
+  refundWhy: string | null;
   /** The note never recorded its figure, so staff may say it. */
   refundAmountEditable: boolean;
   /** What Stripe has refunded beyond what the payment had left, if anything. */
   refundExcessPennies: number | null;
-};
-
-const STATUS_LABEL: Record<string, string> = {
-  succeeded: "Succeeded",
-  pending: "Pending",
-  failed: "Failed",
-  refunded: "Refunded",
 };
 
 function toRow(r: {
@@ -145,7 +140,7 @@ function toRow(r: {
     // Only a gift has a fund. See the field's note on ContributionRow.
     // The fund's label: the giving flow and the import store its key.
     fund: r.type === "donation" ? donationFundLabel(meta.fund ?? "general") : null,
-    status: STATUS_LABEL[r.status] ?? r.status,
+    status: r.status,
     refund: refundStateOf(r.refundNote, r.status),
     settled: (r.metadata?.refundSettledByHand as RefundSettled | undefined) ?? null,
     // A declaration on file, the donor's or a guest's alike. Gift Aid cannot
@@ -367,7 +362,7 @@ export async function exportPayments(actor: Actor, ids: readonly string[]): Prom
       // The refund belongs in the file or the column of amounts does not add
       // up to the total printed above the list.
       d.refundedPennies == null ? "" : pounds(d.refundedPennies),
-      d.status,
+      paymentStatusLabel(d.status, d.refund),
       d.giftAid ? "Yes" : "No",
     ]),
   );
@@ -407,5 +402,5 @@ export async function getContribution(actor: Actor, id: string): Promise<Contrib
   const row = toRow(r);
   const due = row.refund && outstandingRefund(r, row.refund);
   const oldSiteEvent = r.type === "event_ticket" && !row.event ? (meta.wpEventTitle ?? null) : null;
-  return { ...row, stripePaymentIntentId: r.stripePaymentIntentId, message: meta.message ?? null, oldSiteEvent, declaration: declared, refundOutstandingPennies: due ? due.owed + due.claimed : null, refundAmountEditable: !!row.refund && amountEditable(r, row.refund), refundExcessPennies: typeof r.metadata?.refundExcess === "number" ? r.metadata.refundExcess : null };
+  return { ...row, stripePaymentIntentId: r.stripePaymentIntentId, message: meta.message ?? null, oldSiteEvent, declaration: declared, refundOutstandingPennies: due ? due.owed + due.claimed : null, refundWhy: refundWhy(r.refundNote, r.status, r.metadata), refundAmountEditable: !!row.refund && amountEditable(r, row.refund), refundExcessPennies: typeof r.metadata?.refundExcess === "number" ? r.metadata.refundExcess : null };
 }
