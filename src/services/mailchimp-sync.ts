@@ -7,7 +7,7 @@ import { audienceForMembers } from "./campaigns-audience.js";
 import { newsletterSql } from "./people-facets.js";
 import { MAILCHIMP_CLEANED } from "../lib/suppression.js";
 import { extensionConfig, extensionLive, recordExtensionSync } from "./extensions.js";
-import { accountBillableContacts, archiveMember, audienceStats, campaignRecipients, contactStatus, deleteMemberPermanently, isMailchimpConfigured, listAudienceEmails, listSentCampaigns, MAILCHIMP_PLAN_LIMIT, planHeadroom, setMemberTags, upsertMember, verifyAudience } from "./mailchimp.js";
+import { accountBillableContacts, archiveMember, audienceStats, campaignRecipients, contactStatus, deleteMemberPermanently, isMailchimpConfigured, listAudienceEmails, listSentCampaigns, MAILCHIMP_PLAN_LIMIT, planHeadroom, reviveMember, setMemberTags, upsertMember, verifyAudience, type McMemberInput, type McOk } from "./mailchimp.js";
 
 // Harbour → Mailchimp projection (docs/extensions.md). services/mailchimp.ts is the
 // dumb API client; this decides WHO to sync and WHICH tags they get.
@@ -159,7 +159,13 @@ async function ready(): Promise<{ ok: true; audienceId: string } | { ok: false }
 export const TAG_PREFIX = "Harbour: ";
 const tagName = (viewName: string): string => `${TAG_PREFIX}${viewName.trim()}`.slice(0, 100);
 
-export type SyncResult = { synced: number; archived: number; failed: number; skipped: boolean };
+/** `leftArchived`: consenting people whose contact Mailchimp holds as archived,
+ *  so they are not on the list. Neither synced nor failed. */
+export type SyncResult = { synced: number; archived: number; leftArchived: number; failed: number; skipped: boolean };
+
+/** The nightly job's one line. Counts only: it is kept in the job's output. */
+export const syncSummary = (r: SyncResult): string =>
+  `${r.synced} synced, ${r.archived} archived, ${r.failed} failed, ${r.leftArchived} left archived (not on the list)`;
 
 /** Options for a BOUNDED run — proving the integration against a real audience
  *  without moving everyone's data. Unused by the nightly job, which syncs in full. */
@@ -185,6 +191,21 @@ export type SyncOptions = {
  *  archived). */
 const newsletterAudience = () => consentingPeople("newsletter");
 
+/** Whether Harbour may bring an archived contact back. Not yet: a contact may
+ *  have unsubscribed in Mailchimp before it was archived, so it stays archived. */
+async function mayReviveArchivedContact(_memberId: string, _email: string): Promise<boolean> {
+  return false;
+}
+
+/** Add a person who is not in the audience's listing. That listing leaves
+ *  archived contacts out, so the answer says whether they are on the list now. */
+async function addContact(audienceId: string, memberId: string, member: McMemberInput): Promise<McOk & { status?: string }> {
+  let res = await upsertMember(audienceId, member);
+  if (res.ok && res.status === "archived" && (await mayReviveArchivedContact(memberId, member.email))) res = await reviveMember(audienceId, member.email);
+  if (res.ok && res.status === "subscribed") await rememberAdded(audienceId, memberId, member.email);
+  return res;
+}
+
 /**
  * Push the current newsletter audience to Mailchimp, and tag each person with the
  * shared Harbour saved views they are in.
@@ -195,11 +216,11 @@ const newsletterAudience = () => consentingPeople("newsletter");
  */
 export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<SyncResult> {
   const state = await ready();
-  if (!state.ok) return { synced: 0, archived: 0, failed: 0, skipped: true };
+  if (!state.ok) return { synced: 0, archived: 0, leftArchived: 0, failed: 0, skipped: true };
   const audienceId = opts.audienceId ?? state.audienceId;
   if (refusesLiveWrite(audienceId, opts.confirmedLiveWrite)) {
     await recordExtensionSync(KEY, { ok: false, error: "Refused: only production writes to the live Mailchimp audience." });
-    return { synced: 0, archived: 0, failed: 0, skipped: true };
+    return { synced: 0, archived: 0, leftArchived: 0, failed: 0, skipped: true };
   }
 
   try {
@@ -233,14 +254,15 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
     }
 
     const writes = await withAdditionLock(async () => {
-      if (!people.length) return { synced: 0, failed: 0, warning: null, refused: null };
+      if (!people.length) return { synced: 0, leftArchived: 0, failed: 0, warning: null, refused: null };
       const plan = await additionPlan(audienceId, people.map((person) => person.email));
       // The existing separate circuit breaker only permits large additions with
       // explicit confirmation; confirmation never overrides the plan ceiling.
       if (!plan.warning && !opts.confirmedBulkAdd && plan.newCount > MAX_UNCONFIRMED_NEW_CONTACTS) {
-        return { synced: 0, failed: 0, warning: null, refused: `Refused: would create ${plan.newCount} new Mailchimp contacts (limit ${MAX_UNCONFIRMED_NEW_CONTACTS} without confirmation). Contacts are billed.` };
+        return { synced: 0, leftArchived: 0, failed: 0, warning: null, refused: `Refused: would create ${plan.newCount} new Mailchimp contacts (limit ${MAX_UNCONFIRMED_NEW_CONTACTS} without confirmation). Contacts are billed.` };
       }
       let synced = 0;
+      let leftArchived = 0;
       let failed = 0;
       for (const p of people) {
         const present = plan.present?.has(normalEmail(p.email)) ?? false;
@@ -255,12 +277,12 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
         const [current] = await audienceForMembers([p.id], true, "newsletter");
         if (!current || normalEmail(current.email) !== normalEmail(p.email)) continue;
         const member = { email: current.email, firstName: current.first, lastName: current.last };
-        const res = present || plan.warning ? await upsertMember(audienceId, member, true) : await upsertMember(audienceId, member);
-        if (res.ok && !present && !plan.warning) await rememberAdded(audienceId, p.id, p.email);
+        const adding = !present && !plan.warning;
+        const res = adding ? await addContact(audienceId, p.id, member) : await upsertMember(audienceId, member, true);
         // An opt-out can arrive while the PUT is in flight. Undo a new addition
         // if Harbour now says the address must go, even when
         // the PUT reports failure: Mailchimp may have applied it.
-        if (!present && !plan.warning && await shouldArchiveAddress(normalEmail(p.email))) {
+        if (adding && await shouldArchiveAddress(normalEmail(p.email))) {
           if (!(await archiveOrRetry(audienceId, p.email))) failed += 1;
           continue;
         }
@@ -268,14 +290,20 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
           failed += 1;
           continue;
         }
+        // Archived, so not on the list (a PATCH answers this too).
+        if (res.status === "archived") {
+          leftArchived += 1;
+          continue;
+        }
+        if (adding && res.status !== "subscribed") continue;
         // Send each managed tag with an explicit active/inactive state.
         const mine = tagsByPerson.get(p.id) ?? new Set<string>();
         if (allTags.length) await setMemberTags(audienceId, p.email, allTags.map((t) => ({ name: t, active: mine.has(t) })));
         synced += 1;
       }
-      return { synced, failed, warning: plan.warning, refused: null };
+      return { synced, leftArchived, failed, warning: plan.warning, refused: null };
     });
-    const { synced, failed } = writes;
+    const { synced, leftArchived, failed } = writes;
 
     // Anyone Mailchimp holds who has said no in Harbour gets archived. Somebody
     // never asked about email stays as they are.
@@ -295,7 +323,7 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
     }
     if (writes.refused) {
       await recordExtensionSync(KEY, { ok: false, error: [writes.refused, unsent].filter(Boolean).join(" ") });
-      return { synced: 0, archived, failed: sweep.failed, skipped: true };
+      return { synced: 0, archived, leftArchived, failed: sweep.failed, skipped: true };
     }
 
     // A run where contacts failed is not a clean run: recording ok regardless
@@ -303,11 +331,11 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
     const errors = [failed > 0 ? `${failed} of ${people.length} contacts failed to sync — they'll be retried on the next run.` : "", unsent].filter(Boolean).join(" ");
     if (writes.warning) await reportAdditionPause(writes.warning, unsent);
     else await recordExtensionSync(KEY, errors ? { ok: false, error: errors } : { ok: true });
-    return { synced, archived, failed: failed + sweep.failed, skipped: false };
+    return { synced, archived, leftArchived, failed: failed + sweep.failed, skipped: false };
   } catch (e) {
     const error = e instanceof Error ? e.message : "Mailchimp sync failed";
     await recordExtensionSync(KEY, { ok: false, error });
-    return { synced: 0, archived: 0, failed: 0, skipped: false };
+    return { synced: 0, archived: 0, leftArchived: 0, failed: 0, skipped: false };
   }
 }
 
@@ -664,7 +692,7 @@ export async function syncMailchimpMember(memberId: string, opts: { confirmedLiv
         if (!plan.warning && !plan.present?.has(normalEmail(m.email))) {
           // Queued first, so the recheck below survives a restart.
           await queueArchiveCheck(m.email);
-          if ((await upsertMember(state.audienceId, member)).ok) await rememberAdded(state.audienceId, m.id, m.email);
+          await addContact(state.audienceId, m.id, member);
           // Whatever the PUT reports: Mailchimp may have applied it.
           if (await shouldArchiveAddress(normalEmail(m.email))) await archiveOrRetry(state.audienceId, m.email);
         } else if (!plan.present || plan.present.has(normalEmail(m.email))) await upsertMember(state.audienceId, member, true);

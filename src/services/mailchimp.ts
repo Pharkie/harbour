@@ -84,15 +84,19 @@ export type McMemberInput = {
  * applies when the contact is created and never touches an existing one, so
  * Mailchimp's own opt-outs survive every sync. Harbour-side opt-outs are handled by
  * archiving (see `archiveMember`), not by pushing a status.
+ *
+ * `status` is what Mailchimp says the contact is now, and `ok` alone does not
+ * mean they are on the list: both calls answer 200 for an archived contact and
+ * leave it archived. Only "subscribed" is on the list.
  */
-export async function upsertMember(audienceId: string, m: McMemberInput, updateOnly = false): Promise<McOk> {
+export async function upsertMember(audienceId: string, m: McMemberInput, updateOnly = false): Promise<McOk & { status?: string }> {
   if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
   const merge_fields: Record<string, string> = {
     ...(m.firstName ? { FNAME: m.firstName.slice(0, 100) } : {}),
     ...(m.lastName ? { LNAME: m.lastName.slice(0, 100) } : {}),
     ...(m.merge ?? {}),
   };
-  const res = await api(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(m.email)}`, {
+  const res = await api<{ status?: string }>(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(m.email)}`, {
     method: updateOnly ? "PATCH" : "PUT",
     body: JSON.stringify({
       email_address: m.email.trim().toLowerCase(),
@@ -101,7 +105,22 @@ export async function upsertMember(audienceId: string, m: McMemberInput, updateO
     }),
   });
   if (!res.ok) return { ok: false, reason: res.status === 404 ? "not_found" : "error", detail: res.detail };
-  return { ok: true };
+  return { ok: true, status: res.data.status };
+}
+
+/**
+ * Bring an archived contact back, keeping its tags and merge fields. The one
+ * call that sends `status`, so it overrides whatever the contact was: who may
+ * ask for it is `mayReviveArchivedContact` (services/mailchimp-sync.ts).
+ */
+export async function reviveMember(audienceId: string, email: string): Promise<McOk & { status?: string }> {
+  if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
+  const res = await api<{ status?: string }>(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}`, {
+    method: "PUT",
+    body: JSON.stringify({ email_address: email.trim().toLowerCase(), status: "subscribed" }),
+  });
+  if (!res.ok) return { ok: false, reason: res.status === 404 ? "not_found" : "error", detail: res.detail };
+  return { ok: true, status: res.data.status };
 }
 
 /**

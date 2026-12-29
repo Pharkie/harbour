@@ -234,6 +234,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     function providerResponse(url: string, init: RequestInit): Response {
       if (!init.method && url.includes("/members?")) return Response.json({ members: [], total_items: 0 });
       if (!init.method && url.includes("/lists?")) return Response.json({ lists: [{ stats: { member_count: 0, unsubscribe_count: 0 } }], total_items: 1 });
+      if (init.method === "PUT" || init.method === "PATCH") return Response.json({ status: "subscribed" });
       return new Response(null, { status: 204 });
     }
     const requests = (method: string) => provider.mock.calls.filter(([, init]) => init.method === method).map(([url]) => url);
@@ -409,7 +410,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       await db.insert(schema.emailSuppressions).values({ email: "bounce@example.com", reason: "bounce" });
 
       const result = await sync.syncMailchimpAudience(selection);
-      expect(result).toEqual({ synced: selection.limit === 0 ? 0 : 1, archived: 0, failed: 0, skipped: false });
+      expect(result).toEqual({ synced: selection.limit === 0 ? 0 : 1, archived: 0, leftArchived: 0, failed: 0, skipped: false });
       expect(requests("DELETE")).toEqual([]);
     });
   });
@@ -422,7 +423,14 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     let held: string[];
     let heldAs = "subscribed";
     const provider = vi.fn(async (url: string, init: RequestInit): Promise<Response> => {
-      if (!init.method && url.includes("/members?")) return Response.json({ members: held.map((email_address) => ({ email_address, status: heldAs })), total_items: held.length });
+      // As the real one: archived contacts are left out of the listing, and a PUT
+      // or PATCH answers 200 with their status, unchanged.
+      const listed = heldAs === "archived" ? [] : held;
+      if (!init.method && url.includes("/members?")) return Response.json({ members: listed.map((email_address) => ({ email_address, status: heldAs })), total_items: listed.length });
+      if (init.method === "PUT" || init.method === "PATCH") {
+        const { subscriberHash } = await import("../../src/services/mailchimp.js");
+        return Response.json({ status: held.some((email) => url.endsWith(subscriberHash(email))) ? heldAs : "subscribed" });
+      }
       if (!init.method && url.includes("/lists?")) return Response.json({ lists: [{ stats: { member_count: 0, unsubscribe_count: 0 } }], total_items: 1 });
       if (!init.method) return Response.json({ name: "Test", stats: { member_count: held.length, unsubscribe_count: 0, cleaned_count: 0 } });
       return new Response(null, { status: 204 });
@@ -526,19 +534,21 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       expect(archived()).toBe(0);
     });
 
-    it("turning only Newsletter off archives at once, and turning it back on puts them back", async () => {
+    it("turning only Newsletter off archives at once, and turning it back on leaves them archived", async () => {
       held = [];
       const m = await record({ marketingOptIn: true });
       const prefs = await import("../../src/services/email-prefs.js");
       const actor = { id: m.id, role: "member" as const };
       await prefs.setOwnMarketing(actor, true, { announcements: true });
       expect(archived()).toBe(1);
+      held = [EMAIL];
+      heldAs = "archived";
       provider.mockClear();
       expect((await sync.syncMailchimpAudience()).synced).toBe(1); // the acting admin only
 
       provider.mockClear();
       await prefs.setOwnMarketing(actor, true, { newsletter: true, announcements: true });
-      expect((await sync.syncMailchimpAudience()).synced).toBe(2);
+      expect(await sync.syncMailchimpAudience()).toMatchObject({ synced: 1, leftArchived: 1, failed: 0 });
     });
   });
 
@@ -620,6 +630,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
         if (archiveFails) return new Response(null, { status: 503 });
         audience.set(email, "archived");
       }
+      if (init.method === "PUT" || init.method === "PATCH") return Response.json({ status: audience.get(email) });
       return new Response(null, { status: 204 });
     };
     const person = async (email: string) => {
@@ -808,7 +819,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       vi.resetModules();
       vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
       vi.stubEnv("HARBOUR_ENV", harbourEnv);
-      const upsertMember = vi.fn(async (_audienceId: string, _m: { email: string }) => ({ ok: true as const }));
+      const upsertMember = vi.fn(async (_audienceId: string, _m: { email: string }) => ({ ok: true as const, status: "subscribed" }));
       vi.doMock("../../src/services/mailchimp.js", async (importOriginal) => ({
         ...(await importOriginal<typeof import("../../src/services/mailchimp.js")>()),
         upsertMember,
@@ -841,7 +852,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       const { live, upsertMember } = await armedSync(harbourEnv);
 
       const res = await live.syncMailchimpAudience();
-      expect(res).toEqual({ synced: 0, archived: 0, failed: 0, skipped: true });
+      expect(res).toEqual({ synced: 0, archived: 0, leftArchived: 0, failed: 0, skipped: true });
       // And it says why, so the admin shows a refusal rather than a quiet success.
       expect((await ext.extensionStatus("mailchimp"))!.lastError).toMatch(/only production writes to the live Mailchimp audience/);
 

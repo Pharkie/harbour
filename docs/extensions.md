@@ -218,6 +218,13 @@ Use **`status_if_new`**, which applies only when the contact is created and neve
 touches an existing one. Harbour's own opt-outs are handled by *removing* people
 from the sync set (and archiving them), not by pushing a status.
 
+An archived contact is not brought back by `status_if_new`: the PUT answers 200
+with status `archived`, and the default member listing leaves archived contacts
+out. So only an answer of `subscribed` counts as on the list; the nightly job's
+summary line counts the rest of the consenting as "left archived".
+`mayReviveArchivedContact` (`services/mailchimp-sync.ts`) is the one place that
+may decide otherwise, and says no.
+
 ## One audience, saved views as tags
 
 The office picks an audience in Mailchimp's own UI by tag. Settled — don't
