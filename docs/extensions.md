@@ -223,10 +223,19 @@ with status `archived`, and the default member listing leaves archived contacts
 out. So only an answer of `subscribed` counts as on the list; the nightly job's
 summary line counts the rest of the consenting as "left archived".
 `mayReviveArchivedContact` (`services/mailchimp-sync.ts`) brings one back only
-for somebody who may be sent the newsletter now, and either Harbour archived that
-address itself while it was subscribed, or their own yes is later than the
-contact's `last_changed`. Otherwise it stays archived and the office gets one
-note on the person's record.
+for somebody who may be sent the newsletter now, and either:
+
+- Harbour archived that address itself while it was subscribed, and staff have
+  not opted them in since; or
+- their own yes (`members.newsletter_opt_in_at`: they turned the newsletter on,
+  or confirmed the public form) is later than the contact's `last_changed` and
+  than Harbour's own last archive of it, and the address is proved theirs or was
+  on their record when they said it. A form saved with its boxes as drawn is no
+  yes.
+
+Never after a spam complaint. Otherwise, and where Mailchimp refuses to take the
+contact back, it stays archived and the office gets one note on the person's
+record. An archived contact is never written to.
 
 ## One audience, saved views as tags
 

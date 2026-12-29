@@ -149,10 +149,14 @@ export const mailchimpFormerAddresses = pgTable(
     archivedFrom: text("archived_from"),
     firstFailedAt: timestamp("first_failed_at", { withTimezone: true }),
     theirs: boolean("theirs").notNull().default(false),
-    /** Harbour archived this person's then-current address while it was
-     *  subscribed, in `audienceId`. Cleared once it is on the list again, or
-     *  the address changes. */
+    /** When Harbour last archived this address in `audienceId`. Never cleared:
+     *  a later yes must be later than it. */
     harbourArchivedAt: timestamp("harbour_archived_at", { withTimezone: true }),
+    /** It was subscribed then, so current consent brings it back. False once it
+     *  is on the list again, the address changes, or staff opt them in. */
+    harbourArchivedSubscribed: boolean("harbour_archived_subscribed").notNull().default(false),
+    /** Archived after a spam complaint: the sync never brings it back. */
+    complained: boolean("complained").notNull().default(false),
     /** The note saying the address was left archived despite their yes. */
     leftOffNoteId: uuid("left_off_note_id"),
   },

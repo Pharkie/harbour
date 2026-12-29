@@ -119,7 +119,10 @@ export async function reviveMember(audienceId: string, email: string): Promise<M
     method: "PUT",
     body: JSON.stringify({ email_address: email.trim().toLowerCase(), status: "subscribed" }),
   });
-  if (!res.ok) return { ok: false, reason: res.status === 404 ? "not_found" : "error", detail: res.detail };
+  // A contact Mailchimp will not take back (compliance state above all) stays
+  // archived: trying again changes nothing. A bad key or a rate limit is a failure.
+  if (!res.ok && res.status >= 400 && res.status < 500 && ![401, 403, 408, 429].includes(res.status)) return { ok: true, status: "archived" };
+  if (!res.ok) return { ok: false, reason: "error", detail: res.detail };
   return { ok: true, status: res.data.status };
 }
 
@@ -238,15 +241,15 @@ export async function campaignRecipients(campaignId: string): Promise<McResult<{
  * `fields` keeps the payload to just the addresses; on a 1,400-contact audience the
  * full member objects would be megabytes.
  */
-export async function listAudienceEmails(audienceId: string): Promise<McResult<{ contacts: { email: string; status: string }[]; total: number }>> {
+export async function listAudienceEmails(audienceId: string, only?: "archived"): Promise<McResult<{ contacts: { email: string; status: string; lastChanged?: string }[]; total: number }>> {
   if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
-  const contacts: { email: string; status: string }[] = [];
+  const contacts: { email: string; status: string; lastChanged?: string }[] = [];
   let total = 0;
   const pageSize = 1000;
   for (let offset = 0; offset < 50_000; offset += pageSize) {
-    type M = { email_address?: string; status?: string };
+    type M = { email_address?: string; status?: string; last_changed?: string };
     const res = await api<{ members?: M[]; total_items?: number }>(
-      `/lists/${encodeURIComponent(audienceId)}/members?fields=members.email_address,members.status,total_items&count=${pageSize}&offset=${offset}`,
+      `/lists/${encodeURIComponent(audienceId)}/members?fields=members.email_address,members.status,members.last_changed,total_items&count=${pageSize}&offset=${offset}${only ? `&status=${only}` : ""}`,
     );
     if (!res.ok) return { ok: false, reason: res.status === 404 ? "not_found" : "error", detail: res.detail };
     if (!Array.isArray(res.data?.members) || !validCount(res.data.total_items) || (offset > 0 && res.data.total_items !== total)) {
@@ -254,7 +257,7 @@ export async function listAudienceEmails(audienceId: string): Promise<McResult<{
     }
     total = res.data.total_items;
     const page = res.data.members
-      .map((m) => ({ email: typeof m?.email_address === "string" ? m.email_address.trim().toLowerCase() : "", status: m?.status ?? "unknown" }))
+      .map((m) => ({ email: typeof m?.email_address === "string" ? m.email_address.trim().toLowerCase() : "", status: m?.status ?? "unknown", lastChanged: m?.last_changed }))
       .filter((c) => c.email);
     contacts.push(...page);
     if (page.length < pageSize) break;

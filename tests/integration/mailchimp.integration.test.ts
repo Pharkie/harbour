@@ -425,7 +425,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     const provider = vi.fn(async (url: string, init: RequestInit): Promise<Response> => {
       // As the real one: archived contacts are left out of the listing, and a PUT
       // or PATCH answers 200 with their status, unchanged.
-      const listed = heldAs === "archived" ? [] : held;
+      const listed = url.includes("status=archived") === (heldAs === "archived") ? held : [];
       if (!init.method && url.includes("/members?")) return Response.json({ members: listed.map((email_address) => ({ email_address, status: heldAs })), total_items: listed.length });
       if (init.method === "PUT" || init.method === "PATCH") {
         if ((JSON.parse(String(init.body)) as { status?: string }).status) return Response.json({ status: (heldAs = "subscribed") });

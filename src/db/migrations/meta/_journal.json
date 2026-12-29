@@ -155,6 +155,13 @@
       "when": 1798574816305,
       "tag": "20261229T200656_mailchimp_archive_record",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798576182808,
+      "tag": "20261229T202942_mailchimp_archive_floor",
+      "breakpoints": true
     }
   ]
 }
