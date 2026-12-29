@@ -43,3 +43,9 @@ export function outstandingRefund(c: { amountPennies: number; refundAmountPennie
   const figure = c.metadata?.refundOwed;
   return { owed: Math.min(typeof figure === "number" ? figure : state === "unconfirmed" ? 0 : left, left), claimed: claimPennies(c.metadata) };
 }
+
+/** A note that never recorded its figure: staff say how much it was, up to
+ *  what is left. */
+export function amountEditable(c: { metadata: Record<string, unknown> | null }, state: RefundState): boolean {
+  return state !== "unconfirmed" && typeof c.metadata?.refundOwed !== "number" && !claimPennies(c.metadata);
+}

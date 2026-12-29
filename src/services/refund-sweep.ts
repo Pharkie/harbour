@@ -5,7 +5,7 @@ import { db } from "../db/client.js";
 import { contributions, paymentDisputes } from "../db/schema/index.js";
 
 import { getStripe, isStripeConfigured } from "./stripe-client.js";
-import { everyRefund, releaseFailedRefund } from "./stripe-refunds.js";
+import { everyRefund, recordRefundAudit, releaseFailedRefund } from "./stripe-refunds.js";
 import { planSettlement } from "./stripe-settlement-plan.js";
 import { applySettlement, reconcileRefunds } from "./stripe-settlement.js";
 
@@ -36,7 +36,7 @@ const pendingOf = (r: Row) => (r.metadata?.refundPending ?? {}) as Record<string
 
 /** Settle what has waited on one payment. Returns how many claims Stripe never
  *  received were released. */
-export async function settlePayment(paymentIntentId: string, now: Date): Promise<number> {
+export async function settlePayment(paymentIntentId: string, now: Date, byHand = false): Promise<number> {
   const refunds = await everyRefund(paymentIntentId, 10_000);
   const rows = await waitingRows(paymentIntentId);
   // Stripe's total counts a refund still pending. One Harbour does not hold as
@@ -47,14 +47,13 @@ export async function settlePayment(paymentIntentId: string, now: Date): Promise
   // Every failed or cancelled one, waiting or not: a part recorded as made that
   // failed since keeps its sibling from ever being confirmed. Those go first, so
   // nobody is told of money that is about to be taken back.
-  const gone = (f: Stripe.Refund) => f.status === "failed" || f.status === "canceled";
   const waited = (f: Stripe.Refund) => rows.some((r) => f.id in pendingOf(r) || claimsOf(r).some((claim) => carries(f, r, claim)));
   for (const f of [...refunds.filter(gone), ...refunds.filter((f) => !gone(f) && waited(f))]) {
     await applySettlement(planSettlement({ type: "refund.updated", data: { object: f } } as unknown as Stripe.Event));
   }
   // A total that covers a claim confirms it, as `charge.refunded` would (a
   // refund the office made in the Dashboard instead).
-  await reconcileRefunds(paymentIntentId, 0);
+  await reconcileRefunds(paymentIntentId, 0, byHand ? noticeDate(refunds, now) : undefined);
 
   let released = 0;
   for (const r of await waitingRows(paymentIntentId)) {
@@ -114,6 +113,18 @@ export async function sweepWaitingRefunds(now: Date = new Date()): Promise<{ ask
 /** How far back the wider read looks. Stripe says a refund can fail up to 30
  *  days after it was made (https://docs.stripe.com/refunds#failed-refunds). */
 const RECENT = 60 * 24 * HOUR;
+/** The oldest refund a payer is still written to about, when it is read rather
+ *  than heard. */
+const NEWS = 72 * HOUR;
+
+const gone = (f: Stripe.Refund) => f.status === "failed" || f.status === "canceled";
+
+/** The date to put on the payer's notice, or null for no notice. Which refunds
+ *  are the uncounted ones cannot be told, so all on the payment must be new. */
+function noticeDate(refunds: Stripe.Refund[], now: Date): Date | null {
+  const made = refunds.filter((f) => !gone(f)).map((f) => (f.created ? f.created * 1000 : now.getTime()));
+  return made.length && made.every((at) => now.getTime() - at <= NEWS) ? new Date(Math.max(...made)) : null;
+}
 
 /** Every refund made since `since`, whatever it is now. */
 async function refundsSince(since: Date): Promise<Stripe.Refund[]> {
@@ -127,13 +138,31 @@ async function refundsSince(since: Date): Promise<Stripe.Refund[]> {
   }
 }
 
+const rowsOf = (paymentIntentId: string) =>
+  db
+    .select({ id: contributions.id, memberId: contributions.memberId, type: contributions.type, amountPennies: contributions.amountPennies, carried: contributions.refundAmountPennies, stripeRefundId: contributions.stripeRefundId, metadata: contributions.metadata })
+    .from(contributions)
+    .where(eq(contributions.stripePaymentIntentId, paymentIntentId));
+
 /** What the rows of one payment count as returned through Stripe: all they
  *  carry, less what staff settled another way, less a lost chargeback. */
 async function countedPennies(paymentIntentId: string): Promise<number> {
-  const rows = await db.select({ carried: contributions.refundAmountPennies, metadata: contributions.metadata }).from(contributions).where(eq(contributions.stripePaymentIntentId, paymentIntentId));
+  const rows = await rowsOf(paymentIntentId);
   const lost = await db.select({ amount: paymentDisputes.amountPennies }).from(paymentDisputes).where(and(eq(paymentDisputes.paymentIntentId, paymentIntentId), eq(paymentDisputes.outcome, "lost")));
   return rows.reduce((a, r) => a + (r.carried ?? 0) - Number(r.metadata?.refundElsewhere ?? 0), 0) - lost.reduce((a, r) => a + r.amount, 0);
 }
+
+/** Contribution ids, never anything about a person: the count-only run prints them. */
+export type RecentRefunds = {
+  /** A counted refund that failed: owed again. */
+  failed: string[];
+  /** A refund made and never counted. */
+  made: string[];
+  /** Of `made`, those whose payer is written to. */
+  notified: string[];
+  /** A WordPress-era refund with no refund in Stripe to match: left as it is. */
+  left: string[];
+};
 
 /**
  * The wider nightly read, for a missed event on a payment with nothing waiting:
@@ -142,10 +171,13 @@ async function countedPennies(paymentIntentId: string): Promise<number> {
  *
  * A failed or cancelled refund is applied only where Harbour counts more than
  * Stripe holds, so one that was never counted (made and cancelled in Stripe)
- * raises nothing.
+ * raises nothing. On an imported payment it is applied only to a refund Harbour
+ * itself made or recorded: WordPress's were also typed in by hand.
+ *
+ * `countOnly` reads and writes nothing (scripts/ops/check-recent-refunds.ts).
  */
-export async function sweepRecentRefunds(now: Date = new Date()): Promise<{ failed: number; made: number }> {
-  const result = { failed: 0, made: 0 };
+export async function sweepRecentRefunds(now: Date = new Date(), { countOnly = false } = {}): Promise<RecentRefunds> {
+  const result: RecentRefunds = { failed: [], made: [], notified: [], left: [] };
   if (!isStripeConfigured()) return result;
   const recent = await refundsSince(new Date(now.getTime() - RECENT));
   const intents = [...new Set(recent.map((f) => (typeof f.payment_intent === "string" ? f.payment_intent : null)).filter((i): i is string => i !== null))];
@@ -159,16 +191,42 @@ export async function sweepRecentRefunds(now: Date = new Date()): Promise<{ fail
       const refunds = await everyRefund(intent, 10_000);
       // A refund still pending is in Stripe's total and has not moved.
       if (refunds.some((f) => f.status === "pending" || f.status === "requires_action")) continue;
-      const live = refunds.reduce((a, f) => a + (f.status === "failed" || f.status === "canceled" ? 0 : f.amount), 0);
-      for (const f of refunds.filter((x) => x.status === "failed" || x.status === "canceled")) {
-        if ((await countedPennies(intent)) <= live) break;
-        const done = await applySettlement(planSettlement({ type: "refund.updated", data: { object: f } } as unknown as Stripe.Event));
-        result.failed += done.changed ? 1 : 0;
+      const live = refunds.reduce((a, f) => a + (gone(f) ? 0 : f.amount), 0);
+      const rows = await rowsOf(intent);
+      const imported = rows.some((r) => r.metadata?.wpOrderId !== undefined);
+      const heard = (f: Stripe.Refund) => rows.some((r) => (r.metadata?.refundFailed as Record<string, string> | undefined)?.[f.id] !== undefined);
+      const counted = await countedPennies(intent);
+      if (counted > live) {
+        const taken = refunds.filter((f) => gone(f) && !heard(f));
+        const ourOwn = (f: Stripe.Refund) => !imported || f.metadata?.harbour_contribution !== undefined || rows.some((r) => r.stripeRefundId === f.id);
+        if (taken.some((f) => !ourOwn(f))) result.left.push(...rows.map((r) => r.id));
+        for (const f of taken.filter(ourOwn)) {
+          if (countOnly) {
+            result.failed.push(f.metadata?.harbour_contribution ?? rows[0]!.id);
+            continue;
+          }
+          if ((await countedPennies(intent)) <= live) break;
+          const done = await applySettlement(planSettlement({ type: "refund.updated", data: { object: f } } as unknown as Stripe.Event));
+          if (done.changed) result.failed.push(f.metadata?.harbour_contribution ?? rows[0]!.id);
+        }
       }
-      if (live > (await countedPennies(intent))) {
-        const before = await countedPennies(intent);
-        await reconcileRefunds(intent, 0);
-        if ((await countedPennies(intent)) > before) result.made += 1;
+      const before = await countedPennies(intent);
+      if (live <= before) continue;
+      const on = noticeDate(refunds, now);
+      if (countOnly) {
+        const ids = rows.filter((r) => r.amountPennies > (r.carried ?? 0)).map((r) => r.id);
+        const found = ids.length ? ids : rows.map((r) => r.id);
+        result.made.push(...found);
+        if (on) result.notified.push(...found);
+        continue;
+      }
+      await reconcileRefunds(intent, 0, on);
+      for (const r of await rowsOf(intent)) {
+        const added = (r.carried ?? 0) - (rows.find((x) => x.id === r.id)?.carried ?? 0);
+        if (added <= 0) continue;
+        result.made.push(r.id);
+        if (on) result.notified.push(r.id);
+        await recordRefundAudit(r, added, null, { note: on ? "Found by the nightly check" : "Found by the nightly check. No email sent" });
       }
     } catch (e) {
       console.warn(`[refunds] could not check ${intent}: ${e instanceof Error ? e.message : String(e)}`);

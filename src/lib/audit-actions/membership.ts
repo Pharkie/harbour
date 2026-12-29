@@ -119,6 +119,7 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
   // A refund Stripe did not make, and one staff settled by hand
   // (services/refund-settle.ts), which moves no money.
   "payment.refund_failed",
+  "payment.refund_excess",
   "payment.refund_settled",
   /** A signed Stripe payment that charged something other than what the row it
    *  names was owed (or a tier's price), refused and left unsettled for the
@@ -207,6 +208,7 @@ export const MEMBERSHIP_AUDIT_LABELS: Record<MembershipAuditAction, string> = {
   "payment.held_refund_requested": "Requested a refund for a held payment",
   "payment.refunded": "Payment refunded",
   "payment.refund_failed": "Refund not made",
+  "payment.refund_excess": "Stripe refunded more than was left",
   "payment.refund_settled": "Marked a refund as settled",
   "payment.amount_mismatch": "Stripe payment did not match what was owed, not settled: needs review",
   "gift_aid.claim_filed": "Recorded a Gift Aid claim as filed",
@@ -243,6 +245,7 @@ export const MEMBERSHIP_AUDIT_KIND: Record<MembershipAuditAction, AuditKind> = {
   "payment.held_refund_requested": "payments",
   "payment.refunded": "payments",
   "payment.refund_failed": "payments",
+  "payment.refund_excess": "payments",
   "payment.refund_settled": "payments",
   "payment.amount_mismatch": "payments",
   "gift_aid.claim_filed": "payments",

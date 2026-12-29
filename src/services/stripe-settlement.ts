@@ -1203,7 +1203,9 @@ async function applyPaymentActionRequired(s: Extract<Settlement, { kind: "paymen
 
 type ReturnedMoney = Extract<Settlement, { kind: "record_refund" | "record_dispute" }>;
 
-async function applyMoneyReturned(s: ReturnedMoney): Promise<Applied> {
+/** `noticeOn` dates the payer's notice, for a refund read after the day; null
+ *  sends none. */
+async function applyMoneyReturned(s: ReturnedMoney, noticeOn?: Date | null): Promise<Applied> {
   if (s.kind === "record_dispute") {
     // Persist first, even if the Checkout or invoice delivery has not yet
     // linked this payment. The second arrival can then reconcile the pair.
@@ -1218,10 +1220,11 @@ async function applyMoneyReturned(s: ReturnedMoney): Promise<Applied> {
     if (s.outcome !== "lost") return { applied: s.kind, changed: saved.length };
   }
   const result = await db.transaction((tx) => allocateReturn(tx, s));
-  const { changed, refundedNow, refundedRows, harbourOwn, failures, unanswered, confirmed } = result;
+  const { changed, refundedNow, refundedRows, harbourOwn, failures, unanswered, confirmed, excess } = result;
   // A refund Stripe never answered for, now known to have gone: the trail
   // says so, as for one it answered.
   for (const c of confirmed) await recordRefundAudit(c.row, c.pennies, s.kind === "record_refund" ? s.refundId : null, { note: "Confirmed by Stripe" });
+  if (excess) await recordRefundAudit(excess.row, excess.pennies, s.kind === "record_refund" ? s.refundId : null, {}, "payment.refund_excess");
   // A chargeback is not a refund issued by staff. No refund email or second payment.
   if (s.kind === "record_dispute") return { applied: s.kind, changed };
   // 🛑 THE PAYER HEARS ABOUT A DASHBOARD REFUND, AND ONLY A DASHBOARD ONE.
@@ -1237,12 +1240,12 @@ async function applyMoneyReturned(s: ReturnedMoney): Promise<Applied> {
   // And whoever was told their refund was not confirmed is told it went.
   const dashboard = harbourOwn ? 0 : refundedNow;
   const tell = dashboard + unanswered.pennies;
-  if (changed > 0 && tell > 0) {
+  if (changed > 0 && tell > 0 && noticeOn !== null) {
     try {
       const { payerOf, sendRefundNotice } = await import("./payment-emails.js");
       const rows = [...unanswered.rows, ...(dashboard > 0 ? refundedRows : [])];
       const payer = await payerOf(rows);
-      if (payer) await sendRefundNotice({ memberId: payer, refundedPennies: tell, contributionIds: rows, ref: s.refundId ?? `${s.paymentIntentId}:${s.refundedPennies}${failures ? `:${failures}` : ""}` });
+      if (payer) await sendRefundNotice({ memberId: payer, refundedPennies: tell, contributionIds: rows, ref: s.refundId ?? `${s.paymentIntentId}:${s.refundedPennies}${failures ? `:${failures}` : ""}`, on: noticeOn?.toISOString() });
     } catch {
       // The ledger is right; the notice is best-effort, like every send here.
     }
@@ -1268,7 +1271,7 @@ export class RefundReadFailed extends Error {
  * already landed: what a row carries is already accounted for). A short
  * timeout and one retry; a failure throws `RefundReadFailed`.
  */
-export async function reconcileRefunds(paymentIntentId: string, changed: number) {
+export async function reconcileRefunds(paymentIntentId: string, changed: number, noticeOn?: Date | null) {
   if (!isStripeConfigured()) return;
   let charge: unknown;
   try {
@@ -1283,7 +1286,7 @@ export async function reconcileRefunds(paymentIntentId: string, changed: number)
   }
   const refundedPennies = (charge as { amount_refunded?: number }).amount_refunded;
   if (!refundedPennies || refundedPennies <= 0) return;
-  await applyMoneyReturned({ kind: "record_refund", paymentIntentId, refundedPennies, refundId: null });
+  await applyMoneyReturned({ kind: "record_refund", paymentIntentId, refundedPennies, refundId: null }, noticeOn);
 }
 
 /** `reconcileRefunds` for a membership invoice's recorded payment. */
@@ -1303,7 +1306,7 @@ async function reconcileLosses(paymentIntentId: string) {
 }
 
 async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], s: ReturnedMoney) {
-  const empty = { changed: 0, refundedNow: 0, refundedRows: [] as string[], harbourOwn: false, failures: 0, unanswered: { pennies: 0, rows: [] as string[] }, confirmed: [] as Confirmed[] };
+  const empty = { changed: 0, refundedNow: 0, refundedRows: [] as string[], harbourOwn: false, failures: 0, unanswered: { pennies: 0, rows: [] as string[] }, confirmed: [] as Confirmed[], excess: null as Confirmed | null };
   // Refunds issued outside Harbour (the Stripe dashboard). Stripe sends the
   // running TOTAL refunded on the charge.
   //
@@ -1371,7 +1374,10 @@ async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0
   const failures = sharing.reduce((a, r) => a + Object.keys((r.metadata?.refundFailed as object | undefined) ?? {}).length, 0);
   const pool = sharing.filter((r) => room(r) > 0);
   const poolRoom = pool.reduce((a, r) => a + room(r), 0);
-  if (!pool.length || poolRoom <= 0 || unattributed <= 0) return { ...empty, ...finished, failures };
+  // 🛑 MORE GONE THROUGH STRIPE THAN THE ROWS HAVE ROOM FOR IS NEVER SILENT:
+  // most likely it was also returned another way (refund-settle.ts).
+  const excess = s.kind === "record_refund" ? await noteExcess(tx, sharing, unattributed - Math.max(0, poolRoom)) : null;
+  if (!pool.length || poolRoom <= 0 || unattributed <= 0) return { ...empty, ...finished, failures, excess };
   const spread = Math.min(unattributed, poolRoom);
 
   // PRO-RATA: a charge-level refund says how much went back, never which of
@@ -1413,7 +1419,23 @@ async function allocateReturn(tx: Parameters<Parameters<typeof db.transaction>[0
     refundedRows.push(r.id);
   }
 
-  return { changed, refundedNow, refundedRows, failures, harbourOwn: pool.some((r) => r.refundedAt != null), unanswered: finished.unanswered, confirmed: finished.confirmed };
+  return { changed, refundedNow, refundedRows, failures, harbourOwn: pool.some((r) => r.refundedAt != null), unanswered: finished.unanswered, confirmed: finished.confirmed, excess };
+}
+
+/** `metadata.refundExcess`, on the row settled by hand, else the first. Said
+ *  once for each figure. */
+async function noteExcess(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  rows: (Confirmed["row"] & { metadata: Record<string, unknown> | null })[],
+  pennies: number,
+): Promise<Confirmed | null> {
+  const row = rows.find((r) => r.metadata?.refundSettledByHand !== undefined) ?? rows[0]!;
+  if (pennies <= 0 || Number(row.metadata?.refundExcess ?? 0) === pennies) return null;
+  await tx
+    .update(contributions)
+    .set({ metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || jsonb_build_object('refundExcess', ${pennies}::int)` })
+    .where(eq(contributions.id, row.id));
+  return { row, pennies };
 }
 
 /** The "refund owed" columns once a refund made outside Harbour took `add` off a row. */

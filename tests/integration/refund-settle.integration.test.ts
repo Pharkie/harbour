@@ -6,12 +6,16 @@ import { getTestDb, grantRoles, resetDb, testDbAvailable } from "./helpers.js";
 // A refund note staff settle by hand, and the wider nightly read for a missed
 // event. Only Stripe and SES are faked.
 
+const sent: string[] = [];
 vi.mock("../../src/services/email.js", async (importActual) => ({
   ...(await importActual<typeof import("../../src/services/email.js")>()),
-  sendEmail: async () => ({ ok: true, id: "ses_1" }),
+  sendEmail: async (m: { text?: string }) => {
+    sent.push(m.text ?? "");
+    return { ok: true, id: "ses_1" };
+  },
 }));
 
-type Fake = { id: string; amount: number; status: string; payment_intent: string; currency: string; metadata: Record<string, string> };
+type Fake = { id: string; amount: number; status: string; payment_intent: string; currency: string; metadata: Record<string, string>; created?: number };
 /** The refunds Stripe holds. Every method here only reads. */
 let listed: Fake[] = [];
 vi.mock("../../src/services/stripe-client.js", async (importActual) => ({
@@ -33,6 +37,7 @@ describe.skipIf(!hasDb)("a refund settled by hand, and the wider read (integrati
   let db: Awaited<ReturnType<typeof getTestDb>>;
   let schema: typeof import("../../src/db/schema/index.js");
   let settle: typeof import("../../src/services/refund-settle.js").markRefundSettled;
+  let change: typeof import("../../src/services/refund-settle.js").changeRefundSettled;
   let sweep: typeof import("../../src/services/refund-sweep.js").sweepRecentRefunds;
   let stripe: typeof import("../../src/services/stripe.js");
   let giftAid: typeof import("../../src/services/gift-aid.js");
@@ -41,7 +46,13 @@ describe.skipIf(!hasDb)("a refund settled by hand, and the wider read (integrati
   beforeAll(async () => {
     db = await getTestDb();
     schema = await import("../../src/db/schema/index.js");
-    settle = (await import("../../src/services/refund-settle.js")).markRefundSettled;
+    const svc = await import("../../src/services/refund-settle.js");
+    change = svc.changeRefundSettled;
+    // As the dialog does: it sends back the figure it showed.
+    settle = async (actor, id, input) => {
+      const shown = (await (await import("../../src/services/donations.js")).getContribution(treasurer, id))?.refundOutstandingPennies;
+      return svc.markRefundSettled(actor, id, { pennies: shown, ...input });
+    };
     sweep = (await import("../../src/services/refund-sweep.js")).sweepRecentRefunds;
     stripe = await import("../../src/services/stripe.js");
     giftAid = await import("../../src/services/gift-aid.js");
@@ -50,6 +61,7 @@ describe.skipIf(!hasDb)("a refund settled by hand, and the wider read (integrati
   beforeEach(async () => {
     await resetDb();
     listed = [];
+    sent.length = 0;
     const [t] = await db.insert(schema.members).values({ email: "tobias.grant@example.org", firstName: "Tobias", lastName: "Grant" }).returning({ id: schema.members.id });
     await grantRoles(t!.id, ["treasurer"]);
     treasurer = { id: t!.id, role: "treasurer", roles: ["treasurer"] };
@@ -140,5 +152,91 @@ describe.skipIf(!hasDb)("a refund settled by hand, and the wider read (integrati
     await stripe.applySettlement(event);
     await stripe.applySettlement(event);
     expect((await actions()).filter((a) => a === "payment.refunded")).toHaveLength(1);
+  });
+
+  const DAY = 86400_000;
+  const aged = (days: number, f: Fake): Fake => ({ ...f, created: Math.floor((Date.now() - days * DAY) / 1000) });
+  const payer = async () => (await db.insert(schema.members).values({ email: "mary.hart@example.org", firstName: "Mary", lastName: "Hart" }).returning({ id: schema.members.id }))[0]!.id;
+  const UNCONFIRMED = "Refund unconfirmed: Stripe did not answer. Check this payment in Stripe.";
+
+  it("the wider read: an old refund never heard of is recorded and in Activity, with no email", async () => {
+    const id = await paid({ memberId: await payer(), type: "event_ticket" });
+    listed = [aged(50, refund("succeeded"))];
+    expect(await sweep(new Date(), { countOnly: true })).toMatchObject({ made: [id], notified: [] });
+    expect((await row(id)).refundAmountPennies).toBeNull();
+    expect(await sweep()).toMatchObject({ made: [id], notified: [] });
+    expect(await row(id)).toMatchObject({ status: "refunded", refundAmountPennies: 9000 });
+    expect(await actions()).toContain("payment.refunded");
+    expect(sent).toHaveLength(0);
+  });
+
+  it("the wider read: a new one is emailed with the refund's own date", async () => {
+    await paid({ memberId: await payer(), type: "event_ticket" });
+    const made = aged(2, refund("succeeded"));
+    listed = [made];
+    await sweep();
+    const { longDate } = await import("../../src/lib/format.js");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain(longDate(new Date(made.created! * 1000)));
+  });
+
+  it("the wider read leaves a refund typed into WordPress alone", async () => {
+    const id = await paid({ type: "event_ticket", status: "refunded", refundAmountPennies: 9000, refundedAt: new Date(), metadata: { wpOrderId: "1", wpItemId: "2" } });
+    listed = [refund("failed")];
+    expect(await sweep()).toMatchObject({ failed: [], left: [id] });
+    expect(await row(id)).toMatchObject({ status: "refunded", refundAmountPennies: 9000, refundNote: null });
+  });
+
+  it("a wrong choice is changed, with both in Activity, until the gift is in a filed claim", async () => {
+    const id = await paid({ refundNote: owedNote, metadata: { refundOwed: 9000 } });
+    await declare(id);
+    await settle(treasurer, id, { outcome: "not_due", reason: "Oops" });
+    expect(await unclaimed()).toBe(9000);
+    await change(treasurer, id, { outcome: "refunded", reason: "Bank transfer" });
+    expect(await row(id)).toMatchObject({ status: "refunded", refundAmountPennies: 9000, metadata: { refundElsewhere: 9000, refundSettledByHand: { outcome: "refunded" } } });
+    expect(await unclaimed()).toBe(0);
+    await change(treasurer, id, { outcome: "not_due", reason: "No" });
+    expect(await row(id)).toMatchObject({ status: "succeeded", refundAmountPennies: null, refundedAt: null });
+    const last = (await db.select().from(schema.auditLog)).map((a) => a.detail as { was?: string }).filter((d) => d.was);
+    expect(last).toHaveLength(2);
+    const [claim] = await db.insert(schema.giftAidClaims).values({ filedOn: "2026-01-01", coversUpTo: "2026-01-01", donationCount: 1, amountPennies: 9000 }).returning();
+    await db.update(schema.giftAidDeclarations).set({ claimId: claim!.id }).where(eq(schema.giftAidDeclarations.contributionId, id));
+    await expect(change(treasurer, id, { outcome: "refunded", reason: "Bank" })).rejects.toThrow("filed Gift Aid claim");
+  });
+
+  it("a figure that has moved since the dialog opened is refused and the new one given", async () => {
+    const id = await paid({ refundNote: owedNote, metadata: { refundOwed: 3000 } });
+    await expect(settle(treasurer, id, { outcome: "refunded", reason: "x", pennies: 9000 })).rejects.toThrow("The amount is now £30");
+    expect((await row(id)).refundNote).toBe(owedNote);
+  });
+
+  it("a note with no figure takes the amount staff give, never more than is left", async () => {
+    const id = await paid({ type: "event_ticket", refundNote: "Refund owed — Stripe was not configured when this was cancelled." });
+    await expect(settle(treasurer, id, { outcome: "refunded", reason: "Cash", amount: 9001 })).rejects.toThrow("Enter an amount");
+    await settle(treasurer, id, { outcome: "refunded", reason: "Cash for one place", amount: 4500 });
+    expect(await row(id)).toMatchObject({ status: "succeeded", refundAmountPennies: 4500, refundNote: null });
+  });
+
+  it("Stripe's refund landing on money already settled another way is said, once", async () => {
+    const id = await paid({ type: "event_ticket", refundAmountPennies: 9000, refundedAt: new Date(), refundNote: UNCONFIRMED, metadata: { refundUnconfirmed: { "0": 9000 }, refundUnanswered: 9000, refundClaimedAt: { "0": new Date(Date.now() - DAY).toISOString() } } });
+    await settle(treasurer, id, { outcome: "refunded", reason: "Bank transfer" });
+    listed = [refund("succeeded")];
+    const event = { kind: "record_refund" as const, paymentIntentId: "pi_1", refundedPennies: 9000, refundId: "re_1" };
+    await stripe.applySettlement(event);
+    await stripe.applySettlement(event);
+    expect((await row(id)).metadata).toMatchObject({ refundExcess: 9000 });
+    expect((await actions()).filter((a) => a === "payment.refund_excess")).toHaveLength(1);
+  });
+
+  it("a claim just made is waited for, even after Stripe did not answer", async () => {
+    const id = await paid({ refundAmountPennies: 9000, refundNote: UNCONFIRMED, metadata: { refundUnconfirmed: { "0": 9000 }, refundUnanswered: 9000, refundClaimedAt: { "0": new Date().toISOString() } } });
+    await expect(settle(treasurer, id, { outcome: "not_due", reason: "x" })).rejects.toThrow("still processing");
+  });
+
+  it("the second of two settling at once is told who did", async () => {
+    const id = await paid({ refundNote: owedNote, metadata: { refundOwed: 9000 } });
+    const res = await Promise.allSettled([settle(treasurer, id, { outcome: "refunded", reason: "A" }), settle(treasurer, id, { outcome: "not_due", reason: "B" })]);
+    expect(res.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(String((res.find((r) => r.status === "rejected") as PromiseRejectedResult).reason)).toContain("Already settled by Tobias Grant");
   });
 });

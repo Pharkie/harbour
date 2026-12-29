@@ -71,7 +71,7 @@ export type PaymentEmailRetry =
   | { fn: "booking"; ticketContributionId: string; donationContributionId: string | null }
   | { fn: "donation"; contributionId: string }
   | { fn: "purchase"; contributionId: string }
-  | { fn: "refund"; memberId: string; refundedPennies: number; contributionIds: string[]; ref: string }
+  | { fn: "refund"; memberId: string; refundedPennies: number; contributionIds: string[]; ref: string; on?: string }
   | { fn: "welcome"; memberId: string }
   | { fn: "renewal-receipt"; subscriptionId: string; invoiceId: string | null; periodEnd: string | null; amountPaidPennies: number | null }
   | { fn: "confirm-renewal"; memberId: string; invoiceId: string | null };
@@ -166,7 +166,7 @@ async function resend(retry: PaymentEmailRetry): Promise<Outcome> {
       return "sent";
     }
     case "refund":
-      return sendRefundNotice({ memberId: retry.memberId, refundedPennies: retry.refundedPennies, contributionIds: retry.contributionIds, ref: retry.ref });
+      return sendRefundNotice({ memberId: retry.memberId, refundedPennies: retry.refundedPennies, contributionIds: retry.contributionIds, ref: retry.ref, on: retry.on });
   }
 }
 
@@ -518,7 +518,7 @@ export async function sendSettlementEmails(contributionIds: string[]): Promise<v
  * cancellation email that goes with them already says what happened to the
  * money, and `record_refund` recognises them by the `refunded_at` claim.
  */
-export async function sendRefundNotice(args: { memberId: string; refundedPennies: number; contributionIds: string[]; ref: string }): Promise<Outcome> {
+export async function sendRefundNotice(args: { memberId: string; refundedPennies: number; contributionIds: string[]; ref: string; on?: string }): Promise<Outcome> {
   const to = await recipient(args.memberId);
   if (!to || args.refundedPennies <= 0) return "not_sent";
   const ids = args.contributionIds.filter((id) => UUID_RE.test(id));
@@ -530,8 +530,8 @@ export async function sendRefundNotice(args: { memberId: string; refundedPennies
     to: to.email,
     key: "payment-refunded",
     kind: refundKind(args.ref),
-    vars: { first_name: to.firstName, amount: pounds(args.refundedPennies), item: items.length ? joinAnd(items) : "your payment", date: longDate(new Date()) },
-    retry: { fn: "refund", memberId: args.memberId, refundedPennies: args.refundedPennies, contributionIds: args.contributionIds, ref: args.ref },
+    vars: { first_name: to.firstName, amount: pounds(args.refundedPennies), item: items.length ? joinAnd(items) : "your payment", date: longDate(args.on ? new Date(args.on) : new Date()) },
+    retry: { fn: "refund", memberId: args.memberId, refundedPennies: args.refundedPennies, contributionIds: args.contributionIds, ref: args.ref, on: args.on },
   });
 }
 

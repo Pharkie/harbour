@@ -34,7 +34,7 @@ export const MEMBERSHIP_ACTIONS: Record<string, Record<string, Entry>> = {
     changeMembershipTier: "person.membership edit", turnOffAutoRenewalForMember: "person.membership edit", getStudentCheck: "self", answerStudentCheck: "self", applyStudentTierMove: "self" },
   // The transaction helper is internal to the already gated move and settlement.
   "pending-tier-move": { applyPendingTierMove: "none", applyPendingTierMoveInTransaction: "none", cancelPendingTierMove: "person.membership edit", applyPendingTierMoveNow: "person.membership edit" },
-  "refund-settle": { markRefundSettled: "money edit" },
+  "refund-settle": { markRefundSettled: "money edit", changeRefundSettled: "money edit" },
   "reflection": { getReflectionFile: "self" },
   "stripe-refunds": { refundContribution: "none", recordRefundAudit: "none" },
   "notification-roles": { notificationAccess: "staff" },

@@ -11,7 +11,7 @@ import { createContributionCheckout, isStripeConfigured } from "./stripe.js";
 import { donationFundLabel, MAX_DONATION_PENNIES, MIN_DONATION_PENNIES } from "../lib/donations.js";
 import { contributionLabel, moneyKindOf, type MoneyKind } from "../lib/contributions.js";
 import { nameOf } from "../lib/member-name.js";
-import { outstandingRefund, refundStateOf, type RefundSettled, type RefundState } from "../lib/refund-state.js";
+import { amountEditable, outstandingRefund, refundStateOf, type RefundSettled, type RefundState } from "../lib/refund-state.js";
 import { memberAtInstant } from "./membership-history.js";
 import type { DeclarantDetails } from "../lib/gift-aid.js";
 import type { DeclarationRecord } from "./gift-aid.js";
@@ -93,6 +93,10 @@ export type ContributionDetail = ContributionRow & {
   declaration: DeclarationRecord | null;
   /** What the refund note is about, in pennies; null with no note. */
   refundOutstandingPennies: number | null;
+  /** The note never recorded its figure, so staff may say it. */
+  refundAmountEditable: boolean;
+  /** What Stripe has refunded beyond what the payment had left, if anything. */
+  refundExcessPennies: number | null;
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -403,5 +407,5 @@ export async function getContribution(actor: Actor, id: string): Promise<Contrib
   const row = toRow(r);
   const due = row.refund && outstandingRefund(r, row.refund);
   const oldSiteEvent = r.type === "event_ticket" && !row.event ? (meta.wpEventTitle ?? null) : null;
-  return { ...row, stripePaymentIntentId: r.stripePaymentIntentId, message: meta.message ?? null, oldSiteEvent, declaration: declared, refundOutstandingPennies: due ? due.owed + due.claimed : null };
+  return { ...row, stripePaymentIntentId: r.stripePaymentIntentId, message: meta.message ?? null, oldSiteEvent, declaration: declared, refundOutstandingPennies: due ? due.owed + due.claimed : null, refundAmountEditable: !!row.refund && amountEditable(r, row.refund), refundExcessPennies: typeof r.metadata?.refundExcess === "number" ? r.metadata.refundExcess : null };
 }

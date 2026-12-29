@@ -1,27 +1,40 @@
 import { useId, useRef, useState } from "react";
 
-import { MAX_SETTLE_REASON, SETTLED_OUTCOME_LABEL, type SettledOutcome } from "../lib/refund-state";
+import { pounds } from "../lib/format";
+import { MAX_SETTLE_REASON, SETTLED_OUTCOME_LABEL, type RefundSettled, type SettledOutcome } from "../lib/refund-state";
 import { Dialog } from "./Dialog";
 import { inputCls, lbl } from "./field-styles";
 
 // Staff mark a refund note as dealt with (services/refund-settle.ts). No money
 // moves here.
 
-export function RefundSettle({ paymentId, amount, actorName, onDone }: { paymentId: string; amount: string; actorName?: string; onDone: () => void }) {
+// With `current`, it changes what was said rather than settling a note.
+
+export function RefundSettle({ paymentId, pennies, editable, current, actorName, onDone }: { paymentId: string; pennies: number; editable?: boolean; current?: RefundSettled; actorName?: string; onDone: () => void }) {
   const [open, setOpen] = useState(false);
   const [outcome, setOutcome] = useState<SettledOutcome | "">("");
   const [reason, setReason] = useState("");
+  const [typed, setTyped] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const openerRef = useRef<HTMLButtonElement>(null);
   const groupId = useId();
   const reasonId = useId();
+  const amountId = useId();
+  const shownAmount = typed ?? (pennies / 100).toFixed(2);
 
   const close = () => {
     setOpen(false);
     setOutcome("");
     setReason("");
+    setTyped(null);
     setError(null);
+  };
+
+  const show = () => {
+    setOutcome(current?.outcome ?? "");
+    setReason(current?.reason ?? "");
+    setOpen(true);
   };
 
   const submit = async () => {
@@ -31,14 +44,20 @@ export function RefundSettle({ paymentId, amount, actorName, onDone }: { payment
       const r = await fetch(`/api/donations/${paymentId}/settle`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ outcome, reason }),
+        body: JSON.stringify(current ? { change: true, outcome, reason } : { outcome, reason, pennies, ...(editable ? { amount: Math.round(Number(shownAmount) * 100) } : {}) }),
       });
       const d = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string };
       if (!r.ok || !d.ok) throw new Error(d.error ?? `HTTP ${r.status}`);
       close();
       onDone();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn’t mark it as settled.");
+      const message = e instanceof Error ? e.message : "Couldn’t mark it as settled.";
+      setError(message);
+      // Fetch the new figure; the dialog stays.
+      if (message.startsWith("The amount is now")) {
+        setTyped(null);
+        onDone();
+      }
     } finally {
       setBusy(false);
     }
@@ -46,21 +65,21 @@ export function RefundSettle({ paymentId, amount, actorName, onDone }: { payment
 
   return (
     <>
-      <button ref={openerRef} type="button" className="btn btn-ghost px-3 py-1.5 text-ui-xs" onClick={() => setOpen(true)}>
-        Mark as settled…
+      <button ref={openerRef} type="button" className="btn btn-ghost px-3 py-1.5 text-ui-xs" onClick={show}>
+        {current ? "Change…" : "Mark as settled…"}
       </button>
       <Dialog
         open={open}
         onClose={close}
         size="confirm"
-        title={`Mark the ${amount} refund as settled`}
+        title={current ? `Change the ${pounds(pennies)} refund` : editable ? "Mark the refund as settled" : `Mark the ${pounds(pennies)} refund as settled`}
         consequence="No money is moved."
         returnFocusRef={openerRef}
         auditLine={actorName ? `Recorded in Activity as ${actorName}` : "Recorded in Activity"}
         actions={
           <>
             <button type="button" className="btn btn-primary" disabled={busy || !outcome || !reason.trim()} onClick={() => void submit()}>
-              {busy ? "Saving…" : "Mark as settled"}
+              {busy ? "Saving…" : current ? "Save" : "Mark as settled"}
             </button>
             <button type="button" className="btn btn-ghost" onClick={close} disabled={busy}>
               Cancel
@@ -80,6 +99,14 @@ export function RefundSettle({ paymentId, amount, actorName, onDone }: { payment
               </label>
             ))}
           </div>
+          {editable && (
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor={amountId} className={lbl}>
+                Amount (£)
+              </label>
+              <input id={amountId} className={inputCls} type="number" inputMode="decimal" min="0.01" max={pennies / 100} step="0.01" value={shownAmount} onChange={(e) => setTyped(e.target.value)} />
+            </div>
+          )}
           <div className="flex flex-col gap-1.5">
             <label htmlFor={reasonId} className={lbl}>
               Reason

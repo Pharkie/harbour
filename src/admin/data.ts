@@ -289,6 +289,10 @@ export interface AdminContributionDetail extends AdminContribution {
   message: string | null;
   /** What the refund note is about, in pennies; null with no note. */
   refundOutstandingPennies: number | null;
+  /** The note never recorded its figure, so staff may say it. */
+  refundAmountEditable: boolean;
+  /** What Stripe has refunded beyond what the payment had left, if anything. */
+  refundExcessPennies: number | null;
   /** The Gift Aid declaration as declared (services/gift-aid.ts
    *  `declarationOn`): null without one, or for a role that does not read money. */
   declaration: {

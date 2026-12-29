@@ -119,15 +119,28 @@ export function PaymentDetail({ me }: { me: Me }) {
             <KV k="Refund settled" v={`${fullDate(new Date(d.settled.at))} · ${d.settled.by}`} />
             <KV k="The money" v={`${SETTLED_OUTCOME_LABEL[d.settled.outcome]} · ${pounds(d.settled.pennies)}`} />
             {d.settled.reason && <KV k="Reason" v={d.settled.reason} />}
+            {can(me.roles, "money", "edit") && (
+              <div className="mt-4">
+                <RefundSettle
+                  paymentId={d.id}
+                  pennies={d.settled.pennies}
+                  current={d.settled}
+                  actorName={me.name}
+                  onDone={() => setVersion((v) => v + 1)}
+                />
+              </div>
+            )}
           </>
         )}
+        {d.refundExcessPennies != null && <KV k="Also refunded in Stripe" v={pounds(d.refundExcessPennies)} />}
         {isGift && !d.declaration && <KV k="Gift Aid" v={d.giftAid ? "Declared" : "Not declared"} />}
         <KV k="Payment ref" v={d.stripePaymentIntentId ?? "—"} mono />
         {d.refund && can(me.roles, "money", "edit") && (
           <div className="mt-4">
             <RefundSettle
               paymentId={d.id}
-              amount={pounds(d.refundOutstandingPennies ?? 0)}
+              pennies={d.refundOutstandingPennies ?? 0}
+              editable={d.refundAmountEditable}
               actorName={me.name}
               onDone={() => setVersion((v) => v + 1)}
             />

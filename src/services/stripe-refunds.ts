@@ -97,7 +97,7 @@ export async function recordRefundAudit(
   amountPennies: number,
   refundId: string | null,
   opts: { note?: string; actor?: Actor },
-  action: "payment.refunded" | "payment.refund_failed" = "payment.refunded",
+  action: "payment.refunded" | "payment.refund_failed" | "payment.refund_excess" = "payment.refunded",
 ): Promise<void> {
   let subjectLabel: string | null = null;
   if (c.memberId) {
