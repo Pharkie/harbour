@@ -196,26 +196,31 @@ export async function sweepRecentRefunds(now: Date = new Date(), { countOnly = f
       const imported = rows.some((r) => r.metadata?.wpOrderId !== undefined);
       const heard = (f: Stripe.Refund) => rows.some((r) => (r.metadata?.refundFailed as Record<string, string> | undefined)?.[f.id] !== undefined);
       const counted = await countedPennies(intent);
+      /** What the failed ones take back, for the count-only run. */
+      let back = 0;
       if (counted > live) {
         const taken = refunds.filter((f) => gone(f) && !heard(f));
         const ourOwn = (f: Stripe.Refund) => !imported || f.metadata?.harbour_contribution !== undefined || rows.some((r) => r.stripeRefundId === f.id);
         if (taken.some((f) => !ourOwn(f))) result.left.push(...rows.map((r) => r.id));
         for (const f of taken.filter(ourOwn)) {
           if (countOnly) {
+            back += f.amount;
             result.failed.push(f.metadata?.harbour_contribution ?? rows[0]!.id);
             continue;
           }
           if ((await countedPennies(intent)) <= live) break;
-          const done = await applySettlement(planSettlement({ type: "refund.updated", data: { object: f } } as unknown as Stripe.Event));
-          if (done.changed) result.failed.push(f.metadata?.harbour_contribution ?? rows[0]!.id);
+          // Released only: what was never counted is read below, where the
+          // payer's notice is dated.
+          const event = planSettlement({ type: "refund.updated", data: { object: f } } as unknown as Stripe.Event);
+          if (event.kind === "record_refund_outcome" && (await releaseFailedRefund(event))) result.failed.push(f.metadata?.harbour_contribution ?? rows[0]!.id);
         }
       }
-      const before = await countedPennies(intent);
+      const before = countOnly ? Math.max(0, counted - back) : await countedPennies(intent);
       if (live <= before) continue;
       const on = noticeDate(refunds, now);
       if (countOnly) {
-        const ids = rows.filter((r) => r.amountPennies > (r.carried ?? 0)).map((r) => r.id);
-        const found = ids.length ? ids : rows.map((r) => r.id);
+        // No room is nothing to record (an imported order's fee, say).
+        const found = rows.filter((r) => back > 0 || r.amountPennies > (r.carried ?? 0)).map((r) => r.id);
         result.made.push(...found);
         if (on) result.notified.push(...found);
         continue;

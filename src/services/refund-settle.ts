@@ -108,7 +108,7 @@ export async function markRefundSettled(actor: Actor, id: string, input: Given &
     const { claimed } = due;
     let { owed } = due;
     if (input.pennies !== owed + claimed) throw new ServiceError("invalid", `The amount is now ${pounds(owed + claimed)}. Check it and try again.`);
-    if (input.amount !== undefined && amountEditable(row, state)) {
+    if (amountEditable(row, state)) {
       const amount = input.amount;
       if (typeof amount !== "number" || !Number.isInteger(amount) || amount < 1 || amount > owed) throw new ServiceError("invalid", `Enter an amount up to ${pounds(owed)}.`);
       owed = amount;
@@ -123,7 +123,7 @@ export async function markRefundSettled(actor: Actor, id: string, input: Given &
     if (outcome === "not_due" && claims.length) meta.refundReleased = Number(meta.refundReleased ?? 0) + 1;
     if (outcome === "refunded") meta.refundElsewhere = Number(meta.refundElsewhere ?? 0) + owed + claimed;
     const pennies = owed + claimed;
-    meta.refundSettledByHand = { at: now.toISOString(), by: actorLabel, outcome, reason, pennies } satisfies RefundSettled;
+    meta.refundSettledByHand = { at: now.toISOString(), by: actorLabel, outcome, reason, pennies, claimed: claims.length > 0 } satisfies RefundSettled;
     await tx
       .update(contributions)
       .set({
@@ -143,7 +143,8 @@ export async function markRefundSettled(actor: Actor, id: string, input: Given &
 
 /**
  * Put a wrong answer right: the other outcome, or another reason, for the same
- * pennies. Not once the gift is in a filed claim, whose figure it would change.
+ * pennies. A gift in a filed claim can only go to "refunded", which lists it as
+ * refunded after claiming.
  */
 export async function changeRefundSettled(actor: Actor, id: string, input: Given, now: Date = new Date()): Promise<void> {
   assertCan(actor, "money", "edit");
@@ -156,16 +157,22 @@ export async function changeRefundSettled(actor: Actor, id: string, input: Given
     const was = row && settledOf(row.metadata);
     if (!row || !was || refundStateOf(row.refundNote, row.status)) throw new ServiceError("invalid", "There is nothing settled to change on this payment.");
     if (was.outcome === outcome && was.reason === reason) return null;
-    const meta: Record<string, unknown> = { ...row.metadata, refundSettledByHand: { at: now.toISOString(), by: actorLabel, outcome, reason, pennies: was.pennies } satisfies RefundSettled };
+    const meta: Record<string, unknown> = { ...row.metadata, refundSettledByHand: { at: now.toISOString(), by: actorLabel, outcome, reason, pennies: was.pennies, claimed: was.claimed } satisfies RefundSettled };
     const money: Partial<typeof contributions.$inferInsert> = {};
     if (was.outcome !== outcome) {
       const [filed] = await tx.select({ claim: giftAidDeclarations.claimId }).from(giftAidDeclarations).where(eq(giftAidDeclarations.contributionId, id));
-      if (filed?.claim) throw new ServiceError("invalid", "This gift is in a filed Gift Aid claim, so it can’t be changed.");
+      if (filed?.claim && outcome === "not_due") throw new ServiceError("invalid", "This gift is in a filed Gift Aid claim, so it can’t be changed.");
       const sign = outcome === "refunded" ? 1 : -1;
-      const after = Math.max(0, (row.refundAmountPennies ?? 0) + sign * was.pennies);
+      // What Stripe refunded on top, found to have no room: that stays refunded.
+      const excess = Number(meta.refundExcess ?? 0);
+      const stripes = sign < 0 ? Math.min(was.pennies, excess) : 0;
+      const after = Math.max(0, (row.refundAmountPennies ?? 0) + sign * was.pennies + stripes);
       if (after > row.amountPennies) throw new ServiceError("invalid", `There isn’t ${pounds(was.pennies)} left on this payment.`);
       meta.refundElsewhere = Math.max(0, Number(meta.refundElsewhere ?? 0) + sign * was.pennies);
-      delete meta.refundExcess;
+      if (sign < 0 && excess > stripes) meta.refundExcess = excess - stripes;
+      else delete meta.refundExcess;
+      // As in settling: a released claim's key is never used again.
+      if (sign < 0 && was.claimed) meta.refundReleased = Number(meta.refundReleased ?? 0) + 1;
       const full = after >= row.amountPennies;
       money.status = full ? "refunded" : "succeeded";
       money.refundedAt = full ? (row.refundedAt ?? now) : null;

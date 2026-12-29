@@ -29,7 +29,7 @@ export const SETTLED_OUTCOME_LABEL: Record<SettledOutcome, string> = {
 export const MAX_SETTLE_REASON = 400;
 
 /** `metadata.refundSettledByHand`. `reason` goes when the payer is erased. */
-export type RefundSettled = { at: string; by: string; outcome: SettledOutcome; reason?: string; pennies: number };
+export type RefundSettled = { at: string; by: string; outcome: SettledOutcome; reason?: string; pennies: number; claimed?: boolean };
 
 const claimPennies = (metadata: Record<string, unknown> | null) => Object.values((metadata?.refundUnconfirmed ?? {}) as Record<string, number>).reduce((a, p) => a + p, 0);
 
