@@ -229,7 +229,7 @@ export async function notifyLapsed(lapsed: Candidate[]): Promise<LapseNoticeResu
     const outcome = await deliverReminder(d, { key: "membership-lapsed", vars: d.vars, ctaUrl: `${baseUrl()}${LAPSE_CTA_PATH}` });
     noteOutcome(run, outcome);
     if (outcome.ok) sent += 1;
-    else {
+    else if (!outcome.taken) {
       failed += 1;
       if (!outcome.refused) firstError ??= outcome.error;
     }

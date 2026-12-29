@@ -323,13 +323,17 @@ export function latestClaimableDay(now: Date = new Date()): string {
  *  A donation Session lives 24 hours, so the two can be a day apart. */
 const settledAt = sql`coalesce(${contributions.settledAt}, ${contributions.createdAt})`;
 
-/** Declared, settled, worth something, in no claim, and settled on or before `upTo`. */
+/** Declared, settled, worth something, in no claim, settled on or before
+ *  `upTo`, and with no refund still owed or unconfirmed (`refund_note`,
+ *  `refundUnconfirmed`): what it is worth is not known until that is settled. */
 function claimable(upTo: string) {
   const { endExclusive } = londonDayRange(upTo, upTo);
   return and(
     isNull(giftAidDeclarations.claimId),
     sql`not exists (select 1 from ${paymentDisputes} where ${paymentDisputes.paymentIntentId} = ${contributions.stripePaymentIntentId} and ${paymentDisputes.outcome} in ('open', 'awaiting_payment'))`,
     eq(contributions.status, "succeeded"),
+    isNull(contributions.refundNote),
+    sql`${contributions.metadata}->'refundUnconfirmed' is null`,
     sql`${settledAt} < ${endExclusive.toISOString()}::timestamptz`,
     sql`${netPennies} > 0`,
   );

@@ -7,6 +7,8 @@ import { type Actor } from "./authz.js";
 import { assertEventAccess, assertTicketAccess } from "./event-access.js";
 import { withoutTitle } from "../lib/member-name.js";
 import { eventDays } from "../lib/format.js";
+import { editableEmailDef } from "../lib/system-email-templates.js";
+import { guestWho, type MissedEmail, refusedByList, tellStaffMissed } from "./refused-email-notice.js";
 import { asRefundPolicy, refundOpen, seatShareOf } from "../lib/event-refund.js";
 
 // Cancelling a ticket, deleting and cancelling an event, and telling the people
@@ -155,7 +157,22 @@ async function cancelTicketRow(actor: Actor, ticketId: string, opts: { reason?: 
   const theirs = t.memberId != null && t.memberId === t.payerId;
   const refundFailed = refund?.ok === false && refund.reason === "error";
   const refundUnconfirmed = refund?.ok === false && refund.reason === "unconfirmed";
-  const notified = await notifyBookingCancelled(t.eventId, { memberId: t.memberId, name: t.attendeeName, email: t.attendeeEmail }, reason, refunded && theirs, theirs && refundUnconfirmed ? REFUND_UNCONFIRMED_LINE : opts.ownCancel && theirs && refundFailed ? REFUND_FAILED_LINE : undefined, !!opts.ownCancel);
+  const missed: Missed = { refused: [], unconfirmed: [] };
+  // An email that throws stops neither the freed place being offered nor this
+  // cancellation's answer.
+  let notified = false;
+  try {
+    notified = await notifyBookingCancelled(missed, ticketId, t.eventId, { memberId: t.memberId, name: t.attendeeName, email: t.attendeeEmail }, reason, refunded && theirs, theirs && refundUnconfirmed ? REFUND_UNCONFIRMED_LINE : opts.ownCancel && theirs && refundFailed ? REFUND_FAILED_LINE : undefined, !!opts.ownCancel);
+  } catch (e) {
+    console.error(`[events-cancel] ${ticketId}: the holder was not told (${e instanceof Error ? e.message : String(e)})`);
+    const once = `booking-cancelled:${ticketId}`;
+    // The subject was never read: the email's name on System emails instead.
+    const subject = editableEmailDef(opts.ownCancel ? "booking-cancelled-own" : "booking-cancelled")!.name;
+    if (t.memberId) missed.unconfirmed.push({ memberId: t.memberId, subject, once });
+    else if (t.attendeeEmail) missed.unconfirmed.push({ memberId: null, name: t.attendeeName ?? "", who: guestWho(t.attendeeEmail), subject, once });
+  }
+  await tellStaffMissed("refused", BOOKING_HEADLINES.refused, missed.refused);
+  await tellStaffMissed("unconfirmed", BOOKING_HEADLINES.unconfirmed, missed.unconfirmed);
   // The place is free again: the next person on the waiting list hears first.
   const { offerReturnedPlaces } = await import("./event-waiting-list.js");
   await offerReturnedPlaces(t.eventId, 1);
@@ -310,6 +327,7 @@ export async function cancelEvent(
   // closed, so nobody pays for a place at an event that is off.
   const { refundContribution, expireOpenCheckout } = await import("./stripe.js");
   let notified = 0;
+  const missed: Missed = { refused: [], unconfirmed: [] };
   let refunded = 0;
   let refundFailures = 0;
   let refundsUnconfirmed = 0;
@@ -341,12 +359,23 @@ export async function cancelEvent(
   const payers = holders.flatMap((h) => (h.payerId ? [{ memberId: h.payerId, name: null, email: null }] : []));
   const told = new Set<string>();
   for (const h of [...holders, ...payers]) {
-    const to = await bookingRecipient(h);
-    if (!to || told.has(to.email.toLowerCase())) continue;
-    told.add(to.email.toLowerCase());
-    const money = unconfirmedFor(to.id) ? REFUND_UNCONFIRMED_LINE : refundLine(refundedFor(to.id));
-    if (await notifyEventCancelled(ev, to, reason, money)) notified += 1;
+    // One person's error stops neither the others nor the audit entry.
+    try {
+      const to = await bookingRecipient(h);
+      if (!to || told.has(to.email.toLowerCase())) continue;
+      told.add(to.email.toLowerCase());
+      const money = unconfirmedFor(to.id) ? REFUND_UNCONFIRMED_LINE : refundLine(refundedFor(to.id));
+      if (await notifyEventCancelled(missed, { ...ev, id: eventId }, to, reason, money)) notified += 1;
+    } catch (e) {
+      console.error(`[events-cancel] ${eventId}: somebody was not told (${e instanceof Error ? e.message : String(e)})`);
+      const subject = `${editableEmailDef("event-cancelled")!.name}: ${ev.title}`;
+      if (h.memberId) missed.unconfirmed.push({ memberId: h.memberId, subject, once: `event-cancelled:${eventId}` });
+      else if (h.email) missed.unconfirmed.push({ memberId: null, name: h.name ?? "", who: guestWho(h.email), subject, once: `event-cancelled:${eventId}` });
+    }
   }
+  // One notice of each sort for the whole event, however many it names.
+  await tellStaffMissed("refused", { one: "An event cancellation email couldn’t be sent", many: "Event cancellation emails couldn’t be sent" }, missed.refused);
+  await tellStaffMissed("unconfirmed", { one: "An event cancellation email is not confirmed as sent", many: "Event cancellation emails are not confirmed as sent" }, missed.unconfirmed);
 
   // 🛑 The audit entry for the button that emails everyone booked, refunds
   // them and destroys the Zoom meeting. Written LAST, with the outcome in it:
@@ -366,7 +395,9 @@ export async function cancelEvent(
     subjectLabel: ev.title,
     // Key order is not kept: Postgres stores a jsonb object's keys sorted by
     // length then bytes, so the rail prints them in that order whatever we write.
-    detail: { booked: holders.length, notified, refunded, refundFailures, ...(refundsUnconfirmed ? { refundsUnconfirmed } : {}), reason, eventId },
+    // Ids, not names: an erasure scrubs no audit detail. A guest with no record
+    // is counted here and named in the office's notice.
+    detail: { booked: holders.length, notified, refunded, refundFailures, ...(refundsUnconfirmed ? { refundsUnconfirmed } : {}), ...notSent([...missed.refused, ...missed.unconfirmed]), reason, eventId },
   });
   return { ok: true, notified, refunded, refundFailures, refundsUnconfirmed };
 }
@@ -385,47 +416,69 @@ export const refundLine = (refunded: boolean): string =>
     ? "We’ve refunded your payment. It goes back to the card you paid with, and usually appears within 5 to 10 working days."
     : "If you paid for this, we’ll be in touch about a refund.";
 
+/** `name`: what the office is told, for somebody with no record. */
+type Recipient = { id: string | null; email: string; firstName: string; name: string };
+
+/** Who did not get, or may not have got, their email. */
+type Missed = { refused: MissedEmail[]; unconfirmed: MissedEmail[] };
+
+const notSent = (list: MissedEmail[]) => {
+  if (list.length === 0) return {};
+  const ids = list.flatMap((m) => (m.memberId ? [m.memberId] : []));
+  return { emailsNotSent: list.length, ...(ids.length ? { emailsNotSentTo: ids } : {}) };
+};
+
+const BOOKING_HEADLINES = {
+  refused: { one: "A booking email couldn’t be sent", many: "Booking emails couldn’t be sent" },
+  unconfirmed: { one: "A booking email is not confirmed as sent", many: "Booking emails are not confirmed as sent" },
+};
+
+/** Send one cancellation, once: one that did not go, or may not have, is named
+ *  to staff by the caller. */
+async function sendCancellation(missed: Missed, to: Recipient, key: "booking-cancelled" | "booking-cancelled-own" | "event-cancelled", vars: Record<string, string>, once: string): Promise<boolean> {
+  const { sendSystemEmail } = await import("./system-emails.js");
+  const { result, subject } = await sendSystemEmail(key, to.email, { vars });
+  const missedAs: MissedEmail = to.id ? { memberId: to.id, subject, once } : { memberId: null, name: to.name, who: guestWho(to.email), subject, once };
+  if (refusedByList(result)) missed.refused.push(missedAs);
+  else if (!result.ok && result.reason === "error") missed.unconfirmed.push(missedAs);
+  return result.ok;
+}
+
 /** Resolve a booking's recipient (name + email), preferring the linked person. */
-async function bookingRecipient(h: { memberId: string | null; name: string | null; email: string | null }): Promise<{ id: string | null; email: string; firstName: string } | null> {
+async function bookingRecipient(h: { memberId: string | null; name: string | null; email: string | null }): Promise<Recipient | null> {
   if (h.memberId) {
     const [m] = await db.select({ id: members.id, email: members.email, first: members.firstName }).from(members).where(and(eq(members.id, h.memberId), isNull(members.deletedAt))).limit(1);
-    if (m?.email) return { id: m.id, email: m.email, firstName: m.first };
+    if (m?.email) return { id: m.id, email: m.email, firstName: m.first, name: "" };
   }
-  if (h.email) return { id: null, email: h.email, firstName: withoutTitle(h.name ?? "").split(" ")[0] ?? "" };
+  if (h.email) return { id: null, email: h.email, firstName: withoutTitle(h.name ?? "").split(" ")[0] ?? "", name: h.name ?? "" };
   return null;
 }
 
 /** Tell one person their booking is off. Transactional — no marketing gate. */
-async function notifyBookingCancelled(eventId: string, holder: { memberId: string | null; name: string | null; email: string | null }, reason: string | null, refunded = false, refundOverride?: string, own = false): Promise<boolean> {
+async function notifyBookingCancelled(missed: Missed, ticketId: string, eventId: string, holder: { memberId: string | null; name: string | null; email: string | null }, reason: string | null, refunded = false, refundOverride?: string, own = false): Promise<boolean> {
   const to = await bookingRecipient(holder);
   if (!to) return false;
   const [ev] = await db.select({ title: events.title, startsAt: events.startsAt, endsAt: events.endsAt }).from(events).where(eq(events.id, eventId)).limit(1);
   if (!ev) return false;
-  const { sendSystemEmail } = await import("./system-emails.js");
-  const { result } = await sendSystemEmail(own ? "booking-cancelled-own" : "booking-cancelled", to.email, {
-    vars: {
-      first_name: to.firstName,
-      event_title: ev.title,
-      event_date: eventDays(ev.startsAt, ev.endsAt),
-      // Never leave the {note} slot rendering empty prose.
-      note: reason ?? "Your place has been released.",
-      refund: refundOverride ?? refundLine(refunded),
-    },
-  });
-  return result.ok;
+  const vars = {
+    first_name: to.firstName,
+    event_title: ev.title,
+    event_date: eventDays(ev.startsAt, ev.endsAt),
+    // Never leave the {note} slot rendering empty prose.
+    note: reason ?? "Your place has been released.",
+    refund: refundOverride ?? refundLine(refunded),
+  };
+  return sendCancellation(missed, to, own ? "booking-cancelled-own" : "booking-cancelled", vars, `booking-cancelled:${ticketId}`);
 }
 
 /** Tell one attendee the whole event is off. Transactional. */
-async function notifyEventCancelled(ev: { title: string; startsAt: Date; endsAt: Date | null }, to: { email: string; firstName: string }, reason: string | null, money: string): Promise<boolean> {
-  const { sendSystemEmail } = await import("./system-emails.js");
-  const { result } = await sendSystemEmail("event-cancelled", to.email, {
-    vars: {
-      first_name: to.firstName,
-      event_title: ev.title,
-      event_date: eventDays(ev.startsAt, ev.endsAt),
-      note: reason ?? "We’re sorry for the inconvenience.",
-      refund: money,
-    },
-  });
-  return result.ok;
+async function notifyEventCancelled(missed: Missed, ev: { id: string; title: string; startsAt: Date; endsAt: Date | null }, to: Recipient, reason: string | null, money: string): Promise<boolean> {
+  const vars = {
+    first_name: to.firstName,
+    event_title: ev.title,
+    event_date: eventDays(ev.startsAt, ev.endsAt),
+    note: reason ?? "We’re sorry for the inconvenience.",
+    refund: money,
+  };
+  return sendCancellation(missed, to, "event-cancelled", vars, `event-cancelled:${ev.id}`);
 }

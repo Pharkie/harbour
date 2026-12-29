@@ -54,6 +54,14 @@ async function jobsWithRunner() {
 
 const called = (method: string) => runner.calls.filter((c) => c.method === method).map((c) => c.args);
 
+describe("the missed-email notice queue", () => {
+  it("keeps a failed notice long enough for the daily check to count it", async () => {
+    await jobsWithRunner();
+    const [, options] = called("createQueue").find(([name]) => name === "missed-email-notice")! as [string, { deleteAfterSeconds: number }];
+    expect(options.deleteAfterSeconds).toBeGreaterThan(24 * 60 * 60);
+  });
+});
+
 describe("the one-run queues", () => {
   it("are created exclusive at start, and the standard ones they replace are deleted", async () => {
     const jobs = await jobsWithRunner();

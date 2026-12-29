@@ -94,6 +94,7 @@ vi.mock("stripe", async (importActual) => {
 });
 
 vi.mock("../../src/services/system-emails.js", () => ({
+  resolveSystemEmail: async () => ({ subject: "Subject" }),
   sendSystemEmail: async (key: string, to: string | string[]) => {
     systemEmails.push({ key, to });
     // 🛑 `ok: true`, UNLIKE THE 3DS FILE'S FAKE, and deliberately: every

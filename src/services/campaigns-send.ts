@@ -9,7 +9,7 @@ import { assertSection, ServiceError, type Actor } from "./authz.js";
 import { assertEventAccess } from "./event-access.js";
 import { recordAudit, recordAuditIn } from "./audit.js";
 import { listSavedViews } from "./saved-views.js";
-import { bulkSend, runningRate, type Clock } from "./bulk-send.js";
+import { bulkSend, UNANSWERED_STOP, runningRate, type Clock } from "./bulk-send.js";
 import { renderCampaign } from "./email-templates.js";
 import { isEmailConfigured } from "./email.js";
 import { sendSes } from "./ses.js";
@@ -527,7 +527,12 @@ export async function activeSends(actor: Actor): Promise<ActiveSend[]> {
  * catches a row mid-call. A row claimed by a run that died mid-call reads
  * `sent` without a message id rather than being sent again.
  */
-export async function drainCampaign(campaignId: string, opts: { clock?: Clock } = {}): Promise<void> {
+/** Goes at a send SES is not taking, and the wait before the next, times the
+ *  number of the one just made. */
+const DRAIN_ATTEMPTS = 4;
+const DRAIN_AGAIN_MS = 10 * 60_000;
+
+export async function drainCampaign(campaignId: string, opts: { clock?: Clock; attempt?: number } = {}): Promise<void> {
   const [camp] = await db.select().from(emailCampaigns).where(eq(emailCampaigns.id, campaignId)).limit(1);
   if (!camp) return;
   // 🛑 NOTHING LEAVES BEFORE `sendsAt`. The job is queued to wake then, so this
@@ -584,6 +589,7 @@ export async function drainCampaign(campaignId: string, opts: { clock?: Clock } 
   // mid-send leaves the rest `queued` for the re-drain to finish.
   const report = await bulkSend(queued, {
     key: campaignId,
+    stopAfterUnanswered: UNANSWERED_STOP,
     // Tests pass a fake clock to pace a real rate without waiting it out.
     ...(opts.clock ? { clock: opts.clock } : {}),
     // Asked before each dispatch (cached for a quarter-second inside the
@@ -650,12 +656,12 @@ export async function drainCampaign(campaignId: string, opts: { clock?: Clock } 
     onSkipped: async (r) => {
       await db.update(emailRecipients).set({ status: "queued", redirectedTo: null, sentAt: null, lastEventAt: null }).where(and(eq(emailRecipients.id, r.id), eq(emailRecipients.status, "sent")));
     },
-    onFailed: async (r, reason, detail) => {
+    onFailed: async (r, reason, detail, unconfirmed) => {
       // The row carries no reason column, so the reason goes to the log — the
       // difference between "SES refused this address" and "we gave up after
       // five throttled attempts" is the whole diagnosis, and a bare `failed`
       // row does not hold it.
-      console.warn(`campaign ${camp.id}: recipient send ${reason}${detail ? ` — ${detail}` : ""}`);
+      console.warn(`campaign ${camp.id}: recipient send ${reason}${unconfirmed ? ", not confirmed as sent" : ""}${detail ? ` — ${detail}` : ""}`);
       await db.update(emailRecipients).set({ status: "failed", redirectedTo: null, sentAt: null, lastEventAt: new Date() }).where(eq(emailRecipients.id, r.id));
     },
   });
@@ -667,6 +673,20 @@ export async function drainCampaign(campaignId: string, opts: { clock?: Clock } 
     // Settle whatever never went out. Idempotent with `cancelCampaign`, which
     // has usually already done it — whichever runs second changes nothing.
     await settleCancelledRecipients(campaignId);
+    return;
+  }
+
+  // SES did not take some: they stay `queued` for a later go, and after the last
+  // the send is paused, so the office can press Resume.
+  if (report.unreached.length > 0) {
+    const attempt = opts.attempt ?? 1;
+    if (attempt < DRAIN_ATTEMPTS) {
+      const { enqueueCampaignDrain } = await import("./jobs.js");
+      await enqueueCampaignDrain(campaignId, new Date(Date.now() + attempt * DRAIN_AGAIN_MS), attempt + 1);
+    } else {
+      await db.update(emailCampaigns).set({ status: "paused" }).where(and(eq(emailCampaigns.id, campaignId), eq(emailCampaigns.status, "sending")));
+    }
+    console.warn(`campaign ${camp.id}: ${report.unreached.length} still queued after try ${attempt}`);
     return;
   }
 
