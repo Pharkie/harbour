@@ -98,6 +98,8 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     if (!email) return json({}, 404);
     if (method === "GET") return json({ status: contacts.get(email), last_changed: changed.get(email) });
     if (method === "DELETE") {
+      // As the real one: an archived contact cannot be archived again.
+      if (contacts.get(email) === "archived") return json({ title: "Method Not Allowed" }, 405);
       contacts.set(email, "archived");
       changed.set(email, new Date().toISOString());
     }
@@ -506,16 +508,42 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     expect(await sync()).toMatchObject({ skipped: false, leftArchived: 101, failed: 0 });
   });
 
-  it("never brings back a contact archived after a spam complaint", async () => {
+  // A complaint, swept; then lifted and/or followed by their own yes.
+  it.each([
+    ["the entry is lifted and nothing else", true, false, "archived"],
+    ["a later yes, the complaint still standing", false, true, "archived"],
+    ["a later yes and the entry lifted", true, true, "subscribed"],
+  ])("after a spam complaint, %s: %s / %s gives %s", async (_case, lifted, yes, status) => {
+    await suppress("complaint");
+    await sync();
+    if (yes) {
+      await newsletter(false);
+      await newsletter(true);
+    }
+    if (lifted) await db.delete(schema.emailSuppressions);
+    await sync();
+    expect(contacts.get(OLD)).toBe(status);
+  });
+
+  it("asks for a yes after the complaint when the contact was already archived", async () => {
+    await db.insert(schema.mailchimpFormerAddresses).values({ memberId, audienceId: "office", email: OLD, harbourArchivedSubscribed: true });
+    archivedThere(new Date(Date.now() - 3 * 86_400_000).toISOString());
+    await yesOn(new Date(Date.now() - 2 * 86_400_000));
     await suppress("complaint");
     await sync();
     await db.delete(schema.emailSuppressions);
     await sync();
     expect(contacts.get(OLD)).toBe("archived");
-    await newsletter(false);
-    await newsletter(true);
+  });
+
+  it("does not carry a complaint to another person at the address", async () => {
+    const other = await add({ email: "someone@example.org" });
+    await db.insert(schema.mailchimpFormerAddresses).values({ memberId: other.id, audienceId: "office", email: OLD, complained: true, harbourArchivedAt: yesterday() });
+    archivedThere(yesterday().toISOString());
+    await yesOn(new Date());
     await sync();
-    expect(contacts.get(OLD)).toBe("archived");
+    expect(contacts.get(OLD)).toBe("subscribed");
+    expect((await row())!.complained).toBe(false);
   });
 
   it("does not put a contact back on a staff opt-in, even one Harbour archived", async () => {

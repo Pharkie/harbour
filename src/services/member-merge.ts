@@ -295,6 +295,16 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
       homeCopied = true;
     }
 
+    // The later of their own newsletter yeses, unless a refusal either record
+    // holds came after it. Bringing an archived contact back still asks that
+    // the address is theirs (mailchimp-sync.ts).
+    await tx.execute(sql`
+      update members s set newsletter_opt_in_at = m.newsletter_opt_in_at
+      from members m
+      where s.id = ${survivorId} and m.id = ${mergedId}
+        and m.newsletter_opt_in_at > coalesce(s.newsletter_opt_in_at, '-infinity')
+        and m.newsletter_opt_in_at > coalesce(greatest(s.unsubscribed_at, m.unsubscribed_at), '-infinity')`);
+
     // 1b. A marketing refusal the merged record RECORDED (`unsubscribed_at`)
     //     binds the survivor unless the survivor consented after it. A bare
     //     `false` is not a refusal: a booking contact has one without being

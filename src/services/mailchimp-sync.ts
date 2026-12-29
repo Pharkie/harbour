@@ -204,27 +204,28 @@ const newsletterAudience = () => consentingPeople("newsletter");
 
 const recordedAs = (audienceId: string, email: string) => and(eq(mailchimpFormerAddresses.audienceId, audienceId), eq(mailchimpFormerAddresses.email, normalEmail(email)));
 
-async function complainedOfSpam(email: string): Promise<boolean> {
+/** When the complaint now standing against this address was made, or null. */
+async function complainedOfSpam(email: string): Promise<Date | null> {
   const [row] = await db
-    .select({ email: emailSuppressions.email })
+    .select({ at: emailSuppressions.createdAt })
     .from(emailSuppressions)
     .where(and(eq(emailSuppressions.reason, "complaint"), sql`lower(trim(${emailSuppressions.email})) = ${normalEmail(email)}`))
     .limit(1);
-  return Boolean(row);
+  return row?.at ?? null;
 }
 
 /**
  * Whether Harbour may bring an archived contact back, for somebody who may be
- * sent the newsletter now (the callers have just asked). Never after a spam
- * complaint. Either Harbour archived it while it was subscribed, and nobody but
- * them has opted them in since; or their own yes is later than the contact's
+ * sent the newsletter now (the callers have just asked). Never while a spam
+ * complaint stands. Either Harbour archived it while it was subscribed, with no
+ * complaint, and nobody but them has opted them in since; or their own yes is later than the contact's
  * last change in Mailchimp and than Harbour's last archive of it, and the
  * address is shown to be theirs or was on their record when they said it.
  */
 async function mayReviveArchivedContact(audienceId: string, memberId: string, email: string, lastChanged: string | undefined): Promise<boolean> {
   const [row] = await db.select().from(mailchimpFormerAddresses).where(recordedAs(audienceId, email));
-  if (row?.complained || (await complainedOfSpam(email))) return false;
-  if (row?.memberId === memberId && row.harbourArchivedSubscribed) return true;
+  if (await complainedOfSpam(email)) return false;
+  if (row?.memberId === memberId && row.harbourArchivedSubscribed && !row.complained) return true;
   const changed = Date.parse(lastChanged ?? "");
   const [m] = await db
     .select({
@@ -244,9 +245,10 @@ async function mayReviveArchivedContact(audienceId: string, memberId: string, em
 /** Harbour has just archived this current address. `before` is what it was then;
  *  one archived already keeps its record, for the nightly run archives again. */
 async function recordArchive(audienceId: string, email: string, before: string | null): Promise<void> {
-  const complained = await complainedOfSpam(email);
+  const complaint = await complainedOfSpam(email);
+  const complained = complaint !== null;
   const already = before === "archived";
-  if (already && !complained) return;
+  if (already && !complaint) return;
   const [holder] = await db
     .select({ id: members.id })
     .from(members)
@@ -256,12 +258,17 @@ async function recordArchive(audienceId: string, email: string, before: string |
   const archive = { harbourArchivedAt: new Date(), harbourArchivedSubscribed: before === "subscribed" };
   await db
     .insert(mailchimpFormerAddresses)
-    .values({ memberId: holder.id, audienceId, email, complained, ...(already ? {} : archive) })
+    .values({ memberId: holder.id, audienceId, email, complained, ...(already ? { harbourArchivedAt: complaint } : archive) })
     .onConflictDoUpdate({
       target: onSameAddress.target,
-      set: already
-        ? { complained }
-        : { memberId: holder.id, theirs: sql`${mailchimpFormerAddresses.theirs} and ${mailchimpFormerAddresses.memberId} = excluded.member_id`, complained: sql`${mailchimpFormerAddresses.complained} or excluded.complained`, ...archive },
+      set: {
+        memberId: holder.id,
+        theirs: sql`${mailchimpFormerAddresses.theirs} and ${mailchimpFormerAddresses.memberId} = excluded.member_id`,
+        // A later yes must follow the complaint. Subscribed again since, the old
+        // one is spent; another person's is not theirs.
+        complained: before === "subscribed" ? complained : sql`excluded.complained or (${mailchimpFormerAddresses.complained} and ${mailchimpFormerAddresses.memberId} = excluded.member_id)`,
+        ...(already ? { harbourArchivedAt: sql`greatest(${mailchimpFormerAddresses.harbourArchivedAt}, excluded.harbour_archived_at)` } : archive),
+      },
     });
 }
 
@@ -321,7 +328,7 @@ async function noteLeftOff(audienceId: string, memberId: string, email: string):
   await db
     .insert(mailchimpFormerAddresses)
     .values({ memberId, audienceId, email: normalEmail(email), leftOffNoteId })
-    .onConflictDoUpdate({ target: onSameAddress.target, set: { memberId, theirs: sql`${mailchimpFormerAddresses.theirs} and ${mailchimpFormerAddresses.memberId} = excluded.member_id`, leftOffNoteId } });
+    .onConflictDoUpdate({ target: onSameAddress.target, set: { memberId, theirs: sql`${mailchimpFormerAddresses.theirs} and ${mailchimpFormerAddresses.memberId} = excluded.member_id`, complained: onSameAddress.set.complained, leftOffNoteId } });
 }
 
 /** The listing leaves archived contacts out, so whatever it holds is no longer
@@ -636,6 +643,7 @@ const onSameAddress = {
     theirs: sql`excluded.theirs or (${mailchimpFormerAddresses.memberId} = excluded.member_id and ${mailchimpFormerAddresses.theirs})`,
     archivedFrom: null,
     firstFailedAt: null,
+    complained: sql`${mailchimpFormerAddresses.complained} and ${mailchimpFormerAddresses.memberId} = excluded.member_id`,
     harbourArchivedSubscribed: false,
   },
 };

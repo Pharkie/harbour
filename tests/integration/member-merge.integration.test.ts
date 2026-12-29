@@ -113,6 +113,19 @@ describe.skipIf(!hasDb)("member merge (integration)", () => {
     expect(after).toMatchObject({ marketingOptIn: true, unsubscribedAt: null });
   });
 
+  it.each([
+    ["the merged record's, when later", "2026-02-01", "2026-03-01", null, "2026-03-01"],
+    ["the kept record's, when later", "2026-03-01", "2026-02-01", null, "2026-03-01"],
+    ["not one a later refusal overtook", null, "2026-02-01", "2026-03-01", null],
+  ])("keeps the later newsletter yes: %s", async (_case, kept, gone, refused, expected) => {
+    const at = (d: string | null) => (d ? new Date(`${d}T00:00:00Z`) : null);
+    const [keep] = await db.insert(schema.members).values({ email: "k@example.com", firstName: "Sam", lastName: "Jones", newsletterOptInAt: at(kept) }).returning();
+    const [other] = await db.insert(schema.members).values({ email: "o@example.com", firstName: "Sam", lastName: "Jones", newsletterOptInAt: at(gone), unsubscribedAt: at(refused) }).returning();
+    await svc.mergeMembers(admin, keep!.id, other!.id);
+    const [after] = await db.select().from(schema.members).where(eq(schema.members.id, keep!.id));
+    expect(after!.newsletterOptInAt).toEqual(at(expected));
+  });
+
   it("moves the merged record's places at events, and the CPD they carry", async () => {
     const cpd = await import("../../src/services/cpd-certificates.js");
     const [keep] = await db.insert(schema.members).values({ email: "keep3@example.com", firstName: "Ana", lastName: "Seat" }).returning();

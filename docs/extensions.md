@@ -233,7 +233,7 @@ for somebody who may be sent the newsletter now, and either:
   on their record when they said it. A form saved with its boxes as drawn is no
   yes.
 
-Never after a spam complaint. Otherwise, and where Mailchimp refuses to take the
+Never while a spam complaint stands; after one, only the second way. Otherwise, and where Mailchimp refuses to take the
 contact back, it stays archived and the office gets one note on the person's
 record. An archived contact is never written to.
 

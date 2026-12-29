@@ -155,7 +155,8 @@ export const mailchimpFormerAddresses = pgTable(
     /** It was subscribed then, so current consent brings it back. False once it
      *  is on the list again, the address changes, or staff opt them in. */
     harbourArchivedSubscribed: boolean("harbour_archived_subscribed").notNull().default(false),
-    /** Archived after a spam complaint: the sync never brings it back. */
+    /** Archived after this member's spam complaint: only their own later yes,
+     *  with the address off the do-not-email list, brings it back. */
     complained: boolean("complained").notNull().default(false),
     /** The note saying the address was left archived despite their yes. */
     leftOffNoteId: uuid("left_off_note_id"),
