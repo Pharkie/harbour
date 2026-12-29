@@ -333,10 +333,11 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
   it("leaves off one who had unsubscribed in Mailchimp before Harbour archived it, on an older yes", async () => {
     await yesOn(yesterday());
     contacts.set(OLD, "unsubscribed");
-    const prefs = await import("../../src/services/email-prefs.js");
-    await prefs.setMemberEmailPref(admin, memberId, "newsletter", false);
+    // Archived by Harbour for the do-not-email list, then taken off the list.
+    await db.insert(schema.emailSuppressions).values({ email: OLD, reason: "manual" });
+    await sync();
     expect(contacts.get(OLD)).toBe("archived");
-    await prefs.setMemberEmailPref(admin, memberId, "newsletter", true);
+    await db.delete(schema.emailSuppressions);
     await sync();
     await sync();
     expect(contacts.get(OLD)).toBe("archived");
