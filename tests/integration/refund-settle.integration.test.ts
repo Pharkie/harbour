@@ -87,6 +87,13 @@ describe.skipIf(!hasDb)("a refund settled by hand, and the wider read (integrati
     expect(await row(id)).toMatchObject({ refundAmountPennies: 5000, refundNote: null });
   });
 
+  it("one place of an office-recorded booking owes, and settles, that place alone", async () => {
+    const id = await paid({ type: "event_ticket", source: "manual", stripePaymentIntentId: null });
+    await stripe.refundContribution(id, { amountPennies: 3000 });
+    await settle(treasurer, id, { outcome: "refunded", reason: "Cash" });
+    expect(await row(id)).toMatchObject({ status: "succeeded", refundAmountPennies: 3000, refundNote: null });
+  });
+
   it("none due: a refund cancelled in Stripe and never heard of stays settled, and the gift is claimable", async () => {
     const id = await paid({ refundNote: owedNote });
     await declare(id);

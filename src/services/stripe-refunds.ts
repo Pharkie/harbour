@@ -158,7 +158,11 @@ export async function refundContribution(contributionId: string, opts: { note?: 
   if (c.source === "manual" && c.status === "succeeded" && c.amountPennies > 0 && opts.amountPennies !== 0) {
     await db
       .update(contributions)
-      .set({ refundNote: "Refund owed — this payment was recorded by the office, so Stripe can't reverse it. Refund it the way it was taken, then mark it here." })
+      .set({
+        refundNote: "Refund owed — this payment was recorded by the office, so Stripe can't reverse it. Refund it the way it was taken, then mark it here.",
+        // The figure, so that one place of several is not settled as the whole.
+        metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || ${owing(opts.amountPennies ?? c.amountPennies)}`,
+      })
       .where(eq(contributions.id, contributionId));
     return { ok: true, refunded: false, reason: "manual_payment" };
   }
