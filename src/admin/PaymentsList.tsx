@@ -12,6 +12,7 @@ import { downloadCsv } from "./download";
 import { MeContext } from "./me-context";
 import { StackedCard, StackedCards } from "./StackedCard";
 import { pounds } from "../lib/format";
+import { REFUND_STATE_LABEL } from "../lib/refund-state";
 import { isMoneyKind, MONEY_KINDS, netPennies, type MoneyKind } from "../lib/contributions";
 import { inReportPeriod } from "../lib/reports";
 import { roleCan } from "../lib/capabilities";
@@ -50,7 +51,14 @@ const STATUS_CLS: Record<string, string> = {
   Pending: "tag-warn",
   Refunded: "",
   Failed: "tag-bad",
+  "Refund owed": "tag-warn",
+  "Refund failed": "tag-bad",
+  "Refund unconfirmed": "tag-warn",
 };
+
+// The status column says what needs somebody: a refund waiting reads as such,
+// on the row and in the Status filter. The money rule still reads `status`.
+const shownStatus = (d: AdminContribution): string => (d.refund ? REFUND_STATE_LABEL[d.refund] : d.status);
 
 const gbp = pounds;
 
@@ -74,7 +82,7 @@ const matches = (d: AdminContribution, f: Filters): boolean => {
   const needle = f.q.trim().toLowerCase();
   return (
     (f.kind.length === 0 || (d.kind !== null && f.kind.includes(d.kind))) &&
-    (f.status.length === 0 || f.status.includes(d.status)) &&
+    (f.status.length === 0 || f.status.includes(shownStatus(d))) &&
     // A row with no fund (anything that is not a gift) matches no fund, which is
     // why picking one necessarily narrows the list to donations. That is what a
     // fund IS, so it is the honest behaviour rather than a surprise.
@@ -237,7 +245,7 @@ export function PaymentsList() {
   // is one person's.
   const hasFilters =
     f.kind.length + f.status.length + f.fund.length + f.giftAid.length + f.year.length + f.payer.length > 0 || needle !== "" || period !== null || (member !== null && wholeList);
-  const statuses = [...new Set(rowsAll.map((d) => d.status))];
+  const statuses = [...new Set(rowsAll.map(shownStatus))];
   const funds = [...new Set(rowsAll.map((d) => d.fund).filter((x): x is string => x !== null))];
   const years = [...new Set(rowsAll.map(yearOf))].sort((a, b) => b.localeCompare(a));
 
@@ -297,7 +305,7 @@ export function PaymentsList() {
           id: s,
           label: s,
           checked: f.status.includes(s),
-          count: facetCount({ status: [] }, (d) => d.status === s),
+          count: facetCount({ status: [] }, (d) => shownStatus(d) === s),
           onToggle: () => setRest((p) => ({ ...p, status: toggleIn(p.status, s) })),
         }))}
       />
@@ -430,7 +438,7 @@ export function PaymentsList() {
             title={d.donor}
             qualifiers={[d.typeLabel, d.event?.title, d.fund, payerOf(d), d.giftAid && "Gift Aid", d.refundedPennies ? `−${gbp(d.refundedPennies)} back` : null]}
             figures={[{ value: d.amount, label: "Amount" }]}
-            status={<span className={`tag ${STATUS_CLS[d.status] ?? ""}`}>{d.status}</span>}
+            status={<span className={`tag ${STATUS_CLS[shownStatus(d)] ?? ""}`}>{shownStatus(d)}</span>}
           />
         ))}
       </StackedCards>
@@ -485,7 +493,7 @@ export function PaymentsList() {
             )}
           </span>
           <span className="text-right">
-            <span className={`tag ${STATUS_CLS[d.status] ?? ""}`}>{d.status}</span>
+            <span className={`tag ${STATUS_CLS[shownStatus(d)] ?? ""}`}>{shownStatus(d)}</span>
           </span>
         </Link>
       ))}

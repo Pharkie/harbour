@@ -3,6 +3,7 @@
 // Accreditation + "sees" are the profile facets the admin filters on.
 
 import { landingPath, landsNowhere, OVERVIEW_PATH, peopleHome, roleCan, roleReaches, type Section, type StaffRole, type Who } from "../lib/capabilities.js";
+import type { RefundSettled, RefundState } from "../lib/refund-state";
 import { type RefundPolicy } from "../lib/event-refund.js";
 import { moduleOffPath } from "../lib/modules.js";
 import { reportsInNav } from "../lib/reports.js";
@@ -276,12 +277,18 @@ export interface AdminContribution {
   /** Null for anything that is not a donation — a fund is a property of a gift. */
   fund: string | null;
   status: string;
+  /** A refund owed, failed or unconfirmed, else null. */
+  refund: RefundState | null;
+  /** What staff marked settled by hand, if they have. */
+  settled: RefundSettled | null;
   giftAid: boolean;
 }
 
 export interface AdminContributionDetail extends AdminContribution {
   stripePaymentIntentId: string | null;
   message: string | null;
+  /** What the refund note is about, in pennies; null with no note. */
+  refundOutstandingPennies: number | null;
   /** The Gift Aid declaration as declared (services/gift-aid.ts
    *  `declarationOn`): null without one, or for a role that does not read money. */
   declaration: {

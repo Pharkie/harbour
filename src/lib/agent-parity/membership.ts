@@ -35,6 +35,7 @@ export const MEMBERSHIP_PARITY: AreaParity = {
     // A move off a student tier swaps the Stripe Price today, which no Undo reaches (17 Nov).
     "POST /api/members/[id]/tier-move": "Risk 3: a move off a student tier swaps the Stripe Price today, which no Undo reaches; made or cancelled on the record (17 Nov)",
     "DELETE /api/members/[id]/tier-move": "Risk 3: a move off a student tier swaps the Stripe Price today, which no Undo reaches; made or cancelled on the record (17 Nov)",
+    "POST /api/donations/[id]/settle": "Risk 3: says what happened to money, and no Undo reaches it; made signed in, on the payment",
     "POST /api/gift-aid/schedule": "Risk 2: the HMRC schedule names every donor (M18, #28)",
     "POST /api/exports/payments": "Risk 2: the payments download names every payer (M21, #28)",
     // Read-only to agents: read by membership_tiers; changed in Harbour.

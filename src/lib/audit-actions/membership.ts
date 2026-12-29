@@ -116,6 +116,10 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
   "accreditation.renewal_queried",
   "payment.held_refund_requested",
   "payment.refunded",
+  // A refund Stripe did not make, and one staff settled by hand
+  // (services/refund-settle.ts), which moves no money.
+  "payment.refund_failed",
+  "payment.refund_settled",
   /** A signed Stripe payment that charged something other than what the row it
    *  names was owed (or a tier's price), refused and left unsettled for the
    *  office to reconcile in Stripe (services/stripe-settlement-amount.ts). */
@@ -202,6 +206,8 @@ export const MEMBERSHIP_AUDIT_LABELS: Record<MembershipAuditAction, string> = {
   "accreditation.renewal_queried": "Queried a UKCP renewal",
   "payment.held_refund_requested": "Requested a refund for a held payment",
   "payment.refunded": "Payment refunded",
+  "payment.refund_failed": "Refund not made",
+  "payment.refund_settled": "Marked a refund as settled",
   "payment.amount_mismatch": "Stripe payment did not match what was owed, not settled: needs review",
   "gift_aid.claim_filed": "Recorded a Gift Aid claim as filed",
   "gift_aid.claim_removed": "Removed a Gift Aid claim",
@@ -236,6 +242,8 @@ export const MEMBERSHIP_AUDIT_KIND: Record<MembershipAuditAction, AuditKind> = {
   // money goes.
   "payment.held_refund_requested": "payments",
   "payment.refunded": "payments",
+  "payment.refund_failed": "payments",
+  "payment.refund_settled": "payments",
   "payment.amount_mismatch": "payments",
   "gift_aid.claim_filed": "payments",
   "gift_aid.claim_removed": "payments",

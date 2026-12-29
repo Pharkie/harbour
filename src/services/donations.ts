@@ -11,6 +11,7 @@ import { createContributionCheckout, isStripeConfigured } from "./stripe.js";
 import { donationFundLabel, MAX_DONATION_PENNIES, MIN_DONATION_PENNIES } from "../lib/donations.js";
 import { contributionLabel, moneyKindOf, type MoneyKind } from "../lib/contributions.js";
 import { nameOf } from "../lib/member-name.js";
+import { outstandingRefund, refundStateOf, type RefundSettled, type RefundState } from "../lib/refund-state.js";
 import { memberAtInstant } from "./membership-history.js";
 import type { DeclarantDetails } from "../lib/gift-aid.js";
 import type { DeclarationRecord } from "./gift-aid.js";
@@ -73,6 +74,10 @@ export type ContributionRow = {
    *  membership payment that nobody recorded. */
   fund: string | null;
   status: string;
+  /** A refund owed, failed or unconfirmed (the row's note), else null. */
+  refund: RefundState | null;
+  /** What staff marked settled by hand, if they have (services/refund-settle.ts). */
+  settled: RefundSettled | null;
   giftAid: boolean;
 };
 
@@ -86,6 +91,8 @@ export type ContributionDetail = ContributionRow & {
   /** The Gift Aid declaration as declared, for a role that reads money; null
    *  for no declaration, or for a role that may only see that there is one. */
   declaration: DeclarationRecord | null;
+  /** What the refund note is about, in pennies; null with no note. */
+  refundOutstandingPennies: number | null;
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -96,6 +103,7 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 function toRow(r: {
+  refundNote: string | null;
   id: string;
   type: string;
   amountPennies: number;
@@ -134,6 +142,8 @@ function toRow(r: {
     // The fund's label: the giving flow and the import store its key.
     fund: r.type === "donation" ? donationFundLabel(meta.fund ?? "general") : null,
     status: STATUS_LABEL[r.status] ?? r.status,
+    refund: refundStateOf(r.refundNote, r.status),
+    settled: (r.metadata?.refundSettledByHand as RefundSettled | undefined) ?? null,
     // A declaration on file, the donor's or a guest's alike. Gift Aid cannot
     // attach to anything but a donation (services/gift-aid.ts refuses it, and the
     // schema says why), so this is false by construction for every other type.
@@ -147,6 +157,7 @@ const selectContribution = {
   type: contributions.type,
   amountPennies: contributions.amountPennies,
   refundAmountPennies: contributions.refundAmountPennies,
+  refundNote: contributions.refundNote,
   status: contributions.status,
   createdAt: contributions.createdAt,
   memberId: contributions.memberId,
@@ -390,6 +401,7 @@ export async function getContribution(actor: Actor, id: string): Promise<Contrib
   const { declarationOn } = await import("./gift-aid.js");
   const declared = r.declarationId && can(actor, "money", "read") ? await declarationOn(actor, r.id) : null;
   const row = toRow(r);
+  const due = row.refund && outstandingRefund(r, row.refund);
   const oldSiteEvent = r.type === "event_ticket" && !row.event ? (meta.wpEventTitle ?? null) : null;
-  return { ...row, stripePaymentIntentId: r.stripePaymentIntentId, message: meta.message ?? null, oldSiteEvent, declaration: declared };
+  return { ...row, stripePaymentIntentId: r.stripePaymentIntentId, message: meta.message ?? null, oldSiteEvent, declaration: declared, refundOutstandingPennies: due ? due.owed + due.claimed : null };
 }
