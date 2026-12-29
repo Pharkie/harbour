@@ -222,8 +222,11 @@ An archived contact is not brought back by `status_if_new`: the PUT answers 200
 with status `archived`, and the default member listing leaves archived contacts
 out. So only an answer of `subscribed` counts as on the list; the nightly job's
 summary line counts the rest of the consenting as "left archived".
-`mayReviveArchivedContact` (`services/mailchimp-sync.ts`) is the one place that
-may decide otherwise, and says no.
+`mayReviveArchivedContact` (`services/mailchimp-sync.ts`) brings one back only
+for somebody who may be sent the newsletter now, and either Harbour archived that
+address itself while it was subscribed, or their own yes is later than the
+contact's `last_changed`. Otherwise it stays archived and the office gets one
+note on the person's record.
 
 ## One audience, saved views as tags
 

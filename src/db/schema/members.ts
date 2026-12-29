@@ -268,6 +268,9 @@ export const members = pgTable(
      *  people who predate this (members, the WP import), whose basis is different. */
     marketingOptInAt: timestamp("marketing_opt_in_at", { withTimezone: true }),
     marketingOptInSource: text("marketing_opt_in_source"),
+    /** When they themselves last turned the Newsletter switch back on. Null
+     *  unless they have since it was recorded. */
+    newsletterOptInAt: timestamp("newsletter_opt_in_at", { withTimezone: true }),
     unsubscribedAt: timestamp("unsubscribed_at", { withTimezone: true }),
     /**
      * When somebody opened the emailed link and confirmed this address.

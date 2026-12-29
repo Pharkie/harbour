@@ -161,11 +161,12 @@ export async function archiveMember(audienceId: string, email: string): Promise<
   return { ok: false, reason: "error", detail: res.detail };
 }
 
-/** A contact's status in the audience, or null when it holds no such contact. */
-export async function contactStatus(audienceId: string, email: string): Promise<McResult<{ status: string | null }>> {
+/** A contact's status in the audience, or null when it holds no such contact,
+ *  and when Mailchimp says it last changed. */
+export async function contactStatus(audienceId: string, email: string): Promise<McResult<{ status: string | null; lastChanged?: string }>> {
   if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
-  const res = await api<{ status?: string }>(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}?fields=status`);
-  if (res.ok) return { ok: true, status: res.data.status ?? "unknown" };
+  const res = await api<{ status?: string; last_changed?: string }>(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}?fields=status,last_changed`);
+  if (res.ok) return { ok: true, status: res.data.status ?? "unknown", lastChanged: res.data.last_changed };
   return res.status === 404 ? { ok: true, status: null } : { ok: false, reason: "error", detail: res.detail };
 }
 

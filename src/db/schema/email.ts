@@ -149,6 +149,12 @@ export const mailchimpFormerAddresses = pgTable(
     archivedFrom: text("archived_from"),
     firstFailedAt: timestamp("first_failed_at", { withTimezone: true }),
     theirs: boolean("theirs").notNull().default(false),
+    /** Harbour archived this person's then-current address while it was
+     *  subscribed, in `audienceId`. Cleared once it is on the list again, or
+     *  the address changes. */
+    harbourArchivedAt: timestamp("harbour_archived_at", { withTimezone: true }),
+    /** The note saying the address was left archived despite their yes. */
+    leftOffNoteId: uuid("left_off_note_id"),
   },
   (t) => [unique("mailchimp_former_addresses_audience_email").on(t.audienceId, t.email)],
 );

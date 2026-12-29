@@ -46,6 +46,8 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
 
   // A stand-in for the audience: who is on it, and every request made.
   const contacts = new Map<string, string>();
+  // When a contact last changed, as `last_changed` reports it.
+  const changed = new Map<string, string>();
   // What Mailchimp keeps on a contact besides its status.
   const kept = new Map<string, { tags: string[]; merge: Record<string, string> }>();
   const keep = (email: string) => kept.get(email) ?? kept.set(email, { tags: [], merge: {} }).get(email)!;
@@ -79,13 +81,17 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
       // 200 for an archived contact, which stays archived unless `status` is sent.
       const address = email ?? body.email_address;
       const status = body.status ?? contacts.get(address) ?? body.status_if_new!;
+      if (contacts.get(address) !== status) changed.set(address, new Date().toISOString());
       contacts.set(address, status);
       Object.assign(keep(address).merge, body.merge_fields);
       return json({ email_address: address, status });
     }
     if (!email) return json({}, 404);
-    if (method === "GET") return json({ status: contacts.get(email) });
-    if (method === "DELETE") contacts.set(email, "archived");
+    if (method === "GET") return json({ status: contacts.get(email), last_changed: changed.get(email) });
+    if (method === "DELETE") {
+      contacts.set(email, "archived");
+      changed.set(email, new Date().toISOString());
+    }
     if (action === "actions") contacts.delete(email);
     return new Response(null, { status: 204 });
   };
@@ -144,6 +150,7 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     audienceThere = true;
     contacts.clear();
     kept.clear();
+    changed.clear();
     contacts.set(OLD, "subscribed").set(NEW, "subscribed");
     vi.stubEnv("HARBOUR_ENV", "test");
     vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
@@ -284,7 +291,7 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     await service.syncMailchimpMember(memberId);
     expect(contacts.get(OLD)).toBe("archived");
     // Harbour did not put it on the list, so it holds no evidence that it did.
-    expect((await rows()).map((r) => r.email)).not.toContain(OLD);
+    expect((await rows()).filter((r) => r.email === OLD).map((r) => r.theirs)).toEqual([false]);
     const [addOn] = await db.select().from(schema.extensionSettings);
     expect(addOn!.lastError).toBeNull();
   });
@@ -296,7 +303,99 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     expect(contacts.get(NEW)).toBe("archived");
     expect(contacts.get(OLD)).toBe("subscribed");
     expect(archives()).toEqual([]);
-    expect((await rows()).map((r) => r.email)).not.toContain(NEW);
+    expect((await rows()).filter((r) => r.email === NEW).map((r) => r.theirs)).toEqual([false]);
+    await sync();
+    expect((await notes()).map((n) => n.body)).toEqual([`${leftOff(NEW)} Their former address ${OLD} is still on the list.`]);
+  });
+
+  const leftOff = (email: string) => `${email} is archived in Mailchimp, so the newsletter is not reaching it. Harbour has not put it back: they may have unsubscribed there. If they want it, restore the contact in Mailchimp.`;
+  const yesterday = () => new Date(Date.now() - 86_400_000);
+  const newsletter = async (on: boolean) => (await import("../../src/services/email-prefs.js")).setOwnMarketing({ id: memberId, role: "member" }, true, { newsletter: on });
+  const yesOn = (at: Date, source = "account:email-preferences") => db.update(schema.members).set({ marketingOptInAt: at, marketingOptInSource: source }).where(eq(schema.members.id, memberId));
+  /** Archived by somebody else, last changed now. */
+  const archivedThere = (at: string | null = new Date().toISOString()) => {
+    contacts.set(OLD, "archived");
+    if (at) changed.set(OLD, at);
+  };
+
+  it("puts back a contact Harbour archived itself: Newsletter off, then on", async () => {
+    await newsletter(false);
+    expect(contacts.get(OLD)).toBe("archived");
+    await newsletter(true);
+    await sync();
+    expect(contacts.get(OLD)).toBe("subscribed");
+    expect(await notes()).toEqual([]);
+    expect((await rows()).find((r) => r.email === OLD)).toMatchObject({ harbourArchivedAt: null, theirs: true });
+    const [m] = await db.select().from(schema.members).where(eq(schema.members.id, memberId));
+    expect(m!.newsletterOptInAt).not.toBeNull();
+  });
+
+  it("leaves off one who had unsubscribed in Mailchimp before Harbour archived it, on an older yes", async () => {
+    await yesOn(yesterday());
+    contacts.set(OLD, "unsubscribed");
+    const prefs = await import("../../src/services/email-prefs.js");
+    await prefs.setMemberEmailPref(admin, memberId, "newsletter", false);
+    expect(contacts.get(OLD)).toBe("archived");
+    await prefs.setMemberEmailPref(admin, memberId, "newsletter", true);
+    await sync();
+    await sync();
+    expect(contacts.get(OLD)).toBe("archived");
+    expect((await notes()).map((n) => n.body)).toEqual([leftOff(OLD)]);
+  });
+
+  it("puts back on a yes later than Mailchimp's last change", async () => {
+    archivedThere(yesterday().toISOString());
+    await yesOn(new Date());
+    expect(await sync()).toMatchObject({ synced: 2, leftArchived: 0 });
+    expect(contacts.get(OLD)).toBe("subscribed");
+  });
+
+  it.each([
+    ["an older yes", new Date().toISOString(), "account:email-preferences"],
+    ["no last_changed", null, "account:email-preferences"],
+    ["an unreadable last_changed", "soon", "account:email-preferences"],
+    ["an imported date", "2020-01-01T00:00:00Z", "import:wordpress:mailchimp-opt-in"],
+    ["a staff date", "2020-01-01T00:00:00Z", "admin:member-record"],
+  ])("leaves off with %s", async (_case, lastChanged, source) => {
+    archivedThere(lastChanged);
+    await yesOn(yesterday(), source);
+    expect(await sync()).toMatchObject({ leftArchived: 1 });
+    expect(contacts.get(OLD)).toBe("archived");
+  });
+
+  it("does not put a contact back on a staff opt-in, even one Harbour archived", async () => {
+    await yesOn(yesterday());
+    const prefs = await import("../../src/services/email-prefs.js");
+    await prefs.setMemberMarketingMaster(admin, memberId, false);
+    await prefs.setMemberMarketingMaster(admin, memberId, true);
+    await sync();
+    expect(contacts.get(OLD)).toBe("archived");
+  });
+
+  it("puts back an address it archived as a former one, once corrected back to", async () => {
+    contacts.delete(NEW);
+    await change(TYPO);
+    await sync();
+    expect(contacts.get(OLD)).toBe("archived");
+    await change(OLD);
+    await sync();
+    expect(contacts.get(OLD)).toBe("subscribed");
+  });
+
+  it("forgets that it archived an address once the person moves off it", async () => {
+    await newsletter(false);
+    await change();
+    expect((await rows()).find((r) => r.email === OLD)!.harbourArchivedAt).toBeNull();
+  });
+
+  it("takes the note away once the office restores the contact", async () => {
+    archivedThere();
+    await yesOn(yesterday());
+    await sync();
+    expect(await notes()).toHaveLength(1);
+    contacts.set(OLD, "subscribed");
+    await sync();
+    expect(await notes()).toEqual([]);
   });
 
   it("can revive an archived contact with its tags and merge fields kept", async () => {

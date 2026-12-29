@@ -30,8 +30,9 @@ async function loadPrefs(memberId: string): Promise<CategoryPrefs> {
   return prefs;
 }
 
-/** Apply a single category on/off for a member (opt-out row = off). Idempotent. */
-async function applyPref(memberId: string, category: EmailCategory, subscribed: boolean): Promise<void> {
+/** Apply a single category on/off for a member (opt-out row = off). Idempotent.
+ *  `own`: the member's own act, so turning Newsletter back on is dated. */
+async function applyPref(memberId: string, category: EmailCategory, subscribed: boolean, own = false): Promise<void> {
   // A category that follows another records an explicit choice either way: an
   // opt-out row, or an opt-in row (`optInKey`). 🛑 A row that already says it
   // keeps its date (`created_at` is the refusal date the export shows), so only
@@ -46,7 +47,8 @@ async function applyPref(memberId: string, category: EmailCategory, subscribed: 
     return;
   }
   if (subscribed) {
-    await db.delete(memberEmailPrefs).where(and(eq(memberEmailPrefs.memberId, memberId), eq(memberEmailPrefs.category, category)));
+    const lifted = await db.delete(memberEmailPrefs).where(and(eq(memberEmailPrefs.memberId, memberId), eq(memberEmailPrefs.category, category))).returning({ category: memberEmailPrefs.category });
+    if (own && category === "newsletter" && lifted.length) await db.update(members).set({ newsletterOptInAt: new Date() }).where(eq(members.id, memberId));
   } else {
     await db.insert(memberEmailPrefs).values({ memberId, category }).onConflictDoNothing();
   }
@@ -158,7 +160,7 @@ export async function setJoinMarketing(memberId: string, optIn: boolean, now: Da
 
 /** The public newsletter form, once confirmed, turns the Newsletter switch back on. */
 export async function restoreNewsletter(memberId: string): Promise<void> {
-  await applyPref(memberId, "newsletter", true);
+  await applyPref(memberId, "newsletter", true, true);
 }
 
 /** What the member changed themselves, and what the form drew (see below). */
@@ -184,7 +186,7 @@ async function applyFormCategories(memberId: string, categories: Partial<Categor
       const changed = touched ?? on !== (choice.drawn?.[key] ?? before[key]);
       if (!changed) continue;
     }
-    await applyPref(memberId, key, on);
+    await applyPref(memberId, key, on, true);
   }
 }
 
@@ -231,6 +233,7 @@ export async function setMemberEmailPref(actor: Actor, memberId: string, categor
   assertSection(actor, "people", "write");
   if (!UUID_RE.test(memberId) || !isEmailCategory(category)) return null;
   await applyPref(memberId, category, subscribed);
+  if (subscribed && category === "newsletter") await forgetArchive(memberId);
   // 🛑 AN OPT-OUT ONLY is mirrored to the mailing list: a refusal recorded by
   // staff must reach it too, and a staff opt-in never re-adds anybody there
   // (opting in is the member's own act).
@@ -247,6 +250,7 @@ export async function setMemberMarketingMaster(actor: Actor, memberId: string, o
   // different provenance from the member doing it themselves, and an auditor
   // asking "how do you know they agreed" deserves to see which it was.
   await setMarketingMaster(memberId, optIn, "admin:member-record");
+  if (optIn) await forgetArchive(memberId);
   // An opt-out only, as above.
   if (!optIn) await mirrorConsent(memberId);
   return getMemberMarketing(actor, memberId);
@@ -261,6 +265,12 @@ export async function getMarketingByMember(memberId: string): Promise<(OwnMarket
   const [m] = await db.select({ optIn: members.marketingOptIn, firstName: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m) return null;
   return { optIn: m.optIn, categories: await loadPrefs(memberId), firstName: m.firstName };
+}
+
+/** A staff opt-in never brings an archived mailing-list contact back. */
+async function forgetArchive(memberId: string): Promise<void> {
+  const { forgetHarbourArchive } = await import("./mailchimp-sync.js");
+  await forgetHarbourArchive(memberId);
 }
 
 /** Mirror a consent change out to any enabled extension (Mailchimp). Best-effort

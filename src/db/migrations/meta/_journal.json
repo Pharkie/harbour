@@ -148,6 +148,13 @@
       "when": 1798071124579,
       "tag": "20261224T001204_mailchimp_former_addresses_theirs",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798574816305,
+      "tag": "20261229T200656_mailchimp_archive_record",
+      "breakpoints": true
     }
   ]
 }

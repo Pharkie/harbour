@@ -428,10 +428,15 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       const listed = heldAs === "archived" ? [] : held;
       if (!init.method && url.includes("/members?")) return Response.json({ members: listed.map((email_address) => ({ email_address, status: heldAs })), total_items: listed.length });
       if (init.method === "PUT" || init.method === "PATCH") {
+        if ((JSON.parse(String(init.body)) as { status?: string }).status) return Response.json({ status: (heldAs = "subscribed") });
         const { subscriberHash } = await import("../../src/services/mailchimp.js");
         return Response.json({ status: held.some((email) => url.endsWith(subscriberHash(email))) ? heldAs : "subscribed" });
       }
       if (!init.method && url.includes("/lists?")) return Response.json({ lists: [{ stats: { member_count: 0, unsubscribe_count: 0 } }], total_items: 1 });
+      if (!init.method && url.includes("/members/")) {
+        const { subscriberHash } = await import("../../src/services/mailchimp.js");
+        return held.some((email) => url.includes(subscriberHash(email))) ? Response.json({ status: heldAs }) : new Response(null, { status: 404 });
+      }
       if (!init.method) return Response.json({ name: "Test", stats: { member_count: held.length, unsubscribe_count: 0, cleaned_count: 0 } });
       return new Response(null, { status: 204 });
     });
@@ -534,8 +539,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       expect(archived()).toBe(0);
     });
 
-    it("turning only Newsletter off archives at once, and turning it back on leaves them archived", async () => {
-      held = [];
+    it("turning only Newsletter off archives at once, and turning it back on puts them back", async () => {
       const m = await record({ marketingOptIn: true });
       const prefs = await import("../../src/services/email-prefs.js");
       const actor = { id: m.id, role: "member" as const };
@@ -548,7 +552,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
 
       provider.mockClear();
       await prefs.setOwnMarketing(actor, true, { newsletter: true, announcements: true });
-      expect(await sync.syncMailchimpAudience()).toMatchObject({ synced: 1, leftArchived: 1, failed: 0 });
+      expect(await sync.syncMailchimpAudience()).toMatchObject({ synced: 2, leftArchived: 0, failed: 0 });
     });
   });
 
@@ -823,6 +827,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       vi.doMock("../../src/services/mailchimp.js", async (importOriginal) => ({
         ...(await importOriginal<typeof import("../../src/services/mailchimp.js")>()),
         upsertMember,
+        contactStatus: vi.fn(async () => ({ ok: true as const, status: null })),
         setMemberTags: vi.fn(async () => ({ ok: true as const })),
         archiveMember: vi.fn(async () => ({ ok: true as const })),
         listAudienceEmails: vi.fn(async () => ({ ok: true as const, contacts: [], total: 0 })),

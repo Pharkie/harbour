@@ -1,10 +1,11 @@
-import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 
 import { db, withDatabaseSessionLock } from "../db/client.js";
 import { emailSuppressions, mailchimpCampaigns, mailchimpFormerAddresses, memberCommunications, memberNotes, members } from "../db/schema/index.js";
 import { consentingPeople, mailableSharedViews } from "./campaigns.js";
 import { audienceForMembers } from "./campaigns-audience.js";
 import { newsletterSql } from "./people-facets.js";
+import { SOURCE_UNPROVEN_JOIN } from "../lib/email-prefs.js";
 import { MAILCHIMP_CLEANED } from "../lib/suppression.js";
 import { extensionConfig, extensionLive, recordExtensionSync } from "./extensions.js";
 import { accountBillableContacts, archiveMember, audienceStats, campaignRecipients, contactStatus, deleteMemberPermanently, isMailchimpConfigured, listAudienceEmails, listSentCampaigns, MAILCHIMP_PLAN_LIMIT, planHeadroom, reviveMember, setMemberTags, upsertMember, verifyAudience, type McMemberInput, type McOk } from "./mailchimp.js";
@@ -113,9 +114,19 @@ async function queueArchiveCheck(email: string): Promise<void> {
   }
 }
 
+/** Archive a current address, recording that Harbour did it if the contact was
+ *  subscribed at the time: one that had unsubscribed in Mailchimp is not
+ *  Harbour's to bring back. */
+async function archiveContact(audienceId: string, email: string): ReturnType<typeof archiveMember> {
+  const before = await contactStatus(audienceId, email);
+  const res = await archiveMember(audienceId, email);
+  if (res.ok && !res.missing && before.ok && before.status === "subscribed") await recordArchive(audienceId, normalEmail(email));
+  return res;
+}
+
 /** Archive, queueing another try if Mailchimp does not take it. */
 async function archiveOrRetry(audienceId: string, email: string): Promise<boolean> {
-  const { ok } = await archiveMember(audienceId, email);
+  const { ok } = await archiveContact(audienceId, email);
   if (!ok) await queueArchiveCheck(email);
   return ok;
 }
@@ -129,7 +140,7 @@ export async function retryMailchimpArchive(email: string, lastAttempt: boolean)
   const state = await ready();
   if (!state.ok || refusesLiveWrite(state.audienceId, undefined)) return;
   if (!(await shouldArchiveAddress(normalEmail(email)))) return;
-  if ((await archiveMember(state.audienceId, email)).ok) return;
+  if ((await archiveContact(state.audienceId, email)).ok) return;
   if (lastAttempt) {
     const error = "An opt-out has not reached Mailchimp after several tries. Check the audience in Mailchimp.";
     console.error(`[mailchimp] ${error}`);
@@ -191,17 +202,102 @@ export type SyncOptions = {
  *  archived). */
 const newsletterAudience = () => consentingPeople("newsletter");
 
-/** Whether Harbour may bring an archived contact back. Not yet: a contact may
- *  have unsubscribed in Mailchimp before it was archived, so it stays archived. */
-async function mayReviveArchivedContact(_memberId: string, _email: string): Promise<boolean> {
-  return false;
+/** When they themselves last said yes, or null. An imported date is a sync
+ *  time, a staff one is not their act, and an unproven join may not be them. */
+async function latestOwnYes(memberId: string): Promise<number | null> {
+  const [m] = await db
+    .select({ at: members.marketingOptInAt, source: members.marketingOptInSource, newsletterAt: members.newsletterOptInAt })
+    .from(members)
+    .where(eq(members.id, memberId));
+  if (!m) return null;
+  const own = m.source !== null && m.source !== SOURCE_UNPROVEN_JOIN && !m.source.startsWith("import:") && !m.source.startsWith("admin:");
+  const dates = [own ? m.at : null, m.newsletterAt].flatMap((at) => (at ? [at.getTime()] : []));
+  return dates.length ? Math.max(...dates) : null;
+}
+
+const recordedAs = (audienceId: string, email: string) => and(eq(mailchimpFormerAddresses.audienceId, audienceId), eq(mailchimpFormerAddresses.email, normalEmail(email)));
+
+/** Whether Harbour may bring an archived contact back, for somebody who may be
+ *  sent the newsletter now (the callers have just asked): Harbour archived it,
+ *  or their yes is later than the contact's last change in Mailchimp. */
+async function mayReviveArchivedContact(audienceId: string, memberId: string, email: string, lastChanged: string | undefined): Promise<boolean> {
+  const [row] = await db.select().from(mailchimpFormerAddresses).where(recordedAs(audienceId, email));
+  if (row?.memberId === memberId && row.harbourArchivedAt) return true;
+  const changed = Date.parse(lastChanged ?? "");
+  if (Number.isNaN(changed)) return false;
+  const yes = await latestOwnYes(memberId);
+  return yes !== null && yes > changed;
+}
+
+/** Harbour has just archived this current address, which was subscribed. */
+async function recordArchive(audienceId: string, email: string): Promise<void> {
+  const [holder] = await db
+    .select({ id: members.id })
+    .from(members)
+    .where(and(isNull(members.deletedAt), sql`lower(trim(${members.email})) = ${email}`))
+    .limit(1);
+  if (!holder) return;
+  const harbourArchivedAt = new Date();
+  await db
+    .insert(mailchimpFormerAddresses)
+    .values({ memberId: holder.id, audienceId, email, harbourArchivedAt })
+    .onConflictDoUpdate({
+      target: onSameAddress.target,
+      set: { memberId: holder.id, theirs: sql`${mailchimpFormerAddresses.theirs} and ${mailchimpFormerAddresses.memberId} = excluded.member_id`, harbourArchivedAt },
+    });
+}
+
+export async function forgetHarbourArchive(memberId: string): Promise<void> {
+  await db.update(mailchimpFormerAddresses).set({ harbourArchivedAt: null }).where(eq(mailchimpFormerAddresses.memberId, memberId));
+}
+
+/** Tell the office, once, that a person was left archived despite their yes. */
+async function noteLeftOff(audienceId: string, memberId: string, email: string): Promise<void> {
+  const [row] = await db.select().from(mailchimpFormerAddresses).where(recordedAs(audienceId, email));
+  if (row?.leftOffNoteId) return;
+  const former = await db
+    .select({ email: mailchimpFormerAddresses.email })
+    .from(mailchimpFormerAddresses)
+    .where(and(eq(mailchimpFormerAddresses.audienceId, audienceId), eq(mailchimpFormerAddresses.memberId, memberId), eq(mailchimpFormerAddresses.theirs, true), ne(mailchimpFormerAddresses.email, normalEmail(email))));
+  const still: string[] = [];
+  for (const old of former) {
+    const contact = await contactStatus(audienceId, old.email);
+    if (contact.ok && contact.status === "subscribed") still.push(old.email);
+  }
+  const leftOffNoteId = await addNote(memberId, leftOffNote(normalEmail(email), still));
+  await db
+    .insert(mailchimpFormerAddresses)
+    .values({ memberId, audienceId, email: normalEmail(email), leftOffNoteId })
+    .onConflictDoUpdate({ target: onSameAddress.target, set: { memberId, leftOffNoteId } });
+}
+
+/** The listing leaves archived contacts out, so whatever it holds is no longer
+ *  as Harbour left it: forget the archive, and take the note away. */
+async function forgetListed(audienceId: string, listed: Set<string>): Promise<void> {
+  const rows = await db
+    .select()
+    .from(mailchimpFormerAddresses)
+    .where(and(eq(mailchimpFormerAddresses.audienceId, audienceId), or(isNotNull(mailchimpFormerAddresses.harbourArchivedAt), isNotNull(mailchimpFormerAddresses.leftOffNoteId))));
+  for (const row of rows) {
+    if (!listed.has(row.email)) continue;
+    await dropNote(row.leftOffNoteId);
+    await db.update(mailchimpFormerAddresses).set({ harbourArchivedAt: null, leftOffNoteId: null }).where(eq(mailchimpFormerAddresses.id, row.id));
+  }
 }
 
 /** Add a person who is not in the audience's listing. That listing leaves
- *  archived contacts out, so the answer says whether they are on the list now. */
+ *  archived contacts out, so ask first: an archived one is written only if it
+ *  may come back. */
 async function addContact(audienceId: string, memberId: string, member: McMemberInput): Promise<McOk & { status?: string }> {
-  let res = await upsertMember(audienceId, member);
-  if (res.ok && res.status === "archived" && (await mayReviveArchivedContact(memberId, member.email))) res = await reviveMember(audienceId, member.email);
+  const contact = await contactStatus(audienceId, member.email);
+  let res: McOk & { status?: string };
+  if (contact.ok && contact.status === "archived") {
+    if (!(await mayReviveArchivedContact(audienceId, memberId, member.email, contact.lastChanged))) {
+      await noteLeftOff(audienceId, memberId, member.email);
+      return { ok: true, status: "archived" };
+    }
+    res = await reviveMember(audienceId, member.email);
+  } else res = await upsertMember(audienceId, member);
   if (res.ok && res.status === "subscribed") await rememberAdded(audienceId, memberId, member.email);
   return res;
 }
@@ -256,6 +352,7 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
     const writes = await withAdditionLock(async () => {
       if (!people.length) return { synced: 0, leftArchived: 0, failed: 0, warning: null, refused: null };
       const plan = await additionPlan(audienceId, people.map((person) => person.email));
+      if (plan.present) await forgetListed(audienceId, plan.present);
       // The existing separate circuit breaker only permits large additions with
       // explicit confirmation; confirmation never overrides the plan ceiling.
       if (!plan.warning && !opts.confirmedBulkAdd && plan.newCount > MAX_UNCONFIRMED_NEW_CONTACTS) {
@@ -438,6 +535,8 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type FormerAddress = typeof mailchimpFormerAddresses.$inferSelect;
 
 const NOTE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+const leftOffNote = (email: string, former: string[]): string =>
+  [`${email} is archived in Mailchimp, so the newsletter is not reaching it. Harbour has not put it back: they may have unsubscribed there. If they want it, restore the contact in Mailchimp.`, ...former.map((old) => `Their former address ${old} is still on the list.`)].join(" ");
 const formerAddressNote = (email: string): string =>
   `Mailchimp has not archived the former address ${email} after a week of tries. Harbour is still trying each night. Check the audience in Mailchimp.`;
 const leftAloneNote = (email: string): string =>
@@ -464,12 +563,18 @@ const onSameAddress = {
     theirs: sql`excluded.theirs or (${mailchimpFormerAddresses.memberId} = excluded.member_id and ${mailchimpFormerAddresses.theirs})`,
     archivedFrom: null,
     firstFailedAt: null,
+    harbourArchivedAt: null,
   },
 };
 
 /** Harbour has just put this address on the list for this person. */
 async function rememberAdded(audienceId: string, memberId: string, email: string): Promise<void> {
-  await db.insert(mailchimpFormerAddresses).values({ memberId, audienceId, email: normalEmail(email), theirs: true }).onConflictDoUpdate(onSameAddress);
+  const [row] = await db.select().from(mailchimpFormerAddresses).where(recordedAs(audienceId, email));
+  await dropNote(row?.leftOffNoteId ?? null);
+  await db
+    .insert(mailchimpFormerAddresses)
+    .values({ memberId, audienceId, email: normalEmail(email), theirs: true })
+    .onConflictDoUpdate({ target: onSameAddress.target, set: { ...onSameAddress.set, leftOffNoteId: null } });
 }
 
 /** The audience a change of address must be taken out of, or null when none was
@@ -499,18 +604,18 @@ export async function formerAddressesOf(memberIds: string[]): Promise<FormerForE
   return rows.map(({ email, theirs, archivedFrom }) => ({ email, theirs, archived: archivedFrom !== null }));
 }
 
-async function dropNote(row: FormerAddress): Promise<void> {
-  if (row.noteId) await db.delete(memberNotes).where(eq(memberNotes.id, row.noteId));
+async function dropNote(noteId: string | null): Promise<void> {
+  if (noteId) await db.delete(memberNotes).where(eq(memberNotes.id, noteId));
 }
 
-async function addNote(row: FormerAddress, body: string): Promise<string> {
-  const [note] = await db.insert(memberNotes).values({ memberId: row.memberId, author: "Mailchimp", body }).returning({ id: memberNotes.id });
+async function addNote(memberId: string, body: string): Promise<string> {
+  const [note] = await db.insert(memberNotes).values({ memberId, author: "Mailchimp", body }).returning({ id: memberNotes.id });
   return note!.id;
 }
 
 async function failedToArchive(row: FormerAddress, now: Date): Promise<void> {
   const since = row.firstFailedAt ?? now;
-  const noteId = row.noteId ?? (now.getTime() - since.getTime() >= NOTE_AFTER_MS ? await addNote(row, formerAddressNote(row.email)) : null);
+  const noteId = row.noteId ?? (now.getTime() - since.getTime() >= NOTE_AFTER_MS ? await addNote(row.memberId, formerAddressNote(row.email)) : null);
   await db.update(mailchimpFormerAddresses).set({ firstFailedAt: since, noteId }).where(eq(mailchimpFormerAddresses.id, row.id));
 }
 
@@ -532,12 +637,16 @@ async function formerAddressesDue(audienceId: string, memberId?: string, now: Da
       .where(and(isNull(members.deletedAt), sql`lower(trim(${members.email})) = ${row.email}`));
     // Their current address: the nightly rules for one apply.
     if (holders.some((h) => h.id === row.memberId)) {
-      await dropNote(row);
+      await dropNote(row.noteId);
       if (row.noteId) await db.update(mailchimpFormerAddresses).set({ noteId: null, firstFailedAt: null }).where(own);
       continue;
     }
+    if (row.leftOffNoteId) {
+      await dropNote(row.leftOffNoteId);
+      await db.update(mailchimpFormerAddresses).set({ leftOffNoteId: null }).where(own);
+    }
     if (holders.length) {
-      await dropNote(row);
+      await dropNote(row.noteId);
       await db.delete(mailchimpFormerAddresses).where(own);
       continue;
     }
@@ -545,7 +654,7 @@ async function formerAddressesDue(audienceId: string, memberId?: string, now: Da
     if (row.noteId && !row.firstFailedAt) {
       const contact = await contactStatus(audienceId, row.email);
       if (contact.ok && contact.status !== "subscribed") {
-        await dropNote(row);
+        await dropNote(row.noteId);
         await db.update(mailchimpFormerAddresses).set({ archivedFrom: audienceId, noteId: null }).where(own);
         continue;
       }
@@ -554,7 +663,7 @@ async function formerAddressesDue(audienceId: string, memberId?: string, now: Da
     if (!row.theirs) {
       const contact = await contactStatus(audienceId, row.email);
       if (!contact.ok) continue;
-      const noteId = contact.status === "subscribed" ? (row.noteId ?? (await addNote(row, leftAloneNote(row.email)))) : row.noteId;
+      const noteId = contact.status === "subscribed" ? (row.noteId ?? (await addNote(row.memberId, leftAloneNote(row.email)))) : row.noteId;
       await db.update(mailchimpFormerAddresses).set({ archivedFrom: audienceId, noteId }).where(own);
       continue;
     }
@@ -564,7 +673,7 @@ async function formerAddressesDue(audienceId: string, memberId?: string, now: Da
     const neverAsked = !person.saidNo && !person.subscribed;
     // An answer since makes a left-alone note out of date.
     if (!neverAsked && row.noteId && !row.firstFailedAt) {
-      await dropNote(row);
+      await dropNote(row.noteId);
       await db.update(mailchimpFormerAddresses).set({ noteId: null }).where(own);
       row.noteId = null;
     }
@@ -573,7 +682,7 @@ async function formerAddressesDue(audienceId: string, memberId?: string, now: Da
       if (!current.ok && !neverAsked) await failedToArchive(row, now);
       if (current.ok && current.status !== "subscribed" && neverAsked && !row.noteId) {
         const old = await contactStatus(audienceId, row.email);
-        if (old.ok && old.status === "subscribed") await db.update(mailchimpFormerAddresses).set({ noteId: await addNote(row, leftAloneNote(row.email)) }).where(own);
+        if (old.ok && old.status === "subscribed") await db.update(mailchimpFormerAddresses).set({ noteId: await addNote(row.memberId, leftAloneNote(row.email)) }).where(own);
       }
       if (!current.ok || current.status !== "subscribed") continue;
     }
@@ -583,12 +692,15 @@ async function formerAddressesDue(audienceId: string, memberId?: string, now: Da
 }
 
 async function archiveFormer(audienceId: string, row: FormerAddress, now: Date): Promise<boolean> {
+  const before = await contactStatus(audienceId, row.email);
   const res = await archiveMember(audienceId, row.email).catch(() => null);
   // "No such contact" means done only if the audience itself answers: a wrong
   // audience id says the same.
   if (res?.ok && (!res.missing || (await audienceStats(audienceId)).ok)) {
-    await dropNote(row);
-    await db.update(mailchimpFormerAddresses).set({ archivedFrom: audienceId, noteId: null, firstFailedAt: null }).where(eq(mailchimpFormerAddresses.id, row.id));
+    await dropNote(row.noteId);
+    // Corrected back to it later, it is Harbour's to put back.
+    const harbourArchivedAt = !res.missing && before.ok && before.status === "subscribed" ? now : row.harbourArchivedAt;
+    await db.update(mailchimpFormerAddresses).set({ archivedFrom: audienceId, noteId: null, firstFailedAt: null, harbourArchivedAt }).where(eq(mailchimpFormerAddresses.id, row.id));
     return true;
   }
   await failedToArchive(row, now);
