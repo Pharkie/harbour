@@ -20,7 +20,7 @@ const STILL_PROCESSING = "Stripe is still processing this refund. Try again once
 
 type Given = { outcome?: unknown; reason?: unknown };
 
-function read(input: Given): { outcome: SettledOutcome; reason: string } {
+function givenAnswer(input: Given): { outcome: SettledOutcome; reason: string } {
   const outcome = input.outcome as SettledOutcome;
   if (outcome !== "refunded" && outcome !== "not_due") throw new ServiceError("invalid", "Choose what happened to the money.");
   const reason = typeof input.reason === "string" ? input.reason.trim() : "";
@@ -32,7 +32,7 @@ function read(input: Given): { outcome: SettledOutcome; reason: string } {
 const settledOf = (metadata: Record<string, unknown> | null) => metadata?.refundSettledByHand as RefundSettled | undefined;
 const alreadySettled = (s: RefundSettled) => new ServiceError("invalid", `Already settled by ${s.by}.`);
 
-async function record(actor: Actor, id: string, row: { memberId: string | null; type: string }, pennies: number, detail: Record<string, string>) {
+async function trailSettled(actor: Actor, id: string, row: { memberId: string | null; type: string }, pennies: number, detail: Record<string, string>) {
   let subjectLabel: string | null = null;
   if (row.memberId) {
     const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName, email: members.email }).from(members).where(eq(members.id, row.memberId));
@@ -63,7 +63,7 @@ async function record(actor: Actor, id: string, row: { memberId: string | null; 
 export async function markRefundSettled(actor: Actor, id: string, input: Given & { pennies?: unknown; amount?: unknown }, now: Date = new Date()): Promise<void> {
   assertCan(actor, "money", "edit");
   assertNotViaKey(actor);
-  const { outcome, reason } = read(input);
+  const { outcome, reason } = givenAnswer(input);
   if (!UUID_RE.test(id)) throw new ServiceError("not_found", "No such payment.");
   const [found] = await db.select({ intent: contributions.stripePaymentIntentId, note: contributions.refundNote, status: contributions.status, metadata: contributions.metadata }).from(contributions).where(eq(contributions.id, id));
   if (!found) throw new ServiceError("not_found", "No such payment.");
@@ -138,7 +138,7 @@ export async function markRefundSettled(actor: Actor, id: string, input: Given &
   });
   if (!done) return;
 
-  await record(actor, id, done, done.pennies, { outcome: SETTLED_OUTCOME_LABEL[outcome], reason });
+  await trailSettled(actor, id, done, done.pennies, { outcome: SETTLED_OUTCOME_LABEL[outcome], reason });
 }
 
 /**
@@ -148,7 +148,7 @@ export async function markRefundSettled(actor: Actor, id: string, input: Given &
 export async function changeRefundSettled(actor: Actor, id: string, input: Given, now: Date = new Date()): Promise<void> {
   assertCan(actor, "money", "edit");
   assertNotViaKey(actor);
-  const { outcome, reason } = read(input);
+  const { outcome, reason } = givenAnswer(input);
   if (!UUID_RE.test(id)) throw new ServiceError("not_found", "No such payment.");
   const { actorLabel } = await resolveActor(actor);
   const done = await db.transaction(async (tx) => {
@@ -175,5 +175,5 @@ export async function changeRefundSettled(actor: Actor, id: string, input: Given
     return { memberId: row.memberId, type: row.type, pennies: was.pennies, was: was.outcome };
   });
   if (!done) return;
-  await record(actor, id, done, done.pennies, { outcome: SETTLED_OUTCOME_LABEL[outcome], was: SETTLED_OUTCOME_LABEL[done.was], reason });
+  await trailSettled(actor, id, done, done.pennies, { outcome: SETTLED_OUTCOME_LABEL[outcome], was: SETTLED_OUTCOME_LABEL[done.was], reason });
 }
