@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { pounds, shortDate } from "../../lib/format";
+import { paymentStatusLabel } from "../../lib/refund-state";
 import { FoldGroup, LedgerFilter, MoneyRow, RecRegion, RecSection } from "../record/parts";
 import type { EventMoney } from "../../lib/event-money";
 
@@ -91,21 +92,12 @@ export function MoneyBlock({ money, error, booked, capacity }: { money: EventMon
                   first={i === 0}
                   date={shortDate(new Date(p.when))}
                   what={p.kind === "donation" ? "Donation" : p.kind === "recording" ? "Recording" : "Ticket"}
-                  detail={p.who}
+                  detail={p.refundedPennies ? `${p.who} · ${pounds(p.refundedPennies)} refunded` : p.who}
                   amount={pounds(p.amountPennies)}
-                  // 🛑 A REFUNDED ROW SAYS SO. "succeeded" beside money that has
-                  // gone back to the card is true of the original payment and a
-                  // lie about the money, and disagrees with the totals above
-                  // (which are net of refunds). The amount stays what was taken,
-                  // because a ledger that rewrote it to zero would lose the fact
-                  // that it was ever paid; the STATE is what moves.
-                  // `MoneyRow` tones anything that is not succeeded or failed as a
-                  // warning, which is right: a refund is neither a success nor a
-                  // fault, it is a thing that happened and may need reconciling.
-                  // A refund owed (Stripe refused it, or the office took the
-                  // payment) says so here as well as in Reports → Sales: a
-                  // member's own cancel has nobody watching when it fails.
-                  state={p.refundOwed ? "refund owed" : p.refundedPennies !== null ? "refunded" : p.status}
+                  // The amount stays what was taken; the status and the
+                  // refunded figure say what became of it. A member's own
+                  // cancel has nobody watching when its refund fails.
+                  state={paymentStatusLabel(p.status, p.refund)}
                 />
               ))}
             </FoldGroup>

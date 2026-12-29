@@ -97,6 +97,7 @@ export async function recordRefundAudit(
   amountPennies: number,
   refundId: string | null,
   opts: { note?: string; actor?: Actor },
+  action: "payment.refunded" | "payment.refund_failed" | "payment.refund_excess" = "payment.refunded",
 ): Promise<void> {
   let subjectLabel: string | null = null;
   if (c.memberId) {
@@ -106,7 +107,7 @@ export async function recordRefundAudit(
   await recordAudit({
     // Undefined when a job or webhook refunds; recordAudit then writes "Unknown".
     actor: opts.actor ?? null,
-    action: "payment.refunded",
+    action,
     subjectId: c.memberId,
     subjectLabel,
     // `note` carries why ("Event cancelled: …"). `detail` is JSONB, which sorts
@@ -157,7 +158,11 @@ export async function refundContribution(contributionId: string, opts: { note?: 
   if (c.source === "manual" && c.status === "succeeded" && c.amountPennies > 0 && opts.amountPennies !== 0) {
     await db
       .update(contributions)
-      .set({ refundNote: "Refund owed — this payment was recorded by the office, so Stripe can't reverse it. Refund it the way it was taken, then mark it here." })
+      .set({
+        refundNote: "Refund owed — this payment was recorded by the office, so Stripe can't reverse it. Refund it the way it was taken, then mark it here.",
+        // The figure, so that one place of several is not settled as the whole.
+        metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || ${owing(opts.amountPennies ?? c.amountPennies)}`,
+      })
       .where(eq(contributions.id, contributionId));
     return { ok: true, refunded: false, reason: "manual_payment" };
   }
@@ -402,21 +407,24 @@ const without = (map: unknown, key: string): Record<string, unknown> | undefined
  * releases nothing unless the claim is still waiting, under the lock.
  */
 export async function releaseFailedRefund(r: RefundEvent, claimedOnly = false): Promise<number> {
-  return db.transaction(async (tx) => {
+  let released: { row: { id: string; memberId: string | null; type: string; amountPennies: number }; pennies: number } | null = null;
+  const changed = await db.transaction(async (tx) => {
     const rows = await tx.select().from(contributions).where(eq(contributions.stripePaymentIntentId, r.paymentIntentId)).orderBy(contributions.id).for("update");
     if (!rows.length || rows.some((x) => (x.metadata?.refundFailed as Record<string, string> | undefined)?.[r.refundId] !== undefined)) return 0;
     const carried = (x: (typeof rows)[number]) => x.refundAmountPennies ?? 0;
+    // What of it Stripe was ever asked for (refund-settle.ts).
+    const viaStripe = (x: (typeof rows)[number]) => carried(x) - Number(x.metadata?.refundElsewhere ?? 0);
     const takes = new Map<string, number>();
     let target = rows.find((x) => x.id === r.contributionId);
     if (claimedOnly && ((target?.metadata?.refundUnconfirmed as Record<string, number> | undefined)?.[r.claimId!] === undefined || Object.values((target!.metadata!.refundPending ?? {}) as Record<string, string>).includes(r.claimId!))) return 0;
     if (target) {
-      takes.set(target.id, Math.min(r.amountPennies, carried(target)));
+      takes.set(target.id, Math.min(r.amountPennies, viaStripe(target)));
     } else {
       const lost = await tx.select({ amount: paymentDisputes.amountPennies }).from(paymentDisputes).where(and(eq(paymentDisputes.paymentIntentId, r.paymentIntentId), eq(paymentDisputes.outcome, "lost")));
-      const excess = rows.reduce((a, x) => a + carried(x), 0) - lost.reduce((a, x) => a + x.amount, 0) - (await liveRefundedPennies(r.paymentIntentId));
+      const excess = rows.reduce((a, x) => a + viaStripe(x), 0) - lost.reduce((a, x) => a + x.amount, 0) - (await liveRefundedPennies(r.paymentIntentId));
       let left = Math.max(0, Math.min(excess, r.amountPennies));
-      for (const x of [...rows].sort((a, b) => carried(b) - carried(a))) {
-        const take = Math.min(left, carried(x));
+      for (const x of [...rows].sort((a, b) => viaStripe(b) - viaStripe(a))) {
+        const take = Math.min(left, viaStripe(x));
         if (take > 0) takes.set(x.id, take);
         left -= take;
       }
@@ -438,6 +446,7 @@ export async function releaseFailedRefund(r: RefundEvent, claimedOnly = false): 
       set("refundSettled", without(meta.refundSettled, r.refundId));
       meta.refundFailed = { ...(meta.refundFailed as object | undefined), [r.refundId]: claimId ?? "" };
       if (take) meta.refundReleased = Number(meta.refundReleased ?? 0) + 1;
+      if (x.id === target.id) released = { row: x, pennies: take || r.amountPennies };
       // What is owed: what was taken back, or, where nothing was recorded, the refund.
       const owed = take || (takes.size ? 0 : Math.min(r.amountPennies, x.amountPennies - carried(x)));
       if (meta.refundOwed !== undefined) meta.refundOwed = Number(meta.refundOwed) + owed;
@@ -453,6 +462,10 @@ export async function releaseFailedRefund(r: RefundEvent, claimedOnly = false): 
     }
     return Math.max(1, takes.size);
   });
+  // Outside the transaction: a failed write of the trail never undoes the release.
+  const done = released as { row: { id: string; memberId: string | null; type: string; amountPennies: number }; pennies: number } | null;
+  if (done) await recordRefundAudit(done.row, done.pennies, r.refundId, { note: r.reason ?? undefined }, "payment.refund_failed");
+  return changed;
 }
 
 /**
@@ -472,6 +485,8 @@ export async function settleRefund(r: RefundEvent): Promise<boolean> {
     if (!row) return null;
     const meta: Record<string, unknown> = { ...row.metadata, refundSettled: { ...(row.metadata?.refundSettled as object | undefined), [r.refundId]: held(row, "refundPending") ?? r.claimId } };
     const wasPending = held(row, "refundPending") !== undefined;
+    // Its own entry is written below, so `charge.refunded` writes no second.
+    if (wasPending) meta.refundLogged = Number(meta.refundLogged ?? 0) + r.amountPennies;
     const rest = without(meta.refundPending, r.refundId);
     if (rest) meta.refundPending = rest;
     else delete meta.refundPending;

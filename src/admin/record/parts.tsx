@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { PAYMENT_STATUS_TONE } from "../../lib/refund-state";
 
 // Harbour · member record — the shared parts, built to design's twelfth notice
 // (§43–63). The artboard source is `components/screen-record-parts.jsx` in the
@@ -235,7 +236,7 @@ export function MoneyRow({
   first?: boolean;
   href?: string;
 }) {
-  const tone = state === "succeeded" ? "tag-good" : state === "failed" ? "tag-bad" : "tag-warn";
+  const tone = PAYMENT_STATUS_TONE[state] ?? "tag-warn";
   const body = (
     <>
       <span className="mono text-ui-xs text-foreground-subtle">{date}</span>

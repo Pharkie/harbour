@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { pounds } from "../../lib/format";
+import { paymentStatusLabel } from "../../lib/refund-state";
 import { FoldGroup, LedgerFilter, MoneyRow, RecRegion, RecSection, railDestinationClass } from "../record/parts";
 import { loadJson, LoadError, loadMessage } from "../useLoad";
 import type { PaymentRow } from "./types";
@@ -160,7 +161,7 @@ export function PaymentsBlock({ id, payments, paymentsError, moneyInTab }: { id:
                   date={p.when}
                   what={p.label}
                   amount={gbp(p.amountPennies)}
-                  state={p.status}
+                  state={paymentStatusLabel(p.status, p.refund)}
                   // A plain <a>, so the /admin basename is spelled out,
                   // the same convention as the history ledger's hrefs.
                   // Not the hash form (`#/donations/…`): under a

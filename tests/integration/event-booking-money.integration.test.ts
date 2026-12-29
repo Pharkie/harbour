@@ -364,7 +364,7 @@ describe.skipIf(!hasDb)("a booking's money, from payment to refund (integration)
     const ev = await paidEvent();
     const b = await severalPlaces(ev.id, threeStandard);
     await pay(b);
-    const owed = async () => (await reports.runReport(admin, "sales", { period: { from: "2000-01-01", to: "2099-12-31" } })).notes?.find((x) => /refund owed or failed/.test(x)) ?? null;
+    const owed = async () => (await reports.runReport(admin, "sales", { period: { from: "2000-01-01", to: "2099-12-31" } })).notes?.find((x) => /refund owed or not confirmed/.test(x)) ?? null;
 
     expect(await events.cancelTicket(admin, b.ticketIds[1]!, { reason: "Cannot travel" })).toMatchObject({ ok: true, refunded: true });
     expect(await row(b.contributionId)).toMatchObject({ status: "succeeded", refundAmountPennies: 4500, refundNote: null });
@@ -373,7 +373,7 @@ describe.skipIf(!hasDb)("a booking's money, from payment to refund (integration)
     refuse = true;
     expect(await events.cancelTicket(admin, b.ticketIds[2]!, { reason: "Unwell" })).toMatchObject({ ok: true, refunded: false, refundFailed: true });
     expect(await row(b.contributionId)).toMatchObject({ status: "succeeded", refundAmountPennies: 4500, refundNote: expect.stringMatching(/^Refund FAILED/) });
-    expect(await owed()).toMatch(/^1 payment \(£135\.00\) is flagged as refund owed or failed/);
+    expect(await owed()).toMatch(/^1 payment \(£135\.00\) is flagged as refund owed or not confirmed/);
   });
 
   it("tells nobody a refund failed when Stripe answered with a 5xx", async () => {

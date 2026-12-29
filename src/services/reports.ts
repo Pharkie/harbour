@@ -358,7 +358,7 @@ async function salesReport(period: Period): Promise<ReportTable> {
     .where(and(isNotNull(contributions.refundNote), sql`${contributions.status} = 'succeeded'`));
   if (owed && owed.n > 0) {
     table.notes?.push(
-      `${owed.n} payment${owed.n === 1 ? "" : "s"} (£${(owed.pennies / 100).toFixed(2)}) ${owed.n === 1 ? "is" : "are"} flagged as refund owed or failed (across all time, not just this period). These need attention in Stripe.`,
+      `${owed.n} payment${owed.n === 1 ? "" : "s"} (£${(owed.pennies / 100).toFixed(2)}) ${owed.n === 1 ? "is" : "are"} flagged as refund owed or not confirmed (across all time, not just this period). These need attention in Stripe.`,
     );
   }
   return table;

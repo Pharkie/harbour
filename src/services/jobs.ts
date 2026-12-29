@@ -720,6 +720,13 @@ export async function dailyHousekeeping(now: Date = new Date()): Promise<void> {
         return asked ? `asked Stripe about ${asked} payment(s) with a refund waiting; ${released} never received` : null;
       },
     ],
+    [
+      "refunds-recent",
+      async () => {
+        const { failed, made, left } = await (await import("./refund-sweep.js")).sweepRecentRefunds(now);
+        return failed.length || made.length || left.length ? `applied ${failed.length} failed and ${made.length} made refund(s) Harbour had not heard of; left ${left.length} imported` : null;
+      },
+    ],
     ...(moduleOn("journal") ? journal : []),
     [
       "conference-calls",
