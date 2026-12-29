@@ -159,7 +159,10 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // Through the proxy the Host is always ours; a caller that reaches the app
   // directly writes it, and every address built from it would follow. Only
   // the liveness probe is let through, for the deploy's checks by container name.
-  if (!hostAllowed(context.url.host) && !(["GET", "HEAD"].includes(context.request.method) && HOST_EXEMPT_PATHS.has(context.url.pathname))) {
+  // 🛑 THE HEADER, NOT `context.url.host`: for a host it was not told of, Astro
+  // puts `localhost` there, which a local installation serves. The URL only
+  // answers for a request with no Host at all.
+  if (!hostAllowed(context.request.headers.get("host") ?? context.url.host) && !(["GET", "HEAD"].includes(context.request.method) && HOST_EXEMPT_PATHS.has(context.url.pathname))) {
     return withSecurityHeaders(new Response("Unknown host", { status: 421, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } }));
   }
   // Legacy-URL 301s (lib/redirects.ts). Dormant until the old domains point here;

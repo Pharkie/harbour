@@ -71,20 +71,13 @@ const baseURL = remote ?? `http://localhost:${DEV_PORT}`;
 
 // A PREVIEW ON A NON-DEFAULT PORT SIGNS IN, AND THE GATE DEPENDS ON THAT.
 //
-// `src/middleware.ts` compares a form POST's Origin against
-// `context.url.origin`, not against `PUBLIC_BASE_URL`; and in Astro 7 /
-// @astrojs/node 11 `createRequestFromNodeRequest` builds that URL from the
-// request's own Host header, falling back to the built-in port only when there
-// is no Host (astro/dist/core/app/node.js). A browser always sends one. Against
-// `bun run preview -- --port 4512` in a worktree whose `.env` allocates 4512:
-//
-//   POST /api/auth/login  Origin: http://localhost:4512  ->  303 to /admin
-//   POST /api/auth/login  Origin: http://localhost:4321  ->  403 refused
-//
-// Which is correct in both directions. `PUBLIC_BASE_URL` still has to name this
-// worktree's port (`bun run db:worktree` writes it into `.env` and the build
-// bakes it into every canonical and og:url), but it is not what the CSRF check
-// reads.
+// `src/middleware.ts` compares a form POST's Origin against the origin of the
+// request's URL (lib/allowed-hosts.ts, `trustedOrigin`). Astro takes that URL's
+// host from the Host header only for a host in `security.allowedDomains`, and
+// otherwise answers `localhost:<the port the build was made with>`. A build made
+// for a local `PUBLIC_BASE_URL` lists loopback (lib/allowed-domains.ts), so the
+// one build serves both ports: the payments server below keeps its own. Without
+// it, every sign-in there is a 403.
 //
 // If failures are erratic rather than consistent (different specs each run, run
 // times climbing from seconds to minutes), suspect the environment before the
