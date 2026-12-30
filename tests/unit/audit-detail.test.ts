@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { auditDetailLine } from "../../src/lib/audit-detail.js";
+import { auditDetailLine, readableDetail } from "../../src/lib/audit-detail.js";
+
+describe("readableDetail", () => {
+  it("leaves out what only an undo reads, and keeps the rest", () => {
+    expect(readableDetail({ what: "fields", before: [{ a: 1 }], stamp: "x" })).toEqual({ what: "fields" });
+    expect(readableDetail(null)).toBeNull();
+  });
+});
 
 describe("auditDetailLine", () => {
   it("draws a key's grants as words and its expiry as a date", () => {
