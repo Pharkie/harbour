@@ -55,10 +55,12 @@ describe("markupFor", () => {
     for (const k of ["book", "edited_book", "thesis", "report", "web_page", "film"]) expect(markupFor(k)).toEqual({ italic: "title", quoted: null });
   });
   it("quotes the title of a part and italicises its container", () => {
-    for (const k of ["chapter", "article", "magazine_article", "conference_paper", "unpublished"]) expect(markupFor(k)).toEqual({ italic: "container", quoted: "title" });
+    for (const k of ["chapter", "article", "magazine_article", "unpublished", "other"]) expect(markupFor(k)).toEqual({ italic: "container", quoted: "title" });
   });
-  it("adds nothing for other or unclassified", () => {
-    expect(markupFor("other")).toEqual({ italic: null, quoted: null });
+  it("quotes a conference paper's title and leaves the conference plain", () => {
+    expect(markupFor("conference_paper")).toEqual({ italic: null, quoted: "title" });
+  });
+  it("adds nothing for unclassified", () => {
     expect(markupFor(null)).toEqual({ italic: null, quoted: null });
   });
 });
@@ -141,6 +143,36 @@ describe("renderReference", () => {
     expect(r.marked).toBe(false);
   });
 
+  const shown = (raw: string, kind: string, spans: [string, number, string][]) => {
+    const r = renderReference(raw, { kind, placed: true, fields: spans.map(([field, ordinal, v]) => ({ ...spanOf(raw, field, v), ordinal })) });
+    expect(stripCheck(raw, r)).toBe(true);
+    return r.html;
+  };
+
+  it("styles every title and every container a part has", () => {
+    expect(shown("Ryś, E. (2006). Rozwój [Growth]. In Pedagogika [Pedagogy]. Szczecin.", "chapter", [["title", 0, "Rozwój"], ["title", 1, "Growth"], ["container", 0, "Pedagogika"], ["container", 1, "Pedagogy"]])).toBe(
+      "Ryś, E. (2006). ‘Rozwój’ [‘Growth’]. In <cite>Pedagogika</cite> [<cite>Pedagogy</cite>]. Szczecin.",
+    );
+  });
+
+  it("italicises a book named inside a quoted title, its quote mark outside where both end together", () => {
+    expect(shown("Zheng, Y. (2001). On Being and Nothingness. Sartre Studies, 7: 19.", "article", [["title", 0, "On Being and Nothingness"], ["container", 0, "Sartre Studies"], ["container", 1, "Being and Nothingness"]])).toBe(
+      "Zheng, Y. (2001). ‘On <cite>Being and Nothingness</cite>’. <cite>Sartre Studies</cite>, 7: 19.",
+    );
+  });
+
+  it("leaves a conference's name plain, but not a book named in the paper's title", () => {
+    expect(shown("Groth, M. (1993). Reading Being and Time. Heidegger Conference, Stony Brook.", "conference_paper", [["title", 0, "Reading Being and Time"], ["container", 0, "Heidegger Conference"], ["container", 1, "Being and Time"]])).toBe(
+      "Groth, M. (1993). ‘Reading <cite>Being and Time</cite>’. Heidegger Conference, Stony Brook.",
+    );
+  });
+
+  it("adds a quote mark only on the side that has none, and sees one typed after the stop", () => {
+    expect(shown("Lester, D. (1992) The disunity of self’, PID 13.", "article", [["title", 0, "The disunity of self"]])).toBe("Lester, D. (1992) ‘The disunity of self’, PID 13.");
+    expect(shown("Heaton, J. (1990). “What is it. EA 1.", "article", [["title", 0, "What is it"]])).toBe("Heaton, J. (1990). “What is it”. EA 1.");
+    expect(shown("Bush, M. (2020). ‘Paradox.’ EA 31.", "article", [["title", 0, "Paradox"], ["container", 0, "EA"]])).toBe("Bush, M. (2020). ‘Paradox.’ <cite>EA</cite> 31.");
+  });
+
   it("the strip check fails when a word was changed or a quote was not recorded", () => {
     const raw = "Kvale, S. (1994). Ten standard objections. JPP.";
     const r = renderReference(raw, { kind: "article", placed: true, fields: [spanOf(raw, "title", "Ten standard objections")] });
@@ -161,5 +193,12 @@ describe("crossrefParts", () => {
   it("a whole work gives volume_title from its title; a chapter from its container", () => {
     expect(crossrefParts("book", [sp("title", "B"), sp("author", "S. Kvale")])).toEqual({ volumeTitle: "B", author: "Kvale" });
     expect(crossrefParts("chapter", [sp("title", "C"), sp("container", "Book")])).toEqual({ volumeTitle: "Book", articleTitle: "C" });
+  });
+  it("states nothing about an entry that is not one work, and never gives a conference as a volume", () => {
+    expect(crossrefParts("other", [sp("title", "T"), sp("container", "J"), sp("year", "1994")])).toEqual({});
+    expect(crossrefParts("conference_paper", [sp("title", "T"), sp("container", "Annual Conference")])).toEqual({ articleTitle: "T" });
+  });
+  it("reads only the first title and container: a book named inside the title is not the container", () => {
+    expect(crossrefParts("article", [sp("title", "On B"), { ...sp("container", "B"), ordinal: 1 }])).toEqual({ articleTitle: "On B" });
   });
 });

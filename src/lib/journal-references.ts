@@ -44,16 +44,20 @@ export const CITATION_SOURCES = ["parser", "crossref", "person"] as const;
 export type CitationSource = (typeof CITATION_SOURCES)[number];
 
 const WHOLE_WORKS: readonly CitationKind[] = ["book", "edited_book", "thesis", "report", "web_page", "film"];
-const PARTS: readonly CitationKind[] = ["chapter", "article", "magazine_article", "conference_paper", "unpublished"];
+const PARTS: readonly CitationKind[] = ["chapter", "article", "magazine_article", "unpublished", "other"];
 
 /**
  * What is italic and what is quoted is derived from the kind, never stored.
- * A whole work italicises its title; a part quotes its title and italicises its
- * container. `other` and an unclassified (null) kind get no markup.
+ * A whole work italicises its titles; a part quotes its titles and italicises
+ * its containers. A conference paper's container is the conference, whose name
+ * stays plain (a paper published in a book is a `chapter`). `other` is an entry
+ * that is not one work (several run together, say): marked up as a part is, and
+ * never sent on as structured data. An unclassified (null) kind gets no markup.
  */
 export function markupFor(kind: string | null | undefined): { italic: "title" | "container" | null; quoted: "title" | null } {
   if (kind && (WHOLE_WORKS as readonly string[]).includes(kind)) return { italic: "title", quoted: null };
   if (kind && (PARTS as readonly string[]).includes(kind)) return { italic: "container", quoted: "title" };
+  if (kind === "conference_paper") return { italic: null, quoted: "title" };
   return { italic: null, quoted: null };
 }
 
@@ -120,8 +124,20 @@ export type RenderedReference = {
 };
 
 const QUOTE_MARKS = new Set(["‘", "’", "“", "”", "'", '"']);
-const OPEN_QUOTE = "‘";
-const CLOSE_QUOTE = "’";
+const OPENING_MARKS = new Set([...QUOTE_MARKS, "„", "‚", "«"]);
+const CLOSING_MARKS = new Set([...QUOTE_MARKS, "»"]);
+const DOUBLE_MARKS = new Set(["“", "”", '"', "„", "«", "»"]);
+
+/** The mark typed right before `start`, if any. */
+const typedOpening = (points: readonly string[], start: number): string | null => (OPENING_MARKS.has(points[start - 1] ?? "") ? points[start - 1]! : null);
+
+/** The mark typed right after `end`, or after the stop or comma there ("Title." and "Title," are closed). */
+function typedClosing(points: readonly string[], end: number): string | null {
+  if (CLOSING_MARKS.has(points[end] ?? "")) return points[end]!;
+  let i = end;
+  while (i < end + 3 && /^[.,;:!?…]$/.test(points[i] ?? "")) i++;
+  return i > end && CLOSING_MARKS.has(points[i] ?? "") && !/^[\p{L}\p{N}]$/u.test(points[i + 1] ?? "") ? points[i]! : null;
+}
 
 export function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -134,45 +150,50 @@ function decodeHtml(s: string): string {
 const unmarked = (rawText: string): RenderedReference => ({ html: escapeHtml(rawText), plain: rawText, addedQuotes: [], marked: false });
 
 /**
- * The reference as HTML. On a placed reference the whole-work span (a whole
- * work's title, or a part's container) is wrapped in `<cite>`, and a part's
- * title gets ‘ and ’ unless the text already has a quote mark on both sides of
- * it. Anything doubtful (not placed, no kind, a span that is not the text it
- * names, spans that overlap, or a render that fails its own strip check) is the
- * raw text, escaped.
+ * The reference as HTML. On a placed reference every whole-work span (a whole
+ * work's titles, or a part's containers) is wrapped in `<cite>`, and each of a
+ * part's titles gets ‘ and ’, except on a side where the text already has a
+ * quote mark. A whole work named inside a quoted title ("Remarks on Being and
+ * Time") is a container of ordinal 1 or more, italic within the quotes; ordinal
+ * 0 is the work the part is in, and never sits inside the title. Anything
+ * doubtful (not placed, no kind, a span that is not the text it names, spans
+ * that overlap in any other way, or a render that fails its own strip check) is
+ * the raw text, escaped.
  */
 export function renderReference(rawText: string, ref: { kind?: string | null; placed?: boolean | null; fields?: readonly RenderFieldSpan[] }): RenderedReference {
   if (!ref.placed || !ref.fields?.length) return unmarked(rawText);
   const { italic, quoted } = markupFor(ref.kind);
-  if (!italic && !quoted) return unmarked(rawText);
   const points = Array.from(rawText);
-  const span = (field: string | null, ordinal = 0) => {
-    if (!field) return null;
-    const f = ref.fields!.find((x) => x.field === field && (x.ordinal ?? 0) === ordinal);
-    if (!f) return null;
-    const ok = Number.isInteger(f.spanStart) && Number.isInteger(f.spanEnd) && f.spanStart >= 0 && f.spanEnd > f.spanStart && f.spanEnd <= points.length && points.slice(f.spanStart, f.spanEnd).join("") === f.value;
-    return ok ? { start: f.spanStart, end: f.spanEnd } : null;
-  };
-  const cite = span(italic);
-  const quote = span(quoted);
-  if (!cite && !quote) return unmarked(rawText);
-  if (cite && quote && cite.start < quote.end && quote.start < cite.end) return unmarked(rawText);
-  // A whole work may carry a second title: its original-language one, or the collected edition it is cited in.
-  const second = italic === "title" ? span("title", 1) : null;
-  if (cite && second && cite.start < second.end && second.start < cite.end) return unmarked(rawText);
+  const spansOf = (field: string | null) => ref.fields!.filter((f) => field && f.field === field).map((f) => ({ start: f.spanStart, end: f.spanEnd, ordinal: f.ordinal ?? 0, value: f.value }));
+  // A conference's own name (container 0) is plain; a book named in the paper's title is not.
+  const cites = ref.kind === "conference_paper" ? spansOf("container").filter((c) => c.ordinal > 0) : spansOf(italic);
+  const quotes = spansOf(quoted);
+  const all = [...cites, ...quotes];
+  if (!all.length) return unmarked(rawText);
+  if (all.some((x) => !(Number.isInteger(x.start) && Number.isInteger(x.end) && x.start >= 0 && x.end > x.start && x.end <= points.length && points.slice(x.start, x.end).join("") === x.value))) return unmarked(rawText);
+  type Span = (typeof all)[number];
+  const apart = (a: Span, b: Span) => a.end <= b.start || b.end <= a.start;
+  const inside = (cite: Span, quote: Span) => cite.ordinal > 0 && cite.start >= quote.start && cite.end <= quote.end;
+  if ([cites, quotes].some((list) => list.some((a, i) => list.slice(i + 1).some((b) => !apart(a, b))))) return unmarked(rawText);
+  if (cites.some((c) => quotes.some((q) => !apart(c, q) && !inside(c, q)))) return unmarked(rawText);
 
-  const quoteIt = quote && !(QUOTE_MARKS.has(points[quote.start - 1] ?? "") && QUOTE_MARKS.has(points[quote.end] ?? ""));
-  // Insertions by position. At one position closings come before openings.
+  // Insertions by position. At one position closings come before openings, and a
+  // quote mark goes outside the `<cite>` it shares an end with.
   type Ins = { at: number; rank: number; html: string; plain: string; quote: boolean };
   const ins: Ins[] = [];
-  for (const c of [cite, second]) {
-    if (!c) continue;
-    ins.push({ at: c.start, rank: 1, html: "<cite>", plain: "", quote: false });
+  for (const c of cites) {
+    ins.push({ at: c.start, rank: 3, html: "<cite>", plain: "", quote: false });
     ins.push({ at: c.end, rank: 0, html: "</cite>", plain: "", quote: false });
   }
-  if (quote && quoteIt) {
-    ins.push({ at: quote.start, rank: 1, html: OPEN_QUOTE, plain: OPEN_QUOTE, quote: true });
-    ins.push({ at: quote.end, rank: 0, html: CLOSE_QUOTE, plain: CLOSE_QUOTE, quote: true });
+  for (const q of quotes) {
+    const opening = typedOpening(points, q.start);
+    const closing = typedClosing(points, q.end);
+    // A mark typed on one side only is matched in kind on the other.
+    const double = DOUBLE_MARKS.has(opening ?? closing ?? "");
+    const open = double ? "“" : "‘";
+    const close = double ? "”" : "’";
+    if (!opening) ins.push({ at: q.start, rank: 2, html: open, plain: open, quote: true });
+    if (!closing) ins.push({ at: q.end, rank: 1, html: close, plain: close, quote: true });
   }
   if (!ins.length) return unmarked(rawText);
   ins.sort((a, b) => a.at - b.at || a.rank - b.rank);
@@ -226,6 +247,7 @@ export function crossrefParts(kind: string | null | undefined, fields: readonly 
   const out: ReturnType<typeof crossrefParts> = {};
   const title = get("title");
   const container = get("container");
+  if (kind === "other") return out; // not one work: nothing to state about it
   const { italic } = markupFor(kind);
   if (kind === "article" || kind === "magazine_article") {
     if (container) out.journalTitle = container;
@@ -235,6 +257,8 @@ export function crossrefParts(kind: string | null | undefined, fields: readonly 
   } else if (italic === "container") {
     if (container) out.volumeTitle = container;
     if (title) out.articleTitle = title;
+  } else if (kind === "conference_paper") {
+    if (title) out.articleTitle = title; // the conference is not a volume
   }
   const a = get("author");
   if (a) {
