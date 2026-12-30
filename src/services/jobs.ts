@@ -427,7 +427,9 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
   // the job sits at `queued` for ever. Found by pressing the button and watching
   // the row never move — every other queue here does the same two-step.
   if (journal) {
-    await boss.createQueue(JOURNAL_ARCHIVE_QUEUE);
+    // The heartbeat is what says a build's process died; the retry it causes
+    // marks that build failed (services/journal-archive-build.ts).
+    await createBulkSendQueue(boss, JOURNAL_ARCHIVE_QUEUE);
     // batchSize 1: one 626 MB build at a time. Two at once would double the disk
     // and the CPU to produce two copies of the same thing.
     await boss.work<JournalArchiveData>(JOURNAL_ARCHIVE_QUEUE, { batchSize: 1 }, async (jobs) => {
@@ -1008,8 +1010,8 @@ export async function enqueueDoiStatusCheck(target: DoiTarget, byMemberId: strin
  *
  * The row is created first (services/journal-archive-build.ts) so the admin has
  * something to show immediately; this only asks the runner to pick it up. A
- * double-click is harmless because the build runs only from `queued`: a second
- * job for the same build finds it building or built and returns.
+ * double-click is harmless because the build runs only from `queued` and one job
+ * runs at a time: a second job for the same build finds it built and returns.
  */
 export async function enqueueJournalArchiveBuild(buildId: string): Promise<void> {
   const boss = await ensureJobs();
