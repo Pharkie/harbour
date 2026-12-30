@@ -13,6 +13,7 @@ The files are committed with the corpus, so a re-run is a reviewable diff.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import sys
@@ -60,6 +61,30 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
+def citation_text(node: ET.Element) -> str:
+    """`text_of`, less the quote marks the JATS pass added, as Harbour's `citationText` reads it.
+
+    `specific-use="quotes-added"` carries a ‘ and ’ round an article or chapter title
+    (docs/journal-references.md §4); any other quote is the author's."""
+    if node.get("specific-use") != "quotes-added":
+        return text_of(node)
+    node = copy.deepcopy(node)
+    for parent in list(node.iter()):
+        for i, c in enumerate(parent):
+            if _local(c.tag) not in ("article-title", "chapter-title"):
+                continue
+            prev = parent[i - 1] if i else None
+            before = (prev.tail if prev is not None else parent.text) or ""
+            after = c.tail or ""
+            if before.endswith("‘") and after.startswith("’"):
+                if prev is not None:
+                    prev.tail = before[:-1]
+                else:
+                    parent.text = before[:-1]
+                c.tail = after[1:]
+    return text_of(node)
+
+
 def jats_references(path: Path) -> list[dict]:
     """Each reference of a JATS file as Harbour reads it: its position among the <ref>s, text and DOI."""
     root = ET.parse(path).getroot()
@@ -79,7 +104,7 @@ def jats_references(path: Path) -> list[dict]:
         node = next((c for c in ref.iter() if _local(c.tag) == "mixed-citation"), None)
         if node is None:
             node = next((c for c in ref.iter() if _local(c.tag) == "element-citation"), ref)
-        raw = text_of(node)
+        raw = citation_text(node)
         if not raw:
             continue
         doi = next((text_of(p) for p in ref.iter() if _local(p.tag) == "pub-id" and p.get("pub-id-type") == "doi"), None)
