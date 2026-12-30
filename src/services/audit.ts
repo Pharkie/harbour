@@ -2,7 +2,7 @@ import { and, count, desc, eq, inArray, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { auditLog, emailCampaigns, events, journalArticles, journalAuthors, journalIssues, members, siteFiles, siteFolders, sitePages } from "../db/schema/index.js";
-import { AUDIT_ID_FIELDS, type AuditIdFamily, type AuditNames } from "../lib/audit-detail.js";
+import { AUDIT_ID_FIELDS, readableDetail, type AuditIdFamily, type AuditNames } from "../lib/audit-detail.js";
 import { issueName } from "../lib/issue-name.js";
 import {
   actionsForKinds,
@@ -185,7 +185,7 @@ const toEntry = (r: typeof auditLog.$inferSelect, names: AuditNames = {}): Audit
   actionLabel: AUDIT_LABELS[r.action as AuditAction] ?? r.action,
   subjectId: r.subjectId,
   subjectLabel: r.subjectLabel,
-  detail: r.detail ?? null,
+  detail: readableDetail(r.detail),
   names,
   createdAt: r.createdAt.toISOString(),
 });

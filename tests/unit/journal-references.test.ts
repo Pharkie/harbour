@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { checkCitationFields, crossrefParts, markupFor, renderReference, sliceCodePoints, stripCheck } from "../../src/lib/journal-references.js";
+import { checkCitationFields, crossrefParts, cutsANumber, markupFor, renderReference, sliceCodePoints, stripCheck } from "../../src/lib/journal-references.js";
 
 const RAW = "Kvale, S. (1994). Ten standard objections. London: Sage.";
 const f = (field: string, value: string, extra: object = {}) => {
@@ -52,13 +52,15 @@ describe("checkCitationFields", () => {
 
 describe("markupFor", () => {
   it("italicises the title of a whole work", () => {
-    for (const k of ["book", "edited_book", "thesis", "report", "web_page", "film"]) expect(markupFor(k)).toEqual({ italic: "title", quoted: null });
+    for (const k of ["book", "edited_book", "thesis", "report", "web_page", "film", "unpublished"]) expect(markupFor(k)).toEqual({ italic: "title", quoted: null });
   });
   it("quotes the title of a part and italicises its container", () => {
-    for (const k of ["chapter", "article", "magazine_article", "conference_paper", "unpublished"]) expect(markupFor(k)).toEqual({ italic: "container", quoted: "title" });
+    for (const k of ["chapter", "article", "magazine_article", "other"]) expect(markupFor(k)).toEqual({ italic: "container", quoted: "title" });
   });
-  it("adds nothing for other or unclassified", () => {
-    expect(markupFor("other")).toEqual({ italic: null, quoted: null });
+  it("quotes a conference paper's title and leaves the conference plain", () => {
+    expect(markupFor("conference_paper")).toEqual({ italic: null, quoted: "title" });
+  });
+  it("adds nothing for unclassified", () => {
     expect(markupFor(null)).toEqual({ italic: null, quoted: null });
   });
 });
@@ -75,6 +77,14 @@ describe("renderReference", () => {
     expect(r.html).toBe("Yalom, I. (1980). <cite>Existential Psychotherapy</cite>. New York: Basic Books.");
     expect(r.plain).toBe(raw);
     expect(r.addedQuotes).toEqual([]);
+    expect(stripCheck(raw, r)).toBe(true);
+  });
+
+  it("italicises each title of a whole work that has two", () => {
+    const raw = "Holm, E. (1989). On the Trimming of Lamps. (Originally published as Vom Putzen der Lampen, 1912).";
+    const fields = [spanOf(raw, "title", "On the Trimming of Lamps"), { ...spanOf(raw, "title", "Vom Putzen der Lampen"), ordinal: 1 }];
+    const r = renderReference(raw, { kind: "book", placed: true, fields });
+    expect(r.html).toContain("<cite>On the Trimming of Lamps</cite>. (Originally published as <cite>Vom Putzen der Lampen</cite>, 1912)");
     expect(stripCheck(raw, r)).toBe(true);
   });
 
@@ -133,6 +143,47 @@ describe("renderReference", () => {
     expect(r.marked).toBe(false);
   });
 
+  const shown = (raw: string, kind: string, spans: [string, number, string][]) => {
+    const r = renderReference(raw, { kind, placed: true, fields: spans.map(([field, ordinal, v]) => ({ ...spanOf(raw, field, v), ordinal })) });
+    expect(stripCheck(raw, r)).toBe(true);
+    return r.html;
+  };
+
+  it("styles every title and every container a part has", () => {
+    expect(shown("Wal, O. (2006). Wzrost [Growth]. In Ogrody [Gardens]. Tarn.", "chapter", [["title", 0, "Wzrost"], ["title", 1, "Growth"], ["container", 0, "Ogrody"], ["container", 1, "Gardens"]])).toBe(
+      "Wal, O. (2006). ‘Wzrost’ [‘Growth’]. In <cite>Ogrody</cite> [<cite>Gardens</cite>]. Tarn.",
+    );
+  });
+
+  it("italicises a book named inside a quoted title, its quote mark outside where both end together", () => {
+    expect(shown("Vale, D. (2001). On Tides and Weather. Harbour Studies, 7: 19.", "article", [["title", 0, "On Tides and Weather"], ["container", 0, "Harbour Studies"], ["container", 1, "Tides and Weather"]])).toBe(
+      "Vale, D. (2001). ‘On <cite>Tides and Weather</cite>’. <cite>Harbour Studies</cite>, 7: 19.",
+    );
+  });
+
+  it("leaves a conference's name plain, but not a book named in the paper's title", () => {
+    expect(shown("Marsh, P. (1993). Reading Salt and Rope. Pilots’ Conference, Tarn.", "conference_paper", [["title", 0, "Reading Salt and Rope"], ["container", 0, "Pilots’ Conference"], ["container", 1, "Salt and Rope"]])).toBe(
+      "Marsh, P. (1993). ‘Reading <cite>Salt and Rope</cite>’. Pilots’ Conference, Tarn.",
+    );
+  });
+
+  it("adds a quote mark only on the side that has none, and sees one typed after the stop", () => {
+    expect(shown("Rowe, D. (1992) The ferry at dusk’, FQ 13.", "article", [["title", 0, "The ferry at dusk"]])).toBe("Rowe, D. (1992) ‘The ferry at dusk’, FQ 13.");
+    expect(shown("Quill, J. (1990). “What is fog. HR 1.", "article", [["title", 0, "What is fog"]])).toBe("Quill, J. (1990). “What is fog”. HR 1.");
+    expect(shown("Moss, T. (2020). ‘Slack water.’ HR 31.", "article", [["title", 0, "Slack water"], ["container", 0, "HR"]])).toBe("Moss, T. (2020). ‘Slack water.’ <cite>HR</cite> 31.");
+  });
+
+  it("takes a mark typed a space before the title as its opening mark, but not one that closes the words before it", () => {
+    expect(shown('Moss, T. (1946) " Slack water: a study" Harbour Review, 1 pp 5-7', "article", [["title", 0, "Slack water: a study"], ["container", 0, "Harbour Review"]])).toBe(
+      "Moss, T. (1946) &quot; Slack water: a study&quot; <cite>Harbour Review</cite>, 1 pp 5-7",
+    );
+    expect(shown('Moss, T. "Tom" Slack water. Harbour Review.', "article", [["title", 0, "Slack water"]])).toBe("Moss, T. &quot;Tom&quot; ‘Slack water’. Harbour Review.");
+  });
+
+  it("italicises an unpublished piece standing alone", () => {
+    expect(shown("Moss, T. (1999). Slack water. Unpublished manuscript.", "unpublished", [["title", 0, "Slack water"]])).toBe("Moss, T. (1999). <cite>Slack water</cite>. Unpublished manuscript.");
+  });
+
   it("the strip check fails when a word was changed or a quote was not recorded", () => {
     const raw = "Kvale, S. (1994). Ten standard objections. JPP.";
     const r = renderReference(raw, { kind: "article", placed: true, fields: [spanOf(raw, "title", "Ten standard objections")] });
@@ -153,5 +204,37 @@ describe("crossrefParts", () => {
   it("a whole work gives volume_title from its title; a chapter from its container", () => {
     expect(crossrefParts("book", [sp("title", "B"), sp("author", "S. Kvale")])).toEqual({ volumeTitle: "B", author: "Kvale" });
     expect(crossrefParts("chapter", [sp("title", "C"), sp("container", "Book")])).toEqual({ volumeTitle: "Book", articleTitle: "C" });
+  });
+  it("states nothing about an entry that is not one work, and never gives a conference as a volume", () => {
+    expect(crossrefParts("other", [sp("title", "T"), sp("container", "J"), sp("year", "1994")])).toEqual({});
+    expect(crossrefParts("conference_paper", [sp("title", "T"), sp("container", "Annual Conference")])).toEqual({ articleTitle: "T" });
+  });
+  it("reads only the first title and container: a book named inside the title is not the container", () => {
+    expect(crossrefParts("article", [sp("title", "On B"), { ...sp("container", "B"), ordinal: 1 }])).toEqual({ articleTitle: "On B" });
+  });
+  it("gives the first author's surname, however the name is typed, and none where the field does not hold it", () => {
+    const author = (value: string, spanStart = 0) => crossrefParts("book", [{ field: "author", spanStart, spanEnd: spanStart + value.length, value }]).author;
+    for (const [typed, want] of [
+      ["Rowe, D.", "Rowe"], ["D. Rowe", "Rowe"], ["Dora Rowe", "Rowe"], ["Rowe E.", "Rowe"], ["Rowe W G", "Rowe"], ["Rowe WG", "Rowe"], ["Rowe J.-P.", "Rowe"],
+      ["van Dale-Rowe E.", "van Dale-Rowe"], ["Rowe B. and Vale A. N.", "Rowe"], ["Rowe E. C.,", "Rowe"], ["Rowe E., Vale A.", "Rowe"], ["van Dale, E.", "van Dale"], ["Rowe J-P.", "Rowe"], ["Rowe. E.", "Rowe"], ["Rowe E. et al.", "Rowe"], ["NHS", "NHS"], ["NHS.", "NHS"], ["Plato", "Plato"],
+    ] as const) expect(author(typed), typed).toBe(want);
+    expect(author("Adrian C.", 6)).toBeUndefined(); // "Rowe, Adrian C.", the surname outside the field
+    expect(author("E. C.")).toBeUndefined();
+    expect(author("E.")).toBeUndefined();
+    expect(author("Harbour Pilots Association (HPA)")).toBeUndefined();
+    expect(author("Vale, D.", 9)).toBe("Vale");
+  });
+});
+
+describe("cutsANumber", () => {
+  const raw = "Harbour Review, 28(1): 118-40.";
+  const at = (field: string, value: string, from: number) => ({ field, spanStart: from, spanEnd: from + value.length, value });
+  it("is true of a number field that starts or ends inside a longer number, and of no other field", () => {
+    expect(cutsANumber(raw, at("volume", "28", 16))).toBe(false);
+    expect(cutsANumber(raw, at("volume", "8", 17))).toBe(true);
+    expect(cutsANumber(raw, at("volume", "2", 16))).toBe(true);
+    expect(cutsANumber(raw, at("pages", "118-40", 23))).toBe(false);
+    expect(cutsANumber(raw, at("pages", "18-40", 24))).toBe(true);
+    expect(cutsANumber(raw, at("title", "8", 17))).toBe(false);
   });
 });
