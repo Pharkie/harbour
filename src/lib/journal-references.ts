@@ -146,9 +146,9 @@ export function renderReference(rawText: string, ref: { kind?: string | null; pl
   const { italic, quoted } = markupFor(ref.kind);
   if (!italic && !quoted) return unmarked(rawText);
   const points = Array.from(rawText);
-  const span = (field: string | null) => {
+  const span = (field: string | null, ordinal = 0) => {
     if (!field) return null;
-    const f = ref.fields!.find((x) => x.field === field && (x.ordinal ?? 0) === 0);
+    const f = ref.fields!.find((x) => x.field === field && (x.ordinal ?? 0) === ordinal);
     if (!f) return null;
     const ok = Number.isInteger(f.spanStart) && Number.isInteger(f.spanEnd) && f.spanStart >= 0 && f.spanEnd > f.spanStart && f.spanEnd <= points.length && points.slice(f.spanStart, f.spanEnd).join("") === f.value;
     return ok ? { start: f.spanStart, end: f.spanEnd } : null;
@@ -157,14 +157,18 @@ export function renderReference(rawText: string, ref: { kind?: string | null; pl
   const quote = span(quoted);
   if (!cite && !quote) return unmarked(rawText);
   if (cite && quote && cite.start < quote.end && quote.start < cite.end) return unmarked(rawText);
+  // A whole work may carry a second title: its original-language one, or the collected edition it is cited in.
+  const second = italic === "title" ? span("title", 1) : null;
+  if (cite && second && cite.start < second.end && second.start < cite.end) return unmarked(rawText);
 
   const quoteIt = quote && !(QUOTE_MARKS.has(points[quote.start - 1] ?? "") && QUOTE_MARKS.has(points[quote.end] ?? ""));
   // Insertions by position. At one position closings come before openings.
   type Ins = { at: number; rank: number; html: string; plain: string; quote: boolean };
   const ins: Ins[] = [];
-  if (cite) {
-    ins.push({ at: cite.start, rank: 1, html: "<cite>", plain: "", quote: false });
-    ins.push({ at: cite.end, rank: 0, html: "</cite>", plain: "", quote: false });
+  for (const c of [cite, second]) {
+    if (!c) continue;
+    ins.push({ at: c.start, rank: 1, html: "<cite>", plain: "", quote: false });
+    ins.push({ at: c.end, rank: 0, html: "</cite>", plain: "", quote: false });
   }
   if (quote && quoteIt) {
     ins.push({ at: quote.start, rank: 1, html: OPEN_QUOTE, plain: OPEN_QUOTE, quote: true });

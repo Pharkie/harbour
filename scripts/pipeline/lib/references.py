@@ -30,7 +30,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
-PARSER_VERSION = "refs-3"
+PARSER_VERSION = 'refs-4'
 
 # The vocabularies mirror src/lib/journal-references.ts (PR a). Whole works are
 # italic, parts are quoted and take an italic container.
@@ -646,7 +646,7 @@ _PLACES = frozenset(p.lower() for p in (
     "London New York Oxford Cambridge Paris Berlin Boston Chicago Albany Evanston Hove Abingdon Philadelphia Princeton "
     "Stanford Edinburgh Dublin Glasgow Manchester Leiden Amsterdam Rotterdam Utrecht Brussels Vienna Zurich Zürich "
     "Basel Bern Geneva Munich Hamburg Frankfurt Heidelberg Tübingen Stuttgart Leipzig Cologne Köln Madrid Barcelona "
-    "Rome Milan Turin Florence Naples Athens Moscow Warsaw Prague Budapest Stockholm Copenhagen Oslo Helsinki "
+    "Lisboa Lisbon Warszawa Praha Lisse Rome Milan Turin Florence Naples Athens Moscow Warsaw Prague Budapest Stockholm Copenhagen Oslo Helsinki "
     "Toronto Montreal Ottawa Vancouver Sydney Melbourne Wellington Auckland Johannesburg Cape Town Delhi Mumbai "
     "Calcutta Tokyo Kyoto Beijing Shanghai Hong Kong Singapore Dordrecht Hillsdale Thousand Oaks Newbury Park "
     "Beverly Hills Harmondsworth Harlow Basingstoke Leicester Birmingham Bristol Brighton Liverpool Pittsburgh "
@@ -660,7 +660,7 @@ _PLACES = frozenset(p.lower() for p in (
 
 
 def _is_place(s: str) -> bool:
-    return s.strip(" .,").lower() in _PLACES
+    return s.strip(" .,").lower() in _PLACES or s.strip(" .,").lower() in ("new jersey", "uk", "usa")
 
 
 def _translator_names(s: str) -> list[tuple[int, int]]:
@@ -787,7 +787,8 @@ def shape_doubts(raw: str, kind: str | None, spans: dict[str, tuple[int, int]]) 
         if re.search(r",\s*\d{1,3}$", t):
             out.append(f"{name}: ends in a number")
         if (name == "container" and kind in ("article", "magazine_article") and re.search(r"\b(?:Convention|Conference|Congress|Symposium|Annual Meeting)\b", t)
-                and not re.search(r"Proceedings|Series|Journal|Review", t)):
+                and not re.search(r"Proceedings|Series|Journal|Review", t)
+                and not re.search(r"\d+\s*\(\s*\d|\bpp?\.\s?\d|,\s*\d+\s*[-–]\s*\d+", raw[spans[name][1]:])):
             out.append("container: a conference, not a publication")
         if re.match(r"(?:In|Trans|Ed|Eds)\b[.:]?\s", t) and name == "container":
             out.append(f"{name}: starts with a word that is not part of it")
@@ -836,6 +837,8 @@ def print_led(raw: str, kind: str | None, spans: dict[str, tuple[int, int]], run
     s, e = cands[0]
     if raw[s] in "'‘\"“":
         return None                     # print ran an italic over a quoted part and what follows it
+    if raw[s].islower() and s and raw[s - 1] == " " and re.search(r"(?i)\bin:?\s+[A-Z]\w+ $", raw[:s]):
+        return None                     # print's italic starts a word late: "in Essays *on Heidegger*"
     before, after = raw[:s], raw[e:]
     title = spans.get("title")
     # a title that starts where print's does, less a leading article or bracketed note
@@ -867,7 +870,143 @@ def print_led(raw: str, kind: str | None, spans: dict[str, tuple[int, int]], run
         first_in = re.search(r"[\s.,?!'’”\"](?:\(\d{4}\)[\s.,]*)?[Ii]n:?\s", raw[title[0]:s])
         if first_in:
             end = title[0] + len(raw[title[0]:title[0] + first_in.start() + 1].rstrip(" .,;:'‘’\"“”"))
+            if re.match(r"[\s.,:;]*(?:\([^)]*\)\s*)?\d+\s*\(\s*\d", after):     # a volume and issue: a journal
+                # "Some factors' in joke perception. Man, 3(3)": that "in" is inside the title
+                if raw[title[0] + first_in.start()] not in ".,?!'’”\")":
+                    return None
+                return "article", {"title": (title[0], end), "container": (s, e)}
             return "chapter", {"title": (title[0], end), "container": (s, e)}
+    return None
+
+
+# ------------------------------------------- the reference read whole, end to end --
+
+# A reference that fits one of these from its first letter to its last says what it is without print.
+# On the references whose print can be read, the book, article and chapter shapes and print disagree on
+# about 1 in 100, and nearly all of those are print's own italic running short, long or onto the wrong part.
+_MONTH = (r"(?:January|February|March|April|May|June|July|August|September|October|November|December|"
+          r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\b\.?")
+_YEAR_HERE = r"\(\s*(?:(?:1[5-9]|20)\d\d[a-z]?(?:\s*[/–-]\s*\d{2,4}[a-z]?)?(?:\s*\[\d{4}\])?|[Ii]n [Pp]ress|n\.\s?d\.)\s*\)[.,:]?"
+_HEAD = r"^[^()\d]{2,120}?\s*(?:\((?:[Ee]ds?)\.?\)[.,]?\s*)?" + _YEAR_HERE + r"\s*"
+_PLACED_AT = r"(?P<pl>[A-Z](?:[^\W\d]|[ ,&-]|(?<=\b[A-Z])\.|(?<=St)\.){1,40}?):\s*(?P<pu>[^:;()\d]{2,70}?)"
+_TITLE = r"(?P<t>[A-ZÀ-Þ][^.\[\]()“”\"\d]{2,220}?[?!]?)"
+_STRICT_BOOK = re.compile(_HEAD + _TITLE + r"[.,]\s+" + _PLACED_AT + r"(?:,?\s*(?:1[89]|20)\d\d)?\.?$")
+# the same book with its imprint written "London, Tavistock Press" or "Tavistock Press, London"
+_HOUSE = r"(?:[A-Z][\w&'’-]*\s){0,4}(?:Press|Books|Publishers?|Publications|Publishing|Routledge|Sage|Penguin|Blackwell|Verlag|Macmillan)"
+_STRICT_BOOK_PLACE = re.compile(_HEAD + _TITLE + r"[.,]\s+(?P<pl>[A-Z][a-z]+(?: [A-Z][a-z]+)?),\s*(?P<pu>" + _HOUSE + r")(?:,?\s*(?:1[89]|20)\d\d)?\.?$")
+_STRICT_BOOK_HOUSE = re.compile(_HEAD + _TITLE + r"[.,]\s+(?P<pu>" + _HOUSE + r"),\s*(?P<pl>[A-Z][a-z]+(?: [A-Z][a-z]+)?)(?:,?\s*(?:1[89]|20)\d\d)?\.?$")
+_PART_TITLE = r"(?P<t>['‘]?[A-ZÀ-Þ][^\[\]“”\"]{4,300}?)(?<!\b[A-Z])[.?!,]?['’]?(?<![A-Za-z])"
+_NUMBERS = (r"(?P<n>(?:\s*[,.:;]?\s*(?:\(?\s*(?:(?:Vol|V|No|Issue|Nr|pp?)\.?\s*)?(?:\d+|[IVXL]+\b)(?:\s*[-–./]\s*\d+)*\s*\)?|"
+            r"(?:\d{1,2}(?:st|nd|rd|th)?\s+)?" + _MONTH + r"(?:\s+\d{1,2}(?:st|nd|rd|th)?\b)?))+)")
+_ACCESSED = r"(?:\.?\s*\[?Accessed[^\]]*\]?)?\.?$"
+_STRICT_ARTICLE = re.compile(
+    _HEAD + _PART_TITLE + r"\s+(?P<c>[A-ZÀ-Þ][^.\[\]()\d“”‘\"?!]{2,120}?)" + _NUMBERS + _ACCESSED)
+_STRICT_QUOTED = re.compile(
+    _HEAD + r"['‘\"“](?P<t>[^\"“”]{4,300}?)['’\"”][.,]?\s+(?:[Ii]n:?\s+)?"
+    r"(?P<c>(?:The\s)?[A-ZÀ-Þ][^.\[\]()\d“”‘\"?!:]{2,100}?)" + _NUMBERS + _ACCESSED)
+_STRICT_MAGAZINE = re.compile(
+    _HEAD + _TITLE + r"[.?!,]\s+(?P<c>(?:The\s)?[A-Z][\w'’&-]+(?:\s(?:of\s|and\s|&\s)?[A-Z][\w'’&-]+){0,4})[.,]\s*"
+    r"(?:\d{1,2}(?:st|nd|rd|th)?\s+)?" + _MONTH + r"(?:\s+\d{1,2}(?:st|nd|rd|th)?\b)?(?:,?\s*(?:19|20)\d\d)?(?:,?\s*pp?\.?\s*\d+(?:\s*[-–]\s*\d+)?)?\.?$")
+_STRICT_CHAPTER = re.compile(
+    _HEAD + _PART_TITLE + r"\s+[Ii]n:?\s+[^()]{3,120}?\s*\((?:[Ee]ds?\.?)\)[.,:]?\s+"
+    r"(?P<c>[A-ZÀ-Þ][^.\[\]()\d“”\"]{4,200}?[?!]?)[.,]\s+(?:\(?pp?\.?\s*[\d\s–-]+\)?[.,]?\s+)?" + _PLACED_AT + r"\.?$")
+# "In Schaffer (1977), pp. 227-70": the book is in the list under its editor, so only the title is marked here.
+_STRICT_CROSSREF_TO = re.compile(
+    _HEAD + r"['‘\"“]?(?P<t>[A-ZÀ-Þ][^\[\]“”\"]{4,300}?)['’\"”]?[.,]?\s+[Ii]n:?\s+[A-ZÀ-Þ][\w'’-]+"
+    r"(?:\s*(?:&|and)\s*[A-ZÀ-Þ][\w'’-]+|\s+et al\.?)?\s*[,(]?\s*(?:19|20)\d\d[a-z]?(?:\s*\[\d{4}\])?\)?(?:\s*[,:]\s*(?:pp?\.?\s*)?[\d\s–-]+)?\.?$")
+# Words in a title or a name that mean the reference is something else than the shape says.
+_NOT_THIS_SHAPE = re.compile(
+    r"(?i:\b(?:foreword|introduction to|preface|afterword|seminar|lecture|album|review of|book review|reviewed|"
+    r"standard edition|gesamtausgabe|collected|ibid|op\.? ?cit|convention|congress|symposium|division of|proceedings|conference|paper|thesis|dissertation)\b|"
+    r"\btrans(?:lated)?\b|\bed(?:ited)?\.?\s+by\b|^(?:from|by)\b)|\b[Ii]n:?\s+(?:the\s+)?[A-ZÀ-Þ]|\bEds?\b|\s[-–—]\s|['’]\.?\s+[A-ZÀ-Þ]")
+_THESIS = re.compile(
+    r"[.,:]?\s*[\(\[]?\s*(?<![\w-])(?:(?:Un)?[Pp]ublished\s+)?"
+    r"(?P<degree>(?:(?:Ph\.?\s?D\.?|M\.?Phil\.?|M\.?Sc\.?|M\.?A\.|MA|DPsych|DProf|DCounsPsych?|PsychD|BSc|BA|[Dd]octoral|[Mm]aster(?:'s|’s|s)?|Honou?rs)\s+)"
+    r"(?:(?:degree|research)\s+)?)?(?:[Tt]hesis|[Dd]issertation)\b")
+_NEWSPAPER_SITE = re.compile(r"(?:theguardian|nytimes|independent\.co|telegraph\.co|thetimes|washingtonpost|theatlantic)\.")
+
+
+def thesis_reading(raw: str) -> dict | None:
+    """A thesis says what it is, in whatever words: its title is a whole work's, however print set it."""
+    m = _THESIS.search(raw)
+    head = re.match(_HEAD, raw)
+    if not m or not head or m.start() <= head.end():
+        return None
+    said = raw[m.start():m.end()]
+    if not (m["degree"] or re.search(r"(?i)unpublished|[\(\[]", said) or re.match(r"[.,]", said)):
+        return None                     # "... a thesis" in a title
+    if not re.match(r"\s*(?:$|[.,;:\)\]]|submitted|in\b|at\b|University|for\b|-|–)", raw[m.end():]):
+        return None
+    s, e = head.end(), m.start()
+    e = s + len(raw[s:e].rstrip(" .,;:(["))
+    if raw[s:s + 1] in ("'", "‘", '"', "“") and raw[e - 1:e] in ("'", "’", '"', "”") and raw[e - 1] not in raw[s + 1:e - 1]:
+        s, e = s + 1, e - 1
+    title = raw[s:e]
+    if len(title) < 6 or title[0] == '"' or re.search(r"\b[Ii]n:?\s+[A-Z][\w'’-]+\s*\(|\bJournal\b", title):
+        return None
+    return dict(kind="thesis", title=(s, e))
+
+
+def magazine_reading(raw: str) -> dict | None:
+    """Title, then a periodical and its month: an article, with no volume to say so."""
+    m = _STRICT_MAGAZINE.match(raw)
+    if not m or re.search(r"\b(?:Press|Publish\w*|University|Accessed|Convention|Conference|Congress|Symposium)\b", m["c"]) or _NOT_THIS_SHAPE.search(m["t"]) or ". " in m["t"]:
+        return None
+    s, e = m.span("t")
+    return dict(kind="magazine_article", title=(s, e + 1 if raw[e:e + 1] in ("?", "!") else e), container=m.span("c"))
+
+
+def _trim_part(raw: str, s: int, e: int) -> tuple[int, int]:
+    if raw[s] in "'‘":
+        s += 1
+    e = s + len(raw[s:e].rstrip(" .,'’"))
+    return s, e + 1 if raw[e:e + 1] in ("?", "!") else e
+
+
+_HOUSE_NAME = re.compile(r"(?i)^(?:methuen|sage|routledge|penguin|blackwell|wiley|springer|macmillan|karnac|duckworth|continuum|doc)$")
+
+
+def _not_a_journal(name: str) -> bool:
+    """What an article shape took for a journal's name is a publisher, a place, a date or half the title."""
+    head = name.split(",")[0]
+    if _HOUSE_NAME.match(name) or _is_place(name) or re.match(r"[A-Z][a-z]+, [A-Z]\b", name):
+        return True
+    if re.search(r"(?i)^(?:January|February|March|April|May|June|July|August|September|October|November|December)\b|special issue", name):
+        return True
+    if ":" in name and any(_is_place(x) for x in re.split(r" and | & |,", name.split(":")[0])):
+        return True
+    return "," in name and ":" not in head and len(head.split()) > 2
+
+
+def _not_a_book(name: str) -> bool:
+    """A chapter's book that is only a place, or runs on into the imprint's place."""
+    words = name.split()
+    return _is_place(name) or len(words) > 2 and _is_place(words[-1]) and words[-2].lower() not in ("in", "of", "from", "on")
+
+
+def strict_reading(raw: str) -> dict | None:
+    """What a reference is where all of it fits one plain shape: its kind and the spans to mark."""
+    m = _STRICT_BOOK.match(raw) or _STRICT_BOOK_PLACE.match(raw) or _STRICT_BOOK_HOUSE.match(raw)
+    if (m and any(_is_place(x) for x in [m["pl"].strip(), *re.split(r",| and | & ", m["pl"])]) and not _NOT_THIS_SHAPE.search(m["t"]) and ". " not in m["t"]
+            and not re.search(r"[A-Za-z]{4,}\.\s", m["pu"])):       # a second sentence after the publisher
+        return dict(kind="book", title=m.span("t"))
+    m = _STRICT_CROSSREF_TO.match(raw)
+    if m and not _NOT_THIS_SHAPE.search(m["t"]):
+        return dict(kind="chapter", title=_trim_part(raw, *m.span("t")), elsewhere=True)
+    m = _STRICT_QUOTED.match(raw)
+    if not m:
+        m = _STRICT_ARTICLE.match(raw)
+        if m and (m["t"][0] in "'‘" or _NOT_THIS_SHAPE.search(m["t"]) or re.search(r"\b(?:Journal|Psycholog\w*|Rev)$", m["t"])):
+            m = None
+    if m and not re.fullmatch(r"\W*(?:(?:19|20)\d\d)?\W*", m["n"]):
+        c = re.sub(r"(?:,\s*)?\b(?:[Vv]ol|[Ii]ssue)$", "", m["c"].rstrip(" ,:;")).rstrip(" ,:;")
+        place = c.split(":")[0]
+        if not (_not_a_journal(c) or re.search(r"(?<!of )\b(?:Press|Books|Publish\w*|Verlag|Editions?|eds?|Eds?)\b", c) or re.match(r"(?:Reviewed (?:of|in)|Review in|Book review|of\b|and\b)", c)
+                or (":" in c and _is_place(place)) or _NOT_THIS_SHAPE.search(re.sub(r"Review of |^(?:Advances|Studies) in ", "", c))):
+            return dict(kind="article", title=_trim_part(raw, *m.span("t")), container=(m.start("c"), m.start("c") + len(c)))
+    m = _STRICT_CHAPTER.match(raw)
+    if m and len(m["pl"].split()) <= 3 and not _not_a_book(m["c"]) and not _NOT_THIS_SHAPE.search(m["c"]) and not re.search(r"['’]\.?\s+[A-Z]", m["t"]):
+        return dict(kind="chapter", title=_trim_part(raw, *m.span("t")), container=m.span("c"))
     return None
 
 
@@ -949,6 +1088,19 @@ def _name_end(raw: str, s: int, e: int, kind: str) -> int:
         if n and n.start():
             cut = cut[: n.start()].rstrip(" ,.:")
     return s + len(cut)
+
+
+_TITLE_DATES = re.compile(r"[\s.,:]*(?<![\d(])(?:1[5-9]|20)\d\d\s*[-–]\s*(?:(?:1[5-9]|20)?\d\d)(?=\s*(?:[.,]|$))")
+_COLLECTION = (r"(?:(?:Vol\.?|Volume|Band|Bd\.?)\s*(?:\d+|[IVXL]+)\s*(?:[.,:]?\s*(?:of\s+)?(?:the\s+)?)?)?"
+               r"(?:The\s+)?(?:Collected Works|Collected Papers|Standard Edition|Gesamtausgabe)\b")
+
+
+def _collection_volume(raw: str, s: int, e: int) -> int:
+    """A volume cited by its own title: the title ends before the series and its number."""
+    m = re.search(r"[.,:(]\s*" + _COLLECTION, raw[s:e])
+    if not m or m.start() <= 3:
+        return e
+    return s + len(re.sub(r"[\s.,:]*(?:Vol\.?|Volume)\s*(?:\d+|[IVXL]+)$", "", raw[s:s + m.start()]))
 
 
 def whole_doubts(raw: str, kind: str, spans: list) -> list[str]:
@@ -1122,7 +1274,7 @@ def crossref_agrees(raw: str, kind: str | None, whole: tuple[int, int] | None, m
     return _names_match(mine, titles if kind in WHOLE_KINDS else containers)
 
 
-def parse_reference(raw: str, *, issue: str | None = None, hints: Hints | None = None,
+def _read_shape(raw: str, *, issue: str | None = None, hints: Hints | None = None,
                     italic_runs: list[tuple[int, int]] | None = None, crossref: dict | None = None) -> dict:
     """One reference's record: kind, confidence, placed, and its fields as spans of `raw`.
 
@@ -1143,6 +1295,10 @@ def parse_reference(raw: str, *, issue: str | None = None, hints: Hints | None =
                 pa = True
         if pa is False and pr.get("main") and print_agrees(raw, pr["main"], runs):
             pa = True
+        # print italic on the part's container and none on its title shows what Crossref's record only names
+        if ca is False and pa is True and kind in PART_KINDS and runs and title_span and not any(
+                a < title_span[1] - 3 and b > title_span[0] + 3 for a, b in runs):
+            ca = None
         if pa is False and ca and not runs:
             pa = None                   # print set nothing in this reference in italic: it says nothing
         return pa, ca, title_span
@@ -1366,3 +1522,121 @@ def crossref_fetch(doi: str, cache_dir: str | Path, *, mailto: str | None = None
         return None
     f.write_text(json.dumps(body), encoding="utf-8")
     return body.get("message")
+
+
+# a letter or a talk, not a publication; and a title that stops at an initial was cut through a name
+_NOT_PUBLISHED = re.compile(
+    r"(?i)conversation with|(?:personal|membership) communication|communication with|e-?mail (?:communication|to|from)|"
+    r"^e-?mail\b|interview with|address to|\bposted\b")
+_NOT_A_PERIODICAL = re.compile(
+    r"(?i)^(?:January|February|March|April|May|June|July|August|September|October|November|December)\b|\bpp\b|posted|forum|"
+    r"anniversary|annual|meeting|\bcollege\b|\bbd\b")
+
+
+def _not_an_article(raw: str, got: dict) -> bool:
+    if got["kind"] not in ("article", "magazine_article"):
+        return False
+    title, name = raw[slice(*got["title"])], raw[slice(*got["container"])]
+    return bool(_NOT_PUBLISHED.search(title) or _NOT_PUBLISHED.search(name) or _NOT_A_PERIODICAL.search(name) or _is_place(name)
+                or re.search(r"\b[A-Z]$|:$|\d(?:st|nd|rd|th)$", title) or raw[got["title"][1]:].lstrip(".,'’ ").startswith(":"))
+
+
+def _print_elsewhere(raw: str, got: dict, runs: list[tuple[int, int]] | None) -> bool:
+    """Print's italic points somewhere the shape does not allow for: the publisher, or half a journal's name.
+
+    Print that italicises an article's own title is its commonest slip, and says nothing against the shape."""
+    part = got["kind"] in PART_KINDS
+    mark = got.get("container") if part else got.get("title")
+    inside = False
+    for a, b in runs or []:
+        on_mark = mark and a < mark[1] and b > mark[0]
+        if on_mark:
+            inside = True
+            if part and len(alnum(raw[max(a, mark[0]):min(b, mark[1])])) < len(alnum(raw[mark[0]:mark[1]])):
+                return True
+        elif not (part and a < got["title"][1] and b > got["title"][0]):
+            return True
+    return bool(part and not mark and inside)
+
+
+def _from(record: dict, raw: str, got: dict, how: float) -> dict:
+    """`record` with the kind and spans of a whole-reference reading, placed."""
+    spans = {k: got[k] for k in ("title", "container") if k in got}
+    over = lambda f: any(f["start"] < e and f["end"] > s for s, e in spans.values())  # noqa: E731
+    keep = [f for f in record["fields"] if f["field"] not in ("title", "container") and not over(f)]
+    new = [dict(field=k, ordinal=0, start=s, end=e, value=raw[s:e], source="parser", confidence=how) for k, (s, e) in spans.items()]
+    return dict(record, kind=got["kind"], placed=True, confidence=how, doubts=[],
+                fields=sorted(keep + new, key=lambda f: (f["start"], f["end"])))
+
+
+CONF_WHOLE_SHAPE = 0.92
+
+
+def parse_reference(raw: str, *, issue: str | None = None, hints: Hints | None = None,
+                    italic_runs: list[tuple[int, int]] | None = None, crossref: dict | None = None) -> dict:
+    """One reference's record: kind, confidence, placed, and its fields as spans of `raw`.
+
+    `italic_runs`: spans of `raw` that print set in italic, or None when print has no fonts.
+    `crossref`: the `message` of Crossref's work record for the reference's DOI, or None.
+    """
+    record = _read_shape(raw, issue=issue, hints=hints, italic_runs=italic_runs, crossref=crossref)
+    said = thesis_reading(raw) or magazine_reading(raw)
+    if said and _not_an_article(raw, said):
+        said, record = None, dict(record, placed=False, confidence=CONF_DISAGREE, doubts=["a letter or a talk, not a publication"])
+    if said:
+        record = _from(record, raw, said, CONF_WHOLE_SHAPE)
+    elif not record["placed"]:
+        got = strict_reading(raw)
+        if got:
+            kind = got["kind"]
+            span = got.get("container") if kind in PART_KINDS else got.get("title")
+            vetoed = span and crossref_agrees(raw, kind, span, crossref) is False and record["readings"]["print"] is not True
+            spans = {k: got[k] for k in ("title", "container") if k in got}
+            doubts = [] if got.get("elsewhere") else [d for d in shape_doubts(raw, kind, spans) if not d.startswith("an unexplained")]
+            if not vetoed and not doubts and not _not_an_article(raw, got) and not _print_elsewhere(raw, got, italic_runs):
+                record = _from(record, raw, got, CONF_WHOLE_SHAPE)
+    return _rules(raw, record, italic_runs)
+
+
+_A_REVIEW = re.compile(r"(?i)^\W*(?:essay[ -]|book[ -])?review(?:\s+of\b|\s*:)|\bbook[ -]review")
+# a collected edition with a volume's own title after its number: which words are which is not marked here
+_VOLUME_AFTER = re.compile(r"(?:Vol\.?|Volume|Papers|Works)\s*(?:\d+|[IVXL]+)\b\W+[A-Z]")
+
+
+def _rules(raw: str, record: dict, runs: list[tuple[int, int]] | None) -> dict:
+    """The house rulings on what is marked, applied to a placed record."""
+    if not record["placed"]:
+        return record
+    kind = record["kind"]
+    fields = [dict(f) for f in record["fields"]]
+    at = {(f["field"], f["ordinal"]): f for f in fields}
+    title, container = at.get(("title", 0)), at.get(("container", 0))
+    plain = lambda why: dict(record, placed=False, confidence=CONF_DISAGREE, doubts=[why])  # noqa: E731
+
+    def end_at(f, e):
+        f["end"], f["value"] = e, raw[f["start"]:e]
+
+    if title and kind in PART_KINDS and _A_REVIEW.search(title["value"]):
+        return plain("a review: the reviewed book's title cannot be marked inside its quotes")
+    url = at.get(("url", 0))
+    if url and kind == "web_page" and _NEWSPAPER_SITE.search(url["value"]):
+        return plain("a newspaper article with no newspaper named")
+    if container and kind == "chapter" and re.match(r"(?:Standard Edition|S\.\s?E\.|Gesamtausgabe)", container["value"]):
+        on = lambda f: any(a <= f["start"] + 3 and b >= f["end"] - 3 for a, b in runs or [])  # noqa: E731
+        if not on(title):
+            if on(container) or raw[title["start"] - 1:title["start"]] in ("'", "‘", '"', "“"):
+                return record                   # a paper: only the edition is in italic
+            return plain("a paper or a book inside a collected edition: the text does not say which")
+        fields = [f for f in fields if f is not container] + [dict(container, field="title", ordinal=1)]
+        return dict(record, kind="book", fields=sorted(fields, key=lambda f: (f["start"], f["end"])))
+    if title and kind in WHOLE_KINDS:
+        if re.match(_COLLECTION, title["value"]) and _VOLUME_AFTER.search(title["value"]):
+            return plain("a collected edition and its volume read as one title")
+        end_at(title, _collection_volume(raw, title["start"], title["end"]))
+        m = _TITLE_DATES.match(raw, title["end"])
+        if m:
+            end_at(title, m.end())
+        o = re.search(r"\b(?:[Oo]riginally published|[Oo]riginal work published|[Ff]irst published)\s+as\s+(?P<o>[A-ZÀ-Þ][^.,()\[\]\d'‘’\"“”]{3,150}?)(?=\s*(?:[.,(]|$))", raw)
+        if o and o.start("o") >= title["end"]:
+            fields.append(dict(title, ordinal=1, start=o.start("o"), end=o.end("o"), value=o["o"]))
+    return dict(record, fields=sorted(fields, key=lambda f: (f["start"], f["end"])))

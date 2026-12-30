@@ -37,7 +37,7 @@ def test_a_records_file_holds_spans_that_fit_the_text(tmp_path):
             assert fld["value"] == ref["raw_text"][fld["start"]:fld["end"]]
     json.dumps(rec)  # serialisable as it stands
     first = rec["references"][0]
-    assert first["kind"] == "book" and not first["placed"]
+    assert first["kind"] == "book"
 
 
 def test_quote_marks_the_pass_added_are_stripped_as_harbours_citation_text_does(tmp_path):

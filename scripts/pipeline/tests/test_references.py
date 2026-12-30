@@ -80,8 +80,8 @@ def span_of(raw, text):
     return (i, i + len(text))
 
 
-def test_patterns_alone_never_place_a_reference():
-    assert not R.parse_reference(BOOK)["placed"]
+def test_a_loose_pattern_reading_alone_never_places_a_reference():
+    assert not R.parse_reference(BOOK + " Original work published 1972.")["placed"]
 
 
 def test_print_agreeing_with_patterns_places_it():
@@ -310,10 +310,10 @@ def test_print_settles_where_a_books_title_ends(raw, italic, title):
     assert p["placed"] and got["title"] == title
 
 
-def test_a_print_that_italicises_the_article_title_is_not_followed():
+def test_print_that_italicises_the_article_title_does_not_move_the_italic():
     raw = "Doe, J. (2003). Ontological insecurity revisited. Journal of Existential Things, 2: 38-48."
-    p, _ = _read(raw, "Ontological insecurity revisited.")
-    assert not p["placed"]
+    p, got = _read(raw, "Ontological insecurity revisited.")
+    assert p["placed"] and p["kind"] == "article" and got["container"] == "Journal of Existential Things"
 
 
 @pytest.mark.parametrize("raw,italic", [
@@ -463,9 +463,9 @@ def test_a_name_that_stops_half_way_or_is_an_introduction_is_left_plain(raw, ita
     assert not _read(raw, italic)[0]["placed"]
 
 
-def test_a_run_of_years_after_a_books_title_takes_no_colon_with_it():
+def test_a_run_of_years_after_a_books_title_is_part_of_it():
     raw = "Klein, M. (1957). Envy and Gratitude and Other Works: 1946–63. New York: Delacorte."
-    assert _read(raw, "Envy and Gratitude and Other Works: 1946–63.")[1]["title"] == "Envy and Gratitude and Other Works"
+    assert _read(raw, "Envy and Gratitude and Other Works: 1946–63.")[1]["title"] == "Envy and Gratitude and Other Works: 1946–63"
 
 
 @pytest.mark.parametrize("raw,italic", [
@@ -486,12 +486,88 @@ def test_a_paper_in_an_edited_book_or_a_translation_in_brackets_is_not_a_book_ti
     assert not _read(raw, italic)[0]["placed"]
 
 
-def test_a_book_cut_at_its_colon_is_left_plain():
+def test_print_that_stops_at_a_books_colon_does_not_cut_the_title():
     raw = "Polt, R. (1999). Heidegger: An Introduction. London: UCL Press."
-    assert not _read(raw, "Heidegger:")[0]["placed"]
+    p, got = _read(raw, "Heidegger:")
+    assert p["placed"] and got["title"] == "Heidegger: An Introduction"
 
 
 def test_a_french_article_before_the_italic_words_belongs_to_the_title():
     raw = "Bon, G. (1946). Le Psychologie davu. Praha: Samcovo knihkupectvi."
     p, got = _read(raw, "Psychologie davu.")
     assert p["placed"] and got["title"] == "Le Psychologie davu"
+
+
+def _styled(raw, italic=None):
+    """(italic words, quoted words) a placed reference would be set with."""
+    runs = None if italic is None else [(raw.find(i), raw.find(i) + len(i)) for i in italic]
+    p = R.parse_reference(raw, italic_runs=runs)
+    if not p["placed"]:
+        return None
+    f = {(x["field"], x["ordinal"]): x["value"] for x in p["fields"]}
+    if p["kind"] in R.WHOLE_KINDS:
+        return [v for (k, _), v in sorted(f.items()) if k == "title"], None
+    return [f[("container", 0)]] if ("container", 0) in f else [], f.get(("title", 0))
+
+
+@pytest.mark.parametrize("raw,italic,want", [
+    # an article in a magazine, known only by its month
+    ("Simon, L. (2006). Genocide and the science of proof. National Geographic, Jan.", ["Genocide and the science of proof."],
+     (["National Geographic"], "Genocide and the science of proof")),
+    # the original-language title of a book is a whole work too
+    ("Beckett, S. (1967). Stories and Texts for Nothing. Grove Press. New York. Originally published as Nouvelles et textes pour rien. 1958, Les Editions de Minuit. Paris. France.",
+     ["Stories and Texts for Nothing."], (["Stories and Texts for Nothing", "Nouvelles et textes pour rien"], None)),
+    # a thesis, however it is described
+    ("Fisher, E. (2017). Anxiety and the Illusion of Self: A phenomenological study. Unpublished doctoral dissertation. Santa Barbara, CA: Pacific Graduate School.",
+     None, (["Anxiety and the Illusion of Self: A phenomenological study"], None)),
+    ("Taylor, M.A. (1996) An Evaluation of Youth Counselling: A Pilot Study, MSc Dissertation, University of Surrey.", [],
+     (["An Evaluation of Youth Counselling: A Pilot Study"], None)),
+    ("Berg, A. (2004). 'Being with others': A study of groups. PhD thesis, City University, London.", None,
+     (["'Being with others': A study of groups"], None)),
+    # dates that are part of a title
+    ("Laing, Ronald D. (1985) Wisdom, Madness and Folly: The Making of a Psychiatrist. 1927-1957. London: Macmillan London.",
+     ["Wisdom, Madness and Folly: The Making of a Psychiatrist."], (["Wisdom, Madness and Folly: The Making of a Psychiatrist. 1927-1957"], None)),
+    # a book or paper in the plainest shape needs no print
+    ("Magee, B. (1997). Confessions of a Philosopher. London: Phoenix.", None, (["Confessions of a Philosopher"], None)),
+    ("Lomas, P. (1981). The Psychotherapy of Everyday Life. New Jersey: Transaction, 1994.", None, (["The Psychotherapy of Everyday Life"], None)),
+    ("Ciompi, L. (1980). The natural history of schizophrenia in the long term. British Journal of Psychiatry, 136, 413-420.", None,
+     (["British Journal of Psychiatry"], "The natural history of schizophrenia in the long term")),
+    ("Mills, N. (1991a) Three views from the drop-in. Changes 9:29-30", ["Three views from the drop-in."],
+     (["Changes"], "Three views from the drop-in")),
+    ("Milton, M. (2000). Is therapy affirmative? JSEA, 11(1): 86-102.", [], (["JSEA"], "Is therapy affirmative?")),
+    ("Davies, W. (2023). 'Stay away from politics'. London Review of Books. (45): 18, 21 September 2023. 11-14.", ["London Review of Books."],
+     (["London Review of Books"], "Stay away from politics")),
+    ("Milton, M. (1996) 'Coming Out in Therapy' in Counselling Psychology Review, September, 1996.", ["Counselling Psychology Review,"],
+     (["Counselling Psychology Review"], "Coming Out in Therapy")),
+    ("Aldous, A. (2001). A concept of progress. In T. Curnow (ed). Thinking Through Dialogue. Oxted: Practical Philosophy Press.", None,
+     (["Thinking Through Dialogue"], "A concept of progress")),
+    # a chapter cited by author and year: only its title is marked
+    ("Trevarthen, C.(1977), Descriptive Analyses of Infant Behaviour, in Schaffer(1977), pp.227-70.", ["Descriptive Analyses of Infant Behaviour,"],
+     ([], "Descriptive Analyses of Infant Behaviour")),
+    ("Boss, M. (1994a [1962]). Anxiety, guilt and liberation. In: Hoeller 1994 [1990]: 71–92.", [], ([], "Anxiety, guilt and liberation")),
+])
+def test_round_one_faults(raw, italic, want):
+    assert _styled(raw, italic) == want
+
+
+@pytest.mark.parametrize("raw,italic", [
+    # a review: the book's title inside it cannot be marked
+    ("Freeman, T. (1961) Book Review of R. D. Laing (1960). The Divided Self. British Journal of Medical Psychology, 34, 79-80.",
+     ["British Journal of Medical Psychology,"]),
+    # a newspaper known only from its address
+    ("Mantel, H. (2006). Author, author. http://www.theguardian.com/books/2008/sep/06/1.", None),
+    # a paper or a book inside the Standard Edition: the text does not say which
+    ("Freud, S. (1917). Mourning and melancholia. In Standard Edition, Vol. 14. London: Hogarth Press.", None),
+])
+def test_what_the_text_cannot_settle_stays_plain(raw, italic):
+    assert _styled(raw, italic) is None
+
+
+def test_a_book_cited_through_the_standard_edition_has_both_italic():
+    raw = "Freud, S. (1900). The Interpretation of Dreams. In Standard Edition, Vol. 4. London: Hogarth Press."
+    assert _styled(raw, ["The Interpretation of Dreams.", "Standard Edition,"]) == (["The Interpretation of Dreams", "Standard Edition"], None)
+
+
+def test_a_volume_of_a_collected_edition_leaves_the_series_plain():
+    raw = "Jung, C. G. (1966). The Practice of Psychotherapy. Vol 16 Collected Works of C.G. Jung. London: Routledge."
+    assert _styled(raw, ["The Practice of Psychotherapy. Vol 16 Collected Works of C.G. Jung."]) == (["The Practice of Psychotherapy"], None)

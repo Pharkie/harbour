@@ -78,6 +78,14 @@ describe("renderReference", () => {
     expect(stripCheck(raw, r)).toBe(true);
   });
 
+  it("italicises each title of a whole work that has two", () => {
+    const raw = "Stein, E. (1989). On the Problem of Empathy. (Originally published as Zum Problem der Einfühlung, 1917).";
+    const fields = [spanOf(raw, "title", "On the Problem of Empathy"), { ...spanOf(raw, "title", "Zum Problem der Einfühlung"), ordinal: 1 }];
+    const r = renderReference(raw, { kind: "book", placed: true, fields });
+    expect(r.html).toContain("<cite>On the Problem of Empathy</cite>. (Originally published as <cite>Zum Problem der Einfühlung</cite>, 1917)");
+    expect(stripCheck(raw, r)).toBe(true);
+  });
+
   it("quotes an article's title and italicises its journal", () => {
     const raw = "Kvale, S. (1994). Ten standard objections. Journal of Phenomenological Psychology, 25(2): 147-73.";
     const r = renderReference(raw, {
