@@ -30,7 +30,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
-PARSER_VERSION = 'refs-4'
+PARSER_VERSION = 'refs-5'
 
 # The vocabularies mirror src/lib/journal-references.ts (PR a). Whole works are
 # italic, parts are quoted and take an italic container.
@@ -58,8 +58,13 @@ PLACE_ON_ANCHORS = False
 
 @dataclass
 class Hints:
-    """Which shape to try first, by issue. Neutral by default."""
+    """Which shape to try first, by issue, and the names a site knows. Neutral by default."""
     eras: list[dict] = field(default_factory=list)  # [{"through": "12.2", "shapes": ["author_year"]}]
+
+    journals: frozenset = frozenset()               # periodicals, by their letters and digits
+    publishers: frozenset = frozenset()
+    places: frozenset = frozenset()                  # towns imprints name, beyond the parser's own list
+    standard_edition_books: frozenset = frozenset()  # book-length works also printed in a collected edition
 
     def shapes_for(self, issue: str | None) -> tuple[str, ...]:
         if issue:
@@ -70,11 +75,23 @@ class Hints:
         return SHAPES
 
 
+def _name_key(name: str) -> str:
+    """A journal's or publisher's name, however punctuated: its letters and digits, without a leading "The"."""
+    return "".join(c for c in re.sub(r"(?i)^\s*the\s+", "", name) if c.isalnum()).lower()
+
+
+def hints_from(config: dict) -> Hints:
+    names = lambda key: frozenset(_name_key(n) for n in config.get(key, []))  # noqa: E731
+    return Hints(eras=config.get("eras", []), journals=names("journals"), publishers=names("publishers"),
+                 places=names("places"),
+                 standard_edition_books=names("standard_edition_books"))
+
+
 def load_hints(path: str | Path | None) -> Hints:
-    """A site's era hints from its configuration file; a neutral default without one."""
+    """A site's hints from its configuration file; a neutral default without one."""
     if not path or not Path(path).is_file():
         return Hints()
-    return Hints(eras=json.loads(Path(path).read_text(encoding="utf-8")).get("eras", []))
+    return hints_from(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
 def _issue_key(issue: str) -> tuple[int, int]:
@@ -659,8 +676,13 @@ _PLACES = frozenset(p.lower() for p in (
      "rio de janeiro", "den haag"}
 
 
+# towns of more than one word, and places the list of single words misses
+_TOWNS = ("englewood cliffs", "thousand oaks", "newbury park", "upper saddle river")
+_PLACES_LONG = ("new jersey", "uk", "usa", "vilnius", "northvale", "hillsdale", "mahwah") + _TOWNS
+
+
 def _is_place(s: str) -> bool:
-    return s.strip(" .,").lower() in _PLACES or s.strip(" .,").lower() in ("new jersey", "uk", "usa")
+    return s.strip(" .,").lower() in _PLACES or s.strip(" .,").lower() in _PLACES_LONG
 
 
 def _translator_names(s: str) -> list[tuple[int, int]]:
@@ -984,12 +1006,53 @@ def _not_a_book(name: str) -> bool:
     return _is_place(name) or len(words) > 2 and _is_place(words[-1]) and words[-2].lower() not in ("in", "of", "from", "on")
 
 
-def strict_reading(raw: str) -> dict | None:
-    """What a reference is where all of it fits one plain shape: its kind and the spans to mark."""
-    m = _STRICT_BOOK.match(raw) or _STRICT_BOOK_PLACE.match(raw) or _STRICT_BOOK_HOUSE.match(raw)
-    if (m and any(_is_place(x) for x in [m["pl"].strip(), *re.split(r",| and | & ", m["pl"])]) and not _NOT_THIS_SHAPE.search(m["t"]) and ". " not in m["t"]
+_REGION = re.compile(r"^(?:[A-Z]{2}|N\.Y\.|Mass\.?|Conn\.?|Calif\.?|New Jersey|California|England)$")
+
+
+def _known_place(text: str, hints: Hints | None = None) -> bool:
+    """Every part of an imprint's place is a place, the parser's own or one the site knows."""
+    parts = [x.strip() for x in re.split(r",|/|-|–|\band\b|&", text) if x.strip()]
+    place = lambda x: _is_place(x) or _name_key(x) in (hints.places if hints else ())  # noqa: E731
+    return bool(parts) and all(place(x) or _REGION.match(x) for x in parts) and any(place(x) for x in parts)
+
+
+def _known_publisher(name: str, hints: Hints) -> bool:
+    bare = re.sub(r"(?:,?\s+(?:Ltd|Inc|Co)\.?)+$", "", name.strip(" .,"))
+    return _name_key(bare) in hints.publishers or bool(re.search(r"\b(?:Press|Books|Publishers?|Publishing|Publications|Verlag)$", bare))
+
+
+_IMPRINT = re.compile(r"[.,]\s+" + _PLACED_AT + r"(?:,?\s*(?:1[89]|20)\d\d)?(?:,\s*pp?\.\s*\d+(?:\s*[-–]\s*\d+)?)?\.?$")
+_BOOK_TITLE = re.compile(_TITLE + r"$")
+# a journal and its volume, then the publisher: "Title? Group Analysis Vol 29, Sage, London."
+_STRICT_JOURNAL_VOLUME = re.compile(_HEAD + r"(?P<t>[A-ZÀ-Þ][^\[\]()“”\"\d]{8,220}?[.?!])\s+(?P<c>[A-ZÀ-Þ][^.,()\d]{3,80}?),?\s+Vol\.?\s*\d+\b[^\[\]()]{0,60}$")
+
+
+def _book_shape(raw: str, hints: Hints):
+    """The plain book shape, its imprint the first one from the left whose place and publisher are known."""
+    head = re.match(_HEAD, raw)
+    if not head:
+        return None
+    for sep in re.finditer(r"[.,]\s+", raw[head.end():]):
+        at = head.end() + sep.start()
+        title = _BOOK_TITLE.match(raw, head.end(), at)
+        imprint = _IMPRINT.match(raw, at)
+        if title and imprint and _known_place(imprint["pl"], hints) and _known_publisher(imprint["pu"], hints):
+            return {"t": title["t"], "pl": imprint["pl"], "pu": imprint["pu"], "span": title.span("t")}
+    return None
+
+
+def strict_reading(raw: str, hints: Hints | None = None) -> dict | None:
+    """What a reference is where all of it fits one plain shape and every part that can be checked is known."""
+    hints = hints or Hints()
+    known = lambda name: _name_key(name) in hints.journals  # noqa: E731
+    m = _book_shape(raw, hints) or _STRICT_BOOK_PLACE.match(raw) or _STRICT_BOOK_HOUSE.match(raw)
+    if (m and _known_place(m["pl"], hints) and _known_publisher(m["pu"], hints) and not _NOT_THIS_SHAPE.search(m["t"]) and ". " not in m["t"]
             and not re.search(r"[A-Za-z]{4,}\.\s", m["pu"])):       # a second sentence after the publisher
-        return dict(kind="book", title=m.span("t"))
+        return dict(kind="book", title=m["span"] if isinstance(m, dict) else m.span("t"))
+    m = _STRICT_JOURNAL_VOLUME.match(raw)
+    if m and known(m["c"]) and not _NOT_THIS_SHAPE.search(m["t"]):
+        e = m.end("t") - (1 if m["t"].endswith(".") else 0)
+        return dict(kind="article", title=(m.start("t"), e), container=m.span("c"))
     m = _STRICT_CROSSREF_TO.match(raw)
     if m and not _NOT_THIS_SHAPE.search(m["t"]):
         return dict(kind="chapter", title=_trim_part(raw, *m.span("t")), elsewhere=True)
@@ -1001,11 +1064,11 @@ def strict_reading(raw: str) -> dict | None:
     if m and not re.fullmatch(r"\W*(?:(?:19|20)\d\d)?\W*", m["n"]):
         c = re.sub(r"(?:,\s*)?\b(?:[Vv]ol|[Ii]ssue)$", "", m["c"].rstrip(" ,:;")).rstrip(" ,:;")
         place = c.split(":")[0]
-        if not (_not_a_journal(c) or re.search(r"(?<!of )\b(?:Press|Books|Publish\w*|Verlag|Editions?|eds?|Eds?)\b", c) or re.match(r"(?:Reviewed (?:of|in)|Review in|Book review|of\b|and\b)", c)
+        if not (not known(c) or _not_a_journal(c) or re.search(r"(?<!of )\b(?:Press|Books|Publish\w*|Verlag|Editions?|eds?|Eds?)\b", c) or re.match(r"(?:Reviewed (?:of|in)|Review in|Book review|of\b|and\b)", c)
                 or (":" in c and _is_place(place)) or _NOT_THIS_SHAPE.search(re.sub(r"Review of |^(?:Advances|Studies) in ", "", c))):
             return dict(kind="article", title=_trim_part(raw, *m.span("t")), container=(m.start("c"), m.start("c") + len(c)))
     m = _STRICT_CHAPTER.match(raw)
-    if m and len(m["pl"].split()) <= 3 and not _not_a_book(m["c"]) and not _NOT_THIS_SHAPE.search(m["c"]) and not re.search(r"['’]\.?\s+[A-Z]", m["t"]):
+    if m and _known_place(m["pl"], hints) and _known_publisher(m["pu"], hints) and not _not_a_book(m["c"]) and not _NOT_THIS_SHAPE.search(m["c"]) and not re.search(r"['’]\.?\s+[A-Z]", m["t"]):
         return dict(kind="chapter", title=_trim_part(raw, *m.span("t")), container=m.span("c"))
     return None
 
@@ -1580,13 +1643,16 @@ def parse_reference(raw: str, *, issue: str | None = None, hints: Hints | None =
     `crossref`: the `message` of Crossref's work record for the reference's DOI, or None.
     """
     record = _read_shape(raw, issue=issue, hints=hints, italic_runs=italic_runs, crossref=crossref)
+    hints = hints or Hints()
     said = thesis_reading(raw) or magazine_reading(raw)
+    if said and said["kind"] == "magazine_article" and _name_key(raw[slice(*said["container"])]) not in hints.journals:
+        said = None
     if said and _not_an_article(raw, said):
         said, record = None, dict(record, placed=False, confidence=CONF_DISAGREE, doubts=["a letter or a talk, not a publication"])
     if said:
         record = _from(record, raw, said, CONF_WHOLE_SHAPE)
     elif not record["placed"]:
-        got = strict_reading(raw)
+        got = strict_reading(raw, hints)
         if got:
             kind = got["kind"]
             span = got.get("container") if kind in PART_KINDS else got.get("title")
@@ -1595,7 +1661,7 @@ def parse_reference(raw: str, *, issue: str | None = None, hints: Hints | None =
             doubts = [] if got.get("elsewhere") else [d for d in shape_doubts(raw, kind, spans) if not d.startswith("an unexplained")]
             if not vetoed and not doubts and not _not_an_article(raw, got) and not _print_elsewhere(raw, got, italic_runs):
                 record = _from(record, raw, got, CONF_WHOLE_SHAPE)
-    return _rules(raw, record, italic_runs)
+    return _rules(raw, record, italic_runs, hints)
 
 
 _A_REVIEW = re.compile(r"(?i)^\W*(?:essay[ -]|book[ -])?review(?:\s+of\b|\s*:)|\bbook[ -]review")
@@ -1603,7 +1669,22 @@ _A_REVIEW = re.compile(r"(?i)^\W*(?:essay[ -]|book[ -])?review(?:\s+of\b|\s*:)|\
 _VOLUME_AFTER = re.compile(r"(?:Vol\.?|Volume|Papers|Works)\s*(?:\d+|[IVXL]+)\b\W+[A-Z]")
 
 
-def _rules(raw: str, record: dict, runs: list[tuple[int, int]] | None) -> dict:
+# titles that only describe what stands there
+_DESCRIPTION = re.compile(r"(?i)^(?:an? )?(?:interview|editorial|letter(?: to the editor)?|chapter \w+|book review|review|obituary|personal communication)$")
+_BOOK_INSIDE = re.compile(r"\b(?:[Aa]|[Tt]he) (?:book|novel|play|film) (?:entitled|called) [A-Z]")
+_SEVERAL = re.compile(r"(?<=[\d.)] )[A-Z][\w'’-]+,\s(?:[A-Z]\.[-\s]?)+\s?\((?:1[5-9]|20)\d\d[a-z]?\)")
+_TALK_NOTE = re.compile(r"\s*\((?:Presentation|Paper|Talk|Lecture)\b[^()]*\)$")
+_SERIES_AFTER = re.compile(r",\s+[^,]*\b(?:Textbooks|Series|Library)\b[^,]*$")
+_VOLUME_BETWEEN = re.compile(r"[,.:]?\s+(?:Vol\.?|Volume)\s*(?:\d+|[IVXL]+)\s*[.:,]\s+(?=[A-ZÀ-Þ])")
+_TRANSLATED = re.compile(r"\s*\[(?P<t>[A-ZÀ-Þ][^\[\]\d]{5,200}?)\]")
+_NOT_A_TRANSLATION = re.compile(
+    r"(?i)^(?:online|internet|film|documentary|video|audio|song|album|music|trans|accessed|in |doctoral|thesis|dvd|cd|broadcast|"
+    r"kindle|pdf|electronic|e-?book|retrieved|unpublished|manuscript|abstract|original|press release|workshop|webinar|lecture|"
+    r"speech|interview|presentation|conference|paper|report|review|podcast|blog|radio|television|tv|exhibition|computer|software|"
+    r"sic|emphasis|revised|reprint|play|poem|painting|letter)|^\W*[A-Z]\W*[A-Z]?\W*$")
+
+
+def _rules(raw: str, record: dict, runs: list[tuple[int, int]] | None, hints: Hints) -> dict:
     """The house rulings on what is marked, applied to a placed record."""
     if not record["placed"]:
         return record
@@ -1616,6 +1697,49 @@ def _rules(raw: str, record: dict, runs: list[tuple[int, int]] | None) -> dict:
     def end_at(f, e):
         f["end"], f["value"] = e, raw[f["start"]:e]
 
+    if any(m.start() > 40 and not re.search(r"(?i)\b(?:in|of|to):? $", raw[:m.start()]) for m in _SEVERAL.finditer(raw)):
+        return plain("several references run together")
+
+    def span(f, s, e):
+        f["start"], f["end"], f["value"] = s, e, raw[s:e]
+
+    if title and kind in PART_KINDS:
+        if _BOOK_INSIDE.search(title["value"]):
+            return plain("a book's name inside the title")
+        lead = re.match(r"[A-Z]\.\s+(?=[A-Z][a-z])", title["value"])
+        if lead:
+            span(title, title["start"] + lead.end(), title["end"])
+        note = _TALK_NOTE.search(title["value"])
+        if note:
+            span(title, title["start"], title["start"] + note.start())
+    if container:
+        abbr = re.search(r"\s*\([A-Z]{2,6}\)$", container["value"])
+        if abbr:
+            span(container, container["start"], container["start"] + abbr.start())
+        series = _SERIES_AFTER.search(container["value"]) if kind == "chapter" else None
+        if series:
+            span(container, container["start"], container["start"] + series.start())
+    if title and container and kind in ("article", "magazine_article"):
+        place = container["value"].split(":")[0]
+        if ":" in container["value"] and _known_place(place.replace("-", ",")):
+            # "Title. London-Boston: Publisher": a book
+            record, kind = dict(record, kind="book"), "book"
+            fields = [f for f in fields if f is not container]
+            container = None
+    if title and kind in WHOLE_KINDS:
+        volume = re.match(r"[\s.,?!'’]*(?P<j>[^.,()\d]{3,80}?),?\s+Vol\.?\s*\d+", raw[title["end"]:])
+        if volume and _name_key(volume["j"]) in hints.journals:
+            s, e = title["end"] + volume.start("j"), title["end"] + volume.end("j")
+            if raw[title["end"]:title["end"] + 1] in ("?", "!"):
+                span(title, title["start"], title["end"] + 1)
+            fields.append(dict(title, field="container", start=s, end=e, value=raw[s:e]))
+            return dict(record, kind="article", fields=sorted(fields, key=lambda f: (f["start"], f["end"])))
+    if title and _name_key(title["value"]) in hints.standard_edition_books and container and re.search(
+            r"Standard Edition|S\.\s?E\.|Gesamtausgabe", container["value"]):
+        fields = [f for f in fields if f is not container] + [dict(container, field="title", ordinal=1)]
+        return dict(record, kind="book", fields=sorted(fields, key=lambda f: (f["start"], f["end"])))
+    if title and kind in PART_KINDS and _DESCRIPTION.match(title["value"].strip(" .")):
+        return dict(record, fields=[f for f in fields if f is not title])
     if title and kind in PART_KINDS and _A_REVIEW.search(title["value"]):
         return plain("a review: the reviewed book's title cannot be marked inside its quotes")
     url = at.get(("url", 0))
@@ -1636,7 +1760,18 @@ def _rules(raw: str, record: dict, runs: list[tuple[int, int]] | None) -> dict:
         m = _TITLE_DATES.match(raw, title["end"])
         if m:
             end_at(title, m.end())
+        for town in _TOWNS:
+            if title["value"].lower().endswith(" " + town) and re.match(r"\s*,\s*[A-Z]", raw[title["end"]:]):
+                end_at(title, title["start"] + len(title["value"][:-len(town)].rstrip(" .,")))
+        between = _VOLUME_BETWEEN.search(title["value"])
+        translated = _TRANSLATED.match(raw, title["end"])
+        if between and between.start() > 3 and not re.match(_COLLECTION, title["value"]):
+            s, e = title["start"] + between.end(), title["end"]
+            end_at(title, title["start"] + between.start())
+            fields.append(dict(title, ordinal=1, start=s, end=e, value=raw[s:e]))
+        elif translated and not _NOT_A_TRANSLATION.match(translated["t"]):
+            fields.append(dict(title, ordinal=1, start=translated.start("t"), end=translated.end("t"), value=translated["t"]))
         o = re.search(r"\b(?:[Oo]riginally published|[Oo]riginal work published|[Ff]irst published)\s+as\s+(?P<o>[A-ZÀ-Þ][^.,()\[\]\d'‘’\"“”]{3,150}?)(?=\s*(?:[.,(]|$))", raw)
-        if o and o.start("o") >= title["end"]:
+        if o and o.start("o") >= title["end"] and not any(f["field"] == "title" and f.get("ordinal") == 1 for f in fields):
             fields.append(dict(title, ordinal=1, start=o.start("o"), end=o.end("o"), value=o["o"]))
     return dict(record, fields=sorted(fields, key=lambda f: (f["start"], f["end"])))

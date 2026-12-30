@@ -312,7 +312,7 @@ def test_print_settles_where_a_books_title_ends(raw, italic, title):
 
 def test_print_that_italicises_the_article_title_does_not_move_the_italic():
     raw = "Doe, J. (2003). Ontological insecurity revisited. Journal of Existential Things, 2: 38-48."
-    p, got = _read(raw, "Ontological insecurity revisited.")
+    p, got = _read(raw, "Ontological insecurity revisited.", hints=KNOWN)
     assert p["placed"] and p["kind"] == "article" and got["container"] == "Journal of Existential Things"
 
 
@@ -501,7 +501,7 @@ def test_a_french_article_before_the_italic_words_belongs_to_the_title():
 def _styled(raw, italic=None):
     """(italic words, quoted words) a placed reference would be set with."""
     runs = None if italic is None else [(raw.find(i), raw.find(i) + len(i)) for i in italic]
-    p = R.parse_reference(raw, italic_runs=runs)
+    p = R.parse_reference(raw, italic_runs=runs, hints=KNOWN)
     if not p["placed"]:
         return None
     f = {(x["field"], x["ordinal"]): x["value"] for x in p["fields"]}
@@ -571,3 +571,79 @@ def test_a_book_cited_through_the_standard_edition_has_both_italic():
 def test_a_volume_of_a_collected_edition_leaves_the_series_plain():
     raw = "Jung, C. G. (1966). The Practice of Psychotherapy. Vol 16 Collected Works of C.G. Jung. London: Routledge."
     assert _styled(raw, ["The Practice of Psychotherapy. Vol 16 Collected Works of C.G. Jung."]) == (["The Practice of Psychotherapy"], None)
+
+
+KNOWN = R.hints_from(dict(
+    journals=["British Journal of Psychiatry", "Changes", "JSEA", "London Review of Books", "Counselling Psychology Review",
+              "Group Analysis", "Encounter", "Mind and Language", "Existential Analysis", "Journal of Existential Studies", "National Geographic", "Journal of Existential Things",
+              "Proceedings of the National Academy of Sciences of the United States of America"],
+    places=["Oxted"], publishers=["Practical Philosophy Press", "Transaction", "Basic Books", "Sage", "Phoenix", "Prentice-Hall", "Houghton Mifflin", "Allyn and Bacon", "Delacorte", "E.P.U.", "Wiley"],
+    standard_edition_books=["New introductory lectures on psycho-analysis", "The Interpretation of Dreams"]))
+
+
+def _marks(raw, italic=None, hints=KNOWN):
+    """(italic words, quoted words or None) a placed reference is set with; None when it stays plain."""
+    runs = None if italic is None else [(raw.find(i), raw.find(i) + len(i)) for i in italic]
+    p = R.parse_reference(raw, italic_runs=runs, hints=hints)
+    if not p["placed"]:
+        return None
+    f = {(x["field"], x["ordinal"]): x["value"] for x in p["fields"]}
+    if p["kind"] in R.WHOLE_KINDS:
+        return [v for (k, _), v in sorted(f.items()) if k == "title"], None
+    return [f[("container", 0)]] if ("container", 0) in f else [], f.get(("title", 0))
+
+
+@pytest.mark.parametrize("raw,italic,want", [
+    # places and a publisher are not a journal
+    ("Berg B.L. (1995). Qualitative Research Methods for the Social Sciences. Boston-London-Singapore: Allyn and Bacon, p. 68 - 83.",
+     None, (["Qualitative Research Methods for the Social Sciences"], None)),
+    # a journal, its volume and then the publisher: an article
+    ("Diamond,N. (1996) Can We Speak of Internal and External Reality? Group Analysis Vol 29, Sage, London.", None,
+     (["Group Analysis"], "Can We Speak of Internal and External Reality?")),
+    # a town run into the title
+    ("Shaffer, I.B.P. (1978) Humanistic Psychology Englewood Cliffs, New Jersey: Prentice-Hall.", None, (["Humanistic Psychology"], None)),
+    # a comma inside the title
+    ("Rogers, C. (1951) Client-Centred Therapy: Its Current Practice, Implications and Theory, Boston: Houghton Mifflin.", None,
+     (["Client-Centred Therapy: Its Current Practice, Implications and Theory"], None)),
+    # a presentation note, a stray initial and an abbreviation stay outside the marks
+    ("Romanyshyn, R. (2012). Technology: Alienation and homecoming (Presentation, 19 November, 2011). Existential Analysis, 23(2): 200-211.",
+     ["Existential Analysis,"], (["Existential Analysis"], "Technology: Alienation and homecoming")),
+    ("Janik, V.M. and Welles, R.S. (2006) S. Signature whistle shape conveys identity information. Proceedings of the National Academy of Sciences of the United States of America (PNAS) May 23, vol. 103 no. 21 8293-8297",
+     ["Proceedings of the National Academy of Sciences of the United States of America (PNAS)"],
+     (["Proceedings of the National Academy of Sciences of the United States of America"], "Signature whistle shape conveys identity information")),
+    # a series after the book's name
+    ("Watson, C. (2021) Cultural bereavement. In Bhugra, D. (ed.) Oxford Textbook of Migrant Psychiatry, Oxford Textbooks in Psychiatry (Oxford, 2021).",
+     ["Oxford Textbook of Migrant Psychiatry, Oxford Textbooks in Psychiatry"], (["Oxford Textbook of Migrant Psychiatry"], "Cultural bereavement")),
+    # a translated title in brackets is a title too
+    ("Gilles, T. R. (1989). História do Existencialismo [History of Existentialism]. São Paulo: E.P.U.",
+     ["História do Existencialismo"], (["História do Existencialismo", "History of Existentialism"], None)),
+    # a volume number between a work's title and the volume's own
+    ("Sartre, J-P (1960). Critique of Dialectical Reason, Vol. 1. Theory of Practical Ensembles. Trans. Alan Sheridan-Smith. London, 1976",
+     ["Critique of Dialectical Reason, Vol. 1. Theory of Practical Ensembles."], (["Critique of Dialectical Reason", "Theory of Practical Ensembles"], None)),
+    # a whole book by Freud inside the Standard Edition
+    ("Freud, S. (1964 [1932/33]). New introductory lectures on psycho-analysis. In Strachey, J. (ed. & trans.) The Standard Edition of the Complete Psychological Works of Sigmund Freud. Vol. 18. London: Hogarth Press. 1-182.",
+     ["The Standard Edition of the Complete Psychological Works of Sigmund Freud."],
+     (["New introductory lectures on psycho-analysis", "The Standard Edition of the Complete Psychological Works of Sigmund Freud"], None)),
+    # a description where a title would be
+    ("Farrard, P. (2004). Interview in The Sunday Times, December 5, 2004, 1.3.", ["The Sunday Times,"], (["The Sunday Times"], None)),
+    ("Lemma, A. (1992). Editorial, Existential Analysis. 3: 1.", ["Existential Analysis."], (["Existential Analysis"], None)),
+])
+def test_round_two_faults(raw, italic, want):
+    assert _marks(raw, italic) == want
+
+
+@pytest.mark.parametrize("raw,italic", [
+    # "Vilnius" is where it was published, not a journal
+    ("du Plock, S. (1997). Clinical supervision: a comparison. Humanistic Psychology Towards the XXI Century. Vilnius: pp.49-51", None),
+    # several references run together
+    ("Peacocke, C. (1986) Explanation in computational psychology. Mind and Language, 1: 101-123. Pylyshyn, Z. (1984) Computation and Cognition. Cambridge, MA: MIT.",
+     ["Mind and Language,"]),
+    # a book's name inside an article's title cannot be marked
+    ("Nabokov, V. (1959). On a book entitled Lolita. Encounter. April: 73-76.", ["Encounter."]),
+    # without print: a journal, a publisher or a place nothing else confirms
+    ("Menninger, K.A. (1957) Psychological Aspects of Stress. General Systems. Yearbook of the Society for Systems Theory, 2:142-172.", None),
+    ("Doe, J. (1990). A title here. Jnl of Unheard Things, 4: 1-9.", None),
+    ("Doe, J. (1990). A title here. London: Nobody and Sons.", None),
+])
+def test_round_two_stays_plain(raw, italic):
+    assert _marks(raw, italic) is None
