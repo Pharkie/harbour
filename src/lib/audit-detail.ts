@@ -114,6 +114,7 @@ export function auditDetailLine(
   if (!detail) return null;
   const parts = Object.entries(detail)
     .filter(([, v]) => v !== null && v !== undefined && v !== "")
+    .filter(([k]) => k !== "before" && k !== "stamp") // what an undo reads back, not words for a person
     .filter(([k, v]) => k !== "viaKey" && !(k === "key" && actorLabel.endsWith(` via key ${String(v)}`)))
     .map(([k, v]) => {
       const id = AUDIT_ID_FIELDS[k];

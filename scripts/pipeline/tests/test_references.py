@@ -216,3 +216,282 @@ def test_a_hint_that_puts_the_trailing_year_first_is_obeyed():
 
 
 # -- what was measured, as a floor the parser must not fall under
+
+
+# -- faults read on the whole archive, 29 Dec 2026 (hbr-qfmy) and print-led spans ------------------
+
+def _runs(raw, *phrases):
+    return [(raw.index(t), raw.index(t) + len(t)) for t in phrases]
+
+
+def _read(raw, *italic, **kw):
+    p = R.parse_reference(raw, italic_runs=_runs(raw, *italic) if italic else None, **kw)
+    for f in p["fields"]:
+        assert f["value"] == raw[f["start"]:f["end"]]
+    return p, {f["field"]: f["value"] for f in p["fields"]}
+
+
+@pytest.mark.parametrize("raw,italic,title", [
+    ("Laing, R.D. (1960) The Divided Self. An Existential Study in Sanity and Madness. London: Tavistock Publications.",
+     "The Divided Self.", "The Divided Self. An Existential Study in Sanity and Madness"),
+    ("Smith, Davis L. (1991) Hidden Conversations. An introduction to communicative analysis London: Routledge",
+     "Hidden Conversations.", "Hidden Conversations. An introduction to communicative analysis"),
+    ("May, R. (1983). The Discovery of Being. Writings in Existential Psychology NY: W.W. Norton & Co. Inc.",
+     "The Discovery of Being. Writings in Existential Psychology",
+     "The Discovery of Being. Writings in Existential Psychology"),
+])
+def test_a_subtitle_after_a_full_stop_is_part_of_the_title(raw, italic, title):
+    p, got = _read(raw, italic)
+    assert p["placed"] and got["title"] == title
+
+
+def test_an_unexplained_sentence_after_a_title_leaves_it_plain():
+    raw = "Spinelli, E. (1997) Tales of Un-knowing. Eight stories of existential therapy. London: Duckworth."
+    p, _ = _read(raw, "Tales of Un-knowing.")
+    assert not p["placed"]
+
+
+def test_a_paper_presented_at_a_conference_is_quoted_not_italic():
+    raw = ("Kellner, D. (1991). Erich Fromm, Feminism, and the Frankfurt School. Paper presented at the "
+           "International Symposium of Erich Fromm in Stuttgart on 31 May 1991.")
+    p, got = _read(raw, "Erich Fromm, Feminism, and the Frankfurt School.")
+    assert (p["kind"], got["title"]) == ("conference_paper", "Erich Fromm, Feminism, and the Frankfurt School")
+    assert p["placed"] and "container" not in got
+
+
+@pytest.mark.parametrize("raw,italic,title", [
+    ("Heidegger, M., Identität und Differenz, 9. Aufl., Pfullingen, Neske, 1990b.", "Identität und Differenz, 9.",
+     "Identität und Differenz"),
+    ("Geen, R.G. and Donnerstein, E.I. (1983). Aggression: Theoretical and Empirical Reviews, 2. London: Academic Press Inc.",
+     "Aggression: Theoretical and Empirical Reviews, 2.", "Aggression: Theoretical and Empirical Reviews"),
+])
+def test_an_edition_or_volume_number_is_not_in_the_title(raw, italic, title):
+    p, got = _read(raw, italic)
+    assert p["placed"] and got["title"] == title
+
+
+def test_a_page_on_the_web_is_not_a_book():
+    raw = "Kastelle, T. (2009). Why is the retirement age 65? http://timkastelle.org/blog/retirement/"
+    p, _ = _read(raw)
+    assert p["kind"] == "web_page"
+
+
+def test_a_journal_name_that_runs_on_is_left_plain():
+    raw = "Doe, J. (1990). A title. Jnl of Things Psycho Ther and so on Department, 4: 1-9."
+    p, _ = _read(raw, "Jnl of Things")
+    assert not p["placed"]
+
+
+def test_print_settles_where_the_journal_name_starts():
+    raw = ("Solomon, B. C. & Jackson, J. J. (2014). Why do personality traits predict divorce? Multiple pathways "
+           "through satisfaction. Journal of Personality and Social Psychology. 106: 978-996.")
+    p, got = _read(raw, "Journal of Personality and Social Psychology.")
+    assert p["placed"] and got["container"] == "Journal of Personality and Social Psychology"
+    assert got["title"] == "Why do personality traits predict divorce? Multiple pathways through satisfaction"
+
+
+def test_print_settles_the_book_of_a_chapter_cited_editors_last():
+    raw = ("Yaeger, P. (2002). 'Consuming Trauma'. In Extremities: Trauma, Testimony, and Community, "
+           "Miller, N.K. and Tougaw, J. (eds.). Urbana: University of Illinois Press.")
+    p, got = _read(raw, "Extremities: Trauma, Testimony, and Community,")
+    assert p["placed"] and p["kind"] == "chapter" and got["container"] == "Extremities: Trauma, Testimony, and Community"
+
+
+@pytest.mark.parametrize("raw,italic,title", [
+    ("Heidegger, M. (1927) Being and Time, trans. J. Macquarrie and F. Robinson (1967) Oxford: Basil Blackwell.",
+     "Being and Time,", "Being and Time"),
+    ("Kierkegaard S. (1855) The Sickness unto Death, Transl. Lowrie W., Princeton, Princeton Univ. Press, 1941.",
+     "The Sickness unto Death,", "The Sickness unto Death"),
+    ("Brown, D. A Model for the Levels of Concentrative Meditation. London: Routledge, 1977.",
+     "A Model for the Levels of Concentrative Meditation.", "A Model for the Levels of Concentrative Meditation"),
+])
+def test_print_settles_where_a_books_title_ends(raw, italic, title):
+    p, got = _read(raw, italic)
+    assert p["placed"] and got["title"] == title
+
+
+def test_a_print_that_italicises_the_article_title_is_not_followed():
+    raw = "Doe, J. (2003). Ontological insecurity revisited. Journal of Existential Things, 2: 38-48."
+    p, _ = _read(raw, "Ontological insecurity revisited.")
+    assert not p["placed"]
+
+
+@pytest.mark.parametrize("raw,italic", [
+    ("Brown, S.S. (2016). ‘It is so old it is new’. American Psychological Association Convention. 4-7 August.",
+     "American Psychological Association Convention."),
+    ("Young, S (2009). ‘Working with bereavement’. In the midst of life we are in death. In Barnett, L. (ed.) "
+     "When Death Enters the Therapeutic Space. London: Routledge. 163-174.", "When Death Enters the Therapeutic Space."),
+    ("Butler, J. (1990). Gender Trouble: Feminism and identity. London: Routledge.",
+     "Gender Trouble: Feminism and identity. London: Routledge."),
+    ("Warner, J. (1994). ‘Resolv'd to Drink No More: Addiction. Journal of Studies on Alcohol. 55: 685-691.",
+     "Journal of Studies on Alcohol."),
+])
+def test_a_doubtful_span_leaves_the_reference_plain(raw, italic):
+    p, got = _read(raw, italic)
+    assert not p["placed"] or ": Routledge" not in got.get("title", "") and p["kind"] == "book"
+
+
+@pytest.mark.parametrize("raw,italic", [
+    ("Turner, D. (2021). Intersections of Privilege. London & New York: Routledge.", "Intersections of Privilege."),
+    ("Kuhn, T.S. (1962). The Structure of Scientific Revolutions. Chicago and London: University of Chicago Press.",
+     "The Structure of Scientific Revolutions."),
+    ("Wittgenstein, L. (1969). On Certainty. Anscombe, G.E.M. and von Wright, G.H. (eds). Oxford: Basil Blackwell.",
+     "On Certainty."),
+    ("Boss, M. (1979). Existential Foundations of Medicine. New York and London: Jason Aronson.",
+     "Existential Foundations of Medicine."),
+])
+def test_an_imprint_of_two_cities_or_editors_after_the_title_is_no_doubt(raw, italic):
+    p, _ = _read(raw, italic)
+    assert p["placed"] and not p["doubts"]
+
+
+def test_a_leading_article_print_left_roman_is_still_part_of_the_title():
+    raw = "Macquarrie, J. (1975) An Existential Theology. Harmondsworth: Penguin"
+    p, got = _read(raw, "Existential Theology.")
+    assert p["placed"] and got["title"] == "An Existential Theology"
+
+
+def test_a_place_run_into_the_title_is_never_italic():
+    raw = "Bazzano, M. (2023). Subversion and Desire: Pathways to transindividuation.Abingdon: Routledge."
+    p, got = _read(raw, "Subversion and Desire: Pathways to transindividuation.Abingdon")
+    assert not p["placed"] or got["title"].endswith("transindividuation")
+
+
+def test_an_in_before_the_journal_is_not_part_of_the_article_title():
+    raw = "Adams, M. (2006). Towards a model of development. In Existential Analysis, 17(2): 261-280."
+    p, got = _read(raw, "Existential Analysis,")
+    assert p["placed"] and got["title"] == "Towards a model of development"
+
+
+@pytest.mark.parametrize("raw,italic", [
+    ("Kierkegaard, S. (1980a). The Concept of Anxiety: A Deliberation on Hereditary Sin. Trans. R. Thomte, "
+     "Princeton, NJ: Princeton University Press.", "The Concept of Anxiety: A Deliberation on Hereditary"),
+    ("Hall, E.T. (2000). Understanding Cultural Differences.Yarmouth: Intercultural Press.",
+     "Understanding Cultural Differences.Yarmouth"),
+])
+def test_print_that_stops_short_or_runs_over_is_not_followed(raw, italic):
+    p, got = _read(raw, italic)
+    assert not p["placed"] or got["title"].endswith(("Sin", "Differences"))
+
+
+def test_an_edition_after_a_title_is_not_in_it():
+    raw = "Kearney, R. (1994). Modern Movements in European Philosophy. 2nd Ed. Manchester: Manchester University Press."
+    p, got = _read(raw, "Modern Movements in European Philosophy. 2nd Ed.")
+    assert p["placed"] and got["title"] == "Modern Movements in European Philosophy"
+
+
+@pytest.mark.parametrize("raw,italic", [
+    ("Stadlen, A. (2003). 'A poor model for those in training': The case of Thomas Szasz. Existential Analysis, 14.2: 213-244.",
+     "Existential Analysis,"),
+    ("Mulhall, S. (1996). The Routledge Guidebook to Being and Time. London: Routledge.",
+     "The Routledge Guidebook to Being and Time."),
+    ("Waldenfels, B. (1987). Phänomenologie in Frankreich. Frankfurt a.M.: Suhrkamp.", "Phänomenologie in Frankreich."),
+    ("Jones, J. (2014). The Phenomenology of Barnes. Doctoral dissertation. Duquesne University.", "The Phenomenology of Barnes."),
+])
+def test_a_quotation_in_a_title_or_a_descriptor_after_it_is_no_doubt(raw, italic):
+    p, _ = _read(raw, italic)
+    assert p["placed"], p["doubts"]
+
+
+@pytest.mark.parametrize("raw,italic,kind,field,value", [
+    ("Shotter, J. (1999). Life inside mentalities. In Rowan, J. & Cooper, M. (eds) (1999) The Plural Self: Multiplicity, London: Sage.",
+     "The Plural Self: Multiplicity,", "chapter", "container", "The Plural Self: Multiplicity"),
+    ("Arkowitz, H. (2009). Lunacy and the full moon. Scientific American. February. https://example.org/lunacy [Accessed 2023.]",
+     "Scientific American.", "article", "container", "Scientific American"),
+    ("Vos, J. (2014). Existential therapies: A meta-analysis. Journal of Consulting and Clinical Psychology.",
+     "Journal of Consulting and Clinical Psychology.", "article", "container", "Journal of Consulting and Clinical Psychology"),
+    ("Merleau-Ponty, M. (1997 [1945].) Phénoménologie de la Perception. Paris: Gallimard.",
+     "Phénoménologie de la Perception.", "book", "title", "Phénoménologie de la Perception"),
+])
+def test_print_settles_more_places_a_span_can_stand(raw, italic, kind, field, value):
+    p, got = _read(raw, italic)
+    assert p["placed"] and (p["kind"], got[field]) == (kind, value), p["doubts"]
+
+
+def test_print_is_found_across_a_page_break_with_a_running_head():
+    raw = "Holmes, J. (2001). The Search for the Secure Base: Attachment Theory and Psychotherapy. London: Routledge."
+    head, tail = raw.split(" and Psychotherapy")
+    fonts = R.PrintFonts.__new__(R.PrintFonts)
+    words = [("Holmes, J. (2001).", False), (head.split("(2001). ")[1], True), ("A running head naming the article the page belongs to " * 2, False),
+             ("188 Journal of the Society", True), ("and Psychotherapy", True), (tail.lstrip(". "), False)]
+    fonts.load([(R.alnum(w), it) for text, it in words for w in text.split()])
+    assert [raw[s:e] for s, e in fonts.italic_runs(raw)] == ["The Search for the Secure Base: Attachment Theory and Psychotherapy."]
+
+
+@pytest.mark.parametrize("raw,italic", [
+    ("Aquinas, Thomas. Summa Theologiae, 1 & 8,1.", "Summa Theologiae,"),
+    ("Aristotle. De Anima.", "De Anima."),
+    ("FIGT. n.d. Families in Global Transition. https://example.org/. [Accessed 28 October 2018.]", "Families in Global Transition."),
+    ("Reed, L. (1973). 'Oh, Jim'. Berlin Music Album: RCA.", "Berlin"),
+])
+def test_an_author_read_as_the_title_or_a_quoted_work_read_as_a_book_is_left_plain(raw, italic):
+    assert not _read(raw, italic)[0]["placed"]
+
+
+@pytest.mark.parametrize("raw,italic,container", [
+    ("Guy, R. (2006). Nietzsche on subjectivity. Inquiry: 49(3): 218-241.", "Inquiry:", "Inquiry"),
+    ("Lahav, R. (1998) On dialogue. The Journal of the Society for Therapy 9.1", "The Journal of the Society for Therapy 9.1",
+     "The Journal of the Society for Therapy"),
+    ("Hampshire, S. (1999) 'The eye of the beholder', in The New York Review of Books, XLVI, number 18: 42-5.",
+     "The New York Review of Books, XLVI, number 18:", "The New York Review of Books"),
+    ("Merleau-Ponty, M. (1964) The child's relations with others. In The Primacy of Perception 96-158. Evanston: Northwestern University Press.",
+     "The Primacy of Perception 96-158.", "The Primacy of Perception"),
+])
+def test_a_volume_number_pages_or_colon_after_a_name_is_not_in_italic(raw, italic, container):
+    p, got = _read(raw, italic)
+    assert p["placed"] and got["container"] == container, (got, p["doubts"])
+
+
+def test_a_bare_vol_is_cut_off_a_title_and_ibid_is_not_a_book():
+    raw = "Kierkegaard, S. (1992). Concluding Unscientific Postscript: Vol. 1. Princeton: Princeton University Press."
+    p, got = _read(raw, "Concluding Unscientific Postscript: Vol.")
+    assert p["placed"] and got["title"] == "Concluding Unscientific Postscript"
+    assert not _read("Ibid. (1990). Ibid. London: Sage.", "Ibid.")[0]["placed"]
+
+
+@pytest.mark.parametrize("title", ["Human All Too Human Vol 1", "The Family Idiot: Volume IV", "Philosophy. Volumes 1,2 & 3"])
+def test_a_volume_number_at_the_end_of_a_title_is_not_in_italic(title):
+    p, got = _read(f"Sartre, J.-P. (1981). {title}. Chicago: University of Chicago Press.", f"{title}.")
+    assert p["placed"] and got["title"] == title.split(" Vol")[0].rstrip(":.")
+
+
+@pytest.mark.parametrize("raw,italic", [
+    ("Monti, R. (2002). Depth. In Tom, A. (ed) Phenomenology: A Guide for Research and Study.Boston: Kluwer.", "Phenomenology: A Guide for Research and"),
+    ("Thomte, R. (1980). 'Introduction' to Kierkegaard's The Concept of Anxiety. Princeton: Princeton University Press.", "Princeton:"),
+])
+def test_a_name_that_stops_half_way_or_is_an_introduction_is_left_plain(raw, italic):
+    assert not _read(raw, italic)[0]["placed"]
+
+
+def test_a_run_of_years_after_a_books_title_takes_no_colon_with_it():
+    raw = "Klein, M. (1957). Envy and Gratitude and Other Works: 1946–63. New York: Delacorte."
+    assert _read(raw, "Envy and Gratitude and Other Works: 1946–63.")[1]["title"] == "Envy and Gratitude and Other Works"
+
+
+@pytest.mark.parametrize("raw,italic", [
+    ("Winnicott, D.W. (1992). Foreword. In Milner, M. The Hands of the Living God. 2nd ed. Bury St Edmunds, Suffolk: St Edmundsbury Press.", "The Hands of the Living God."),
+    ("Kvale, S. (1995) 'Themes', in Anderson, W. (ed), The Truth about Truth, New York: Putnam Books", "The Truth about"),
+])
+def test_a_foreword_run_into_its_book_or_a_name_ending_on_a_preposition_is_left_plain(raw, italic):
+    assert not _read(raw, italic)[0]["placed"]
+
+
+@pytest.mark.parametrize("raw,italic", [
+    ("Giorgi, A. (1985). Sketch of a Method. Phenomenology and Psychological Research. Ed. by A. Giorgi. Pittsburg: Duquesne University Press.",
+     "Sketch of a Method. Phenomenology and Psychological Research."),
+    ("Кочюнас, Р. (2005). Процесс супервизии. Бирштонас [Kočiūnas, R. (2005). Supervision Process: Existential View. Vilnius]: REETA.",
+     "Supervision Process: Existential View."),
+])
+def test_a_paper_in_an_edited_book_or_a_translation_in_brackets_is_not_a_book_title(raw, italic):
+    assert not _read(raw, italic)[0]["placed"]
+
+
+def test_a_book_cut_at_its_colon_is_left_plain():
+    raw = "Polt, R. (1999). Heidegger: An Introduction. London: UCL Press."
+    assert not _read(raw, "Heidegger:")[0]["placed"]
+
+
+def test_a_french_article_before_the_italic_words_belongs_to_the_title():
+    raw = "Bon, G. (1946). Le Psychologie davu. Praha: Samcovo knihkupectvi."
+    p, got = _read(raw, "Psychologie davu.")
+    assert p["placed"] and got["title"] == "Le Psychologie davu"

@@ -38,3 +38,14 @@ def test_a_records_file_holds_spans_that_fit_the_text(tmp_path):
     json.dumps(rec)  # serialisable as it stands
     first = rec["references"][0]
     assert first["kind"] == "book" and not first["placed"]
+
+
+def test_quote_marks_the_pass_added_are_stripped_as_harbours_citation_text_does(tmp_path):
+    f = tmp_path / "01-q.jats.xml"
+    f.write_text(
+        '<article><back><ref-list><ref id="r1"><mixed-citation specific-use="quotes-added">Cohn, H. (1993). '
+        '‘<article-title>Authenticity</article-title>’. <source>Journal</source>, 4: 1-9.</mixed-citation></ref>'
+        "<ref id=\"r2\"><mixed-citation>Cohn, H. (1994). ‘<article-title>Theirs</article-title>’.</mixed-citation></ref>"
+        "</ref-list></back></article>", encoding="utf-8")
+    assert [r["raw_text"] for r in RR.jats_references(f)] == [
+        "Cohn, H. (1993). Authenticity. Journal, 4: 1-9.", "Cohn, H. (1994). ‘Theirs’."]
