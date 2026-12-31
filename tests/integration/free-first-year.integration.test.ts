@@ -285,6 +285,8 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
     const res = await apply("typo@example.org");
     const { updateMember } = await import("../../src/services/members-update.js");
     await updateMember({ id: OFFICE.id, role: "superadmin" }, res.memberId, { email: "right@example.org" });
+    // One email to the new address, the application's: not the general one too.
+    expect(sent.filter((m) => m.to === "right@example.org").map((m) => m.key)).toEqual(["membership-verify-email"]);
 
     expect((await freeYear.verifyEmailToken(tokenOf(res.verifyPath!))).ok).toBe(false);
     expect(await verifiedAt(res.memberId)).toBeNull();
@@ -331,7 +333,7 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
     const at = new Date("2026-10-04T08:00:00Z");
 
     const outcome = await freeYear.verifyEmailToken(tokenOf(res.verifyPath!), at);
-    expect(outcome).toEqual({ ok: true, memberId: res.memberId, stage: "awaiting_approval" });
+    expect(outcome).toEqual({ ok: true, memberId: res.memberId, stage: "awaiting_approval", signIn: true });
 
     const [m] = await db.select().from(schema.members).where(eq(schema.members.id, res.memberId)).limit(1);
     expect(m!.emailVerifiedAt?.toISOString()).toBe(at.toISOString());

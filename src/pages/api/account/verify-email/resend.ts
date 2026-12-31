@@ -2,6 +2,7 @@ import type { APIRoute } from "astro";
 
 import { baseUrl } from "../../../../lib/env.js";
 import { isEmailConfigured } from "../../../../services/email.js";
+import { sendAddressConfirm } from "../../../../services/email-change.js";
 import { resendVerify } from "../../../../services/free-year.js";
 import { lookupResetToken } from "../../../../services/password-reset.js";
 import { clientIp, consume } from "../../../../services/rate-limit.js";
@@ -21,8 +22,9 @@ export const POST: APIRoute = async ({ request, redirect }) => {
 
   // A live reset or welcome token must not be turned into a verification link:
   // the purposes are separate doors and this route opens exactly one of them.
-  const lookup = await lookupResetToken(token, ["verify"]);
+  const lookup = await lookupResetToken(token, ["verify", "confirm-address"]);
   if (!lookup.member) return redirect("/join/check-your-email", 303);
+  const officeLink = lookup.purpose === "confirm-address";
 
   // Both counted before either is judged — `||` would short-circuit and leave
   // the second counter untouched. The per-member limit is the real protection
@@ -31,6 +33,10 @@ export const POST: APIRoute = async ({ request, redirect }) => {
   // behind one address.
   const memberOk = await consume(`verify-resend:${lookup.member.id}`, 3, 24 * 60 * 60);
   const ipOk = await consume(`verify-resend-ip:${clientIp(request)}`, 60, 60 * 60);
+  if (officeLink) {
+    if (memberOk && ipOk) await sendAddressConfirm(lookup.member.id);
+    return redirect("/welcome/sent", 303);
+  }
   const path = memberOk && ipOk ? await resendVerify(lookup.member.id, { baseUrl: baseUrl(), spentToken: token }) : null;
 
   // 🛑 NOT back to /verify-email/<token>: issuing the new link deleted the row

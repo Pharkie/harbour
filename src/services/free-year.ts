@@ -104,22 +104,29 @@ export async function resendVerify(memberId: string, opts: { baseUrl: string; sp
  * fresh link at the new one, because the change ends the link sent to the old.
  * The marketing box the old link carried goes with it, unrecorded. Never throws:
  * the address has already changed.
+ *
+ * True when they are such an applicant (or it could not be told): that email is
+ * then the only confirmation to send them.
  */
-export async function resendVerifyAfterAddressChange(memberId: string): Promise<void> {
+export async function resendVerifyAfterAddressChange(memberId: string): Promise<boolean> {
   try {
-    if ((await readApplication(memberId))?.stage === "awaiting_verification") await resendVerify(memberId, { baseUrl: baseUrl() });
+    if ((await readApplication(memberId))?.stage !== "awaiting_verification") return false;
+    await resendVerify(memberId, { baseUrl: baseUrl() });
   } catch (e: unknown) {
     console.error("[free-year] no new confirmation link after an address change", e);
   }
+  return true;
 }
 
 export type VerifyOutcome =
-  | { ok: true; memberId: string; stage: FreeYearStage | null }
+  /** `signIn`: only the free-year application's link signs its opener in. */
+  | { ok: true; memberId: string; stage: FreeYearStage | null; signIn: boolean }
   | { ok: false; reason: "invalid" | "expired" | "used" };
 
 /**
  * Consume a `verify` token: the address is confirmed, and the application moves
- * into the membership secretary's queue.
+ * into the membership secretary's queue. A `confirm-address` token
+ * (services/email-change.ts) confirms the address and does nothing else.
  *
  * 🛑 It does not make anybody a member. The membership stays `pending` and the
  * free year's dates stay unstamped until `approveFreeYear`. The link proves the
@@ -140,7 +147,7 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
   // A reset or welcome token presented here is `invalid` rather than "expired":
   // it is a live token for a different door, and answering anything else would
   // let this page report on the state of one.
-  if (!row || row.purpose !== "verify") return { ok: false, reason: "invalid" };
+  if (!row || (row.purpose !== "verify" && row.purpose !== "confirm-address")) return { ok: false, reason: "invalid" };
   if (row.usedAt) return { ok: false, reason: "used" };
   if (row.expiresAt.getTime() < now.getTime()) return { ok: false, reason: "expired" };
 
@@ -172,8 +179,9 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
     action: "member.email_verified",
     subjectId: row.memberId,
     subjectLabel: "email address confirmed by link",
-    detail: { via: "verify-link" },
+    detail: { via: row.purpose === "verify" ? "verify-link" : "address-link" },
   });
+  if (row.purpose === "confirm-address") return { ok: true, memberId: row.memberId, stage: null, signIn: false };
 
   // After the audit row, which is the mailing list's proof of the address.
   const joinMarketing = joinMarketingIn(token);
@@ -184,7 +192,7 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
 
   const application = await readApplication(row.memberId);
   await notifyIfQueued(application);
-  return { ok: true, memberId: row.memberId, stage: application ? application.stage : null };
+  return { ok: true, memberId: row.memberId, stage: application ? application.stage : null, signIn: true };
 }
 
 /**

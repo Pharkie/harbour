@@ -31,6 +31,12 @@ export const TOKEN_TTL_BY_PURPOSE = {
    * not risk.
    */
   verify: 7 * 24 * 60 * 60 * 1000,
+  /**
+   * "Confirm your email address", to the address staff have just put on a
+   * record. It proves the address and nothing else: it neither signs anybody in
+   * nor sets a password. Seven days, as `verify`.
+   */
+  "confirm-address": 7 * 24 * 60 * 60 * 1000,
 } as const;
 
 export type TokenPurpose = keyof typeof TOKEN_TTL_BY_PURPOSE;
@@ -71,4 +77,5 @@ export const LINK_LIFETIME_SENTENCE: Record<TokenPurpose, string> = {
   "set-password": `This link works for ${linkLifetime("set-password")}.`,
   welcome: `This link works for ${linkLifetime("welcome")}.`,
   verify: `This link works for ${linkLifetime("verify")}.`,
+  "confirm-address": `This link works for ${linkLifetime("confirm-address")}.`,
 };
