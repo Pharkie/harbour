@@ -3,9 +3,9 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { members } from "../db/schema/index.js";
 import { baseUrl } from "../lib/env.js";
-import { SOURCE_JOIN, SOURCE_UNPROVEN_JOIN } from "../lib/email-prefs.js";
+import { SOURCE_JOIN } from "../lib/email-prefs.js";
 import { restoreNewsletter } from "./email-prefs.js";
-import { newsletterSql } from "./people-facets.js";
+import { marketingOnSql, newsletterSql } from "./people-facets.js";
 import { consume } from "./rate-limit.js";
 import { sendSystemEmail } from "./system-emails.js";
 import { openSignup, sealSignup } from "./unsubscribe.js";
@@ -68,10 +68,9 @@ export async function subscribeToMailingList(input: SignupInput): Promise<Subscr
 
   // Marketing on with the Newsletter switch off is not on the list: they are
   // asking to get it again.
-  // Nor is a tick from a join never paid for: this form proves it.
-  const [existing] = await db.select({ onNewsletter: newsletterSql(), source: members.marketingOptInSource }).from(members).where(eq(members.email, email)).limit(1);
+  const [existing] = await db.select({ onNewsletter: newsletterSql() }).from(members).where(eq(members.email, email)).limit(1);
   // Nor is somebody left archived in Mailchimp: confirming is what brings them back.
-  if (existing?.onNewsletter && existing.source !== SOURCE_UNPROVEN_JOIN && !(await (await import("./mailchimp-sync.js")).isLeftArchived(email))) return { ok: true };
+  if (existing?.onNewsletter && !(await (await import("./mailchimp-sync.js")).isLeftArchived(email))) return { ok: true };
   if (!(await consume(`subscribe-to:${email}`, 3, 24 * 60 * 60))) return { ok: true };
 
   const token = sealSignup({ email, firstName: first, lastName: last, source: input.source });
@@ -85,7 +84,7 @@ export async function subscribeToMailingList(input: SignupInput): Promise<Subscr
  * for one already on the list.
  */
 export async function isOnMailingList(memberId: string): Promise<boolean> {
-  const [row] = await db.select({ optIn: members.marketingOptIn }).from(members).where(eq(members.id, memberId)).limit(1);
+  const [row] = await db.select({ optIn: marketingOnSql() }).from(members).where(eq(members.id, memberId)).limit(1);
   return row?.optIn === true;
 }
 
@@ -117,7 +116,7 @@ export async function confirmMailingListSignup(token: string, now: Date = new Da
     .limit(1);
 
   if (existing) {
-    if (existing.onNewsletter && existing.source !== SOURCE_UNPROVEN_JOIN) {
+    if (existing.onNewsletter) {
       // Their consent stands as recorded and the fresh yes is dated. A join's
       // tick takes this form as its source: the link just proved the address.
       const proof = existing.source === SOURCE_JOIN ? { marketingOptInAt: now, marketingOptInSource: source } : {};

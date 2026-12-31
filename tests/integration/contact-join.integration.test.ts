@@ -213,11 +213,29 @@ describe.skipIf(!hasDb)("a contact joining online (integration)", () => {
     expect(await answer(first.memberId)).toEqual([true, false]);
   });
 
+  it("a new joiner's tick is not on the newsletter until paid", async () => {
+    const { consentingPeople } = await import("../../src/services/campaigns-audience.js");
+    const sendsTo = async (id: string) => (await consentingPeople("newsletter")).some((p) => p.id === id);
+    const first = await signedOut("waiting@example.org", true);
+    if (!first.ok) throw new Error(first.reason);
+    expect([await answer(first.memberId), await sendsTo(first.memberId)]).toEqual([[false, false], false]);
+
+    await pay();
+    expect(await sendsTo(first.memberId)).toBe(true);
+  });
+
+  it("a tick stored unproven by an earlier version is not a yes", async () => {
+    const { consentingPeople } = await import("../../src/services/campaigns-audience.js");
+    const { isOnMailingList } = await import("../../src/services/mailing-list.js");
+    const [m] = await db.insert(schema.members).values({ email: "older@example.org", firstName: "Imogen", lastName: "Ashworth", marketingOptIn: true, marketingOptInSource: "join:unproven" }).returning();
+    expect([(await consentingPeople("newsletter")).some((p) => p.id === m!.id), await isOnMailingList(m!.id)]).toEqual([false, false]);
+  });
+
   it("a ticked box, retried empty, is a no once paid", async () => {
     const first = await signedOut("changed.mind@example.org", true);
     if (!first.ok) throw new Error(first.reason);
     await signedOut("changed.mind@example.org", false);
-    expect(await answer(first.memberId)).toEqual([true, false]);
+    expect(await answer(first.memberId)).toEqual([false, false]);
 
     await pay();
     expect(await answer(first.memberId)).toEqual([false, true]);

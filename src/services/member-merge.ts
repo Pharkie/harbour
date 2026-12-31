@@ -2,7 +2,7 @@ import { and, eq, exists, inArray, isNull, sql } from "drizzle-orm";
 
 import { db, type DbOrTx } from "../db/client.js";
 import { members, memberships, membershipTiers } from "../db/schema/index.js";
-import { SOURCE_UNDATED_UNSUBSCRIBE } from "../lib/email-prefs.js";
+import { SOURCE_UNDATED_UNSUBSCRIBE, SOURCE_UNPROVEN_JOIN } from "../lib/email-prefs.js";
 import { deriveStatus } from "../lib/member-status.js";
 import { assertCan, assertSection, ServiceError, type Actor } from "./authz.js";
 import { MEMBER_LINKS, splitRef } from "./member-links.js";
@@ -317,6 +317,20 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
       where s.id = ${survivorId} and m.id = ${mergedId} and m.unsubscribed_at is not null
         and (s.marketing_opt_in_at is null
           or (m.marketing_opt_in_source is distinct from ${SOURCE_UNDATED_UNSUBSCRIBE} and m.unsubscribed_at > s.marketing_opt_in_at))`);
+
+    // 1b′. Their newsletter yes comes across, with its own date and source,
+    //      when the survivor has no answer of its own: never asked, or only a
+    //      tick from a join never proved. A no on either record wins, and an
+    //      unproved tick is not a yes. Before step 2 moves the category rows.
+    await tx.execute(sql`
+      update members s
+      set marketing_opt_in = true, marketing_opt_in_at = m.marketing_opt_in_at, marketing_opt_in_source = m.marketing_opt_in_source
+      from members m
+      where s.id = ${survivorId} and m.id = ${mergedId}
+        and m.marketing_opt_in and m.marketing_opt_in_source is distinct from ${SOURCE_UNPROVEN_JOIN} and m.filing_state <> 'archived'
+        and (not s.marketing_opt_in or s.marketing_opt_in_source = ${SOURCE_UNPROVEN_JOIN})
+        and s.marketing_opt_in_at is null and s.unsubscribed_at is null and m.unsubscribed_at is null and s.filing_state <> 'archived'
+        and not exists (select 1 from member_email_prefs p where p.member_id in (s.id, m.id) and p.category = 'newsletter')`);
 
     // 1c. A person has at most one open period, and the one that stays open
     //     is the current membership's. The other side's ends now, before step

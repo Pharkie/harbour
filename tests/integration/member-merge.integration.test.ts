@@ -113,6 +113,37 @@ describe.skipIf(!hasDb)("member merge (integration)", () => {
     expect(after).toMatchObject({ marketingOptIn: true, unsubscribedAt: null });
   });
 
+  const YES = { marketingOptIn: true, marketingOptInAt: new Date("2026-02-01T00:00:00Z"), marketingOptInSource: "mailing-list:home" };
+  const NEVER = { marketingOptIn: false };
+  const answerAfterMerge = async (kept: object, gone: object, newsletterOff?: "kept" | "gone") => {
+    const [keep] = await db.insert(schema.members).values({ email: "k@example.com", firstName: "Sam", lastName: "Jones", ...kept }).returning();
+    const [other] = await db.insert(schema.members).values({ email: "o@example.com", firstName: "Sam", lastName: "Jones", ...gone }).returning();
+    if (newsletterOff) await db.insert(schema.memberEmailPrefs).values({ memberId: (newsletterOff === "kept" ? keep : other)!.id, category: "newsletter" });
+    await svc.mergeMembers(admin, keep!.id, other!.id);
+    const [a] = await db.select().from(schema.members).where(eq(schema.members.id, keep!.id));
+    return { marketingOptIn: a!.marketingOptIn, marketingOptInAt: a!.marketingOptInAt, marketingOptInSource: a!.marketingOptInSource };
+  };
+
+  it.each<[string, object]>([
+    ["never asked", NEVER],
+    ["imported with no consent record", { marketingOptIn: false, marketingOptInSource: "import:wordpress:no-consent-record" }],
+    ["holding only an unproved tick", { marketingOptIn: true, marketingOptInSource: "join:unproven" }],
+  ])("carries a newsletter yes, its date and source, to a record %s", async (_case, kept) => {
+    expect(await answerAfterMerge(kept, YES)).toEqual(YES);
+  });
+
+  it.each<[string, object, object, ("kept" | "gone")?]>([
+    ["the kept record said no", { ...NEVER, unsubscribedAt: new Date() }, YES],
+    ["the kept record turned Newsletter off", NEVER, YES, "kept"],
+    ["the merged record turned Newsletter off", NEVER, YES, "gone"],
+    ["the merged record said no", NEVER, { ...YES, marketingOptIn: false, unsubscribedAt: new Date() }],
+    ["the kept record is archived", { ...NEVER, filingState: "archived" }, YES],
+    ["the kept record holds an earlier answer", { ...NEVER, marketingOptInAt: new Date("2025-01-01T00:00:00Z") }, YES],
+    ["the merged record's tick was never proved", NEVER, { marketingOptIn: true, marketingOptInSource: "join:unproven" }],
+  ])("carries no yes when %s", async (_case, kept, gone, off) => {
+    expect((await answerAfterMerge(kept, gone, off)).marketingOptIn).toBe(false);
+  });
+
   it.each([
     ["the merged record's, when later", "2026-02-01", "2026-03-01", null, "2026-03-01"],
     ["the kept record's, when later", "2026-03-01", "2026-02-01", null, "2026-03-01"],
