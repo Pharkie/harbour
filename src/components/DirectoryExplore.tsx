@@ -21,6 +21,7 @@ import { DEFAULT_BASEMAP, type BasemapStyles } from "../lib/basemap";
 import { themeRootEl } from "../lib/theme-root";
 import { anyPlaceWithin, pinsOf, type PinnableMember } from "../lib/directory-pins";
 import { escapeHtml } from "../lib/escape";
+import { readPageResults } from "../lib/directory-page-results";
 import { lockPageScroll } from "../lib/scroll-lock";
 
 // The directory "Map" view — a synced split: a scrollable list of result cards
@@ -33,10 +34,11 @@ export type ExploreMember = PinnableMember & {
   id: string;
   /** Readable URL slug — the public profile link (/find-a-therapist/<slug>). */
   slug: string;
-  /** The name to show, title and all; the pair is for initials. */
+  /** The name to show, title and all; `initials`, or the pair, draws the monogram. */
   name: string;
-  first: string;
-  last: string;
+  first?: string;
+  last?: string;
+  initials?: string;
   /** The registers' short names, "UKCP, BACP" (`registersShort`). */
   registers: string;
   town: string;
@@ -46,7 +48,7 @@ export type ExploreMember = PinnableMember & {
   /** The fee as the list prints it (`cardFee`); absent says nothing. */
   fee?: string;
   /** The initials' colours, when `id` is not the member's own id (the public
-   *  page keys rows by slug and works these out on the server). */
+   *  page keys rows by slug and these are read from the row). */
   colors?: { bg: string; fg: string };
 };
 
@@ -149,7 +151,8 @@ export default function DirectoryExplore({
   noun = ["member", "members"],
   searchArea = false,
 }: {
-  members: ExploreMember[];
+  /** Absent on the public directory, whose results are read from the page. */
+  members?: ExploreMember[];
   center?: { lat: number; lng: number } | null;
   /** The point that was searched, drawn as a labelled pin: "EC1A 1BB",
    *  "Cambridge", "Your location". Never clustered, always above the members. */
@@ -246,8 +249,12 @@ export default function DirectoryExplore({
   // THE RESULTS, from the props, or from the page's `results` leg when a tick
   // has swapped the list in place. A new set of props (the admin map's filters)
   // replaces whatever the page last sent.
-  const [live, setLive] = useState({ members: membersProp, center: centerProp ?? null, fitBox: fitBoxProp ?? null, origin: originProp ?? null });
+  // `client:only`, so the page is there to read at the first render.
+  const [live, setLive] = useState(
+    () => (membersProp ? null : readPageResults()) ?? { members: membersProp ?? [], center: centerProp ?? null, fitBox: fitBoxProp ?? null, origin: originProp ?? null },
+  );
   useEffect(() => {
+    if (!membersProp) return;
     setLive({ members: membersProp, center: centerProp ?? null, fitBox: fitBoxProp ?? null, origin: originProp ?? null });
   }, [membersProp, centerProp, fitBoxProp, originProp]);
   useEffect(() => {
@@ -906,7 +913,7 @@ export default function DirectoryExplore({
                       className="flex h-full w-full select-none items-center justify-center rounded-full font-serif text-caption font-semibold"
                       style={{ background: (m.colors ?? avatarColors(m.id)).bg, color: (m.colors ?? avatarColors(m.id)).fg }}
                     >
-                      {initialsOf(m.first, m.last)}
+                      {m.initials ?? initialsOf(m.first ?? "", m.last ?? "")}
                     </span>
                     {m.photoUrl && (
                       <img
@@ -989,7 +996,7 @@ export default function DirectoryExplore({
                         style={{ background: (m.colors ?? avatarColors(m.id)).bg, color: (m.colors ?? avatarColors(m.id)).fg }}
                         aria-hidden="true"
                       >
-                        {initialsOf(m.first, m.last)}
+                        {m.initials ?? initialsOf(m.first ?? "", m.last ?? "")}
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-serif text-small text-foreground">
