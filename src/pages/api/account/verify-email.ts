@@ -5,9 +5,12 @@ import { setDeviceCookie } from "../../../services/device-cookie.js";
 import { verifyEmailToken } from "../../../services/free-year.js";
 import { clientIp, consume, isLimited } from "../../../services/rate-limit.js";
 
-// Confirm an email address from the link in a free-first-year application.
+// Confirm an email address from an emailed link: a free-first-year
+// application's, or the one sent when staff change somebody's address.
 //
-// 🛑 IT SIGNS THEM IN: whoever opens the link has proved they hold the address,
+// 🛑 THE OFFICE'S LINK ONLY CONFIRMS: no session, no password (`signIn`).
+//
+// 🛑 THE APPLICATION'S SIGNS THEM IN: whoever opens the link has proved they hold the address,
 // and a signed-out join takes no password (services/membership.ts,
 // `createJoiner`), so there is none to ask for. The welcome email sent on
 // approval sets it (`accountPathFor`).
@@ -37,6 +40,8 @@ export const POST: APIRoute = async ({ request, clientAddress, cookies, url, red
     if (outcome.reason === "invalid") await consume(limitKey, 20, 15 * 60);
     return redirect(back, 303);
   }
+
+  if (!outcome.signIn) return redirect(back, 303);
 
   const session = await createSession(outcome.memberId);
   cookies.set(SESSION_COOKIE, session.token, {

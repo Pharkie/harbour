@@ -5,7 +5,7 @@ import { TITLE_SUFFIX } from "../../lib/site-blocks.js";
 
 /**
  * "Confirm your email address" — what the free-first-year application's email
- * links to.
+ * links to, and the email to an address staff have put on a record.
  *
  * 🛑 IT LOOKS UP, IT DOES NOT CONSUME. The confirmation is a POST behind the
  * button below, exactly as `/welcome/<token>` sets a password behind a POST. A
@@ -25,8 +25,9 @@ const { token = "" } = Astro.params;
 // A live reset or welcome token presented here is not this page's business, and
 // answering anything but "we don't recognise this" would let this URL report on
 // the state of a token for a different door.
-const lookup = await lookupResetToken(token, ["verify"]);
+const lookup = await lookupResetToken(token, ["verify", "confirm-address"]);
 const state = lookup.state;
+const officeLink = lookup.state !== "unknown" && lookup.purpose === "confirm-address";
 const firstName = lookup.member?.name.split(" ")[0] ?? "";
 const failed = Astro.url.searchParams.get("error") != null;
 ---
@@ -38,8 +39,8 @@ const failed = Astro.url.searchParams.get("error") != null;
         <>
           <h1 class="text-heading">Confirm your email address</h1>
           <p class="mt-2 text-small text-foreground-muted">
-            {firstName ? `${firstName}, this` : "This"} confirms {lookup.member?.email} is yours. The office then checks
-            your application and emails you when your membership starts.
+            {firstName ? `${firstName}, this` : "This"} confirms {lookup.member?.email} is yours.
+            {!officeLink && " The office then checks your application and emails you when your membership starts."}
           </p>
 
           {failed && (
@@ -75,7 +76,16 @@ const failed = Astro.url.searchParams.get("error") != null;
     }
 
     {
-      state === "used" && (
+      state === "used" && officeLink && (
+        <>
+          <h1 class="text-heading">Email address confirmed</h1>
+          <p class="mt-2 break-words text-small text-foreground-muted">{lookup.member?.email}</p>
+        </>
+      )
+    }
+
+    {
+      state === "used" && !officeLink && (
         <>
           <h1 class="text-heading">Confirmed already</h1>
           <p class="mt-2 text-small text-foreground-muted">

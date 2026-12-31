@@ -32,6 +32,8 @@ export const SYSTEM_EMAIL_KEYS = [
   // to the old one once it is opened (services/email-change.ts).
   "email-change-confirm",
   "email-changed",
+  // Staff changed the address on a record: the new one is asked to confirm it.
+  "address-confirm",
   "purchase-access",
   // 🛑 THE TWO CALLS FOR CONTRIBUTIONS ARE IN THIS CATALOGUE BUT DO NOT SEND
   // THROUGH `sendSystemEmail`. They are the copy for a marketing CAMPAIGN:
@@ -494,6 +496,20 @@ export const EDITABLE_EMAILS: Record<SystemEmailKey, EditableEmailBody> = {
       subject: "Your sign-in email has changed",
       heading: "Your sign-in email has changed",
       body: `Dear {first_name},\n\nYou now sign in to the ${ORG_NAME} with **{new_email}**.\n\nIf you didn’t ask for this change, please email {contact_email} and we’ll put it right.`,
+    },
+  },
+  "address-confirm": {
+    name: "Email address changed by staff: confirm it",
+    when: "To the new address, when staff change the email address on somebody’s record.",
+    kind: "action",
+    category: "account",
+    placeholders: [{ token: "first_name", label: "Their first name" }],
+    sample: { first_name: "Jane" },
+    defaults: {
+      subject: "Confirm your email address",
+      heading: "Confirm your email address",
+      body: `Dear {first_name},\n\nThe email address the ${ORG_NAME} holds for you is now this one. Please confirm it’s yours. **The link works for ${linkLifetime("confirm-address")}.**\n\nIf you weren’t expecting this, you can safely ignore this email.`,
+      ctaLabel: "Confirm my email address",
     },
   },
   "mailing-list-confirm": {

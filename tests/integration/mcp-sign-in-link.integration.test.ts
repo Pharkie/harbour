@@ -279,6 +279,7 @@ describe.skipIf(!hasDb)("MCP send_sign_in_link (integration)", () => {
     await welcomeToken(NEVER);
     await db.insert(schema.passwordResetTokens).values({ id: "reset-hash", memberId: NEVER, purpose: "reset", expiresAt: new Date(Date.now() + 3600_000) });
     await updateMember(boss as never, NEVER, { email: "nora.new@example.com" });
-    expect(await tokensOf(NEVER)).toEqual([]);
+    // All that is left confirms the new address and opens no password.
+    await vi.waitFor(async () => expect((await tokensOf(NEVER)).map((t) => t.purpose)).toEqual(["confirm-address"]));
   });
 });

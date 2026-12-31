@@ -250,7 +250,9 @@ account.** Each of these is superadmin-only:
   door from the member's side: a change waits for a link sent to the new
   address, opened by that member signed in, and the old address is then told
   (`services/email-change.ts`). A session left open cannot quietly move the
-  account to another inbox.
+  account to another inbox. A change by staff takes
+  effect at once; the new address is emailed a link that confirms it and does
+  nothing else (`sendAddressConfirm`).
 
 When adding an admin action, ask: *could a lower role use this to gain or
 capture higher access?* If so, gate it with `assertSuperadmin`, not a section or

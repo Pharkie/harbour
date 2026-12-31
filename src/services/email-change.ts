@@ -6,7 +6,7 @@ import { db } from "../db/client.js";
 import { authCredentials, emailChangeRequests, memberCommunications, members, passwordResetTokens } from "../db/schema/index.js";
 import { baseUrl } from "../lib/env.js";
 import { ORG_CONTACT_EMAIL } from "../lib/org.js";
-import { EMAIL_CHANGE_TTL_MS } from "../lib/reset-links.js";
+import { EMAIL_CHANGE_TTL_MS, TOKEN_TTL_BY_PURPOSE } from "../lib/reset-links.js";
 import { recordAudit } from "./audit.js";
 import type { Actor } from "./authz.js";
 import { consume } from "./rate-limit.js";
@@ -26,7 +26,9 @@ import { sendSystemEmail } from "./system-emails.js";
 //
 // Staff, or an API key, changing a member's email on the record
 // (services/members-update.ts) is not this path: it is immediate and audited
-// there. Both paths tell the old address (`noticeOldAddress`).
+// there, and the new address is then asked to confirm it
+// (`sendAddressConfirm`), which gates nothing. Both paths tell the old address
+// (`noticeOldAddress`).
 
 const tokenId = (token: string): string => createHash("sha256").update(token).digest("hex");
 
@@ -151,7 +153,7 @@ export async function confirmEmailChange(actor: Actor, token: string, now: Date 
       if (!updated) throw new Error("The sign-in email changed.");
       if (audience) await rememberFormerAddress(tx, audience, r.memberId, r.oldEmail);
       // A link sent to the old address must not outlive it.
-      await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, r.memberId), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify"])));
+      await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, r.memberId), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify", "confirm-address"])));
       return true;
     })
     .catch(() => false);
@@ -190,5 +192,28 @@ export async function noticeOldAddress(m: { memberId: string; firstName: string 
     }
   } catch (e: unknown) {
     console.error("[email-change] notice to the old address failed", e);
+  }
+}
+
+/**
+ * "Confirm your email address", to the address now on the record, after staff
+ * changed it. Using the link (`verifyEmailToken`) is the proof the mailing list
+ * waits for (services/mailchimp-sync.ts, `provedSql`). One live link per person,
+ * and a further change of address ends it. Nothing for an archived record.
+ * Never throws: the address has already changed.
+ */
+export async function sendAddressConfirm(memberId: string): Promise<void> {
+  try {
+    const [m] = await db.select({ email: members.email, firstName: members.firstName }).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt), ne(members.filingState, "archived"))).limit(1);
+    if (!m) return;
+    await db.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, memberId), eq(passwordResetTokens.purpose, "confirm-address")));
+    const token = randomBytes(32).toString("base64url");
+    await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId, purpose: "confirm-address", sentTo: m.email, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE["confirm-address"]) });
+    const { result, subject } = await sendSystemEmail("address-confirm", m.email, { vars: { first_name: m.firstName }, ctaUrl: `${baseUrl()}/verify-email/${token}` });
+    if (result.ok) {
+      await db.insert(memberCommunications).values({ memberId, channel: "email", kind: "address-confirm", subject, body: "Sent to the new address to confirm it.", sentBy: "system" });
+    }
+  } catch (e: unknown) {
+    console.error("[email-change] no confirmation link to the new address", e);
   }
 }
