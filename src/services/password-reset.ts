@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gt, inArray, isNull, ne, not, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { authCredentials, members, passwordResetTokens, sessions } from "../db/schema/index.js";
+import { auditLog, authCredentials, members, passwordResetTokens, sessions } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
 import { passwordProblem } from "../lib/password-rules.js";
 import { isBreachedPassword } from "./breached-passwords.js";
@@ -60,6 +60,10 @@ const DAY_SECONDS = 24 * 60 * 60;
  */
 export const PASSWORD_PURPOSES = ["reset", "set-password", "welcome"] as const satisfies readonly TokenPurpose[];
 
+/** A person's password links: what a newer one replaces. A link that only
+ *  confirms an address is left alone. */
+const passwordLinksOf = (memberId: string) => and(eq(passwordResetTokens.memberId, memberId), inArray(passwordResetTokens.purpose, [...PASSWORD_PURPOSES]));
+
 const isPurpose = (value: string, among: readonly TokenPurpose[]): value is TokenPurpose => (among as readonly string[]).includes(value);
 
 // "common" is distinct from "weak" on purpose: telling somebody their password
@@ -113,7 +117,7 @@ export async function requestPasswordReset(email: string, opts: { baseUrl: strin
  * Returns the path to link to.
  */
 export async function issueSetPasswordToken(memberId: string, { keepEarlier = false } = {}): Promise<string> {
-  if (!keepEarlier) await db.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, memberId));
+  if (!keepEarlier) await db.delete(passwordResetTokens).where(passwordLinksOf(memberId));
   const token = randomBytes(32).toString("base64url");
   await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE["set-password"]), purpose: "set-password" });
   return `/reset-password/${token}`;
@@ -166,7 +170,7 @@ export async function accountPathFor(memberId: string, opts: { keepEarlier?: boo
 export async function endEarlierLinks(memberId: string, keptPath: string): Promise<void> {
   const kept = tokenId(keptPath.split("/").pop() ?? "");
   // Compared in the database: a JavaScript date drops the microseconds.
-  await db.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, memberId), sql`${passwordResetTokens.createdAt} < (select created_at from password_reset_tokens where id = ${kept})`));
+  await db.delete(passwordResetTokens).where(and(passwordLinksOf(memberId), sql`${passwordResetTokens.createdAt} < (select created_at from password_reset_tokens where id = ${kept})`));
 }
 
 /**
@@ -291,7 +295,7 @@ export async function issueAdminResetLink(actor: Actor, memberId: string, opts: 
     .limit(1);
   if (!m) throw new ServiceError("not_found", "Member not found.");
 
-  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, m.id));
+  await db.delete(passwordResetTokens).where(passwordLinksOf(m.id));
   const token = randomBytes(32).toString("base64url");
   await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId: m.id, expiresAt: new Date(Date.now() + TOKEN_TTL), purpose: "reset" });
   const link = `${opts.baseUrl}/reset-password/${token}`;
@@ -360,7 +364,7 @@ export async function emailSignInLink(
   // 🛑 The older links die only once a new one has really left: a failed or
   // withheld send must not destroy a live welcome link in the member's inbox,
   // and its own unsent token is no use to anyone.
-  if (emailed) await db.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, m.id), ne(passwordResetTokens.id, tokenId(token))));
+  if (emailed) await db.delete(passwordResetTokens).where(and(passwordLinksOf(m.id), ne(passwordResetTokens.id, tokenId(token))));
   else if (!unconfirmed) await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, tokenId(token)));
 
   await recordAudit({
@@ -407,6 +411,8 @@ export async function lookupResetToken(token: string, purposes: readonly TokenPu
       usedAt: passwordResetTokens.usedAt,
       expiresAt: passwordResetTokens.expiresAt,
       purpose: passwordResetTokens.purpose,
+      id: passwordResetTokens.id,
+      sentTo: passwordResetTokens.sentTo,
       memberId: members.id,
       email: members.email,
       fullName: members.fullName,
@@ -418,11 +424,28 @@ export async function lookupResetToken(token: string, purposes: readonly TokenPu
     .where(and(eq(passwordResetTokens.id, tokenId(token)), isNull(members.deletedAt)))
     .limit(1);
   if (!row || !isPurpose(row.purpose, purposes)) return { state: "unknown" };
+  if ((row.purpose === "verify" || row.purpose === "confirm-address") && !(await linkStillForAddress(row))) return { state: "unknown" };
   const member = { id: row.memberId, name: nameOf(row), email: row.email };
   const base = { member, expiresAt: row.expiresAt, purpose: row.purpose };
   if (row.usedAt) return { state: "used", ...base };
   if (row.expiresAt.getTime() < Date.now()) return { state: "expired", ...base };
   return { state: "live", ...base };
+}
+
+/**
+ * Is a `verify` or `confirm-address` link still for the address on the record?
+ * The link proves the inbox it went to and no other, however the address was
+ * changed since. One with no address was made by the previous app version: good
+ * only while no address change has been recorded since it was made.
+ */
+export async function linkStillForAddress(link: { id: string; memberId: string; email: string; sentTo: string | null }): Promise<boolean> {
+  if (link.sentTo != null) return link.sentTo.toLowerCase() === link.email.toLowerCase();
+  const [changed] = await db
+    .select({ id: auditLog.id })
+    .from(auditLog)
+    .where(and(eq(auditLog.subjectId, link.memberId), eq(auditLog.action, "member.email_changed"), sql`${auditLog.createdAt} > (select created_at from password_reset_tokens where id = ${link.id})`))
+    .limit(1);
+  return !changed;
 }
 
 /**

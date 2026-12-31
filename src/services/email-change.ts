@@ -199,16 +199,16 @@ export async function noticeOldAddress(m: { memberId: string; firstName: string 
  * "Confirm your email address", to the address now on the record, after staff
  * changed it. Using the link (`verifyEmailToken`) is the proof the mailing list
  * waits for (services/mailchimp-sync.ts, `provedSql`). One live link per person,
- * and a further change of address ends it. Never throws: the address has
- * already changed.
+ * and a further change of address ends it. Nothing for an archived record.
+ * Never throws: the address has already changed.
  */
 export async function sendAddressConfirm(memberId: string): Promise<void> {
   try {
-    const [m] = await db.select({ email: members.email, firstName: members.firstName }).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt))).limit(1);
+    const [m] = await db.select({ email: members.email, firstName: members.firstName }).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt), ne(members.filingState, "archived"))).limit(1);
     if (!m) return;
     await db.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, memberId), eq(passwordResetTokens.purpose, "confirm-address")));
     const token = randomBytes(32).toString("base64url");
-    await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId, purpose: "confirm-address", expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE["confirm-address"]) });
+    await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId, purpose: "confirm-address", sentTo: m.email, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE["confirm-address"]) });
     const { result, subject } = await sendSystemEmail("address-confirm", m.email, { vars: { first_name: m.firstName }, ctaUrl: `${baseUrl()}/verify-email/${token}` });
     if (result.ok) {
       await db.insert(memberCommunications).values({ memberId, channel: "email", kind: "address-confirm", subject, body: "Sent to the new address to confirm it.", sentBy: "system" });

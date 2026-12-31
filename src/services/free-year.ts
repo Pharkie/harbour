@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import { and, desc, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { members, membershipTiers, memberships, passwordResetTokens } from "../db/schema/index.js";
@@ -42,7 +42,7 @@ const tokenId = (token: string): string => createHash("sha256").update(token).di
  * no password (that comes from the welcome email once the office approves), so
  * consuming it neither creates a credential nor revokes sessions.
  *
- * 🛑 Issuing REPLACES the member's outstanding tokens:
+ * 🛑 Issuing REPLACES the member's outstanding password and `verify` tokens:
  * the only other token a free-year applicant can hold is a reset link they
  * asked for seconds ago, and "apply again" must not keep an unused token warm.
  *
@@ -56,7 +56,7 @@ export async function issueVerifyLink(
   // already has an instant, and the seven days are measured from it.
   now: Date = new Date(),
 ): Promise<{ path: string; emailed: boolean }> {
-  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, args.memberId));
+  await db.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, args.memberId), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify"])));
   // A signed-out applicant's marketing box rides in the token, recorded when the
   // link is confirmed. The stored hash covers it, so it cannot be altered.
   const suffix = args.joinMarketing === undefined ? "" : args.joinMarketing ? ".y" : ".n";
@@ -66,6 +66,7 @@ export async function issueVerifyLink(
     memberId: args.memberId,
     expiresAt: new Date(now.getTime() + TOKEN_TTL_BY_PURPOSE.verify),
     purpose: "verify",
+    sentTo: args.email,
   });
   const path = `/verify-email/${token}`;
   const { result } = await sendSystemEmail("membership-verify-email", args.email, {
@@ -139,7 +140,7 @@ export type VerifyOutcome =
 export async function verifyEmailToken(token: string, now: Date = new Date()): Promise<VerifyOutcome> {
   if (!token) return { ok: false, reason: "invalid" };
   const [row] = await db
-    .select({ id: passwordResetTokens.id, memberId: passwordResetTokens.memberId, purpose: passwordResetTokens.purpose, usedAt: passwordResetTokens.usedAt, expiresAt: passwordResetTokens.expiresAt })
+    .select({ id: passwordResetTokens.id, memberId: passwordResetTokens.memberId, purpose: passwordResetTokens.purpose, usedAt: passwordResetTokens.usedAt, expiresAt: passwordResetTokens.expiresAt, sentTo: passwordResetTokens.sentTo, email: members.email })
     .from(passwordResetTokens)
     .innerJoin(members, eq(members.id, passwordResetTokens.memberId))
     .where(and(eq(passwordResetTokens.id, tokenId(token)), isNull(members.deletedAt)))
@@ -148,6 +149,10 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
   // it is a live token for a different door, and answering anything else would
   // let this page report on the state of one.
   if (!row || (row.purpose !== "verify" && row.purpose !== "confirm-address")) return { ok: false, reason: "invalid" };
+  // Imported lazily: password-reset.ts reaches far, and this module is imported
+  // from inside what it reaches.
+  const { linkStillForAddress } = await import("./password-reset.js");
+  if (!(await linkStillForAddress(row))) return { ok: false, reason: "invalid" };
   if (row.usedAt) return { ok: false, reason: "used" };
   if (row.expiresAt.getTime() < now.getTime()) return { ok: false, reason: "expired" };
 
@@ -160,6 +165,10 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
       .where(and(eq(passwordResetTokens.id, row.id), isNull(passwordResetTokens.usedAt)))
       .returning({ id: passwordResetTokens.id });
     if (won.length === 0) return false;
+    // The office's link leaves the column alone: nothing clears it at a later
+    // change, and it is read as proof of the address on file. The audit row
+    // below is what the mailing list needs.
+    if (row.purpose === "confirm-address") return true;
     // Only if it is not already set: a member who confirms a second address years
     // later has not un-confirmed the first, and the column records WHEN the
     // address was first proved rather than when a link was last clicked.

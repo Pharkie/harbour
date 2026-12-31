@@ -532,10 +532,11 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
     const { noticeOldAddress, sendAddressConfirm } = await import("./email-change.js");
     await noticeOldAddress({ memberId: id, firstName: existing.firstName, oldEmail: previousEmail, newEmail: patch.email as string });
     // And the new one is asked to confirm it: a free-year applicant by their own
-    // email, never both. Not for an archived record, nor a change of case alone.
+    // email, never both. Not for a change of case alone. Sent after the save has
+    // answered, so a stalled mail service adds no second wait to it.
     const { resendVerifyAfterAddressChange } = await import("./free-year.js");
     const applicant = await resendVerifyAfterAddressChange(id);
-    if (!applicant && existing.filingState !== "archived" && previousEmail?.trim().toLowerCase() !== patch.email) await sendAddressConfirm(id);
+    if (!applicant && previousEmail?.trim().toLowerCase() !== patch.email) void sendAddressConfirm(id);
   }
   // A corrected round moves the renewals the member can still edit with it,
   // and a corrected date or round makes each the kind its year now is.
