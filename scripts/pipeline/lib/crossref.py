@@ -33,19 +33,19 @@ DOI_SHAPE_RE = re.compile(r'^10\.\d{4,9}/[!-~]+$')
 OWN_DOI_SUFFIX_RE = re.compile(r'^(?:[a-z0-9]{8}|ea\.\d+\.\d+(?:\.\d+)?)$', re.I)
 
 # A second prefix *followed by a slash* means two DOIs ran together, as in
-# "10.15697/10.5072/fk20p1509b". The slash is essential: real suffixes routinely
+# "10.5555/10.5072/fk20p1509b". The slash is essential: real suffixes routinely
 # end in things like ".44.10.1285" (volume.issue.page) or contain a year such as
 # ".2010.", and treating those as a second DOI truncates ~30 valid DOIs.
-# A trailing prefix with no slash ("<prefix>/CJF3PR23<prefix>") is instead caught
+# A trailing prefix with no slash ("<prefix>/ZZ8TEST2<prefix>") is instead caught
 # by the own-prefix suffix rule, which knows what we actually mint.
 _EMBEDDED_PREFIX_RE = re.compile(r'(?<=.)10\.\d{4,9}/')
 
 # Zero-width and soft characters survive copy/paste and OCR but are never part of
-# a DOI. Seen live: U+200B inside a Journal of Pacific Rim Psychology DOI.
+# a DOI. Seen live: U+200B inside a journal article's DOI.
 _INVISIBLE = dict.fromkeys(map(ord, '​‌‍⁠﻿­'), None)
 
 # Typographic look-alikes that OCR and typesetting substitute for ASCII. Seen
-# live: U+00D7 for "x" in a Psychological Reports DOI.
+# live: U+00D7 for "x" in a journal article's DOI.
 _LOOKALIKE = {
     0x00d7: 'x',   # × multiplication sign
     0x2013: '-',   # en dash
@@ -146,9 +146,9 @@ def strip_doi_from_text(text, doi):
     """
     if doi not in text:
         return text
-    # A DOI that is the tail of some other address (tandfonline.com/doi/abs/10.x/y)
+    # A DOI that is the tail of some other address (example.org/doi/abs/10.x/y)
     # is part of that URL, not a DOI written out. Cutting it leaves a dead
-    # "Retrieved from http://www.tandfonline.com/doi/abs/." that nothing can
+    # "Retrieved from http://www.example.org/doi/abs/." that nothing can
     # follow (print had the whole address; 29.2 and eight more references were
     # restored by hand), so the text keeps its address and the DOI also goes
     # to <pub-id>.
@@ -189,7 +189,7 @@ def _clean_query(query):
 
     Removes:
     - Parenthetical asides: "(Lecture delivered 1935)", "(1967)", "(eds.)"
-    - Translator credits: "Trans. Capuzzi, F."
+    - Translator credits: "Trans. Pellow, F."
     - Edition notes: "[1947]", "[1976 2nd ed. revised and expanded]"
     """
     # Strip square-bracketed content: [1947], [2006], [1976 2nd ed. ...]
@@ -219,8 +219,8 @@ def _clean_query(query):
 
 
 # Detects references that lead with an editor/translator role rather than an
-# author, e.g. "Fried, G. & Polt, R. (eds.) (2000). Translators' introduction.
-# In Heidegger, M. Introduction to Metaphysics."
+# author, e.g. "Frome, G. & Pole, R. (eds.) (2000). Translators' introduction.
+# In Hartnoll, M. Introduction to Seamanship."
 # Only triggers when the leading name has an explicit role marker (eds/ed/trans).
 _EDITOR_LED_IN_BOOK_RE = re.compile(
     r'^[A-ZÀ-Ý][a-zà-ÿ]+,.*?'     # leading name
@@ -239,13 +239,13 @@ def _restructure_in_book_query(query):
     work is the book, not the chapter.
 
     Transforms:
-        "Fried, G. & Polt, R. (eds.) (2000). Translators' intro. In Heidegger,
-         M. Introduction to Metaphysics. Yale University Press."
+        "Frome, G. & Pole, R. (eds.) (2000). Translators' intro. In Hartnoll,
+         M. Introduction to Seamanship. Yale University Press."
     Into:
-        "Heidegger, M. Introduction to Metaphysics. Yale University Press."
+        "Hartnoll, M. Introduction to Seamanship. Yale University Press."
 
     Does NOT transform author-led chapter references like:
-        "Heidegger, M. (1966). Only a god can save us. In Stassen, M. (ed.)..."
+        "Hartnoll, M. (1966). Only a keel can save us. In Stallard, M. (ed.)..."
     """
     m = _EDITOR_LED_IN_BOOK_RE.match(query)
     if m:
@@ -474,8 +474,8 @@ def _check_author_match(crossref_authors, ref_text):
     Accents are folded, and a near-miss on a long surname still counts. A plain
     substring test rejected perfect matches against our own archive: some of
     this journal's metadata was deposited with mangled author names, so
-    Crossref holds "Koèiûnas" where the reference correctly says "Kočiūnas".
-    Folding leaves those one character apart ("koeiunas" / "kociunas"), which
+    Crossref holds "Voèiûnas" where the reference correctly says "Vočiūnas".
+    Folding leaves those one character apart ("voeiunas" / "vociunas"), which
     is a near-miss rather than a match, and a paper with title similarity 1.0
     in the right journal was being scored no_match on the strength of it.
     """
@@ -584,9 +584,9 @@ def _is_container_mismatch(cr_container, ref_text, crossref_score):
     - The Crossref score is low (< 50) — high-score matches are more
       likely correct even if container doesn't appear verbatim
 
-    This catches false positives like "Letter to the editor. The Guardian"
-    matching to "Biologicals", or "The Mirror and the Hammer" matching to
-    something in "The Political Psyche".
+    This catches false positives like a letter to a newspaper's editor
+    matching a biology journal, or a book matching something in an unrelated
+    journal.
     """
     if not cr_container or crossref_score >= 50:
         return False
