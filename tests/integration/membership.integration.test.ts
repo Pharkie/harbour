@@ -94,14 +94,14 @@ describe.skipIf(!hasDb)("startJoin (integration)", () => {
     expect(ms.map((r) => r.status)).toEqual(["pending"]);
   });
 
-  it("records marketing consent only when explicitly opted in (no pre-ticked consent)", async () => {
+  it("records no marketing consent at the join, ticked or not (nothing is proved yet)", async () => {
     await startJoin(null, input("noconsent@example.org"), { baseUrl: "https://x" });
     await startJoin(null, { ...input("consent@example.org"), marketingOptIn: true }, { baseUrl: "https://x" });
 
     const [no] = await db.select().from(schema.members).where(eq(schema.members.email, "noconsent@example.org"));
     const [yes] = await db.select().from(schema.members).where(eq(schema.members.email, "consent@example.org"));
     expect(no!.marketingOptIn).toBe(false); // unticked → not opted in, despite the column default
-    expect(yes!.marketingOptIn).toBe(true);
+    expect(yes!.marketingOptIn).toBe(false);
   });
 
   it("repeats a join that never paid without creating a second account or orphan rows", async () => {
