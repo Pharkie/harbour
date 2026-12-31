@@ -33,9 +33,12 @@ test("§10.1 N52TX: the box tidies it to N5 2TX, and two people at one postcode 
   await expect(box(page)).toHaveValue("N5 2TX");
   await expect(searchPin(page, "N5 2TX")).toHaveCount(1);
   const pins = async () => {
-    const data = JSON.parse((await page.locator("#dir-map-data").textContent()) ?? "{}") as { members: { name: string; lat: number; lng: number }[] };
-    const at = (who: string) => data.members.find((p) => p.name === who);
-    return [at(shownName(M.annaKnowles)), at(shownName(M.tamsinHarrow))].map((p) => p && [p.lat, p.lng]);
+    const data = JSON.parse((await page.locator("#dir-map-data").textContent()) ?? "{}") as { members: { id: string; places: { lat: number; lng: number }[] }[] };
+    const at = async (who: string) => {
+      const id = await page.locator("a[data-row]").filter({ hasText: who }).getAttribute("data-member-id");
+      return data.members.find((p) => p.id === id)?.places.map((p) => [p.lat, p.lng]);
+    };
+    return [await at(shownName(M.annaKnowles)), await at(shownName(M.tamsinHarrow))];
   };
   const first = await pins();
   expect(first[0], "Anna Knowles has a pin").toBeTruthy();

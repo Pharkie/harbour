@@ -299,15 +299,18 @@ the old address, but only on evidence that the contact was this person's: a link
 emailed to it was used (not one staff copied), or Harbour itself put it on the
 list for them. It waits until the person's current address is on the list,
 unless their record says no. Somebody never asked about the newsletter, whose old
-address is subscribed, has the subscription moved: Harbour adds the new address
-(or brings back one it archived itself), records no consent, and then archives the
-old one. It adds nothing at an address that is unsubscribed, cleaned, on the
-do-not-email list or archived by anybody else, nor past the plan limit. Harbour
-leaves the old address alone without that evidence, and where it cannot move the
-subscription; a note goes on the person's record while the old address is still
-subscribed. The nightly run archives former
-addresses under the same 50-contact stop as other archives, and a note goes on
-the record if one is still failing after a week. Erasure deletes a former address
+address is subscribed, has the subscription moved by the nightly run (never while
+a change is being saved): Harbour adds the new address (or brings back one it
+archived itself), records no consent, and then archives the old one. It adds
+nothing at an address that is unsubscribed, cleaned, on the do-not-email list or
+archived by anybody else, nor past the plan limit, where the move waits and the
+pause is reported, nor where Mailchimp has permanently refused it. Moves count
+under both the 50-contact and the 100 new-contact stops. Harbour leaves the old
+address alone without that evidence, and where it cannot move the subscription; a
+note goes on the person's record while the old address is still subscribed. The
+nightly run archives former addresses under the same 50-contact stop as other
+archives, and a note goes on the record if one is still failing after a week.
+Erasure deletes a former address
 for good only with that evidence and while Mailchimp shows it archived. Any other
 the audience holds is listed for the office: to delete by hand if it is known to
 be theirs and was never archived, and otherwise to check first.

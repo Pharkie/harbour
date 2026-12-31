@@ -280,7 +280,7 @@ export const articleGalleys = pgTable("article_galleys", {
   /** When the current bytes arrived by that route. Null where it predates the column. */
   provenanceAt: timestamp("provenance_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [index("article_galleys_article_idx").on(t.articleId)]);
 
 export const journalAuthors = pgTable("journal_authors", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -363,7 +363,7 @@ export const articleAuthors = pgTable(
      *  author's current name. Null: the byline shows `journal_authors.name`. */
     printedName: text("printed_name"),
   },
-  (t) => [primaryKey({ columns: [t.articleId, t.authorId] })],
+  (t) => [primaryKey({ columns: [t.articleId, t.authorId] }), index("article_authors_author_idx").on(t.authorId)],
 );
 
 /**
@@ -453,7 +453,7 @@ export const citations = pgTable("citations", {
   /** The parser build that wrote it, so a re-run replaces only its own work. */
   parserVersion: text("parser_version"),
   parsedAt: timestamp("parsed_at", { withTimezone: true }),
-});
+}, (t) => [index("citations_article_idx").on(t.articleId)]);
 
 // One row per field value of a reference. Every field is a span of raw_text
 // (half-open, Unicode code points); `value` equals the slice at the span, which

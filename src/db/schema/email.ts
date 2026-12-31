@@ -147,6 +147,8 @@ export const mailchimpFormerAddresses = pgTable(
     noteId: uuid("note_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     archivedFrom: text("archived_from"),
+    /** When archiving it first failed. On a current address: a write adding it
+     *  got no answer. */
     firstFailedAt: timestamp("first_failed_at", { withTimezone: true }),
     theirs: boolean("theirs").notNull().default(false),
     /** When Harbour last archived this address in `audienceId`. Never cleared:
