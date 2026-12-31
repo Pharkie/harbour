@@ -151,6 +151,10 @@ export const mailchimpFormerAddresses = pgTable(
      *  got no answer. */
     firstFailedAt: timestamp("first_failed_at", { withTimezone: true }),
     theirs: boolean("theirs").notNull().default(false),
+    /** It was the person's address, never yet changed by the office, when they
+     *  had not been asked about the newsletter: their subscription may move from
+     *  here once the new address is confirmed, proved theirs or not. */
+    mayMove: boolean("may_move").notNull().default(false),
     /** When Harbour last archived this address in `audienceId`. Never cleared:
      *  a later yes must be later than it. */
     harbourArchivedAt: timestamp("harbour_archived_at", { withTimezone: true }),

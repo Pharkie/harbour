@@ -298,17 +298,24 @@ A confirmed change of sign-in email, an edit by staff and a merge also archive
 the old address, but only on evidence that the contact was this person's: a link
 emailed to it was used (not one staff copied), or Harbour itself put it on the
 list for them. It waits until the person's current address is on the list,
-unless their record says no. Somebody never asked about the newsletter, whose old
-address is subscribed, has the subscription moved by the nightly run (never while
-a change is being saved): Harbour adds the new address (or brings back one it
-archived itself), records no consent, and then archives the old one. It adds
-nothing at an address that is unsubscribed, cleaned, on the do-not-email list or
-archived by anybody else, nor past the plan limit, where the move waits and the
-pause is reported, nor where Mailchimp has permanently refused it. Moves count
-under both the 50-contact and the 100 new-contact stops. Harbour leaves the old
-address alone without that evidence, and where it cannot move the subscription; a
-note goes on the person's record while the old address is still subscribed. The
-nightly run archives former addresses under the same 50-contact stop as other
+unless their record says no. Harbour leaves it alone without that evidence and
+notes it while it is still subscribed.
+
+Somebody never asked about the newsletter, whose old address is subscribed, has
+the subscription moved, recording no consent. It moves only once a link emailed
+to the new address has been used (a member's own change is confirmed that way
+already), and from an address proved theirs or the one they had before the office
+first changed it. Until then the old address keeps the newsletter and the record
+says so; only the latest new address counts. The nightly run then moves it (never
+while a change is being saved): it adds the new address, or brings back one
+Harbour archived itself, and archives the old one. It adds nothing at an address
+that is unsubscribed, cleaned, on the do-not-email list or archived by anybody
+else, nor past the plan limit, where the move waits and the pause is reported,
+nor where Mailchimp has permanently refused it. Moves count under both the
+50-contact and the 100 new-contact stops. If their record says no while they
+wait, nothing moves and the old address is archived.
+
+The nightly run archives former addresses under the same 50-contact stop as other
 archives, and a note goes on the record if one is still failing after a week.
 Erasure deletes a former address
 for good only with that evidence and while Mailchimp shows it archived. Any other
