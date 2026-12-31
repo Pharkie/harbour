@@ -629,12 +629,12 @@ export default function EventBooking({
             h-11/w-11 is the 44px tap target FilterSheet uses. */}
         {sheetMode && (
           <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-border bg-background px-[22px] py-3 lg:hidden">
-            <span className="font-serif text-subhead font-semibold">Booking</span>
+            <span className="min-w-0 wrap-anywhere font-serif text-subhead font-semibold">Booking</span>
             <button
               type="button"
               ref={closeRef}
               onClick={closeSheet}
-              className="-mr-3 flex h-11 w-11 items-center justify-center text-heading leading-none text-foreground-muted"
+              className="-mr-[12px] flex h-[44px] w-[44px] shrink-0 items-center justify-center text-heading leading-none text-foreground-muted"
               aria-label="Close booking"
             >
               ✕
@@ -793,7 +793,7 @@ export default function EventBooking({
             </div>
           </div>
         ) : (
-          <fieldset className="mt-3.5 flex flex-col gap-2.5 border-0 p-0">
+          <fieldset className="@container mt-3.5 flex min-w-0 flex-col gap-2.5 border-0 p-0 wrap-anywhere">
             <legend className="sr-only">Ticket type</legend>
             {tiers.map((t, i) => {
               // The member rate, had once at this event, is not offered again.
@@ -813,7 +813,7 @@ export default function EventBooking({
                   // its own way in: at 55% its "sign in" and "join" links fell
                   // to 2.3:1. The label and price step down to the subtle tier
                   // (5.06:1); the links keep their teal (5.38:1).
-                  className={`grid grid-cols-[auto_1fr_auto] items-center gap-3 rounded border p-3.5 focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary ${
+                  className={`grid grid-cols-[auto_1fr_auto] items-center gap-3 rounded border p-3.5 @max-[15em]:grid-cols-[auto_1fr] focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-primary ${
                     !ok
                       ? "cursor-not-allowed border-border text-foreground-subtle"
                       : i === sel
@@ -881,7 +881,7 @@ export default function EventBooking({
                     </span>
                     {ok && t.eligibility && <span className="block text-caption text-foreground-subtle">{t.eligibility}</span>}
                   </span>
-                  <span className="text-body font-semibold tabular-nums">{money(t.pricePennies)}</span>
+                  <span className="text-body font-semibold tabular-nums @max-[15em]:col-start-2">{money(t.pricePennies)}</span>
                 </label>
               );
             })}
@@ -947,8 +947,8 @@ export default function EventBooking({
             <div className="mb-3 border-b border-border pb-3">
               <span className="kicker">Who is booking</span>
               {signedIn ? (
-                <div className="mt-1.5 flex items-baseline justify-between gap-3">
-                  <span className="text-caption leading-[1.45]">
+                <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-3">
+                  <span className="min-w-0 wrap-anywhere text-caption leading-[1.45]">
                     {memberName}
                     {memberEmail && <span className="block text-foreground-subtle">{memberEmail}</span>}
                   </span>

@@ -72,28 +72,30 @@ const label = eventCategoryLabel;
     }
     {/* A contents list (ds/patterns.html, "The pages she did not draw"): a
         row per event, parted by space, the title in Lora 600. */}
-    <div>
+    {/* `@container` in em, so the row stacks when the text is large for the
+        width, not at a screen size: at the usual size it never does. */}
+    <div class="@container">
       {
         upcoming.map((e) => {
           const d = eventDateParts(e.startsAt);
           return (
             <a
               href={`/events/${e.slug}`}
-              class="list-row group grid grid-cols-[76px_1fr_auto] items-start gap-4 px-2 py-6 no-underline transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary md:grid-cols-[88px_1fr_auto] md:gap-8"
+              class="list-row group grid grid-cols-[76px_1fr_auto] items-start gap-4 px-2 py-6 no-underline transition-colors hover:bg-surface focus-visible:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary md:grid-cols-[88px_1fr_auto] md:gap-8 @max-[15em]:grid-cols-1 @max-[15em]:px-0"
             >
               {/* The month and year keep one line: the column is wide enough for
                   "MMM YYYY" in mono at a phone's tighter tracking. Its rule
                   runs the row's full height and meets the rows' rules (the
                   line rule, ds/patterns.html): the block takes the row's
                   padding as its own. */}
-              <div class="pr-3 text-center md:pr-4 md:text-left">
+              <div class="pr-3 text-center md:pr-4 md:text-left @max-[15em]:text-left">
                 <div class="kicker">{d.dow}</div>
                 <div class="font-serif text-heading font-semibold leading-none md:text-title">{d.day}</div>
                 <div class="mono whitespace-nowrap text-kicker uppercase tracking-[0.1em] text-foreground-muted md:tracking-[0.14em]">
                   {d.mon} {d.year}
                 </div>
               </div>
-              <div>
+              <div class="@max-[15em]:[&_.tag]:whitespace-normal">
                 {/* A category, not a state: the neutral tag. Gold is warning only. */}
                 <span class="tag">{label(e.category)}</span>
                 {!e.cancelled && isEventLive(e.startsAt, e.endsAt) && <span class="tag tag-good ml-2"><span class="animate-pulse">●</span> Live now</span>}
@@ -131,8 +133,8 @@ const label = eventCategoryLabel;
                 <div class="mt-2 text-pretty text-small leading-snug text-foreground-muted">
                   {/* The block beside this row shows the first day; a second day
                       is said here or the row reads as one. */}
-                  {eventSpansDays(e.startsAt, e.endsAt) && <span class="whitespace-nowrap">{eventDays(e.startsAt, e.endsAt, { short: true })} · </span>}
-                  <span class="whitespace-nowrap">{timeRange(e.startsAt, e.endsAt)}</span> · {e.location}
+                  {eventSpansDays(e.startsAt, e.endsAt) && <span class="whitespace-nowrap @max-[15em]:whitespace-normal">{eventDays(e.startsAt, e.endsAt, { short: true })} · </span>}
+                  <span class="whitespace-nowrap @max-[15em]:whitespace-normal">{timeRange(e.startsAt, e.endsAt)}</span> · {e.location}
                 </div>
               </div>
               {/* The whole row is the link, and the hover/focus highlight is
@@ -141,7 +143,7 @@ const label = eventCategoryLabel;
                   it would restate the row already chosen, read as a second,
                   narrower target inside a row that is the target, and lengthen
                   the link's accessible name, which is every word in this row. */}
-              <span class="self-center text-lede text-foreground-subtle" aria-hidden="true">›</span>
+              <span class="self-center text-lede text-foreground-subtle @max-[15em]:hidden" aria-hidden="true">›</span>
             </a>
           );
         })
