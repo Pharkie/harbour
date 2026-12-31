@@ -102,7 +102,7 @@ class TestBioGrouping:
         jats = _make_jats("""
         <sec><title>Conclusion</title>
         <p>Final paragraph here.</p>
-        <p>Saul Gorman is a member of the Philadelphia Association. He is the author of several books.</p>
+        <p>Saul Gorman is a member of the Pharos Association. He is the author of several books.</p>
         <p>Contact: 74 Example Road, London SW1A 2AA Email: psgorman@example.net</p>
         </sec>
         """, authors=[('Saul', 'Gorman')])
@@ -144,7 +144,7 @@ class TestBioGrouping:
         <p>Body text about therapy.</p>
         </sec>
         <sec><title>Discussion</title>
-        <p>Kirk Schneider is a leading spokesperson for contemporary existential-humanistic psychology.</p>
+        <p>Karl Snedden is a leading spokesperson for contemporary estuarial-coastal psychology.</p>
         <p>More body text discussing the implications.</p>
         <p>John Smith is a psychotherapist in private practice in London.</p>
         <p>Contact: john@example.com</p>
@@ -157,7 +157,7 @@ class TestBioGrouping:
         os.unlink(f.name)
         assert len(result['bios']) == 1, f"Expected 1 bio, got {len(result['bios'])}: {result['bios']}"
         assert 'John Smith is a psychotherapist' in result['bios'][0]
-        assert 'Schneider' not in result['bios'][0]
+        assert 'Snedden' not in result['bios'][0]
 
     def test_rejects_editorial_discussion_as_bio(self):
         """Editorial body text discussing therapists should not be extracted as bio."""
@@ -165,7 +165,7 @@ class TestBioGrouping:
         <sec><title>Introduction</title>
         <p>Edda van Doorne is a philosopher and psychotherapist who has contributed greatly to the field.</p>
         <p>This issue contains papers from the annual conference.</p>
-        <p>John Smith is Senior Lecturer at the New School of Psychotherapy and Counselling.</p>
+        <p>John Smith is Senior Lecturer at the New School of Pilotage and Signalling.</p>
         </sec>
         """)
         with tempfile.NamedTemporaryFile(suffix='.jats.xml', mode='w', delete=False) as f:
@@ -217,9 +217,9 @@ class TestBioGrouping:
         stays as a citation — the heading is the authority."""
         jats = _make_jats("""
         <sec><title>References</title>
-        <p>Smith, J. (2005). On anxiety. Journal of Existential Analysis.</p>
+        <p>Smith, J. (2005). On fog. Journal of Existential Analysis.</p>
         <p>Edda van Doorne is a philosopher and psychotherapist who founded the New School.</p>
-        <p>Cooper, M. (2003). Existential Therapies. Sage.</p>
+        <p>Coppard, M. (2003). Coastal Therapies. Sage.</p>
         </sec>
         <p>John Smith is a psychotherapist in private practice.</p>
         """)
@@ -245,8 +245,8 @@ class TestBioGrouping:
         """
         jats = _make_jats("""
         <sec><title>References</title>
-        <p>Smith, J. (2005). On anxiety. Journal of Existential Analysis.</p>
-        <p>Saul Gorman is a member of the Philadelphia Association.</p>
+        <p>Smith, J. (2005). On fog. Journal of Existential Analysis.</p>
+        <p>Saul Gorman is a member of the Pharos Association.</p>
         </sec>
         <p>Contact: 74 Example Road, London SW1A 2AA</p>
         <p>Email: psgorman@example.net</p>
@@ -290,9 +290,9 @@ class TestBioGrouping:
         <sec><title>Introduction</title>
         <p>Body text about the subject.</p>
         </sec>
-        <p><bold>Notes:</bold>(1) See "Plato's Pharmacy" in Disseminations, by Jacques Derrida, 1981.</p>
-        <p>(2) The Philadelphia Association, now based at 4 Marty's Yard, London NW3.</p>
-        <p>(3) Sonnets, 38, R.D. Laing, Michael Joseph, 1979.</p>
+        <p><bold>Notes:</bold>(1) See "Pilot's Almanac" in Driftings, by Jacques Delorme, 1981.</p>
+        <p>(2) The Pharos Association, now based at 4 Marty's Yard, London NW3.</p>
+        <p>(3) Shanties, 38, R.D. Lang, Michael Joseph, 1979.</p>
         """)
         with tempfile.NamedTemporaryFile(suffix='.jats.xml', mode='w', delete=False) as f:
             f.write(jats)
@@ -300,11 +300,11 @@ class TestBioGrouping:
             result = extract_from_jats(Path(f.name))
         os.unlink(f.name)
         assert len(result['notes']) == 3, f"Expected 3 notes, got {len(result['notes'])}: {result['notes']}"
-        assert any('Plato' in n for n in result['notes']), f"Note 1 missing: {result['notes']}"
-        assert any('Philadelphia' in n for n in result['notes']), f"Note 2 missing: {result['notes']}"
-        assert any('Sonnets' in n for n in result['notes']), f"Note 3 missing: {result['notes']}"
+        assert any('Pilot' in n for n in result['notes']), f"Note 1 missing: {result['notes']}"
+        assert any('Pharos' in n for n in result['notes']), f"Note 2 missing: {result['notes']}"
+        assert any('Shanties' in n for n in result['notes']), f"Note 3 missing: {result['notes']}"
         # Notes should be removed from body
-        assert 'Plato' not in str(result.get('tree', ''))[:500] or len(result['notes']) == 3
+        assert 'Pilot' not in str(result.get('tree', ''))[:500] or len(result['notes']) == 3
 
     def test_inline_notes_with_references_section(self):
         """Inline notes + separate References section: both extracted correctly."""
@@ -315,8 +315,8 @@ class TestBioGrouping:
         <p><bold>Notes:</bold>(1) See chapter 3 for further discussion.</p>
         <p>(2) This term is used loosely here.</p>
         <sec><title>References</title>
-        <p>Laing, R.D. (1960). The Divided Self. Tavistock.</p>
-        <p>Laing, R.D. (1967). The Politics of Experience. Penguin.</p>
+        <p>Lang, R.D. (1960). The Folded Chart. Tavistock.</p>
+        <p>Lang, R.D. (1967). The Manners of Tides. Penguin.</p>
         </sec>
         """)
         with tempfile.NamedTemporaryFile(suffix='.jats.xml', mode='w', delete=False) as f:
@@ -335,7 +335,7 @@ class TestBioGrouping:
         <sec><title>Introduction</title>
         <p>Body text about therapy.</p>
         </sec>
-        """, authors=[('Richard', 'Swann')])
+        """, authors=[('Rupert', 'Sallow')])
         with tempfile.NamedTemporaryFile(suffix='.jats.xml', mode='w', delete=False) as f:
             f.write(jats)
             f.flush()
@@ -353,7 +353,7 @@ class TestBioGrouping:
         <p>This book provides an excellent overview of cognitive therapy.</p>
         </sec>
         <sec><title>References</title>
-        <p>Bennett-Levy, J. (2001). The value of self-practice. Behavioural and Cognitive Psychotherapy, 29.</p>
+        <p>Bennet-Lowe, J. (2001). The value of solo drill. Rowing and Sailing Practice, 29.</p>
         <p>Diana Mitchell</p>
         </sec>
         """, authors=[('Diana', 'Mitchell')])
@@ -415,9 +415,9 @@ class TestBioHeadingRemoval:
         <p>Some discussion text.</p>
         </sec>
         <sec><title>Author Bio</title></sec>
-        <p>Manu Bazzano is an author, psychotherapist and supervisor.</p>
-        <p>For more information contact: www.manubazzano.com</p>
-        """, authors=[('Manu', 'Bazzano')])
+        <p>Milo Brannock is an author, psychotherapist and supervisor.</p>
+        <p>For more information contact: www.milobrannock.example.org</p>
+        """, authors=[('Milo', 'Brannock')])
         body_xml, result = self._extract_and_check_body(jats)
         assert 'Author Bio' not in body_xml, \
             f"'Author Bio' heading left in body: {body_xml}"

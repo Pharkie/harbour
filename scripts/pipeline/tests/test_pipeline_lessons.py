@@ -1,5 +1,6 @@
 """Faults fixed by hand in the back archive (20-22 Nov 2026) that a new issue
-could still have met in the pipeline, each on the smallest input that shows it."""
+could still have met in the pipeline, each on the smallest input that shows it.
+The names, titles and publishers are invented."""
 import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
@@ -14,11 +15,11 @@ from html_pipeline.reflow_paragraphs import balance, resplit
 # --- reflow: a cut inside an element must not leave a tag open ----------------
 
 def test_a_bold_name_cut_at_its_end_keeps_its_closing_tag():
-    # 36.1/01: the cut falls after "Plock", before </bold>; the whole article's
+    # 36.1/01: the cut falls after the surname, before </bold>; the whole article's
     # reflow was then refused as not well-formed.
-    stream = 'First paragraph here. <bold>Prof Simon du Plock</bold> <bold>Co-Editor</bold>'
-    pieces = resplit(stream, ['First paragraph here.', 'Prof Simon du Plock', 'Co-Editor'])
-    assert pieces == ['First paragraph here.', '<bold>Prof Simon du Plock</bold>', '<bold>Co-Editor</bold>']
+    stream = 'First paragraph here. <bold>Prof Simon du Prell</bold> <bold>Co-Editor</bold>'
+    pieces = resplit(stream, ['First paragraph here.', 'Prof Simon du Prell', 'Co-Editor'])
+    assert pieces == ['First paragraph here.', '<bold>Prof Simon du Prell</bold>', '<bold>Co-Editor</bold>']
     ET.fromstring('<body>' + ''.join(f'<p>{p}</p>' for p in pieces) + '</body>')
 
 
@@ -49,15 +50,15 @@ ROMAN = 'TimesNewRomanPSMT'
 
 
 def test_a_run_in_label_with_roman_text_after_it_is_not_a_heading():
-    # 37.1/10: "Legal uncertainty and lack of regulation:" is the larger share of the
+    # 37.1/10: a run-in label like this one is the larger share of the
     # line, so the dominant span called the whole line a sub-heading.
-    run_in = line([span('Legal uncertainty and lack of regulation: ', BOLD_ITALIC), span('There is a lack of', ROMAN)])
+    run_in = line([span('Harbour charts and the want of soundings: ', BOLD_ITALIC), span('There is a want of', ROMAN)])
     assert not ends_in_bold(run_in)
     assert classify(run_in) == 'body'
 
 
 def test_a_line_that_is_all_bold_italic_is_still_a_sub_heading():
-    heading = line([span('1a. They came from a wide variety of cultures', BOLD_ITALIC)])
+    heading = line([span('1a. They sailed from a wide range of harbours', BOLD_ITALIC)])
     assert classify(heading) == 'subheading'
 
 
@@ -80,13 +81,13 @@ def test_the_publications_received_heading_is_recognised():
 # --- pipe3 and pipe5: one reviewed-work block per book --------------------------
 
 MULTI = {
-    'title': 'Book Review: Morning and Evening / A Sorrow Beyond Dreams',
+    'title': 'Book Review: Dawn and Dusk / A Quiet Beyond Tides',
     'authors': 'Ondine Smulders',
     'section': 'Book Reviews',
-    'book_title': 'Morning and Evening / A Sorrow Beyond Dreams',
-    'book_author': 'Jon Fosse / Peter Handke',
+    'book_title': 'Dawn and Dusk / A Quiet Beyond Tides',
+    'book_author': 'Jon Fossum / Peter Hanke',
     'book_year': 2015,
-    'publisher': 'London: Fitzcarraldo Editions, 2015 / New York: Farrar, Straus & Giroux, 1975',
+    'publisher': 'London: Fernhollow Editions, 2015 / New York: Farrow, Stroud & Gillow, 1975',
     'journal_page_start': 201,
     'journal_page_end': 203,
 }
@@ -95,20 +96,20 @@ MULTI = {
 def test_a_two_book_review_has_two_works():
     first, second = reviewed_works(MULTI)
     assert (first['title'], first['author'], first['year'], first['publisher']) == (
-        'Morning and Evening', 'Jon Fosse', '2015', 'London: Fitzcarraldo Editions')
+        'Dawn and Dusk', 'Jon Fossum', '2015', 'London: Fernhollow Editions')
     assert (second['title'], second['author'], second['year'], second['publisher']) == (
-        'A Sorrow Beyond Dreams', 'Peter Handke', '1975', 'New York: Farrar, Straus & Giroux')
+        'A Quiet Beyond Tides', 'Peter Hanke', '1975', 'New York: Farrow, Stroud & Gillow')
 
 
 def test_a_one_book_review_is_one_work_as_written():
-    one = dict(MULTI, book_title='Anxiety: A philosophical guide', book_author='Samir Chopra',
-               publisher='Princeton: Princeton University Press')
-    assert reviewed_works(one) == [{'title': 'Anxiety: A philosophical guide', 'author': 'Samir Chopra',
-                                    'year': 2015, 'publisher': 'Princeton: Princeton University Press'}]
+    one = dict(MULTI, book_title='Drift: A practical guide', book_author='Sanjit Cobley',
+               publisher='Norwich: Norwich University Press')
+    assert reviewed_works(one) == [{'title': 'Drift: A practical guide', 'author': 'Sanjit Cobley',
+                                    'year': 2015, 'publisher': 'Norwich: Norwich University Press'}]
 
 
 def test_titles_and_authors_that_do_not_pair_up_stay_one_work():
-    odd = dict(MULTI, book_author='Jon Fosse / Peter Handke / Karl Ove Knausgaard')
+    odd = dict(MULTI, book_author='Jon Fossum / Peter Hanke / Karl Ove Knudsen')
     assert len(reviewed_works(odd)) == 1
 
 
@@ -116,15 +117,15 @@ def test_jats_and_galley_carry_a_product_each():
     jats = generate_article_jats(MULTI, volume=37, issue=2, date_published='2025-07-01', html_path=None, doi=None)
     root = ET.fromstring(jats)
     products = root.findall('.//{*}product')
-    assert [p.find('{*}source').text for p in products] == ['Morning and Evening', 'A Sorrow Beyond Dreams']
-    assert [p.find('{*}person-group/{*}name/{*}surname').text for p in products] == ['Fosse', 'Handke']
+    assert [p.find('{*}source').text for p in products] == ['Dawn and Dusk', 'A Quiet Beyond Tides']
+    assert [p.find('{*}person-group/{*}name/{*}surname').text for p in products] == ['Fossum', 'Hanke']
     soup = BeautifulSoup('<p>Body.</p>', 'html.parser')
     _render_product(root.find('.//{*}article-meta'), soup)
     blocks = soup.find_all('div', class_='jats-reviewed-work')
     assert len(blocks) == 1
     assert [b.get_text() for b in blocks[0].find_all('p')] == [
-        'Jon Fosse (2015). Morning and Evening. London: Fitzcarraldo Editions',
-        'Peter Handke (1975). A Sorrow Beyond Dreams. New York: Farrar, Straus & Giroux',
+        'Jon Fossum (2015). Dawn and Dusk. London: Fernhollow Editions',
+        'Peter Hanke (1975). A Quiet Beyond Tides. New York: Farrow, Stroud & Gillow',
     ]
     assert [c.name for c in soup.contents if c.name] == ['div', 'p']
 
@@ -133,20 +134,20 @@ def test_jats_and_galley_carry_a_product_each():
 
 def test_a_flush_line_after_a_full_unfinished_line_continues_the_entry():
     from html_pipeline.pipe1d_layout_html import entry_continues
-    prev = line([span('Duffy, S. (2024). An Existential Phenomenological Exploration Into the ', ROMAN)])
-    assert entry_continues(prev, 0.0, line([span('Embodied Experience of Postmenopause. DProf thesis.', ROMAN)]))
+    prev = line([span('Duffield, S. (2024). A Patient Observational Exploration Into the Lived ', ROMAN)])
+    assert entry_continues(prev, 0.0, line([span('Rhythms and Routines of Night Pilotage. DProf thesis.', ROMAN)]))
 
 
 def test_a_new_entry_after_a_full_line_is_not_a_continuation():
-    # 37.1/11: "...London: Routledge" ran the full measure and "Williams, C." began the next entry.
+    # 37.1/11: an entry ending "London: Routledge" ran the full measure and the next entry began below it.
     from html_pipeline.pipe1d_layout_html import entry_continues
-    prev = line([span('Wharne, S. (ed.) (2025). Psychological Growth After Trauma. London: Routledge', ROMAN)])
-    assert not entry_continues(prev, 0.0, line([span('Williams, C., Firn, M. (2011). Assertive Outreach', ROMAN)]))
+    prev = line([span('Wharton, S. (ed.) (2025). Steady Nerves After Autumn Storms. London: Routledge', ROMAN)])
+    assert not entry_continues(prev, 0.0, line([span('Wilmot, C., Finn, M. (2011). Patient Dredging', ROMAN)]))
 
 
 def test_a_short_last_line_or_a_finished_entry_is_not_continued():
     from html_pipeline.pipe1d_layout_html import entry_continues
-    nxt = line([span('Embodied Experience of Postmenopause.', ROMAN)])
+    nxt = line([span('Rhythms and Routines of Night Pilotage.', ROMAN)])
     assert not entry_continues(line([span('London: Routledge.', ROMAN)]), 0.0, nxt)
     assert not entry_continues(line([span('London: Routledge', ROMAN)]), 40.0, nxt)
 
@@ -160,17 +161,17 @@ PROSE = ('We are pleased to include this paper in the issue, which explores the 
 def test_an_editorial_keeps_its_signatures():
     from lib.postprocess import postprocess_article
     html = (f'<p>{PROSE}</p>\n<p>A second paragraph of prose follows here, long enough to count as running text.</p>\n'
-            '<p><strong>Prof Simon du Plock</strong></p>\n<p><strong>Dr Maria Adler</strong></p>')
-    article = {'section': 'Editorial', 'title': 'Editorial', 'authors': 'Simon du Plock, Maria Adler'}
+            '<p><strong>Prof Simon du Prell</strong></p>\n<p><strong>Dr Maria Alder</strong></p>')
+    article = {'section': 'Editorial', 'title': 'Editorial', 'authors': 'Simon du Prell, Maria Alder'}
     out = postprocess_article(html, article)
-    assert 'Prof Simon du Plock' in out and 'Dr Maria Adler' in out
+    assert 'Prof Simon du Prell' in out and 'Dr Maria Alder' in out
 
 
 def test_a_byline_above_the_first_paragraph_of_an_editorial_is_still_dropped():
     from lib.postprocess import postprocess_article
-    html = f'<p>Simon du Plock</p>\n<p>{PROSE}</p>'
-    article = {'section': 'Editorial', 'title': 'Editorial', 'authors': 'Simon du Plock'}
-    assert 'du Plock' not in postprocess_article(html, article)
+    html = f'<p>Simon du Prell</p>\n<p>{PROSE}</p>'
+    article = {'section': 'Editorial', 'title': 'Editorial', 'authors': 'Simon du Prell'}
+    assert 'du Prell' not in postprocess_article(html, article)
 
 
 # --- reflow: print's first-line indent ends a paragraph the trailing space cannot ---
@@ -260,22 +261,22 @@ def test_a_wrapped_bullet_item_stays_one_paragraph(tmp_path):
 
 def test_a_heading_whose_last_span_is_only_punctuation_or_a_symbol_is_still_a_heading():
     for tail in ('.', ' ↔∞', ')'):
-        h = line([span('Cognitive Therapy Associates ', 'TimesNewRomanPS-BoldMT', 12), span(tail, ROMAN, 12)], size=12)
+        h = line([span('Coastal Pilotage Associates ', 'TimesNewRomanPS-BoldMT', 12), span(tail, ROMAN, 12)], size=12)
         assert ends_in_bold(h), tail
     run_in = line([span('Label: ', 'TimesNewRomanPS-BoldMT'), span('Some roman words', ROMAN)])
     assert not ends_in_bold(run_in)
 
 
 def test_one_author_with_several_titles_is_one_work_each():
-    works = reviewed_works(dict(MULTI, book_title='Sartre / Existentialism', book_author='Ada Author',
+    works = reviewed_works(dict(MULTI, book_title='Varenne / Seamanship', book_author='Ada Author',
                                 publisher='London: Continuum'))
-    assert [(w['title'], w['author']) for w in works] == [('Sartre', 'Ada Author'), ('Existentialism', 'Ada Author')]
+    assert [(w['title'], w['author']) for w in works] == [('Varenne', 'Ada Author'), ('Seamanship', 'Ada Author')]
 
 
 def test_a_reference_entry_with_a_particle_or_an_organisation_author_opens_an_entry():
     from html_pipeline.pipe1d_layout_html import entry_continues
-    prev = line([span('Duffy, S. (2024). An Existential Phenomenological Exploration Into the ', ROMAN)])
-    for text in ('van Dyke, E. (2012). Existential counselling.', 'du Plock, S. (2010). Psychotherapy.',
-                 'World Health Organization (2020). Mental health.'):
+    prev = line([span('Duffield, S. (2024). A Patient Observational Exploration Into the Lived ', ROMAN)])
+    for text in ('van Dyke, E. (2012). Estuary signalling.', 'du Prell, S. (2010). Pilotage.',
+                 'World Rowing Organization (2020). Water safety.'):
         assert not entry_continues(prev, 0.0, line([span(text, ROMAN)])), text
-    assert entry_continues(prev, 0.0, line([span('Phenomenological Exploration of grief', ROMAN)]))
+    assert entry_continues(prev, 0.0, line([span('Observational Exploration of fog', ROMAN)]))

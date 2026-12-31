@@ -59,25 +59,25 @@ def _make_jats(body_sections: str) -> Path:
 # Example notes that look citation-like (have author + year) but should
 # stay as notes when a separate References section exists.
 CITATION_LIKE_NOTES = [
-    'Stadlen 2003a: 163–166, n. 77.',
-    'Heidegger 1987: 6; 2001 [1987]: 5.',
-    'Freud GW 4: 179; SE 6: 162; my translation.',
-    'Boss 1963a [1957b]: 92.',
-    'See Esterson 1972; 1976a.',
+    'Stallard 2003a: 163–166, n. 77.',
+    'Hartnoll 1987: 6; 2001 [1987]: 5.',
+    'Frome GW 4: 179; SE 6: 162; my translation.',
+    'Boyle 1963a [1957b]: 92.',
+    'See Estcott 1972; 1976a.',
 ]
 
 # Pure notes (commentary, ibid, etc.)
 PURE_NOTES = [
     'Ibid.',
-    'See Midrash, Bereshit Rabbah, XIX, 3.',
+    'See Chronicle, Quay Rolls, XIX, 3.',
     'I do not know any commentator who mentions this.',
 ]
 
 # Proper references (author-year-title-publisher)
 REFERENCES = [
-    'Heidegger, M. (1927). Being and Time. Oxford: Blackwell.',
-    'Freud, S. (1900). The Interpretation of Dreams. London: Hogarth.',
-    'Boss, M. (1963). Psychoanalysis and Daseinsanalysis. New York: Basic Books.',
+    'Hartnoll, M. (1927). Tides and Clocks. Oxford: Blackwell.',
+    'Frome, S. (1900). The Reading of Charts. London: Hogarth.',
+    'Boyle, M. (1963). Sounding and Soundcraft. New York: Basic Books.',
 ]
 
 
@@ -196,7 +196,7 @@ class TestBioSectionRouting:
                     'with academic interests in phenomenological psychology.')
         jats_path = _make_jats(f"""
         <sec><title>References</title>
-          <p>Spindler, E. (1989) The Interpreted World. London: Sage.</p>
+          <p>Spindler, E. (1989) The Charted World. London: Sage.</p>
         </sec>
         <sec><title>About the Author</title>
           <p>{bio_text}</p>
@@ -216,16 +216,16 @@ class TestBioSectionRouting:
     def test_author_bio_section_not_in_notes(self):
         """Bug 4: Items under 'Author Bio' heading must not appear
         in notes — they are bios."""
-        bio_text = ('Manu Bazzano is an author, psychotherapist and '
+        bio_text = ('Milo Brannock is an author, psychotherapist and '
                     'supervisor.')
-        contact_text = 'For more information contact: www.manubazzano.com'
+        contact_text = 'For more information contact: www.milobrannock.example.org'
         jats_path = _make_jats(f"""
         <sec><title>Author Bio</title>
           <p>{bio_text}</p>
           <p>{contact_text}</p>
         </sec>
         <sec><title>References</title>
-          <p>Adorno, T. (1999). Aesthetic Theory. London: Athlone Press.</p>
+          <p>Adair, T. (1999). Harbour Theory. London: Athlone Press.</p>
         </sec>
         """)
         try:
@@ -253,7 +253,7 @@ class TestBioSectionRouting:
           <p>{contact_text}</p>
         </sec>
         <sec><title>References</title>
-          <p>Baier, A.L. (2020). Therapeutic alliance. Clinical Psychology Review.</p>
+          <p>Bayer, A.L. (2020). Mooring alliance. Coastal Practice Review.</p>
         </sec>
         """)
         try:
@@ -268,10 +268,10 @@ class TestBioSectionRouting:
     def test_author_information_becomes_bio(self):
         """Bug 2: 'Author Information' heading must be recognised
         as a bio section."""
-        bio_text = 'Dr. Del Loewenthal, School of Educational Studies, University of Surrey'
+        bio_text = 'Dr. Del Marrable, School of Educational Studies, University of Surrey'
         jats_path = _make_jats(f"""
         <sec><title>References</title>
-          <p>Bion, W. (1984) Second Thoughts. London: Karnac.</p>
+          <p>Byron, W. (1984) Spare Soundings. London: Karnac.</p>
         </sec>
         <sec><title>Author Information</title>
           <p>{bio_text}</p>
