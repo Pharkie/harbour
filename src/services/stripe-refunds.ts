@@ -36,7 +36,9 @@ import { getStripe, isStripeConfigured } from "./stripe-client.js";
 // its pennies keyed on the claim's id: what had gone back before it, plus how
 // many of the row's claims have been released (`refundReleased`), so no two
 // claims share an id or an idempotency key. It is written WITH the claim, so the
-// event finds it in whichever order the two arrive. `metadata.refundUnanswered`
+// event finds it in whichever order the two arrive, and with it the unconfirmed
+// note, so a claim whose answer is never written never reads as "Paid".
+// `metadata.refundUnanswered`
 // is the pennies Stripe never confirmed, which the event tells the payer of.
 //
 // 🛑 STRIPE CAN ACCEPT A REFUND AND NOT MAKE IT. A `pending` one is held as
@@ -54,7 +56,8 @@ import { getStripe, isStripeConfigured } from "./stripe-client.js";
 // A refund made OUTSIDE Harbour counts against it and clears the note once
 // covered; Harbour's own refunds are each for something else and do not.
 
-/** `refund_note` while Stripe's answer is unknown; `charge.refunded` clears it. */
+/** `refund_note` from the claim until Stripe's answer is written; `charge.refunded`
+ *  clears one that never was. */
 export const UNCONFIRMED_REFUND_NOTE = "Refund unconfirmed: Stripe did not answer. Check this payment in Stripe.";
 
 /** `refund_note` for a refund Stripe did not make. */
@@ -208,10 +211,12 @@ export async function refundContribution(contributionId: string, opts: { note?: 
     // (one place of a booking for several) stays `succeeded`, so a reason there
     // listed a refund that went through as needing attention, for ever. Why it
     // was refunded is on the audit entry (`recordRefundAudit`) and the place.
+    // Only "unconfirmed" goes there, until the answer is written.
     await tx
       .update(contributions)
       .set({
         refundAmountPennies: before + take,
+        refundNote: sql`coalesce(${contributions.refundNote}, ${UNCONFIRMED_REFUND_NOTE})`,
         ...(full ? { refundedAt: new Date() } : {}),
         metadata: sql`coalesce(${contributions.metadata}, '{}'::jsonb) || jsonb_build_object('refundUnconfirmed', coalesce(${contributions.metadata}->'refundUnconfirmed', '{}'::jsonb) || jsonb_build_object(${id}::text, ${take}::int), 'refundClaimedAt', coalesce(${contributions.metadata}->'refundClaimedAt', '{}'::jsonb) || jsonb_build_object(${id}::text, ${new Date().toISOString()}::text))`,
       })
@@ -349,7 +354,9 @@ export async function refundContribution(contributionId: string, opts: { note?: 
         .update(contributions)
         .set({
           status: sql`case when ${done} then 'refunded' else ${contributions.status} end`,
-          refundNote: sql`case when ${done} then null else ${contributions.refundNote} end`,
+          // A part made leaves an earlier "owed", and drops the claim's own
+          // "unconfirmed" once no other claim is waiting.
+          refundNote: sql`case when ${done} or (${others} is null and ${contributions.refundNote} = ${UNCONFIRMED_REFUND_NOTE}) then null else ${contributions.refundNote} end`,
           ...(id ? { stripeRefundId: id } : {}),
           metadata: sql`case when ${done} then (${answered}) - 'refundOwed' else ${answered} end`,
         })
