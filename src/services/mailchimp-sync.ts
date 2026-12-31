@@ -444,13 +444,13 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
     }
 
     const writes = await withAdditionLock(async () => {
-      if (!people.length) return { synced: 0, leftArchived: 0, failed: 0, warning: null, refused: null };
+      if (!people.length) return { synced: 0, leftArchived: 0, failed: 0, warning: null, refused: null, newCount: 0 };
       const plan = await additionPlan(audienceId, people);
       if (plan.present) await forgetListed(audienceId, plan.present, plan.readAt);
       // The existing separate circuit breaker only permits large additions with
       // explicit confirmation; confirmation never overrides the plan ceiling.
       if (!plan.warning && !opts.confirmedBulkAdd && plan.newCount > MAX_UNCONFIRMED_NEW_CONTACTS) {
-        return { synced: 0, leftArchived: 0, failed: 0, warning: null, refused: `Refused: would create ${plan.newCount} new Mailchimp contacts (limit ${MAX_UNCONFIRMED_NEW_CONTACTS} without confirmation). Contacts are billed.` };
+        return { synced: 0, leftArchived: 0, failed: 0, warning: null, refused: tooManyNew(plan.newCount), newCount: plan.newCount };
       }
       let synced = 0;
       let leftArchived = 0;
@@ -499,7 +499,7 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
         // An unsubscribed or cleaned contact is updated, and is not on the list.
         if (res.status === "subscribed") synced += 1;
       }
-      return { synced, leftArchived, failed, warning: plan.warning, refused: null };
+      return { synced, leftArchived, failed, warning: plan.warning, refused: null, newCount: plan.newCount };
     });
     const { synced, leftArchived, failed } = writes;
 
@@ -512,9 +512,10 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
     // A bounded run only writes the contacts the caller chose to sync.
     const bounded = Boolean(opts.onlyEmails?.length || opts.limit != null);
     // A refused run adds nobody, and still archives those who have said no.
-    const sweep: Awaited<ReturnType<typeof archiveRefusals>> = bounded ? { archived: 0, failed: 0 } : await archiveRefusals(audienceId, opts.confirmedBulkArchive);
+    const sweep: Awaited<ReturnType<typeof archiveRefusals>> = bounded ? { archived: 0, failed: 0 } : await archiveRefusals(audienceId, opts.confirmedBulkArchive, writes.newCount, opts.confirmedBulkAdd);
     const { archived } = sweep;
-    const unsent = [sweep.refused, sweep.failed ? `${sweep.failed} opt-out${sweep.failed === 1 ? "" : "s"} did not reach Mailchimp and will be retried.` : ""].filter(Boolean).join(" ");
+    // A refused run has said why already, with its own count.
+    const unsent = [sweep.refused, writes.refused ? "" : sweep.movesRefused, sweep.failed ? `${sweep.failed} opt-out${sweep.failed === 1 ? "" : "s"} did not reach Mailchimp and will be retried.` : ""].filter(Boolean).join(" ");
     if (sweep.refused) {
       const { sendStaffNotice } = await import("./staff-change-notice.js");
       await sendStaffNotice({ headline: "Mailchimp archiving stopped", what: `${sweep.refused} Check the preview, then run the sync with confirmation.`, at: new Date() });
@@ -593,7 +594,12 @@ async function addressesToArchive(): Promise<string[]> {
   return due;
 }
 
-async function archiveRefusals(audienceId: string, confirmed: boolean | undefined): Promise<{ archived: number; failed: number; refused?: string }> {
+const tooManyNew = (count: number): string =>
+  `Refused: would create ${count} new Mailchimp contacts (limit ${MAX_UNCONFIRMED_NEW_CONTACTS} without confirmation). Contacts are billed.`;
+
+/** `adding`: the new contacts this run has already counted, which moves join
+ *  under the same stop. */
+async function archiveRefusals(audienceId: string, confirmed: boolean | undefined, adding = 0, confirmedBulkAdd?: boolean): Promise<{ archived: number; failed: number; refused?: string; movesRefused?: string }> {
   const due = await addressesToArchive();
   // The breaker counts those still in the audience, as the preview does;
   // without a list of it, every one of them.
@@ -614,13 +620,16 @@ async function archiveRefusals(audienceId: string, confirmed: boolean | undefine
     if (await archiveOrRetry(audienceId, email)) archived += 1;
     else failed += 1;
   }
+  const moves = former.filter((row) => row.move).length;
+  const movesRefused = !confirmedBulkAdd && moves && adding + moves > MAX_UNCONFIRMED_NEW_CONTACTS ? tooManyNew(adding + moves) : undefined;
   for (const row of former) {
+    if (row.move && movesRefused) continue;
     const done = await archiveFormer(audienceId, row, new Date());
     if (done === null) continue;
     if (done) archived += 1;
     else failed += 1;
   }
-  return { archived, failed };
+  return { archived, failed, movesRefused };
 }
 
 // ── Former addresses ─────────────────────────────────────────────────────────
@@ -631,7 +640,8 @@ async function archiveRefusals(audienceId: string, confirmed: boolean | undefine
 // never archived before the person's new address is on the list, unless their
 // record says no. Somebody never asked about the newsletter is not in the
 // nightly additions, so their subscription is moved here (`moveSubscription`),
-// recording no consent. Tried at the change and every night; the office is told
+// recording no consent, by the nightly run only: a save must not wait for the
+// addition lock. Tried at the change and every night; the office is told
 // when that has failed for a week. The row stays, so erasure can still reach
 // the address. It is recorded whenever an audience id is set; Mailchimp is
 // called only while the add-on is on and may write.
@@ -728,14 +738,36 @@ async function failedToArchive(row: FormerAddress, now: Date): Promise<void> {
 /** Whether a never-asked person's subscription may be put at `email`, which
  *  Mailchimp now holds as `status`: an address it has never held, or one
  *  Harbour itself archived while it was subscribed (a move corrected back).
- *  Never one unsubscribed, cleaned or archived by anybody else, nor one Harbour
- *  says must be off the list. */
+ *  Never one unsubscribed, cleaned or archived by anybody else, one Mailchimp
+ *  has refused, or one Harbour says must be off the list. */
 async function mayMoveTo(audienceId: string, memberId: string, email: string, status: string | null): Promise<boolean> {
   if (await shouldArchiveAddress(email)) return false;
-  if (status === null) return true;
-  if (status !== "archived") return false;
+  if (status !== null && status !== "archived") return false;
   const [row] = await db.select().from(mailchimpFormerAddresses).where(recordedAs(audienceId, email));
-  return row?.memberId === memberId && row.harbourArchivedSubscribed && !row.complained && !row.reviveRefusedAt;
+  if (row?.reviveRefusedAt) return false;
+  if (status === null) return true;
+  return row?.memberId === memberId && row.harbourArchivedSubscribed && !row.complained;
+}
+
+/** Whether a live record holds this address now. */
+async function held(email: string): Promise<boolean> {
+  const [holder] = await db.select({ id: members.id }).from(members).where(and(isNull(members.deletedAt), sql`lower(trim(${members.email})) = ${email}`)).limit(1);
+  return Boolean(holder);
+}
+
+/** A write that may have added this address got no answer: should the contact be
+ *  there next time, Harbour put it there (`claimAdded`). */
+async function rememberUnanswered(audienceId: string, memberId: string, email: string): Promise<void> {
+  const firstFailedAt = new Date();
+  await db
+    .insert(mailchimpFormerAddresses)
+    .values({ memberId, audienceId, email, firstFailedAt })
+    .onConflictDoUpdate({ target: onSameAddress.target, set: { memberId, firstFailedAt } });
+}
+
+async function claimAdded(audienceId: string, memberId: string, email: string): Promise<void> {
+  const [row] = await db.select().from(mailchimpFormerAddresses).where(recordedAs(audienceId, email));
+  if (row?.memberId === memberId && row.firstFailedAt) await rememberAdded(audienceId, memberId, email, true);
 }
 
 /** Put a never-asked person's subscription at the address on their record now,
@@ -743,7 +775,9 @@ async function mayMoveTo(audienceId: string, memberId: string, email: string, st
  *  no longer a subscription to move, false to try again. */
 async function moveSubscription(audienceId: string, row: FormerAddress): Promise<boolean | null> {
   return withAdditionLock(async () => {
-    // Read again: the run may have waited, and either may have changed.
+    // Read again: the run may have waited, and either may have changed. A
+    // former address somebody holds again, this person included, stays.
+    if (await held(row.email)) return null;
     const old = await contactStatus(audienceId, row.email);
     if (!old.ok) return false;
     const [person] = await db.select({ email: members.email, first: members.firstName, last: members.lastName, saidNo: saidNoSql() }).from(members).where(eq(members.id, row.memberId));
@@ -755,8 +789,9 @@ async function moveSubscription(audienceId: string, row: FormerAddress): Promise
     if (!(await mayMoveTo(audienceId, row.memberId, email, current.status))) return null;
     const account = await accountBillableContacts();
     if (!account.ok || account.billable >= MAILCHIMP_PLAN_LIMIT) {
+      // A pause, reported as one, and no failure of the former address.
       await reportAdditionPause(account.ok ? `The account holds ${account.billable} contacts, at the ${MAILCHIMP_PLAN_LIMIT} contact plan limit.` : "Could not read the account-wide Mailchimp contact count.");
-      return false;
+      return null;
     }
     // Queued first, so the recheck below survives a restart.
     await queueArchiveCheck(email);
@@ -766,8 +801,10 @@ async function moveSubscription(audienceId: string, row: FormerAddress): Promise
       await archiveOrRetry(audienceId, email);
       return null;
     }
-    if (!res.ok) return false;
-    if (res.status === "archived") await rememberRefused(audienceId, row.memberId, email);
+    // A permanent refusal is not tried again: the next night notes it.
+    if (res.ok ? res.status === "archived" : res.permanent) await rememberRefused(audienceId, row.memberId, email);
+    else if (!res.ok && current.status === null) await rememberUnanswered(audienceId, row.memberId, email);
+    if (!res.ok) return res.permanent ? null : false;
     if (res.status !== "subscribed") return null;
     // Harbour put it there, so it is theirs at the next change.
     await rememberAdded(audienceId, row.memberId, email, current.status === null);
@@ -837,15 +874,27 @@ async function formerAddressesDue(audienceId: string, memberId?: string, now: Da
       const current = await contactStatus(audienceId, email);
       if (!current.ok && !neverAsked) await failedToArchive(row, now);
       if (!current.ok) continue;
-      if (current.status !== "subscribed") {
+      if (current.status === "subscribed") {
+        if (neverAsked) await claimAdded(audienceId, row.memberId, email);
+      } else {
         if (!neverAsked) continue;
         // Never asked: the subscription follows them, if there is one. A spam
         // complaint from the former address is a no: it is only archived.
         const old = await contactStatus(audienceId, row.email);
-        if (!old.ok || old.status !== "subscribed") continue;
+        if (!old.ok) continue;
+        // Nothing to move: dealt with, and no note of a failure outlives it.
+        if (old.status !== "subscribed") {
+          await dropNote(row.noteId);
+          await db.update(mailchimpFormerAddresses).set({ archivedFrom: audienceId, noteId: null, firstFailedAt: null }).where(own);
+          continue;
+        }
         if (!(await complainedOfSpam(row.email))) {
           if (await mayMoveTo(audienceId, row.memberId, email, current.status)) due.push({ ...row, move: true });
-          else if (!row.noteId) await db.update(mailchimpFormerAddresses).set({ noteId: await addNote(row.memberId, leftAloneNote(row.email)) }).where(own);
+          // Also in place of a note that Harbour is still trying.
+          else if (!row.noteId || row.firstFailedAt) {
+            await dropNote(row.noteId);
+            await db.update(mailchimpFormerAddresses).set({ noteId: await addNote(row.memberId, leftAloneNote(row.email)), firstFailedAt: null }).where(own);
+          }
           continue;
         }
       }
@@ -866,6 +915,8 @@ async function archiveFormer(audienceId: string, row: FormerAddress & { move?: b
     }
   }
   const before = await contactStatus(audienceId, row.email);
+  // Corrected back to, or taken by somebody else, since this run decided.
+  if (await held(row.email)) return null;
   const res = await archiveMember(audienceId, row.email).catch(() => null);
   // "No such contact" means done only if the audience itself answers: a wrong
   // audience id says the same.
@@ -887,7 +938,10 @@ export async function archiveFormerAddresses(memberId: string): Promise<void> {
     const state = await ready();
     if (!state.ok || refusesLiveWrite(state.audienceId, undefined)) return;
     const now = new Date();
-    for (const row of await formerAddressesDue(state.audienceId, memberId, now)) await archiveFormer(state.audienceId, row, now);
+    for (const row of await formerAddressesDue(state.audienceId, memberId, now)) {
+      // A move waits for the nightly run: it takes the addition lock.
+      if (!row.move) await archiveFormer(state.audienceId, row, now);
+    }
   } catch (e) {
     // The change is saved and the row is kept: the next night tries again.
     console.error("[mailchimp] could not archive former addresses", e);

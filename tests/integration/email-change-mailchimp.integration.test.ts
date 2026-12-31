@@ -58,6 +58,14 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
   let compliance = false;
   let listingDown = false;
   let onListing: (() => Promise<void>) | null = null;
+  // Run once, as Mailchimp is asked about the new address.
+  let onAsked: (() => Promise<unknown>) | null = null;
+  // A write that is applied and never answered.
+  let unanswered = false;
+  // Mailchimp will not add an address at all.
+  let refused = false;
+  // Contacts in the account's other audiences.
+  let elsewhere = 0;
   const hash = (email: string) => createHash("md5").update(email).digest("hex");
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   const mailchimp = async (url: string, opts: RequestInit = {}): Promise<Response> => {
@@ -67,7 +75,7 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     const email = [...contacts.keys()].find((e) => hash(e) === id);
     calls.push(`${method} ${email ?? id ?? audience ?? "lists"}${action ? ` ${action === "actions" ? "delete-permanent" : action}` : ""}`);
     if (down.includes(method)) return new Response("down", { status: 503 });
-    if (!audience) return json({ lists: [{ stats: { member_count: contacts.size, unsubscribe_count: 0 } }], total_items: 1 });
+    if (!audience) return json({ lists: [{ stats: { member_count: contacts.size + elsewhere, unsubscribe_count: 0 } }], total_items: 1 });
     if (!audienceThere) return json({}, 404);
     if (!path.includes("/members")) return json({ name: "Office", stats: {} });
     if (!id) {
@@ -83,16 +91,23 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
       if (email) keep(email).tags = (JSON.parse(String(opts.body)) as { tags: { name: string }[] }).tags.map((t) => t.name);
       return new Response(null, { status: 204 });
     }
+    if (method === "GET" && id === hash(NEW) && onAsked) {
+      const run = onAsked;
+      onAsked = null;
+      await run();
+    }
     if (method === "PUT" || method === "PATCH") {
       const body = JSON.parse(String(opts.body)) as { email_address: string; status?: string; status_if_new?: string; merge_fields?: Record<string, string> };
       if (method === "PATCH" && !email) return json({}, 404);
       // 200 for an archived contact, which stays archived unless `status` is sent.
       const address = email ?? body.email_address;
+      if (refused && !email) return json({ title: "Invalid Resource" }, 400);
       if (compliance && body.status && contacts.get(address) === "archived") return json({ title: "Member In Compliance State" }, 400);
       const status = body.status ?? contacts.get(address) ?? body.status_if_new!;
       if (contacts.get(address) !== status) changed.set(address, new Date().toISOString());
       contacts.set(address, status);
       Object.assign(keep(address).merge, body.merge_fields);
+      if (unanswered) return new Response("late", { status: 504 });
       return json({ email_address: address, status });
     }
     if (!email) return json({}, 404);
@@ -162,6 +177,10 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     compliance = false;
     listingDown = false;
     onListing = null;
+    onAsked = null;
+    unanswered = false;
+    refused = false;
+    elsewhere = 0;
     contacts.clear();
     kept.clear();
     changed.clear();
@@ -232,6 +251,9 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
       expect([contacts.get(OLD), contacts.has(NEW)]).toEqual(["subscribed", false]);
       await confirm();
     }
+    // Never in the request: it would wait for the nightly run's lock.
+    expect([contacts.has(NEW), contacts.get(OLD)]).toEqual([false, "subscribed"]);
+    await night();
     expect([contacts.get(NEW), contacts.get(OLD)]).toEqual(["subscribed", "archived"]);
     expect(kept.get(NEW)?.merge).toEqual({ FNAME: "Jane", LNAME: "Hollis" });
     expect(await notes()).toEqual([]);
@@ -281,9 +303,80 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     contacts.delete(NEW);
     await neverAsk();
     await change(TYPO);
+    await night();
     await change(OLD);
+    await night();
     expect([contacts.get(OLD), contacts.get(TYPO)]).toEqual(["subscribed", "archived"]);
     expect(await notes()).toEqual([]);
+  });
+
+  it.each(["they are corrected back to it", "somebody else takes it"])("keeps the old address if, as the run moves them, %s", async (what) => {
+    contacts.delete(NEW);
+    await neverAsk();
+    await change();
+    // The run has decided to move them and is waiting for the addition lock,
+    // held here, when the record changes.
+    const { withDatabaseSessionLock } = await import("../../src/db/client.js");
+    let holder: Promise<unknown> = Promise.resolve();
+    onAsked = () => new Promise<void>((acquired) => {
+      holder = withDatabaseSessionLock("mailchimp-contact-additions", async () => {
+        acquired();
+        await new Promise((r) => setTimeout(r, 500));
+        await (what === "somebody else takes it" ? add({ email: OLD, marketingOptIn: false }) : change(OLD));
+      });
+    });
+    await night();
+    await holder;
+    await night();
+    expect([contacts.get(OLD), contacts.has(NEW)]).toEqual(["subscribed", false]);
+  });
+
+  it("takes a write Mailchimp applied but never answered as Harbour's own", async () => {
+    contacts.delete(NEW);
+    await neverAsk();
+    await change();
+    unanswered = true;
+    await night();
+    unanswered = false;
+    await night();
+    expect([contacts.get(OLD), (await rows()).find((r) => r.email === NEW)?.theirs]).toEqual(["archived", true]);
+  });
+
+  it("stops trying an address Mailchimp will not add, and says the old one was left", async () => {
+    contacts.delete(NEW);
+    await neverAsk();
+    await change();
+    refused = true;
+    await night();
+    await night(1);
+    await night(9);
+    expect(calls.filter((c) => c.startsWith("PUT ") && c.includes(hash(NEW)))).toHaveLength(1);
+    expect(await notes()).toMatchObject([{ body: expect.stringContaining(`${OLD} is still on the Mailchimp list, and Harbour has left it alone`) }]);
+  });
+
+  it("clears the note of a week's failure once there is nothing left to move", async () => {
+    contacts.delete(NEW);
+    await neverAsk();
+    await change();
+    down = ["PUT"];
+    await night();
+    await night(8);
+    expect(await notes()).toMatchObject([{ body: expect.stringContaining("after a week of tries") }]);
+    contacts.set(OLD, "unsubscribed");
+    await night(9);
+    expect([await notes(), await pending()]).toEqual([[], []]);
+  });
+
+  it("counts moves under the 100 new-contact stop", async () => {
+    contacts.delete(NEW);
+    await neverAsk();
+    await change();
+    await db.insert(schema.members).values(Array.from({ length: 100 }, (_, i) => ({ email: `new${i}@example.org`, firstName: "New", lastName: "Joiner", marketingOptIn: true })));
+    await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, admin.id));
+    await sync();
+    expect([contacts.has(NEW), contacts.get(OLD)]).toEqual([false, "subscribed"]);
+    const [settings] = await db.select().from(schema.extensionSettings);
+    expect(settings!.lastError).toContain("would create");
   });
 
   it("tries again until Mailchimp takes the new address, and only then retires the old", async () => {
@@ -302,6 +395,7 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     contacts.delete(NEW);
     await neverAsk();
     await change(TYPO);
+    await night();
     compliance = true;
     await change(OLD);
     await night();
@@ -313,10 +407,16 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
 
   it("adds nobody past the plan limit", async () => {
     contacts.delete(NEW);
-    for (let i = 0; i < 1499; i++) contacts.set(`other${i}@example.org`, "subscribed");
+    elsewhere = 1500;
     await neverAsk();
     await change();
+    await night();
+    await night(8);
     expect([contacts.has(NEW), contacts.get(OLD)]).toEqual([false, "subscribed"]);
+    // A pause, not a failure to archive the old address.
+    expect(await notes()).toEqual([]);
+    const [settings] = await db.select().from(schema.extensionSettings);
+    expect(settings!.lastError).toContain("plan limit");
   });
 
   it("leaves an address nobody has proved out of the export", async () => {
@@ -738,7 +838,7 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
   it.each([
     ["said yes", { marketingOptIn: true }, 1],
     ["said no", { marketingOptIn: false, unsubscribedAt: new Date() }, 1],
-    ["never been asked", { marketingOptIn: false }, 1],
+    ["never been asked", { marketingOptIn: false }, 0],
   ])("merging into a record that has %s", async (_name, kept, archivedNow) => {
     if (!("marketingOptInAt" in kept) && archivedNow === 0) contacts.delete(NEW);
     const keep = await add(kept);
@@ -754,6 +854,7 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     await neverAsk();
     const keep = await add({ marketingOptIn: false, ...said });
     await merge(keep.id, memberId);
+    await night();
     expect([contacts.get(OLD), contacts.get(NEW)]).toEqual(listed);
   });
 
