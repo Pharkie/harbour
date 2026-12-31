@@ -225,9 +225,12 @@ export async function sweepRecentRefunds(now: Date = new Date(), { countOnly = f
         if (on) result.notified.push(...found);
         continue;
       }
+      // As they stand after any release: a new refund of the same sum as one
+      // just taken back is still new.
+      const held = await rowsOf(intent);
       await reconcileRefunds(intent, 0, on);
       for (const r of await rowsOf(intent)) {
-        const added = (r.carried ?? 0) - (rows.find((x) => x.id === r.id)?.carried ?? 0);
+        const added = (r.carried ?? 0) - (held.find((x) => x.id === r.id)?.carried ?? 0);
         if (added <= 0) continue;
         result.made.push(r.id);
         if (on) result.notified.push(r.id);
