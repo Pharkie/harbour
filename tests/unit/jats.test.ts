@@ -4,11 +4,10 @@ import { decodeXmlText, findAll, parseJats, parseXml, textOf, usableKeywords, us
 
 // Reading JATS, tested against real JATS.
 //
-// 🛑 THE FIXTURE BELOW IS COPIED VERBATIM out of a production galley —
-// `journal/<id>/jats.xml` for "Eschatology and Existential Psychotherapy", Vol.
-// 37 No. 2 — including its line breaks and its Ü. It is not XML written to match
-// the parser. That distinction is the whole point: a parser and a fixture from
-// the same head prove only that they agree with each other.
+// 🛑 THE FIXTURE BELOW HAS THE SHAPE OF A PRODUCTION GALLEY —
+// `journal/<id>/jats.xml` — including its line breaks and its Ü, with the title,
+// names, abstract and references invented. Change words, never the shape: a
+// parser and a fixture from the same head prove only that they agree.
 //
 // The wider check is scripts/dev/check-jats.ts, which parses all 1,422 real
 // galleys and fails if any yields no title or no author.
@@ -27,14 +26,14 @@ const REAL_JATS = `<?xml version='1.0' encoding='utf-8'?>
 </publisher>
 </journal-meta>
 <article-meta>
-<article-id pub-id-type="publisher-id">9822</article-id>
-<article-id pub-id-type="doi">10.5555/1xaqm393</article-id>
+<article-id pub-id-type="publisher-id">1001</article-id>
+<article-id pub-id-type="doi">10.5555/zz8test8</article-id>
 <title-group>
-<article-title>Eschatology and Existential Psychotherapy: An inquiry into the Überwelt</article-title>
+<article-title>Sandbanks and Seasonal Navigation: A voyage into the Überfahrt</article-title>
 </title-group>
 <contrib-group>
 <contrib contrib-type="author">
-<contrib-id contrib-id-type="orcid">https://orcid.org/0000-0003-4246-3153</contrib-id>
+<contrib-id contrib-id-type="orcid">https://orcid.org/0000-0002-1825-0097</contrib-id>
 <name>
 <surname>Rédei</surname>
 <given-names>Anna C.</given-names>
@@ -50,28 +49,28 @@ const REAL_JATS = `<?xml version='1.0' encoding='utf-8'?>
 <fpage>259</fpage>
 <lpage>273</lpage>
 <abstract>
-<p>In this paper I will explore whether Christian eschatology can enrich existential psychotherapy. Notions as hope, death and Überwelt are at the centre of the inquiry.</p>
+<p>In this paper I will ask whether seasonal sandbank charts can help coastal pilotage. Notions as tide, fog and Überfahrt are at the centre of the voyage.</p>
 </abstract>
 <kwd-group kwd-group-type="author">
-<kwd>Existential psychotherapy</kwd>
-<kwd>eschatology</kwd>
+<kwd>Coastal pilotage</kwd>
+<kwd>sandbanks</kwd>
 </kwd-group>
 </article-meta>
 </front>
 <body>
 <sec>
 <title>Introduction</title>
-<p>Doorne writes that the fourth dimension, or <italic>Überwelt</italic>, is not only about religion.</p>
+<p>Doorne writes that the fourth leg, or <italic>Überfahrt</italic>, is not only about water.</p>
 </sec>
 </body>
 <back>
 <ref-list>
 <ref id="ref1">
-<mixed-citation>Clay, J. (1996). RD Laing: A Divided Self. London: Hodder and Stoughton.</mixed-citation>
+<mixed-citation>Clare, J. (1996). RD Lang: A Folded Chart. London: Hodder and Stoughton.</mixed-citation>
 </ref>
 <ref id="ref2">
-<mixed-citation>Lomas, P. (1999). Doing Good? O.U.P.</mixed-citation>
-<pub-id pub-id-type="doi">10.1093/oso/9780192632876.001.0001</pub-id>
+<mixed-citation>Lomax, P. (1999). Rowing Well? O.U.P.</mixed-citation>
+<pub-id pub-id-type="doi">10.5555/oso/9780000000002.001.0001</pub-id>
 </ref>
 </ref-list>
 </back>
@@ -101,15 +100,15 @@ describe("parseXml", () => {
   });
 
   it("flattens inline markup instead of dropping it", () => {
-    // Dropping <italic> would run "the Überwelt, is" into "the , is".
-    const doc = parseXml("<p>the <italic>Überwelt</italic>, is</p>");
-    expect(textOf(findAll(doc, "p")[0]!)).toBe("the Überwelt, is");
+    // Dropping <italic> would run "the Überfahrt, is" into "the , is".
+    const doc = parseXml("<p>the <italic>Überfahrt</italic>, is</p>");
+    expect(textOf(findAll(doc, "p")[0]!)).toBe("the Überfahrt, is");
   });
 });
 
 describe("decodeXmlText", () => {
   it("decodes the five XML entities and numeric references", () => {
-    expect(decodeXmlText("Doorne &amp; Arnold-Baker")).toBe("Doorne & Arnold-Baker");
+    expect(decodeXmlText("Doorne &amp; Ashe-Barker")).toBe("Doorne & Ashe-Barker");
     expect(decodeXmlText("&#x2014; and &#8212;")).toBe("— and —");
     expect(decodeXmlText("&lt;p&gt; &quot;x&quot; &apos;y&apos;")).toBe('<p> "x" \'y\'');
   });
@@ -124,23 +123,23 @@ describe("parseJats, against a real galley", () => {
   const a = parseJats(REAL_JATS);
 
   it("reads the identifiers", () => {
-    expect(a.doi).toBe("10.5555/1xaqm393");
+    expect(a.doi).toBe("10.5555/zz8test8");
     // The OJS submission id the pipeline preserved. Provenance, not identity.
-    expect(a.publisherId).toBe("9822");
+    expect(a.publisherId).toBe("1001");
   });
 
   it("keeps the title's accents exactly as published", () => {
-    expect(a.title).toBe("Eschatology and Existential Psychotherapy: An inquiry into the Überwelt");
+    expect(a.title).toBe("Sandbanks and Seasonal Navigation: A voyage into the Überfahrt");
   });
 
   it("reads the byline with its ORCID iD", () => {
     expect(a.authors).toEqual([
-      { name: "Anna C. Rédei", given: "Anna C.", surname: "Rédei", orcid: "https://orcid.org/0000-0003-4246-3153", affiliation: null },
+      { name: "Anna C. Rédei", given: "Anna C.", surname: "Rédei", orcid: "https://orcid.org/0000-0002-1825-0097", affiliation: null },
     ]);
   });
 
   it("drops an ORCID iD whose check character is wrong rather than storing it", () => {
-    const bad = parseJats(REAL_JATS.replace("0000-0003-4246-3153", "0000-0003-4246-3154"));
+    const bad = parseJats(REAL_JATS.replace("0000-0002-1825-0097", "0000-0002-1825-0098"));
     expect(bad.authors[0]!.orcid).toBeNull();
   });
 
@@ -154,18 +153,18 @@ describe("parseJats, against a real galley", () => {
     // Spot-checked against the printed artefact, not just the XML: this PDF's
     // own page footers read 259 on the first page and 273 on the last.
     expect([a.firstPage, a.lastPage]).toEqual([259, 273]);
-    expect(a.keywords).toEqual(["Existential psychotherapy", "eschatology"]);
-    expect(usableKeywords(a.keywords)).toEqual(["Existential psychotherapy", "eschatology"]);
+    expect(a.keywords).toEqual(["Coastal pilotage", "sandbanks"]);
+    expect(usableKeywords(a.keywords)).toEqual(["Coastal pilotage", "sandbanks"]);
   });
 
   it("reads the reference list, with the matched DOIs", () => {
     expect(a.references).toHaveLength(2);
-    expect(a.references[0]).toEqual({ position: 0, raw: "Clay, J. (1996). RD Laing: A Divided Self. London: Hodder and Stoughton.", doi: null });
-    expect(a.references[1]!.doi).toBe("10.1093/oso/9780192632876.001.0001");
+    expect(a.references[0]).toEqual({ position: 0, raw: "Clare, J. (1996). RD Lang: A Folded Chart. London: Hodder and Stoughton.", doi: null });
+    expect(a.references[1]!.doi).toBe("10.5555/oso/9780000000002.001.0001");
   });
 
   it("reads the abstract and the language", () => {
-    expect(a.abstract).toContain("Christian eschatology can enrich existential psychotherapy");
+    expect(a.abstract).toContain("seasonal sandbank charts can help coastal pilotage");
     expect(a.language).toBe("en");
   });
 });
@@ -196,20 +195,20 @@ describe("parseJats on the shapes other producers use", () => {
 
   it("flattens <element-citation> rather than losing the reference", () => {
     const x = parseJats(`<article><back><ref-list><ref><element-citation publication-type="journal">
-      <person-group><name><surname>Yalom</surname><given-names>I</given-names></name></person-group>
-      <source>Existential Psychotherapy</source><year>1980</year></element-citation></ref></ref-list></back></article>`);
-    expect(x.references[0]!.raw).toBe("Yalom I Existential Psychotherapy 1980");
+      <person-group><name><surname>Yarrow</surname><given-names>I</given-names></name></person-group>
+      <source>Coastal Pilotage</source><year>1980</year></element-citation></ref></ref-list></back></article>`);
+    expect(x.references[0]!.raw).toBe("Yarrow I Coastal Pilotage 1980");
   });
 
   it("removes exactly the quote pair a quotes-added pass put round a title, and no other quote", () => {
     const x = parseJats(`<article><back><ref-list>
-      <ref><mixed-citation publication-type="journal" specific-use="quotes-added">Kvale, S. (<year>1994</year>). ‘<article-title>Ten standard objections</article-title>’. <source>Journal of Phenomenological Psychology</source>, <volume>25</volume>.</mixed-citation></ref>
-      <ref><mixed-citation publication-type="journal">Kvale, S. (<year>1994</year>). ‘<article-title>Ten standard objections</article-title>’. <source>JPP</source>.</mixed-citation></ref>
+      <ref><mixed-citation publication-type="journal" specific-use="quotes-added">Kvist, S. (<year>1994</year>). ‘<article-title>Ten usual complaints</article-title>’. <source>Journal of Estuarial Studies</source>, <volume>25</volume>.</mixed-citation></ref>
+      <ref><mixed-citation publication-type="journal">Kvist, S. (<year>1994</year>). ‘<article-title>Ten usual complaints</article-title>’. <source>JES</source>.</mixed-citation></ref>
       <ref><mixed-citation publication-type="chapter" specific-use="quotes-added">Ho, “<chapter-title>Being</chapter-title>”, in <source>Book</source>.</mixed-citation></ref>
       </ref-list></back></article>`);
-    expect(x.references[0]!.raw).toBe("Kvale, S. (1994). Ten standard objections. Journal of Phenomenological Psychology, 25.");
+    expect(x.references[0]!.raw).toBe("Kvist, S. (1994). Ten usual complaints. Journal of Estuarial Studies, 25.");
     // Not tagged: the quotes are the author's and stay.
-    expect(x.references[1]!.raw).toBe("Kvale, S. (1994). ‘Ten standard objections’. JPP.");
+    expect(x.references[1]!.raw).toBe("Kvist, S. (1994). ‘Ten usual complaints’. JES.");
     // Tagged, but the pair round the title is not the one the pass adds: left alone.
     expect(x.references[2]!.raw).toBe("Ho, “Being”, in Book.");
   });
@@ -248,7 +247,7 @@ describe("usablePages", () => {
   });
 
   it("keeps the first page but drops a last page that precedes it", () => {
-    // "All the lonely people…" records 168–22. The 168 is likely right and the
+    // One article records 168–22. The 168 is likely right and the
     // 22 certainly is not, so half the fact survives rather than none of it.
     expect(usablePages(168, 22)).toEqual({ firstPage: 168, lastPage: null });
     expect(usablePages(83, 74)).toEqual({ firstPage: 83, lastPage: null });

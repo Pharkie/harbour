@@ -22,8 +22,8 @@ const hasDb = await testDbAvailable();
 // new JATS galley disagreeing with the on-page list — the exact drift the
 // rebuild exists to prevent.
 //
-// The ref-list below is copied out of the same production galley as the fixture
-// in tests/unit/jats.test.ts, not written to match the parser — and the
+// The ref-list below has the shape of the fixture in tests/unit/jats.test.ts,
+// with invented entries, and the
 // expected rows are DERIVED from the artefact on disk with parseJats, the same
 // reader the importer uses, so one side of the assertion is the real file.
 //
@@ -59,9 +59,9 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
     await db.insert(schema.members).values({ id: admin.id, email: "editor@example.com", firstName: "Journal", lastName: "Editor" });
   });
 
-  const TITLE = "Psychophobia in practice";
+  const TITLE = "Lighthouse lore in practice";
 
-  // Ref-list shape copied verbatim from a production galley (see jats.test.ts).
+  // Ref-list shaped as in a production galley (see jats.test.ts).
   const NEW_JATS = `<?xml version='1.0' encoding='utf-8'?>
 <article article-type="research-article" xml:lang="en" dtd-version="1.3">
 <front>
@@ -77,11 +77,11 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
 <back>
 <ref-list>
 <ref id="ref1">
-<mixed-citation>Clay, J. (1996). RD Laing: A Divided Self. London: Hodder and Stoughton.</mixed-citation>
+<mixed-citation>Clare, J. (1996). RD Lang: A Folded Chart. London: Hodder and Stoughton.</mixed-citation>
 </ref>
 <ref id="ref2">
-<mixed-citation>Lomas, P. (1999). Doing Good? O.U.P.</mixed-citation>
-<pub-id pub-id-type="doi">10.1093/oso/9780192632876.001.0001</pub-id>
+<mixed-citation>Lomax, P. (1999). Rowing Well? O.U.P.</mixed-citation>
+<pub-id pub-id-type="doi">10.5555/oso/9780000000002.001.0001</pub-id>
 </ref>
 </ref-list>
 </back>
@@ -90,7 +90,7 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
   /**
    * The same article, with the front matter a real JATS file carries.
    *
-   * Shaped on the pinned production fixture in tests/unit/jats.test.ts —
+   * Shaped on the pinned fixture in tests/unit/jats.test.ts —
    * `<contrib-id contrib-id-type="orcid">` holding a full URL, `<fpage>`/
    * `<lpage>` as printed page numbers, the abstract in a `<p>` — rather than on
    * whatever would be easiest to parse. NEW_JATS above carries a title and a
@@ -100,14 +100,14 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
 <article article-type="research-article" xml:lang="en" dtd-version="1.3">
 <front>
 <article-meta>
-<article-id pub-id-type="doi">10.5555/1xaqm393</article-id>
+<article-id pub-id-type="doi">10.5555/zz8test8</article-id>
 <title-group>
 <article-title>${TITLE}</article-title>
-<subtitle>an inquiry into the consulting room</subtitle>
+<subtitle>a voyage into the signal room</subtitle>
 </title-group>
 <contrib-group>
 <contrib contrib-type="author">
-<contrib-id contrib-id-type="orcid">https://orcid.org/0000-0003-4246-3153</contrib-id>
+<contrib-id contrib-id-type="orcid">https://orcid.org/0000-0002-1825-0097</contrib-id>
 <name><surname>Rédei</surname><given-names>Anna C.</given-names></name>
 <aff>Lund University</aff>
 </contrib>
@@ -119,12 +119,12 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
 <issue>2</issue>
 <fpage>259</fpage>
 <lpage>273</lpage>
-<abstract><p>Whether the fear of madness shapes what a therapist is able to hear.</p></abstract>
+<abstract><p>Whether the fear of fog shapes what a pilot is able to hear.</p></abstract>
 </article-meta>
 </front>
 <body><sec><p>The text.</p></sec></body>
 <back><ref-list>
-<ref id="ref1"><mixed-citation>Clay, J. (1996). RD Laing: A Divided Self.</mixed-citation></ref>
+<ref id="ref1"><mixed-citation>Clare, J. (1996). RD Lang: A Folded Chart.</mixed-citation></ref>
 </ref-list></back>
 </article>`;
 
@@ -137,7 +137,7 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
       .insert(schema.journalArticles)
       .values({
         title: TITLE,
-        slug: "psychophobia-in-practice",
+        slug: "lighthouse-lore-in-practice",
         access: "open",
         issueId: issue!.id,
         publishedAt: new Date("2026-07-01"),
@@ -179,7 +179,7 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
       .returning();
     const [article] = await db
       .insert(schema.journalArticles)
-      .values({ title: TITLE, slug: "psychophobia-in-practice", access: "open", issueId: issue!.id })
+      .values({ title: TITLE, slug: "lighthouse-lore-in-practice", access: "open", issueId: issue!.id })
       .returning();
     return article!;
   }
@@ -190,10 +190,10 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
     const dir = join(pipeline.buildWorkDir(build.id), "output", "37.2");
     await mkdir(dir, { recursive: true });
 
-    const stem = "01-psychophobia-in-practice";
+    const stem = "01-lighthouse-lore-in-practice";
     // Long enough to pass the completeness check, references heading in the tail.
     const paragraphs = Array.from({ length: 20 }, (_, i) => `<p>Corrected paragraph ${i} of the argument, restated at length so the extraction is plainly a whole article rather than a cover sheet.</p>`).join("\n");
-    await writeFile(join(dir, `${stem}.post.html`), `${paragraphs}\n<h2>References</h2>\n<p>Clay, J. (1996). Lomas, P. (1999).</p>`);
+    await writeFile(join(dir, `${stem}.post.html`), `${paragraphs}\n<h2>References</h2>\n<p>Clare, J. (1996). Lomax, P. (1999).</p>`);
     // The title only survives in raw.html — the checks read it from here.
     await writeFile(join(dir, `${stem}.raw.html`), `<h1>${TITLE}</h1>\n<p>byline</p>`);
     await writeFile(join(dir, `${stem}.galley.html`), "<p>The corrected text.</p>");
@@ -266,8 +266,8 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
 
     // And concretely, so an empty-equals-empty accident cannot pass:
     expect(rows).toHaveLength(2);
-    expect(rows[0]!.rawText).toContain("Clay");
-    expect(rows[1]!.doi).toBe("10.1093/oso/9780192632876.001.0001");
+    expect(rows[0]!.rawText).toContain("Clare");
+    expect(rows[1]!.doi).toBe("10.5555/oso/9780000000002.001.0001");
     expect(rows.map((r) => r.rawText).join(" ")).not.toContain("Stale");
   });
 
@@ -275,12 +275,12 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
     const article = await seedArticle();
     const { jatsPath } = await seedFinishedBuild(article.id);
     const fields = await import("../../src/services/journal-citation-fields.js");
-    const [clay] = jatsLib.parseJats(await readFile(jatsPath, "utf8")).references;
+    const [clare] = jatsLib.parseJats(await readFile(jatsPath, "utf8")).references;
 
     // Position 0 already holds the text the new JATS will carry; position 1 holds other text.
     const [row0] = await db.select().from(schema.citations).where(eq(schema.citations.articleId, article.id)).orderBy(asc(schema.citations.position));
-    await db.update(schema.citations).set({ rawText: clay!.raw }).where(eq(schema.citations.id, row0!.id));
-    const year = clay!.raw.indexOf("1996");
+    await db.update(schema.citations).set({ rawText: clare!.raw }).where(eq(schema.citations.id, row0!.id));
+    const year = clare!.raw.indexOf("1996");
     await fields.setCitationFields(
       db,
       row0!.id,
@@ -329,10 +329,10 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
     const { revisionId } = await commit(article.id, {
       reason: "",
       metadata: {
-        title: "Psychophobia in practice, corrected",
-        subtitle: "an inquiry into the consulting room",
-        abstract: "Whether the fear of madness shapes what a therapist is able to hear.",
-        authors: [{ name: "Anna C. Rédei", orcid: "0000-0003-4246-3153", affiliation: "Lund University" }],
+        title: "Lighthouse lore in practice, corrected",
+        subtitle: "a voyage into the signal room",
+        abstract: "Whether the fear of fog shapes what a pilot is able to hear.",
+        authors: [{ name: "Anna C. Rédei", orcid: "0000-0002-1825-0097", affiliation: "Lund University" }],
         firstPage: 259,
         lastPage: 273,
       },
@@ -351,15 +351,15 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
       .from(schema.journalArticles)
       .where(eq(schema.journalArticles.id, article.id));
 
-    expect(row!.title).toBe("Psychophobia in practice, corrected");
-    expect(row!.subtitle).toBe("an inquiry into the consulting room");
-    expect(row!.abstract).toContain("fear of madness");
+    expect(row!.title).toBe("Lighthouse lore in practice, corrected");
+    expect(row!.subtitle).toBe("a voyage into the signal room");
+    expect(row!.abstract).toContain("fear of fog");
     expect(row!.firstPage).toBe(259);
     expect(row!.lastPage).toBe(273);
 
     // 🛑 THE SLUG FOLLOWS THE APPROVED TITLE, not the placeholder the record was
     // created under. Safe exactly once: a slug is a promise only once published.
-    expect(row!.slug).toBe("psychophobia-in-practice-corrected");
+    expect(row!.slug).toBe("lighthouse-lore-in-practice-corrected");
 
     // 🛑 NO DOI. The file carries one and it is deliberately not recorded here:
     // doi.ts mints and deposits, and a number found in a file is evidence that
@@ -374,7 +374,7 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
       .innerJoin(schema.journalAuthors, eq(schema.journalAuthors.id, schema.articleAuthors.authorId))
       .where(eq(schema.articleAuthors.articleId, article.id))
       .orderBy(asc(schema.articleAuthors.position));
-    expect(authors).toEqual([{ name: "Anna C. Rédei", orcid: "https://orcid.org/0000-0003-4246-3153", affiliation: "Lund University" }]);
+    expect(authors).toEqual([{ name: "Anna C. Rédei", orcid: "https://orcid.org/0000-0002-1825-0097", affiliation: "Lund University" }]);
 
     // There was no previous version, so there is no revision of one.
     expect(revisionId).toBeNull();
@@ -399,7 +399,7 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
   async function aPdf() {
     const pdf = await PDFDocument.create();
     pdf.addPage();
-    return { name: "37-2-mohammadi.pdf", bytes: new Uint8Array(await pdf.save()) };
+    return { name: "37-2-article.pdf", bytes: new Uint8Array(await pdf.save()) };
   }
 
   const countArticles = async () => (await db.select({ id: schema.journalArticles.id }).from(schema.journalArticles)).length;
@@ -517,9 +517,9 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
 
     // 🛑 AND IT IS PER-RENDITION, NOT A REBUILD THAT GAVE UP: the other two
     // renditions are the pipeline's new ones.
-    // The seeded JATS is an empty `<ref-list/>`; the pipeline's carries Clay
-    // and Lomas. So this distinguishes "regenerated" from "left alone".
-    expect(await liveText(article.id, "jats")).toContain("Clay, J. (1996)");
+    // The seeded JATS is an empty `<ref-list/>`; the pipeline's carries Clare
+    // and Lomax. So this distinguishes "regenerated" from "left alone".
+    expect(await liveText(article.id, "jats")).toContain("Clare, J. (1996)");
     expect((await liveText(article.id, "pdf"))?.startsWith("%PDF")).toBe(true);
     expect(await liveText(article.id, "pdf")).not.toContain("original");
   });
