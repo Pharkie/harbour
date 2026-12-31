@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+
 import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -36,6 +38,8 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
    *  dormant `not_configured`, so nothing about the flow changes — this is only
    *  a window on WHO was told and about what. */
   const sent: { key: string; to: string | string[] }[] = [];
+  /** The confirmation links emailed, by address. */
+  const links: { to: string | string[]; url: string }[] = [];
 
   const OPTS = { baseUrl: "https://harbour.test" };
   const DAY = 86_400_000;
@@ -63,6 +67,7 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
     const reallySend = systemEmails.sendSystemEmail;
     vi.spyOn(systemEmails, "sendSystemEmail").mockImplementation(async (key, to, opts) => {
       sent.push({ key, to });
+      if (key === "membership-verify-email") links.push({ to, url: opts?.ctaUrl ?? "" });
       return reallySend(key, to, opts);
     });
   });
@@ -71,6 +76,7 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
   beforeEach(async () => {
     await resetDb();
     sent.length = 0;
+    links.length = 0;
     const [student] = await db
       .insert(schema.membershipTiers)
       // 🛑 A REAL PRICE, and twelve free months beside it: a tier priced at 0 is
@@ -269,6 +275,55 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
     const fresh = await freeYear.resendVerify(c!.id, { ...OPTS, spentToken: tokenOf(res.verifyPath!) });
     await freeYear.verifyEmailToken(tokenOf(fresh!));
     expect(await optedIn()).toBe(true);
+  });
+
+  const verifiedAt = async (id: string) => (await db.select().from(schema.members).where(eq(schema.members.id, id)))[0]!.emailVerifiedAt;
+  /** The token in the newest confirmation link emailed to this address. */
+  const emailedTo = (email: string) => links.filter((l) => l.to === email).at(-1)?.url.split("/verify-email/")[1] ?? "";
+
+  it("ends the link sent to the old address when the office changes it, and sends one to the new", async () => {
+    const res = await apply("typo@example.org");
+    const { updateMember } = await import("../../src/services/members-update.js");
+    await updateMember({ id: OFFICE.id, role: "superadmin" }, res.memberId, { email: "right@example.org" });
+
+    expect((await freeYear.verifyEmailToken(tokenOf(res.verifyPath!))).ok).toBe(false);
+    expect(await verifiedAt(res.memberId)).toBeNull();
+    expect((await freeYear.verifyEmailToken(emailedTo("right@example.org"))).ok).toBe(true);
+  });
+
+  it("does the same when the applicant changes their own address", async () => {
+    const res = await apply("before@example.org");
+    await db.insert(schema.authCredentials).values({ memberId: res.memberId, type: "password", hashedPassword: "x" });
+    const { requestEmailChange, confirmEmailChange } = await import("../../src/services/email-change.js");
+    const request = await requestEmailChange(res.memberId, "after@example.org");
+    if (!request.ok) throw new Error(request.reason);
+    await confirmEmailChange({ id: res.memberId, role: "member" }, request.path.split("/").pop()!);
+
+    expect((await freeYear.verifyEmailToken(tokenOf(res.verifyPath!))).ok).toBe(false);
+    expect(await verifiedAt(res.memberId)).toBeNull();
+    expect((await freeYear.verifyEmailToken(emailedTo("after@example.org"))).ok).toBe(true);
+  });
+
+  it("drops the link of a record merged away, so it confirms nothing on the one kept", async () => {
+    const res = await apply("gone@example.org");
+    const [kept] = await db.insert(schema.members).values({ email: "kept@example.org", firstName: "Ada", lastName: "Bell" }).returning();
+    const { mergeMembers } = await import("../../src/services/member-merge.js");
+    await mergeMembers({ id: OFFICE.id, role: "superadmin" }, kept!.id, res.memberId);
+
+    expect((await freeYear.verifyEmailToken(tokenOf(res.verifyPath!))).ok).toBe(false);
+    expect(await verifiedAt(kept!.id)).toBeNull();
+  });
+
+  it("ends, in its migration, a link already out whose address has since changed, and no other", async () => {
+    const changed = await apply("changed@example.org");
+    const same = await apply("same@example.org");
+    await db.insert(schema.auditLog).values({ actorLabel: "Office", action: "member.email_changed", subjectId: changed.memberId });
+    const dir = new URL("../../src/db/migrations/", import.meta.url);
+    const file = readdirSync(dir).find((f) => f.endsWith("_end_stale_verify_links.sql"))!;
+    await db.execute(sql.raw(readFileSync(new URL(file, dir), "utf8")));
+
+    expect((await freeYear.verifyEmailToken(tokenOf(changed.verifyPath!))).ok).toBe(false);
+    expect((await freeYear.verifyEmailToken(tokenOf(same.verifyPath!), new Date("2026-10-04T08:00:00Z"))).ok).toBe(true);
   });
 
   it("confirms the address without making anybody a member, and puts them in the queue", async () => {

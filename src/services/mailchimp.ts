@@ -30,9 +30,14 @@ export type McFail = { ok: false; reason: "not_configured" | "not_found" | "erro
 export type McResult<T = unknown> = ({ ok: true } & T) | McFail;
 export type McOk = { ok: true } | McFail;
 
+/** Mailchimp answers its signup throttles with a 400, told apart only by the
+ *  words in the body. */
+const SIGNUP_THROTTLE = /signed up to a lot of lists|too many (recent )?signup/i;
+
 /** A refusal of this request that trying again will not change. A bad key, a
- *  timeout or a rate limit is not one. */
-const permanentRefusal = (status: number): boolean => status >= 400 && status < 500 && ![401, 403, 404, 408, 429].includes(status);
+ *  timeout, a rate limit or a signup throttle is not one. */
+const permanentRefusal = (status: number, detail: string): boolean =>
+  status >= 400 && status < 500 && ![401, 403, 404, 408, 429].includes(status) && !SIGNUP_THROTTLE.test(detail);
 
 /** The subscriber hash Mailchimp keys members on: MD5 of the lower-cased email.
  *  Deterministic, which is what makes every upsert idempotent. */
@@ -108,7 +113,7 @@ export async function upsertMember(audienceId: string, m: McMemberInput, updateO
       ...(Object.keys(merge_fields).length ? { merge_fields } : {}),
     }),
   });
-  if (!res.ok) return { ok: false, reason: res.status === 404 ? "not_found" : "error", detail: res.detail, permanent: permanentRefusal(res.status) };
+  if (!res.ok) return { ok: false, reason: res.status === 404 ? "not_found" : "error", detail: res.detail, permanent: permanentRefusal(res.status, res.detail) };
   return { ok: true, status: res.data.status };
 }
 
@@ -125,7 +130,7 @@ export async function reviveMember(audienceId: string, email: string): Promise<M
   });
   // A contact Mailchimp will not take back (compliance state above all) stays
   // archived: trying again changes nothing. A bad key or a rate limit is a failure.
-  if (!res.ok && (permanentRefusal(res.status) || res.status === 404)) return { ok: true, status: "archived" };
+  if (!res.ok && (permanentRefusal(res.status, res.detail) || res.status === 404)) return { ok: true, status: "archived" };
   if (!res.ok) return { ok: false, reason: "error", detail: res.detail };
   return { ok: true, status: res.data.status };
 }

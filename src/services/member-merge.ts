@@ -327,7 +327,7 @@ export async function mergeMembers(actor: Actor, survivorId: string, mergedId: s
       set marketing_opt_in = true, marketing_opt_in_at = m.marketing_opt_in_at, marketing_opt_in_source = m.marketing_opt_in_source
       from members m
       where s.id = ${survivorId} and m.id = ${mergedId}
-        and m.marketing_opt_in and m.marketing_opt_in_source is distinct from ${SOURCE_UNPROVEN_JOIN} and m.filing_state <> 'archived'
+        and m.marketing_opt_in and m.marketing_opt_in_source is not null and m.marketing_opt_in_source <> ${SOURCE_UNPROVEN_JOIN} and m.filing_state <> 'archived'
         and (not s.marketing_opt_in or s.marketing_opt_in_source = ${SOURCE_UNPROVEN_JOIN})
         and s.marketing_opt_in_at is null and s.unsubscribed_at is null and m.unsubscribed_at is null and s.filing_state <> 'archived'
         and not exists (select 1 from member_email_prefs p where p.member_id in (s.id, m.id) and p.category = 'newsletter')`);
