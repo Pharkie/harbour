@@ -16,6 +16,7 @@ import { hostAllowed, HOST_EXEMPT_PATHS } from "./lib/allowed-hosts.js";
 import { apiKeyBearer, blocksOnOrigin } from "./lib/origin-check.js";
 import { safeNextPath } from "./lib/safe-redirect.js";
 import { moduleOffPath } from "./lib/modules.js";
+import { inItsPlace } from "./lib/request-places.js";
 import { signedInOnlyExempt, siteOfflineExempt } from "./lib/site-offline.js";
 import { actorFor, SESSION_COOKIE, validateSessionToken } from "./services/auth.js";
 import { isStaff } from "./services/authz.js";
@@ -154,7 +155,10 @@ async function legacyEventRedirect(context: Context, to: string, slug: string): 
 // the services and routes; the gates here are the ones every path must pass:
 // the offline switches, /api's default-deny for a signed-out request, staff
 // 2FA on /api, the UKCP renewals switch and the required-action funnel.
-export const onRequest = defineMiddleware(async (context, next) => {
+// 🛑 COUNTED FIRST, before anything reads the database (lib/request-places.ts).
+export const onRequest = defineMiddleware((context, next) => inItsPlace(context.request, () => respond(context, next)));
+
+async function respond(context: Context, next: Parameters<Parameters<typeof defineMiddleware>[0]>[1]): Promise<Response> {
   // 🛑 A HOST THAT IS NOT ONE OF OURS IS REFUSED FIRST (lib/allowed-hosts.ts).
   // Through the proxy the Host is always ours; a caller that reaches the app
   // directly writes it, and every address built from it would follow. Only
@@ -430,4 +434,4 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // A page whose address holds a secret link sends only the origin onwards
   // (lib/analytics-address.ts).
   return withSecurityHeaders(await next(), mayBeCounted(context.routePattern, context.url) ? undefined : "strict-origin");
-});
+}
