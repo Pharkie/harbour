@@ -29,6 +29,9 @@ export const GET: APIRoute = async (context) => {
   // rather than repeating the check, means the two addresses cannot give
   // different answers: the same refusal, the same `private` cache header.
   if (meta.membersOnly) return serveDocument(context);
+  // A document is whole in memory until it is read, so how many are open at once is
+  // counted by address: it is only sent from its own.
+  if (!meta.contentType.startsWith("image/")) return context.redirect(`/api/website/document/${params.id}`, 302);
   const bytes = await getObject(meta.storageKey);
   if (!bytes) return new Response("Not found", { status: 404 });
   // Cast: TS 5.7's Uint8Array<ArrayBufferLike> isn't structurally BodyInit, but it is at runtime.

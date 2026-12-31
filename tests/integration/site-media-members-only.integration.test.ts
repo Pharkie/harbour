@@ -187,6 +187,16 @@ describe.skipIf(!hasDb)("members-only folders (integration)", () => {
       expect(res.headers.get("cache-control")).toBe("private, no-store");
     });
 
+    it("a public document asked for as a picture is sent on to its own address", async () => {
+      const folder = await media.ensureFolder(editor, "Policies");
+      const policy = await media.uploadFile(editor, { bytes: pdf("policy"), mime: "application/pdf", filename: "policy.pdf", title: "Policy", folderId: folder.id });
+
+      const res = await open(policy.id, null, "image");
+
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe(`/api/website/document/${policy.id}`);
+    });
+
     it("an ordinary picture is public, cached only briefly as its folder may become members only", async () => {
       const folder = await media.ensureFolder(editor, "Pictures");
       const png = new Uint8Array(readFileSync(new URL("../../public/apple-touch-icon.png", import.meta.url)));
