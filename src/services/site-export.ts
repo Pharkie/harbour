@@ -1,3 +1,5 @@
+import { extname } from "node:path";
+
 import { asc } from "drizzle-orm";
 
 import { db } from "../db/client.js";
@@ -9,6 +11,7 @@ import { parsePageContent, withLiveLinks, type SitePageContent } from "../lib/si
 import { membersOnlyFolderIds } from "./site-media.js";
 import { isPictureType } from "../lib/site-files.js";
 import { FIELD_PAGES, fieldText, isFieldPage } from "../lib/site-fields.js";
+import { toAscii } from "../lib/journal-archive.js";
 import { makeZip, type ZipEntry } from "../lib/zip.js";
 import { longDayKey } from "../lib/format.js";
 import { navLabel } from "../lib/site-nav.js";
@@ -58,6 +61,39 @@ const escape = (s: string): string =>
  */
 const flatName = (slug: string): string => `${slug.replace(/\//g, "__")}.html`;
 
+/** One stable name per exported file, including on case-insensitive filesystems. */
+function exportNames(files: { id: string; filename: string }[]): Map<string, string> {
+  // The ZIP writer requires printable ASCII. Old filenames may also contain
+  // path separators, traversal segments or characters that Windows rejects.
+  const safeName = (filename: string): string => {
+    const name = toAscii(filename).replace(/[<>:"/\\|?*]/g, "-").replace(/\.\./g, "-").trim().replace(/[. ]+$/, "") || "file";
+    return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ? `_${name}` : name;
+  };
+  const nameKey = (name: string): string => name.toLowerCase();
+  const names = files.map((file) => ({ id: file.id, name: safeName(file.filename) }));
+  // Reserve the library's natural names before allocating any suffix, so a
+  // duplicate foo.pdf cannot take an existing foo-2.pdf's name.
+  const reserved = new Set(names.map(({ name }) => nameKey(name)));
+  const nextSuffix = new Map<string, number>();
+  const result = new Map<string, string>();
+  for (const { id, name } of names) {
+    let candidate = name;
+    const key = nameKey(name);
+    let suffix = nextSuffix.get(key) ?? 1;
+    if (suffix > 1) {
+      const ext = extname(name);
+      const stem = name.slice(0, name.length - ext.length);
+      do {
+        candidate = `${stem}-${suffix++}${ext}`;
+      } while (reserved.has(nameKey(candidate)));
+    }
+    nextSuffix.set(key, suffix === 1 ? 2 : suffix);
+    reserved.add(nameKey(candidate));
+    result.set(id, candidate);
+  }
+  return result;
+}
+
 export type SiteExport = { filename: string; bytes: Uint8Array; counts: { pages: number; images: number; files: number } };
 
 export async function exportWebsite(actor: Actor, now: Date = new Date()): Promise<SiteExport> {
@@ -65,7 +101,7 @@ export async function exportWebsite(actor: Actor, now: Date = new Date()): Promi
 
   const [pages, files] = await Promise.all([
     db.select().from(sitePages).orderBy(asc(sitePages.slug)),
-    db.select().from(siteFiles).orderBy(asc(siteFiles.title)),
+    db.select().from(siteFiles).orderBy(asc(siteFiles.title), asc(siteFiles.id)),
   ]);
   // One library in the database, two folders in the zip: somebody opening it
   // wants the pictures apart from the policies, whatever the table looks like.
@@ -104,15 +140,8 @@ export async function exportWebsite(actor: Actor, now: Date = new Date()): Promi
   const contentPages = pages.filter((p) => !isFieldPage(p.slug));
   const fieldPages = pages.filter((p) => isFieldPage(p.slug));
 
-  /**
-   * A filename safe to be a path inside a zip. Names are slugified at upload,
-   * but older rows keep whatever the uploader's computer called the file:
-   * spaces, brackets, and in principle a slash or "..". A zip entry is a path,
-   * and a path from a stored string is how zip-slip works.
-   */
-  const safeName = (name: string): string => name.replace(/[/\\]/g, "-").replace(/\.\./g, "-").trim() || "file";
-  const imageNames = new Map(images.map((i) => [i.id, safeName(i.filename)]));
-  const docNames = new Map(documents.map((d) => [d.id, safeName(d.filename)]));
+  const imageNames = exportNames(images);
+  const docNames = exportNames(documents);
 
   const pageLinks = new Map(pages.map((p) => [p.id, { slug: p.slug }]));
   // What is IN the zip, which is not every row — see the field-page note above.
@@ -138,11 +167,11 @@ export async function exportWebsite(actor: Actor, now: Date = new Date()): Promi
     html = withLiveFigures(html, figureKindsInBody(html).length ? await figures() : {});
     html = html.replace(/src="\/api\/website\/image\/([0-9a-fA-F-]{36})"/g, (whole, id: string) => {
       const name = imageNames.get(id);
-      return name ? `src="../images/${escape(name)}"` : whole;
+      return name ? `src="../images/${escape(encodeURIComponent(name))}"` : whole;
     });
     html = html.replace(/href="\/api\/website\/document\/([0-9a-fA-F-]{36})"/g, (whole, id: string) => {
       const name = docNames.get(id);
-      return name ? `href="../files/${escape(name)}"` : whole;
+      return name ? `href="../files/${escape(encodeURIComponent(name))}"` : whole;
     });
     // Internal links withLiveLinks just resolved to /slug point at pages that
     // are IN the zip — send them to the sibling file instead of the live site.
@@ -214,13 +243,13 @@ ${body}
   const missing: string[] = [];
   for (const img of images) {
     const bytes = await getObject(img.storageKey);
-    if (bytes) entries.push({ path: `images/${safeName(img.filename)}`, data: bytes });
-    else missing.push(`images/${img.filename}`);
+    if (bytes) entries.push({ path: `images/${imageNames.get(img.id)!}`, data: bytes });
+    else missing.push(`images/${imageNames.get(img.id)!}`);
   }
   for (const doc of documents) {
     const bytes = await getObject(doc.storageKey);
-    if (bytes) entries.push({ path: `files/${safeName(doc.filename)}`, data: bytes });
-    else missing.push(`files/${doc.filename}`);
+    if (bytes) entries.push({ path: `files/${docNames.get(doc.id)!}`, data: bytes });
+    else missing.push(`files/${docNames.get(doc.id)!}`);
   }
 
   // 🛑 THE MENU IS IN THE ZIP because it lives in the database, where nothing
@@ -286,7 +315,7 @@ Nothing here needs Harbour: open a page in any browser.
 
 - \`pages/\` — ${pageCount} page${pageCount === 1 ? "" : "s"} as HTML. A page's address is in its
   filename, with \`__\` where the address has a \`/\`, and again at the foot of the page.
-- \`images/\` — ${images.length} image${images.length === 1 ? "" : "s"}, named as the library names them.
+- \`images/\` — ${images.length} image${images.length === 1 ? "" : "s"}, named from the library, with suffixes for collisions.
 - \`files/\` — ${documents.length} published document${documents.length === 1 ? "" : "s"}: policies, member forms, accounts.${withheld ? `\n- Not included: ${withheld} members-only item${withheld === 1 ? "" : "s"}, files or pictures (the ${NEWSLETTER.name} archive among them). They are on the site for signed-in members, and in the nightly backup.` : ""}
 - \`menu.md\` — the site's top menu, in order.${fieldPages.length ? "\n- `fields.md` — the words on the homepage, whose layout is code." : ""}
 
