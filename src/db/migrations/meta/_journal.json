@@ -127,6 +127,27 @@
       "when": 1797988765861,
       "tag": "20261223T011925_agent_link_as_member",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798054896877,
+      "tag": "20261223T194136_mailchimp_former_addresses",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798068478517,
+      "tag": "20261223T232758_mailchimp_former_addresses_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798071124579,
+      "tag": "20261224T001204_mailchimp_former_addresses_theirs",
+      "breakpoints": true
     }
   ]
 }
