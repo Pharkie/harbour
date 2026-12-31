@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import { and, desc, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { members, membershipTiers, memberships, passwordResetTokens } from "../db/schema/index.js";
@@ -42,7 +42,7 @@ const tokenId = (token: string): string => createHash("sha256").update(token).di
  * no password (that comes from the welcome email once the office approves), so
  * consuming it neither creates a credential nor revokes sessions.
  *
- * 🛑 Issuing REPLACES the member's outstanding tokens:
+ * 🛑 Issuing REPLACES the member's outstanding password and `verify` tokens:
  * the only other token a free-year applicant can hold is a reset link they
  * asked for seconds ago, and "apply again" must not keep an unused token warm.
  *
@@ -56,7 +56,7 @@ export async function issueVerifyLink(
   // already has an instant, and the seven days are measured from it.
   now: Date = new Date(),
 ): Promise<{ path: string; emailed: boolean }> {
-  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, args.memberId));
+  await db.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, args.memberId), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify"])));
   // A signed-out applicant's marketing box rides in the token, recorded when the
   // link is confirmed. The stored hash covers it, so it cannot be altered.
   const suffix = args.joinMarketing === undefined ? "" : args.joinMarketing ? ".y" : ".n";
@@ -66,6 +66,7 @@ export async function issueVerifyLink(
     memberId: args.memberId,
     expiresAt: new Date(now.getTime() + TOKEN_TTL_BY_PURPOSE.verify),
     purpose: "verify",
+    sentTo: args.email,
   });
   const path = `/verify-email/${token}`;
   const { result } = await sendSystemEmail("membership-verify-email", args.email, {
@@ -99,13 +100,34 @@ export async function resendVerify(memberId: string, opts: { baseUrl: string; sp
   return path;
 }
 
+/**
+ * After a sign-in address changes: an applicant still to confirm theirs gets a
+ * fresh link at the new one, because the change ends the link sent to the old.
+ * The marketing box the old link carried goes with it, unrecorded. Never throws:
+ * the address has already changed.
+ *
+ * True when they are such an applicant (or it could not be told): that email is
+ * then the only confirmation to send them.
+ */
+export async function resendVerifyAfterAddressChange(memberId: string): Promise<boolean> {
+  try {
+    if ((await readApplication(memberId))?.stage !== "awaiting_verification") return false;
+    await resendVerify(memberId, { baseUrl: baseUrl() });
+  } catch (e: unknown) {
+    console.error("[free-year] no new confirmation link after an address change", e);
+  }
+  return true;
+}
+
 export type VerifyOutcome =
-  | { ok: true; memberId: string; stage: FreeYearStage | null }
+  /** `signIn`: only the free-year application's link signs its opener in. */
+  | { ok: true; memberId: string; stage: FreeYearStage | null; signIn: boolean }
   | { ok: false; reason: "invalid" | "expired" | "used" };
 
 /**
  * Consume a `verify` token: the address is confirmed, and the application moves
- * into the membership secretary's queue.
+ * into the membership secretary's queue. A `confirm-address` token
+ * (services/email-change.ts) confirms the address and does nothing else.
  *
  * 🛑 It does not make anybody a member. The membership stays `pending` and the
  * free year's dates stay unstamped until `approveFreeYear`. The link proves the
@@ -118,7 +140,7 @@ export type VerifyOutcome =
 export async function verifyEmailToken(token: string, now: Date = new Date()): Promise<VerifyOutcome> {
   if (!token) return { ok: false, reason: "invalid" };
   const [row] = await db
-    .select({ id: passwordResetTokens.id, memberId: passwordResetTokens.memberId, purpose: passwordResetTokens.purpose, usedAt: passwordResetTokens.usedAt, expiresAt: passwordResetTokens.expiresAt })
+    .select({ id: passwordResetTokens.id, memberId: passwordResetTokens.memberId, purpose: passwordResetTokens.purpose, usedAt: passwordResetTokens.usedAt, expiresAt: passwordResetTokens.expiresAt, sentTo: passwordResetTokens.sentTo, email: members.email })
     .from(passwordResetTokens)
     .innerJoin(members, eq(members.id, passwordResetTokens.memberId))
     .where(and(eq(passwordResetTokens.id, tokenId(token)), isNull(members.deletedAt)))
@@ -126,7 +148,11 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
   // A reset or welcome token presented here is `invalid` rather than "expired":
   // it is a live token for a different door, and answering anything else would
   // let this page report on the state of one.
-  if (!row || row.purpose !== "verify") return { ok: false, reason: "invalid" };
+  if (!row || (row.purpose !== "verify" && row.purpose !== "confirm-address")) return { ok: false, reason: "invalid" };
+  // Imported lazily: password-reset.ts reaches far, and this module is imported
+  // from inside what it reaches.
+  const { linkStillForAddress } = await import("./password-reset.js");
+  if (!(await linkStillForAddress(row))) return { ok: false, reason: "invalid" };
   if (row.usedAt) return { ok: false, reason: "used" };
   if (row.expiresAt.getTime() < now.getTime()) return { ok: false, reason: "expired" };
 
@@ -139,6 +165,10 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
       .where(and(eq(passwordResetTokens.id, row.id), isNull(passwordResetTokens.usedAt)))
       .returning({ id: passwordResetTokens.id });
     if (won.length === 0) return false;
+    // The office's link leaves the column alone: nothing clears it at a later
+    // change, and it is read as proof of the address on file. The audit row
+    // below is what the mailing list needs.
+    if (row.purpose === "confirm-address") return true;
     // Only if it is not already set: a member who confirms a second address years
     // later has not un-confirmed the first, and the column records WHEN the
     // address was first proved rather than when a link was last clicked.
@@ -158,8 +188,9 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
     action: "member.email_verified",
     subjectId: row.memberId,
     subjectLabel: "email address confirmed by link",
-    detail: { via: "verify-link" },
+    detail: { via: row.purpose === "verify" ? "verify-link" : "address-link" },
   });
+  if (row.purpose === "confirm-address") return { ok: true, memberId: row.memberId, stage: null, signIn: false };
 
   // After the audit row, which is the mailing list's proof of the address.
   const joinMarketing = joinMarketingIn(token);
@@ -170,7 +201,7 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
 
   const application = await readApplication(row.memberId);
   await notifyIfQueued(application);
-  return { ok: true, memberId: row.memberId, stage: application ? application.stage : null };
+  return { ok: true, memberId: row.memberId, stage: application ? application.stage : null, signIn: true };
 }
 
 /**

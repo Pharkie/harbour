@@ -36,6 +36,8 @@ export const passwordResetTokens = pgTable("password_reset_tokens", {
    * `TOKEN_TTL_BY_PURPOSE` in lib/reset-links.ts.
    */
   purpose: text("purpose").notNull().default("reset"),
+  /** Where a link that proves an address was emailed (`linkStillForAddress`). */
+  sentTo: text("sent_to"),
 });
 
 /**

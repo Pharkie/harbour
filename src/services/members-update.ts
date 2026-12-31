@@ -500,7 +500,7 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
     }
     if (changedFields.length > 0) await tx.update(members).set({ ...patch, updatedAt: new Date() }).where(eq(members.id, id));
     // A link sent to the old address must not outlive it.
-    if (emailChanged) await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, id), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome"])));
+    if (emailChanged) await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, id), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify", "confirm-address"])));
     if (ms && membershipChanged.length > 0) await tx.update(memberships).set({ ...mp, updatedAt: new Date() }).where(eq(memberships.id, ms.id));
     const { recordAuditIn } = await import("./audit.js");
     // An email change gets its own verb: "who changed this member's sign-in
@@ -529,8 +529,14 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
   }
   // The old address is told, as when the member changes it themselves.
   if (emailChanged) {
-    const { noticeOldAddress } = await import("./email-change.js");
+    const { noticeOldAddress, sendAddressConfirm } = await import("./email-change.js");
     await noticeOldAddress({ memberId: id, firstName: existing.firstName, oldEmail: previousEmail, newEmail: patch.email as string });
+    // And the new one is asked to confirm it: a free-year applicant by their own
+    // email, never both. Not for a change of case alone. Sent after the save has
+    // answered, so a stalled mail service adds no second wait to it.
+    const { resendVerifyAfterAddressChange } = await import("./free-year.js");
+    const applicant = await resendVerifyAfterAddressChange(id);
+    if (!applicant && previousEmail?.trim().toLowerCase() !== patch.email) void sendAddressConfirm(id);
   }
   // A corrected round moves the renewals the member can still edit with it,
   // and a corrected date or round makes each the kind its year now is.

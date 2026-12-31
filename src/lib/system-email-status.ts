@@ -87,6 +87,7 @@ const SENT_BY: Record<string, SentBy> = {
   "waiting-list-place": "member-or-staff", // a member or staff cancel a place, or an unpaid one lapses
   // Staff do something and the email follows: issue, refund, decide, publish.
   "set-password-link": "staff",
+  "address-confirm": "staff",
   "cpd-certificate": "staff",
   "cpd-certificate-link": "staff",
   "membership-autorenewal-off": "staff",

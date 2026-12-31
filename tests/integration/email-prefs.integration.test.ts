@@ -40,6 +40,20 @@ describe.skipIf(!hasDb)("email preferences (integration)", () => {
     return { a: rows.find((r) => r.email === "a@example.com")!, b: rows.find((r) => r.email === "b@example.com")! };
   }
 
+  it("shows an unproven tick as not a yes, to the person, staff and the preferences page", async () => {
+    const { a } = await seed();
+    await db.update(schema.members).set({ marketingOptInSource: "join:unproven" }).where(eq(schema.members.id, a.id));
+    expect((await prefs.getOwnMarketing({ id: a.id, role: "member" }))?.optIn).toBe(false);
+    expect((await prefs.getMemberMarketing(admin, a.id))?.optIn).toBe(false);
+    expect((await prefs.getMarketingByMember(a.id))?.optIn).toBe(false);
+  });
+
+  it("takes their own tick over an unproven one, dated or not, as the yes", async () => {
+    const { a } = await seed();
+    await db.update(schema.members).set({ marketingOptInSource: "join:unproven", marketingOptInAt: new Date("2026-01-01T00:00:00Z") }).where(eq(schema.members.id, a.id));
+    expect((await prefs.setOwnMarketing({ id: a.id, role: "member" }, true, {}))?.optIn).toBe(true);
+  });
+
   it("defaults to subscribed on every category (no rows)", async () => {
     const { a } = await seed();
     const p = (await prefs.getMemberMarketing(admin, a.id))?.categories;

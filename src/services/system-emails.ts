@@ -531,6 +531,8 @@ export const KEY_REFUSED_EMAILS: Partial<Record<SystemEmailKey, string>> = {
   "set-password-link": "it carries a sign-in link",
   "email-change-confirm": "it carries the link that moves a sign-in to a new address",
   "email-changed": "it is the old address's only alarm that a sign-in moved",
+  "address-confirm": "it carries a link that proves an address",
+  "membership-verify-email": "it carries a link that proves an address and signs in",
 };
 
 export const keyMayEditEmail = (key: string): boolean => !Object.hasOwn(KEY_REFUSED_EMAILS, key);

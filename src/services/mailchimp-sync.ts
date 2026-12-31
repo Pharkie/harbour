@@ -528,7 +528,9 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
     // A run where contacts failed is not a clean run: recording ok regardless
     // would show a fresh green lastSyncAt on a night every upsert failed.
     const errors = [failed > 0 ? `${failed} of ${people.length} contacts failed to sync — they'll be retried on the next run.` : "", unsent].filter(Boolean).join(" ");
-    if (writes.warning) await reportAdditionPause(writes.warning, unsent);
+    // A move held back by the plan limit is a pause too.
+    const paused = writes.warning ?? sweep.movesPaused;
+    if (paused) await reportAdditionPause(paused, unsent);
     else await recordExtensionSync(KEY, errors ? { ok: false, error: errors } : { ok: true });
     return { synced, archived, leftArchived, failed: failed + sweep.failed, skipped: false };
   } catch (e) {
@@ -599,7 +601,7 @@ const tooManyNew = (count: number): string =>
 
 /** `adding`: the new contacts this run has already counted, which moves join
  *  under the same stop. */
-async function archiveRefusals(audienceId: string, confirmed: boolean | undefined, adding = 0, confirmedBulkAdd?: boolean): Promise<{ archived: number; failed: number; refused?: string; movesRefused?: string }> {
+async function archiveRefusals(audienceId: string, confirmed: boolean | undefined, adding = 0, confirmedBulkAdd?: boolean): Promise<{ archived: number; failed: number; refused?: string; movesRefused?: string; movesPaused?: string }> {
   const due = await addressesToArchive();
   // The breaker counts those still in the audience, as the preview does;
   // without a list of it, every one of them.
@@ -622,14 +624,16 @@ async function archiveRefusals(audienceId: string, confirmed: boolean | undefine
   }
   const moves = former.filter((row) => row.move).length;
   const movesRefused = !confirmedBulkAdd && moves && adding + moves > MAX_UNCONFIRMED_NEW_CONTACTS ? tooManyNew(adding + moves) : undefined;
+  let movesPaused: string | undefined;
   for (const row of former) {
     if (row.move && movesRefused) continue;
     const done = await archiveFormer(audienceId, row, new Date());
     if (done === null) continue;
-    if (done) archived += 1;
+    if (typeof done === "object") movesPaused = done.paused;
+    else if (done) archived += 1;
     else failed += 1;
   }
-  return { archived, failed, movesRefused };
+  return { archived, failed, movesRefused, movesPaused };
 }
 
 // ── Former addresses ─────────────────────────────────────────────────────────
@@ -784,8 +788,9 @@ async function claimAdded(audienceId: string, memberId: string, email: string): 
 
 /** Put a never-asked person's subscription at the address on their record now,
  *  before the former one is archived. True once it is there, null when there is
- *  no longer a subscription to move, false to try again. */
-async function moveSubscription(audienceId: string, row: FormerAddress): Promise<boolean | null> {
+ *  no longer a subscription to move, false to try again, and why when the plan
+ *  limit holds it back. */
+async function moveSubscription(audienceId: string, row: FormerAddress): Promise<boolean | null | { paused: string }> {
   return withAdditionLock(async () => {
     // Read again: the run may have waited, and either may have changed. A
     // former address somebody holds again, this person included, stays.
@@ -803,8 +808,9 @@ async function moveSubscription(audienceId: string, row: FormerAddress): Promise
     const account = await accountBillableContacts();
     if (!account.ok || account.billable >= MAILCHIMP_PLAN_LIMIT) {
       // A pause, reported as one, and no failure of the former address.
-      await reportAdditionPause(account.ok ? `The account holds ${account.billable} contacts, at the ${MAILCHIMP_PLAN_LIMIT} contact plan limit.` : "Could not read the account-wide Mailchimp contact count.");
-      return null;
+      const paused = account.ok ? `The account holds ${account.billable} contacts, at the ${MAILCHIMP_PLAN_LIMIT} contact plan limit.` : "Could not read the account-wide Mailchimp contact count.";
+      await reportAdditionPause(paused);
+      return { paused };
     }
     // Queued first, so the recheck below survives a restart.
     await queueArchiveCheck(email);
@@ -940,11 +946,12 @@ async function formerAddressesDue(audienceId: string, memberId?: string, now: Da
   return due;
 }
 
-async function archiveFormer(audienceId: string, row: FormerAddress & { move?: boolean }, now: Date): Promise<boolean | null> {
+async function archiveFormer(audienceId: string, row: FormerAddress & { move?: boolean }, now: Date): Promise<boolean | null | { paused: string }> {
   if (row.move) {
     const moved = await moveSubscription(audienceId, row);
     // Nothing left to move is not a failure: the next night looks again.
     if (moved === null) return null;
+    if (typeof moved === "object") return moved;
     if (!moved) {
       await failedToArchive(row, now);
       return false;
