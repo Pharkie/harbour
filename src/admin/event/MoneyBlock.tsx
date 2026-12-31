@@ -98,6 +98,7 @@ export function MoneyBlock({ money, error, booked, capacity }: { money: EventMon
                   // refunded figure say what became of it. A member's own
                   // cancel has nobody watching when its refund fails.
                   state={paymentStatusLabel(p.status, p.refund)}
+                  note={p.refundReason ?? undefined}
                 />
               ))}
             </FoldGroup>

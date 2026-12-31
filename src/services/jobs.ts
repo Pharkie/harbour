@@ -543,8 +543,9 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
     });
   }
   await boss.createQueue(MAILCHIMP_SYNC_QUEUE);
-  await boss.work(MAILCHIMP_SYNC_QUEUE, async (jobs) => {
-    const { syncMailchimpAudience, importMailchimpCampaigns, nightlyReconcileOptOuts } = await import("./mailchimp-sync.js");
+  await boss.work(MAILCHIMP_SYNC_QUEUE, async (jobs): Promise<SendJobOutput | undefined> => {
+    const { syncMailchimpAudience, syncSummary, importMailchimpCampaigns, nightlyReconcileOptOuts } = await import("./mailchimp-sync.js");
+    let output: SendJobOutput | undefined;
     for (const _ of jobs) {
       // Import FIRST, sync LAST. Both record into the extension's single
       // lastError/lastSyncAt slot, so whichever runs last wins the admin display —
@@ -556,8 +557,12 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
       // Pull consent truth IN before pushing the audience OUT, so the push already
       // reflects overnight unsubscribes rather than re-asserting stale consent.
       await nightlyReconcileOptOuts();
-      await syncMailchimpAudience();
+      const result = await syncMailchimpAudience();
+      if (result.skipped) continue;
+      output = { summary: syncSummary(result) };
+      console.log(`[mailchimp-sync] ${output.summary}`);
     }
+    return output;
   });
   await boss.createQueue(MAILCHIMP_ARCHIVE_QUEUE, { deleteAfterSeconds: 3600 });
   await boss.work<MailchimpArchiveData, void, { includeMetadata: true }>(MAILCHIMP_ARCHIVE_QUEUE, { includeMetadata: true }, async (jobs) => {

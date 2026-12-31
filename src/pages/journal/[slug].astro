@@ -277,17 +277,17 @@ Astro.csp?.insertScriptHash(citeData.hash);
 
         {/* Article body */}
         <article class="mx-auto w-full max-w-[52rem] px-5 py-9 md:px-8 lg:px-11 lg:py-12">
-          <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
+          <div class="@container flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
             {/* Each part kept whole, so on a phone the line breaks between
                 them and never inside the issue's name or the date. */}
             <p class="kicker">
               {article.issue ? (
-                <a href={`/journal/issues/${article.issue.slug}`} class="pm-control whitespace-nowrap no-underline hover:text-primary hover:underline">{issueName(article.issue)}</a>
+                <a href={`/journal/issues/${article.issue.slug}`} class="pm-control whitespace-nowrap no-underline hover:text-primary hover:underline @max-[15em]:whitespace-normal">{issueName(article.issue)}</a>
               ) : (
-                <span class="whitespace-nowrap">{JOURNAL_TITLE}</span>
+                <span class="whitespace-nowrap @max-[15em]:whitespace-normal">{JOURNAL_TITLE}</span>
               )}
-              {article.section && <>{" · "}<span class="whitespace-nowrap">{article.section}</span></>}
-              {publishedLong && <>{" · "}<span class="whitespace-nowrap">{publishedLong}</span></>}
+              {article.section && <>{" · "}<span class="whitespace-nowrap @max-[15em]:whitespace-normal">{article.section}</span></>}
+              {publishedLong && <>{" · "}<span class="whitespace-nowrap @max-[15em]:whitespace-normal">{publishedLong}</span></>}
             </p>
             {/* Open access is the teal tint here too, matching the journal index
                 and Harbour: success green would say "this went well" about a
@@ -351,7 +351,7 @@ Astro.csp?.insertScriptHash(citeData.hash);
             {article.doi && (
               <div>
                 <div class="text-small font-semibold text-foreground">DOI</div>
-                <a href={`https://doi.org/${article.doi}`} class="pm-control mono text-caption text-primary no-underline">
+                <a href={`https://doi.org/${article.doi}`} class="pm-control mono wrap-anywhere text-caption text-primary no-underline">
                   {article.doi}
                 </a>
               </div>

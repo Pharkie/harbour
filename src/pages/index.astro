@@ -88,7 +88,7 @@ Astro.csp?.insertScriptHash(orgLd.hash);
 // CARD's width) leave its contents 76% of the card, so the three Large buttons,
 // each the body's full width, share one width as the design draws them.
 const DOOR = "flex h-[140px] items-center justify-center overflow-hidden md:h-[200px] lg:h-[225px]";
-const BODY = "ground-sand flex flex-1 flex-col px-6 pb-8 pt-6 md:px-[12%]";
+const BODY = "ground-sand flex flex-1 flex-col px-(--panel-px) pb-8 pt-6 md:px-[12%]";
 const HEADING = "text-center font-serif text-[1.625rem] font-semibold leading-[1.2] text-action md:text-[1.75rem]";
 // The cards' Large buttons, full width, 16px either side: in sentence case
 // the longest label (the journal's title) keeps one line at every width.
@@ -133,8 +133,8 @@ const FOOT = "mt-auto flex justify-center pt-8";
       shape beside the words. */}
   <section class="ground-sand max-lg:bg-surface">
     <div class="site-wrap max-lg:pt-4 md:max-lg:pt-8">
-      <div class="ground-sand grid items-center gap-6 px-6 py-10 md:px-[12%] md:py-16 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:gap-16 lg:bg-transparent lg:px-0 lg:py-28">
-        <div class="order-2 lg:order-1">
+      <div class="ground-sand grid items-center gap-6 px-(--panel-px) py-10 md:px-[12%] md:py-16 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:gap-16 lg:bg-transparent lg:px-0 lg:py-28">
+        <div class="order-2 wrap-anywhere lg:order-1">
           <h1 class="font-serif text-[2rem] font-semibold leading-[1.15] text-action md:text-[2.5rem]">
             {headingLines.map((line, i) => (i === 0 ? line : <Fragment><br />{line}</Fragment>))}
           </h1>
