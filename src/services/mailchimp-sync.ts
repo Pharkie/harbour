@@ -762,7 +762,7 @@ async function mayMoveTo(audienceId: string, memberId: string, email: string, st
 }
 
 /** Whether a live record holds this address now. */
-async function held(email: string): Promise<boolean> {
+async function addressOnARecord(email: string): Promise<boolean> {
   const [holder] = await db.select({ id: members.id }).from(members).where(and(isNull(members.deletedAt), sql`lower(trim(${members.email})) = ${email}`)).limit(1);
   return Boolean(holder);
 }
@@ -789,7 +789,7 @@ async function moveSubscription(audienceId: string, row: FormerAddress): Promise
   return withAdditionLock(async () => {
     // Read again: the run may have waited, and either may have changed. A
     // former address somebody holds again, this person included, stays.
-    if (await held(row.email)) return null;
+    if (await addressOnARecord(row.email)) return null;
     const old = await contactStatus(audienceId, row.email);
     if (!old.ok) return false;
     const [person] = await db.select({ email: members.email, first: members.firstName, last: members.lastName, saidNo: saidNoSql(), proved: provedSql(row.memberId) }).from(members).where(eq(members.id, row.memberId));
@@ -952,7 +952,7 @@ async function archiveFormer(audienceId: string, row: FormerAddress & { move?: b
   }
   const before = await contactStatus(audienceId, row.email);
   // Corrected back to, or taken by somebody else, since this run decided.
-  if (await held(row.email)) return null;
+  if (await addressOnARecord(row.email)) return null;
   const res = await archiveMember(audienceId, row.email).catch(() => null);
   // "No such contact" means done only if the audience itself answers: a wrong
   // audience id says the same.
