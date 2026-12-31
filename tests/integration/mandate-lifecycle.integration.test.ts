@@ -589,7 +589,9 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       await nextNight();
       await nextNight();
       expect(retrieved).toEqual(["sub_gone"]);
-      expect((await actions(id, "membership.old_mandate_cancelled"))[0]!.detail).toMatchObject({ status: "canceled" });
+      const lines = await actions(id, "membership.old_mandate_cancelled");
+      expect(lines).toHaveLength(1);
+      expect(lines[0]!.detail).toMatchObject({ status: "canceled" });
     });
 
     it("🛑 never counts a subscription Stripe has not heard of as done", async () => {

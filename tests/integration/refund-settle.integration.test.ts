@@ -139,6 +139,15 @@ describe.skipIf(!hasDb)("a refund settled by hand, and the wider read (integrati
     expect((await actions()).filter((a) => a === "payment.refund_failed")).toHaveLength(1);
   });
 
+  it("the wider read: a new refund beside one of Harbour's that failed is in Activity", async () => {
+    const id = await paid({ status: "refunded", refundAmountPennies: 9000, refundedAt: new Date() });
+    // Harbour's own refund, which failed, and one then made in Stripe.
+    listed = [refund("failed", 9000, "re_1", { harbour_contribution: id }), refund("succeeded", 3000, "re_2")];
+    expect(await sweep()).toMatchObject({ failed: [id], made: [id] });
+    expect(await row(id)).toMatchObject({ refundAmountPennies: 3000 });
+    expect(await actions()).toContain("payment.refunded");
+  });
+
   it("the wider read: one made and cancelled in Stripe, never counted, raises nothing", async () => {
     const id = await paid();
     listed = [refund("canceled")];

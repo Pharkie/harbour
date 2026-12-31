@@ -109,9 +109,21 @@ describe.skipIf(!hasDb)("the record of a refund (integration)", () => {
       await db.execute(sql`drop trigger refund_record_boom on contributions`);
       await db.execute(sql`drop function refund_record_boom()`);
     }
-    expect(await row(id)).toMatchObject({ status: "succeeded", refundAmountPennies: 9000, refundNote: null });
+    // Not "Paid" while the answer is nowhere on the row.
+    expect(await row(id)).toMatchObject({ status: "succeeded", refundAmountPennies: 9000, refundNote: expect.stringMatching(/^Refund unconfirmed/) });
     await webhook(9000);
     expect(await row(id)).toMatchObject(finished);
+  });
+
+  it("a claim reads as unconfirmed while Stripe is asked, and a part made reads as paid again", async () => {
+    const id = await paid();
+    let asking: string | null = null;
+    during = async () => {
+      asking = (await row(id)).refundNote;
+    };
+    await stripe.refundContribution(id, { amountPennies: 3000 });
+    expect(asking).toMatch(/^Refund unconfirmed/);
+    expect(await row(id)).toMatchObject({ status: "succeeded", refundAmountPennies: 3000, refundNote: null });
   });
 
   it("no answer keeps the claim, so it is never sent twice, until the event confirms it", async () => {
