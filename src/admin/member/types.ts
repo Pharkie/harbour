@@ -2,12 +2,13 @@ import type { Dispatch, SetStateAction } from "react";
 
 import type { Capability } from "../../lib/capabilities";
 import type { AdminMemberFull } from "../data";
+import type { RefundState } from "../../lib/refund-state";
 
 /** One row of the member's history ledger, as the history route sends it. */
 export type HistoryRows = { id: string; when: string; date: string; group: string; kind: string; detail: string; href?: string }[];
 
 /** One row of the member's payments, as the payments route sends it. */
-export type PaymentRow = { id: string; when: string; type: string; label: string; amountPennies: number; status: string; stripeRef: string | null; giftAidDeclaredAt: string | null };
+export type PaymentRow = { id: string; when: string; type: string; label: string; amountPennies: number; status: string; refund: RefundState | null; stripeRef: string | null; giftAidDeclaredAt: string | null };
 
 /** The record's setter, handed to every block that re-reads or patches it. */
 export type SetFull = Dispatch<SetStateAction<AdminMemberFull | null>>;

@@ -660,7 +660,8 @@ async function tellOfRowsLeft(actor: Actor, left: RowsLeft): Promise<void> {
 /** What a seat loses, and keeps what makes it a count. */
 const EMPTY_SEAT = { attendeeName: null, attendeeEmail: null, accessNeeds: null, dietaryRequirements: null, zoomRegistrantId: null, zoomJoinUrl: null, cancellationReason: null };
 /** The metadata keys that name a payer (`eraseRecord`). */
-const withoutPayer = sql`${contributions.metadata} - array['donorName', 'donorEmail', 'message', 'wpRefundReason']::text[]`;
+// Nor the reason staff gave for settling a refund by hand, which can name them.
+const withoutPayer = sql`(${contributions.metadata} - array['donorName', 'donorEmail', 'message', 'wpRefundReason']::text[]) #- '{refundSettledByHand,reason}'`;
 
 /**
  * Rows with nobody attached that are theirs: a send to their address, and a

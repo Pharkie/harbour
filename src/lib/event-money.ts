@@ -1,3 +1,5 @@
+import type { RefundState } from "./refund-state.js";
+
 // The shape of one event's money, shared by the service that builds it and the
 // admin island that draws it.
 //
@@ -22,6 +24,8 @@ export type EventPayment = {
    *  refused it, or the payment was one Stripe cannot reverse. The same flag
    *  Reports → Sales counts (`refund_note` on a payment still succeeded). */
   refundOwed: boolean;
+  /** Which of the three, for the row's status (lib/refund-state.ts). */
+  refund: RefundState | null;
   status: string;
   who: string;
   memberId: string | null;

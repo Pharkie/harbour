@@ -12,6 +12,7 @@ import { describeHolder, portHolders, unaskedLine } from "./scripts/lib/port-hol
 import { composeSite } from "./scripts/lib/compose-site.mjs";
 import sitePublic from "./src/integrations/site-public.mjs";
 import { ORG_ADMIN_HOST, ORG_PUBLIC_HOSTS, UMAMI } from "./src/lib/org.ts";
+import { allowedDomains } from "./src/lib/allowed-domains.ts";
 
 // The Society's own files (logo, photos, documents, brand fonts) live in the
 // overlay, site/sea/public/, and are copied into public/site/ here, before dev,
@@ -54,20 +55,23 @@ const realNodeModules = (() => {
 // well as from the environment: this config is loaded before anything guarantees
 // .env has been read into process.env, and a port that silently falls back to
 // 4321 would attach to another session's server.
-const devPort = (() => {
+const setting = (/** @type {string} */ name) => {
   // globalThis.process, not bare `process`: eslint gives node globals to
   // **/*.{ts,tsx} only (eslint.config.js), and this file is .mjs.
-  const fromEnv = Number(globalThis.process?.env?.DEV_PORT);
-  if (Number.isInteger(fromEnv) && fromEnv > 0) return fromEnv;
+  const fromEnv = globalThis.process?.env?.[name];
+  if (fromEnv) return fromEnv;
   try {
     const line = readFileSync(join(projectRoot, ".env"), "utf8")
       .split("\n")
-      .find((l) => /^\s*DEV_PORT\s*=/.test(l));
-    const fromFile = Number(line?.split("=")[1]?.trim());
-    return Number.isInteger(fromFile) && fromFile > 0 ? fromFile : undefined;
+      .find((l) => new RegExp(`^\\s*${name}\\s*=`).test(l));
+    return line?.slice(line.indexOf("=") + 1).trim().replace(/^(["'])(.*)\1$/, "$2") || undefined;
   } catch {
     return undefined;
   }
+};
+const devPort = (() => {
+  const port = Number(setting("DEV_PORT"));
+  return Number.isInteger(port) && port > 0 ? port : undefined;
 })();
 
 // 🛑 THE DEV SERVER TAKES ITS PORT OR NONE (`strictPort`, below). Vite's
@@ -143,7 +147,8 @@ export default defineConfig({
     // Every host the site configuration names (lib/org.ts): the admin's and the
     // public site's, the bare domain included from cut-over
     // (deploy/harbour-public.caddy.staged).
-    allowedDomains: [ORG_ADMIN_HOST, ...ORG_PUBLIC_HOSTS].map((hostname) => ({ hostname, protocol: "https" })),
+    // A locally built server also names loopback (src/lib/allowed-domains.ts).
+    allowedDomains: allowedDomains([ORG_ADMIN_HOST, ...ORG_PUBLIC_HOSTS], setting("PUBLIC_BASE_URL")),
     // The built-in origin check 403s any form-like POST (incl. text/plain) whose
     // Origin doesn't match — which also blocks the SES→SNS webhook (server-to-
     // server, no Origin). We enforce the same CSRF check in src/middleware.ts

@@ -5,6 +5,7 @@ import { forKey } from "../lib/api-key-grants.js";
 import { contributions, eventRecordingTickets, eventTickets, events, members } from "../db/schema/index.js";
 import type { EventMoney, EventPayment } from "../lib/event-money.js";
 import { UUID_RE } from "../lib/ids.js";
+import { refundStateOf } from "../lib/refund-state.js";
 import { type Actor } from "./authz.js";
 import { assertEventAccess } from "./event-access.js";
 import { bookedByTypeFor } from "./events.js";
@@ -175,6 +176,7 @@ export async function getEventMoney(actor: Actor, eventId: string): Promise<Even
       amountPennies: r.amountPennies,
       refundedPennies: r.refundAmountPennies ?? (r.refundedAt ? r.amountPennies : null),
       refundOwed: r.refundNote != null && r.status === "succeeded",
+      refund: refundStateOf(r.refundNote, r.status),
       status: r.status,
       who: name(r, r.attendeeName),
       memberId: r.memberId,
@@ -186,6 +188,7 @@ export async function getEventMoney(actor: Actor, eventId: string): Promise<Even
       amountPennies: r.amountPennies,
       refundedPennies: r.refundAmountPennies ?? (r.refundedAt ? r.amountPennies : null),
       refundOwed: r.refundNote != null && r.status === "succeeded",
+      refund: refundStateOf(r.refundNote, r.status),
       status: r.status,
       who: name(r),
       memberId: r.memberId,
@@ -197,6 +200,7 @@ export async function getEventMoney(actor: Actor, eventId: string): Promise<Even
       amountPennies: r.amountPennies,
       refundedPennies: r.refundAmountPennies ?? (r.refundedAt ? r.amountPennies : null),
       refundOwed: r.refundNote != null && r.status === "succeeded",
+      refund: refundStateOf(r.refundNote, r.status),
       status: r.status,
       who: name(r, r.payerName),
       memberId: r.memberId,
@@ -208,6 +212,7 @@ export async function getEventMoney(actor: Actor, eventId: string): Promise<Even
       amountPennies: r.amountPennies,
       refundedPennies: r.refundAmountPennies ?? (r.refundedAt ? r.amountPennies : null),
       refundOwed: r.refundNote != null && r.status === "succeeded",
+      refund: refundStateOf(r.refundNote, r.status),
       status: r.status,
       who: name(r),
       memberId: r.memberId,

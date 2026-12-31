@@ -3,8 +3,10 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { KV } from "./Shell";
 import type { AdminContributionDetail, Me } from "./data";
-import { opensRecord, roleCan } from "../lib/capabilities";
+import { can, opensRecord, roleCan } from "../lib/capabilities";
 import { fullDate, fullDayKey, pounds } from "../lib/format";
+import { PAYMENT_STATUS_TONE, paymentStatusLabel, SETTLED_OUTCOME_LABEL } from "../lib/refund-state";
+import { RefundSettle } from "./RefundSettle";
 
 // One payment's record. Reads :id from the URL. Links to the member where the
 // payment came from one (a different view of the same person).
@@ -18,13 +20,14 @@ export function PaymentDetail({ me }: { me: Me }) {
   const navigate = useNavigate();
   const [payment, setPayment] = useState<AdminContributionDetail | null | "missing">(null);
   const [error, setError] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
 
   useEffect(() => {
     fetch(`/api/donations/${id}`)
       .then((r) => (r.status === 404 ? null : r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((d: { contribution: AdminContributionDetail } | null) => setPayment(d ? d.contribution : "missing"))
       .catch((e: unknown) => setError(e instanceof Error ? e.message : "Failed to load payment"));
-  }, [id]);
+  }, [id, version]);
 
   if (error) return <div className="p-10 text-ui text-danger">Couldn’t load payment: {error}</div>;
   if (payment === null) return <div className="p-10 text-ui text-foreground-subtle">Loading…</div>;
@@ -44,7 +47,7 @@ export function PaymentDetail({ me }: { me: Me }) {
   // A role without the whole money list arrived from one person's list, so
   // that is the way back (PaymentsList).
   const back = roleCan(me.roles, "donations", "read") || !d.memberId ? "/donations" : `/donations?member=${d.memberId}`;
-  const statusCls = d.status === "Succeeded" ? "tag-good" : d.status === "Refunded" ? "" : d.status === "Failed" ? "tag-bad" : "tag-warn";
+  const status = paymentStatusLabel(d.status, d.refund);
 
   return (
     <div className="flex-1">
@@ -61,7 +64,7 @@ export function PaymentDetail({ me }: { me: Me }) {
       <section className="flex flex-col items-start gap-4 border-b border-border px-7 py-7 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="mb-1.5 flex flex-wrap gap-2">
-            <span className={`tag ${statusCls}`}>{d.status}</span>
+            <span className={`tag ${PAYMENT_STATUS_TONE[status] ?? ""}`}>{status}</span>
             {d.giftAid && <span className="tag tag-primary">Gift Aid</span>}
           </div>
           <h1 className="font-mono text-ui-page leading-none tabular-nums">{d.amount}</h1>
@@ -106,11 +109,35 @@ export function PaymentDetail({ me }: { me: Me }) {
         <KV k="Amount" v={d.amount} />
         {/* Shown only where money actually went back. A "Refunded —" row against
             every settled payment states an absence nobody asked about, and the
-            status tag above already says when one was refunded. */}
+            status tag above already says when one was refunded in full. */}
         {d.refundedPennies != null && <KV k="Refunded" v={pounds(d.refundedPennies)} />}
-        <KV k="Status" v={d.status} />
+        {d.refund && d.refundOutstandingPennies != null && <KV k={status} v={d.refundWhy ? `${pounds(d.refundOutstandingPennies)}. ${d.refundWhy}` : pounds(d.refundOutstandingPennies)} />}
+        {!d.refund && d.settled && (
+          <>
+            <KV k="Refund settled" v={`${fullDate(new Date(d.settled.at))} · ${d.settled.by}`} />
+            <KV k="The money" v={`${SETTLED_OUTCOME_LABEL[d.settled.outcome]} · ${pounds(d.settled.pennies)}`} />
+            {d.settled.reason && <KV k="Reason" v={d.settled.reason} />}
+          </>
+        )}
+        {d.refundExcessPennies != null && <KV k="Also refunded in Stripe" v={pounds(d.refundExcessPennies)} />}
         {isGift && !d.declaration && <KV k="Gift Aid" v={d.giftAid ? "Declared" : "Not declared"} />}
         <KV k="Payment ref" v={d.stripePaymentIntentId ?? "—"} mono />
+        {!d.refund && d.settled && can(me.roles, "money", "edit") && (
+          <div className="mt-4">
+            <RefundSettle paymentId={d.id} pennies={d.settled.pennies} current={d.settled} actorName={me.name} onDone={() => setVersion((v) => v + 1)} />
+          </div>
+        )}
+        {d.refund && can(me.roles, "money", "edit") && (
+          <div className="mt-4">
+            <RefundSettle
+              paymentId={d.id}
+              pennies={d.refundOutstandingPennies ?? 0}
+              editable={d.refundAmountEditable}
+              actorName={me.name}
+              onDone={() => setVersion((v) => v + 1)}
+            />
+          </div>
+        )}
         {/* The declaration as the donor made it, member or guest alike: what a
             claim is filed from. Read only by a role that reads money. */}
         {isGift && d.declaration && (

@@ -142,6 +142,15 @@ describe.skipIf(!hasDb)("MCP report tools (integration)", () => {
       expect(await peopleCounted(made.key.id)).toContain(AISHA);
     });
 
+    it("leaves out what an entry keeps only for an undo", async () => {
+      await db.insert(schema.auditLog).values({ actorId: boss2.id, actorLabel: "Staff superadmin", action: "journal.article_changed", subjectLabel: "An article", detail: { what: "reference fields", stamp: "2026-12-30T10:00:00.000Z", before: [{ position: 0, rawText: "KEPT FOR UNDO" }] } });
+      const out = await call((await keyFor(boss)).secret, "activity_log", {});
+      expect(out.isError, out.text).toBe(false);
+      expect(out.text).toContain("reference fields");
+      expect(out.text).not.toContain("KEPT FOR UNDO");
+      expect(out.text).not.toContain("2026-12-30T10:00:00.000Z");
+    });
+
     it("refuses any key but a superadmin's, and a superadmin's without Name and email or Record history", async () => {
       const notBoss = await call((await keyFor(sec)).secret, "activity_log", {});
       expect(notBoss.isError).toBe(true);

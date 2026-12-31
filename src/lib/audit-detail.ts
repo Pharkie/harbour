@@ -55,6 +55,14 @@ export type AuditNames = Record<string, string>;
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
+/** What an undo reads back from an entry's detail: not words for a person, so no reader of the log is given it. */
+const UNDO_KEYS: ReadonlySet<string> = new Set(["before", "stamp"]);
+
+/** An entry's detail without what only an undo reads. */
+export function readableDetail(detail: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
+  return detail ? Object.fromEntries(Object.entries(detail).filter(([k]) => !UNDO_KEYS.has(k))) : null;
+}
+
 /** One detail value as words: a key's grants as its reach line, a timestamp or
  *  a calendar day as a date, a yes/no as yes or no. */
 function valueWords(v: unknown): string {
@@ -114,6 +122,7 @@ export function auditDetailLine(
   if (!detail) return null;
   const parts = Object.entries(detail)
     .filter(([, v]) => v !== null && v !== undefined && v !== "")
+    .filter(([k]) => !UNDO_KEYS.has(k))
     .filter(([k, v]) => k !== "viaKey" && !(k === "key" && actorLabel.endsWith(` via key ${String(v)}`)))
     .map(([k, v]) => {
       const id = AUDIT_ID_FIELDS[k];

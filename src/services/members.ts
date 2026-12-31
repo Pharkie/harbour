@@ -4,6 +4,7 @@ import { deriveStatus, type MemberStatus } from "../lib/member-status.js";
 import { nameOf } from "../lib/member-name.js";
 import { UUID_RE } from "../lib/ids.js";
 import { contributionLabel } from "../lib/contributions.js";
+import { refundStateOf } from "../lib/refund-state.js";
 import { contributions, giftAidDeclarations, memberNotes, members } from "../db/schema/index.js";
 import { assertCan, assertSection, assertSuperadmin, ServiceError, type Actor } from "./authz.js";
 import { assertNotLastSuperadmin } from "./staff-logins.js";
@@ -156,6 +157,7 @@ export async function paymentsByMemberForAdmin(actor: Actor, memberId: string): 
       type: contributions.type,
       amountPennies: contributions.amountPennies,
       status: contributions.status,
+      refundNote: contributions.refundNote,
       stripePaymentIntentId: contributions.stripePaymentIntentId,
       createdAt: contributions.createdAt,
       giftAidDeclaredAt: giftAidDeclarations.declaredAt,
@@ -172,6 +174,7 @@ export async function paymentsByMemberForAdmin(actor: Actor, memberId: string): 
     label: r.recording ? "Recording" : contributionLabel(r.type),
     amountPennies: r.amountPennies,
     status: r.status,
+    refund: refundStateOf(r.refundNote, r.status),
     stripeRef: r.stripePaymentIntentId,
     giftAidDeclaredAt: r.giftAidDeclaredAt ? fmtDate(r.giftAidDeclaredAt) : null,
   }));
