@@ -500,7 +500,7 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
     }
     if (changedFields.length > 0) await tx.update(members).set({ ...patch, updatedAt: new Date() }).where(eq(members.id, id));
     // A link sent to the old address must not outlive it.
-    if (emailChanged) await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, id), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome"])));
+    if (emailChanged) await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, id), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify"])));
     if (ms && membershipChanged.length > 0) await tx.update(memberships).set({ ...mp, updatedAt: new Date() }).where(eq(memberships.id, ms.id));
     const { recordAuditIn } = await import("./audit.js");
     // An email change gets its own verb: "who changed this member's sign-in
@@ -531,6 +531,8 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
   if (emailChanged) {
     const { noticeOldAddress } = await import("./email-change.js");
     await noticeOldAddress({ memberId: id, firstName: existing.firstName, oldEmail: previousEmail, newEmail: patch.email as string });
+    const { resendVerifyAfterAddressChange } = await import("./free-year.js");
+    await resendVerifyAfterAddressChange(id);
   }
   // A corrected round moves the renewals the member can still edit with it,
   // and a corrected date or round makes each the kind its year now is.

@@ -99,6 +99,20 @@ export async function resendVerify(memberId: string, opts: { baseUrl: string; sp
   return path;
 }
 
+/**
+ * After a sign-in address changes: an applicant still to confirm theirs gets a
+ * fresh link at the new one, because the change ends the link sent to the old.
+ * The marketing box the old link carried goes with it, unrecorded. Never throws:
+ * the address has already changed.
+ */
+export async function resendVerifyAfterAddressChange(memberId: string): Promise<void> {
+  try {
+    if ((await readApplication(memberId))?.stage === "awaiting_verification") await resendVerify(memberId, { baseUrl: baseUrl() });
+  } catch (e: unknown) {
+    console.error("[free-year] no new confirmation link after an address change", e);
+  }
+}
+
 export type VerifyOutcome =
   | { ok: true; memberId: string; stage: FreeYearStage | null }
   | { ok: false; reason: "invalid" | "expired" | "used" };
