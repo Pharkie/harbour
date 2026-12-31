@@ -245,8 +245,11 @@ test("§2.6 ticks leaving fewer than 5 rows offer Search within the next step, a
   expect(await lineText(page)).not.toBe("");
 });
 
-/** The rows on screen, each its folded text (name, registers, languages and the rest). */
-const rowTexts = (page: Page) => rows(page).evaluateAll((els) => els.map((el) => el.getAttribute("data-search") ?? ""));
+/** The therapists on screen, each their profile's folded text (languages and the rest). */
+const rowTexts = async (page: Page) => {
+  const hrefs = await rows(page).evaluateAll((els) => els.map((el) => el.getAttribute("href")!));
+  return Promise.all(hrefs.map(async (href) => (/<main[\s\S]*<\/main>/.exec(await (await page.request.get(href)).text())?.[0] ?? "").toLowerCase()));
+};
 
 /** 4.3: every unticked language the rail offers is held by someone on screen, its number no bigger than the list. */
 async function languagesHeldOnScreen(page: Page): Promise<void> {

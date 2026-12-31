@@ -2,7 +2,7 @@
 import DirectoryExplore from "../DirectoryExplore.tsx";
 import SiteLayout from "../../layouts/SiteLayout.astro";
 import Avatar from "./Avatar.astro";
-import { avatarColors } from "../../lib/avatar.js";
+import type { PageData, PagePins } from "../../lib/directory-page-results.js";
 import { facetDirectory, loadDirectoryPopulation, textOf, type DirectorySort } from "../../services/directory.js";
 import { readSearch, type SearchReading } from "../../services/directory-reading.js";
 import { isStaff } from "../../services/authz.js";
@@ -239,37 +239,23 @@ const locationSearch = kind === "point" || kind === "place" || kind === "area";
 //
 // 🛑 NO MEMBER IDS IN THE PAGE. A row and its pins are tied by `rowKey`, the
 // slug (or the row's place on this page when there is none); the photo URL is
-// the one place an id still appears. The initials' colours are worked out here
-// from the id, so the page carries the colour and not the key.
+// the one place an id still appears.
+//
+// 🛑 EACH THERAPIST'S DETAILS ARE SENT ONCE, in their row. This says only where
+// their pins go and how far they are; the map reads the rest from the row
+// (lib/directory-page-results.ts).
 const rowKey = (e: { slug: string }, i: number) => e.slug || `row-${i}`;
-const exploreMembers = entries
-  .map((e, i) => ({ e, key: rowKey(e, i) }))
-  .filter(({ e }) => e.lat != null && e.lng != null)
-  .map(({ e, key }) => ({
-    id: key,
-    colors: avatarColors(e.id),
-    slug: e.slug,
-    name: e.name,
-    first: e.first,
-    last: e.last,
-    registers: registersShort(e.registeredWith),
-    town: e.town,
-    lat: e.lat as number,
-    lng: e.lng as number,
-    distanceMiles: e.distanceMiles ?? null,
-    // The map's phone sheet draws the list's own rows (ds/patterns.html,
-    // "Directory cards"): the portrait and the fee, as here.
-    photoUrl: e.hasPhoto ? `/api/members/${e.id}/photo` : undefined,
-    fee: cardFee({ fee: e.feePerSession }) || undefined,
-    // Every address they publish, so a therapist with a home listing and two
-    // practices is three pins on the map rather than one. `lat`/`lng` above stay
-    // the primary (or matched) point, which is what a search ranks by.
-    places: (e.places ?? []).map((p) => ({ lat: p.lat, lng: p.lng, label: p.label })),
-  }));
+const pins = entries.flatMap((e, i): PagePins[] => {
+  if (e.lat == null || e.lng == null) return [];
+  // Every address they publish, so a therapist with a home listing and two
+  // practices is three pins on the map rather than one.
+  const places = e.places?.length ? e.places.map((p) => ({ lat: p.lat, lng: p.lng, label: p.label })) : [{ lat: e.lat, lng: e.lng, label: null }];
+  return [{ id: rowKey(e, i), distanceMiles: e.distanceMiles ?? undefined, places }];
+});
 
-// The island's props for these results, for a tick that swaps them in place.
-// `<` escaped so nothing in a name can close the script element.
-const mapData = JSON.stringify({ members: exploreMembers, center, fitBox: areaBox, origin }).replace(/</g, "\\u003c");
+// The map's pins for these results, read by the island and by a tick that swaps
+// them in place. `<` escaped so nothing in a name can close the script element.
+const mapData = JSON.stringify({ members: pins, center, fitBox: areaBox, origin } satisfies PageData).replace(/</g, "\\u003c");
 
 const pageCount = Math.max(1, Math.ceil(total / PER_PAGE));
 // 🛑 THE SEARCH IS NOT A FILTER. A typed postcode sets BOTH `q` and `near`, so
@@ -724,20 +710,19 @@ const railGroups = groups
                 href={`/find-a-therapist/${p.slug}`}
                 data-row
                 data-member-id={rowKey(p, i)}
-                data-search={[p.name, p.town, p.country, bodyWordsOf(p.registeredWith), bodyWordsOf(p.memberOf), p.tradingName, p.languages, p.areasOfExperience.join(" "), p.alsoTrainedIn.join(" "), p.specialistTrainings.join(" ")].filter(Boolean).join(" ").toLowerCase()}
                 class="list-row group flex items-start gap-3 px-1 py-3 no-underline transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
               >
                 <Avatar first={p.first} last={p.last} seed={p.id} size={32} photoUrl={p.hasPhoto ? `/api/members/${p.id}/photo` : undefined} />
                 <span class="min-w-0 flex-1">
-                  <span class="block truncate font-serif text-body font-semibold leading-snug text-foreground group-hover:text-primary">
+                  <span data-name class="block truncate font-serif text-body font-semibold leading-snug text-foreground group-hover:text-primary">
                     {p.name}
                   </span>
                   {/* A row's details in the body's type (ds/patterns.html,
                       "A list is a contents list"). */}
-                  <span class="mt-0.5 block truncate text-caption text-foreground-muted">
+                  <span data-detail class="mt-0.5 block truncate text-caption text-foreground-muted">
                     {[registersShort(p.registeredWith), p.distanceMiles != null ? `${p.distanceMiles} mi` : ""].filter(Boolean).join(" · ")}
                   </span>
-                  <span class="mt-0.5 block truncate text-caption text-foreground-muted">{p.town}</span>
+                  <span data-town class="mt-0.5 block truncate text-caption text-foreground-muted">{p.town}</span>
                   {/* THE FEE (design notice §78) — the thing a client cannot
                       find out without writing to ask.
 
@@ -755,7 +740,7 @@ const railGroups = groups
                       `cardFee` owns that rule; do not re-derive it here. */}
                   {(() => {
                     const fee = cardFee({ fee: p.feePerSession });
-                    return fee ? <span class="mt-0.5 block text-caption text-foreground-muted">{fee}</span> : null;
+                    return fee ? <span data-fee class="mt-0.5 block text-caption text-foreground-muted">{fee}</span> : null;
                   })()}
                 </span>
               </a>
@@ -872,10 +857,6 @@ const railGroups = groups
         <div class="-mx-5 md:-mx-8 lg:mx-0">
           <DirectoryExplore
             client:only="react"
-            members={exploreMembers}
-            center={center}
-            origin={origin}
-            fitBox={areaBox}
             heightClass="lg:h-[calc(100dvh-14rem)] lg:min-h-[420px]"
             searchArea
             externalList
@@ -905,6 +886,7 @@ const railGroups = groups
 
 <script>
   import { DIRECTORY_EVENTS, emitDirectory, onDirectory } from "../../lib/directory-bridge.js";
+  import { readPageResults } from "../../lib/directory-page-results.js";
   import { clearSearchQuery } from "../../lib/directory-search.js";
 
   // 🛑 ONE SHUFFLE PER VISIT (spec 3): the visit's seed goes into the address
@@ -1086,8 +1068,8 @@ const railGroups = groups
     if (push) history.pushState({ directory: true }, "", url);
     showCloseIfUnchanged();
     syncClearSearch();
-    const data = document.getElementById("dir-map-data")?.textContent;
-    if (data) emitDirectory(DIRECTORY_EVENTS.results, JSON.parse(data));
+    const results = readPageResults();
+    if (results) emitDirectory(DIRECTORY_EVENTS.results, results);
     rowsChanged();
   };
 
