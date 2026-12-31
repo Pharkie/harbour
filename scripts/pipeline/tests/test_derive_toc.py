@@ -4,12 +4,12 @@ IMPORTANT: These tests encode what the CORRECT behaviour should be, determined
 by human judgement — NOT by observing what the code currently does. If a test
 fails, the CODE is wrong, not the test. Fix the implementation, not the test.
 
-🛑 THE FIXTURES ARE REAL. Every contents-page string below is the actual text
-PyMuPDF extracts from a published issue, tab leaders and trailing spaces
-included, and every expected value is what the published toc.json says. That is
-deliberate: a parser tested against text invented by whoever wrote the parser
-proves only that it is self-consistent. Where a test needs the corpus itself
-(gitignored, see the README) it skips rather than passing vacuously.
+🛑 THE CONTENTS-PAGE STRINGS KEEP THE SHAPE PyMuPDF extracts from a published
+issue, tab leaders and trailing spaces included; the titles and names in them are
+invented. A parser tested against a layout invented by whoever wrote the parser
+proves only that it is self-consistent, so change words, never the shape. Where a
+test needs the corpus itself (gitignored, see the README) it skips rather than
+passing vacuously.
 
 Run: pytest scripts/pipeline/tests/test_derive_toc.py -v
 """
@@ -40,37 +40,37 @@ ISSUE_37_2_PDF = os.path.join(CORPUS, "input", "37.2.pdf")
 ISSUE_37_2_TOC = os.path.join(CORPUS, "output", "37.2", "toc.json")
 AUTHORS = os.path.join(CORPUS, "authors.json")
 
-# Verbatim from the CONTENTS page of Vol 37 No 2 (July 2026), as PyMuPDF
-# extracts it. The tab at the end of a title's first line is the leader to the
+# The layout of the CONTENTS page of Vol 37 No 2 (July 2026), as PyMuPDF
+# extracts it, with invented titles. The tab at the end of a title's first line is the leader to the
 # page number and is what makes the layout parseable -- do not tidy it away.
 CONTENTS_37_2 = (
     "CONTENTS\n"
     "Editorial\t\n"
     "236\n"
-    "Psychophobia: How does it come into our practice and how might we reduce\t\n"
+    "Lighthouse Lore: How does it reach into our boatyard and how might we limit\t\n"
     "241\n"
-    "its impact?\n"
+    "its sway?\n"
     "Clara Wexley & Hanna Vance\n"
-    "The Time of Exercise and the Ethics of Acceleration: A temporal-philosophical\t\n"
+    "The Hour of Rowing and the Manners of Departure: A tidal-historical\t\n"
     "249\n"
-    "reconstruction of exercise addiction discourse\n"
+    "retelling of regatta fever stories\n"
     "Min Jae Seo \n"
-    "Eschatology and Existential Psychotherapy: An inquiry into the Überwelt\t\n"
+    "Sandbanks and Seasonal Navigation: A voyage into the Überfahrt\t\n"
     "259\n"
     "Ilona C. Rékasi\n"
     "Book Reviews\t\n"
     "421\n"
 )
 
-# Verbatim from Vol 30 No 1 (January 2019). Two things here that the newer
+# The layout of Vol 30 No 1 (January 2019), with invented titles. Two things here that the newer
 # issues do not have: a title continuation that begins with a capital ("And
 # Adults"), and a byline that is a phrase rather than a name.
 CONTENTS_30_1_FRAGMENT = (
-    "Moving On Creatively: Creative Existential Therapy For Children, Adolescents\t\n"
+    "Rowing Out Cheerfully: Cheerful Coastal Rowing For Pilots, Apprentices\t\n"
     "45\n"
-    "And Adults\n"
+    "And Wardens\n"
     "Verena J. Galt\n"
-    "Médard Boß. A Memoir (1973)\t\n"
+    "Aurèle Groß. A Logbook (1973)\t\n"
     "169\n"
     "Translated by Niles Garth\n"
 )
@@ -98,8 +98,8 @@ class TestPageNumberLines:
         assert is_page_number("  236  ")
 
     def test_a_title_containing_a_year_is_not(self):
-        # "Médard Boß. A Memoir (1973)" must not be mistaken for a page number.
-        assert not is_page_number("Médard Boß. A Memoir (1973)")
+        # "Aurèle Groß. A Logbook (1973)" must not be mistaken for a page number.
+        assert not is_page_number("Aurèle Groß. A Logbook (1973)")
         assert not is_page_number("241 pages")
 
 
@@ -116,16 +116,16 @@ class TestByline:
         assert looks_like_byline("Translated by Niles Garth", {})
 
     def test_a_title_continuation_is_not_a_byline(self):
-        assert not looks_like_byline("its impact?", {})
-        assert not looks_like_byline("reconstruction of exercise addiction discourse", {})
+        assert not looks_like_byline("its sway?", {})
+        assert not looks_like_byline("retelling of regatta fever stories", {})
         # 🛑 Begins with a person's name and is still a title, which is the case
         # that breaks a naive "starts with a capitalised word" rule (37.2).
         assert not looks_like_byline(
-            "Marcus Ashby: Theoretical understandings and clinical implications", {}
+            "Marcus Ashby: Practical observations and boatyard consequences", {}
         )
 
     def test_a_known_name_is_a_byline_however_it_is_shaped(self):
-        assert looks_like_byline("de Beauvoir", {"de Beauvoir": "de Beauvoir"})
+        assert looks_like_byline("de Varenne", {"de Varenne": "de Varenne"})
 
 
 class TestNormaliseByline:
@@ -143,15 +143,14 @@ class TestNormaliseByline:
     def test_the_printed_spelling_is_kept_even_when_the_registry_disagrees(self):
         """🛑 It used to rewrite to the registry's canonical, and that was unsafe.
 
-        authors.json records "Del Lowenthal" as canonical with the CORRECT
-        "Del Loewenthal" as a variant, while the published corpus uses
-        Loewenthal six times and Lowenthal never — so canonicalising misspelled
-        a named living academic, silently. Normalising names is
+        A registry can record the misspelling "Del Marable" as canonical, with
+        the CORRECT "Del Marrable" as a variant, so canonicalising would misspell
+        a named person, silently. Normalising names is
         split4_normalize_authors.py's job, later in the chain. This replaced a
         test asserting the opposite.
         """
-        registry = {"Del Loewenthal": "Del Lowenthal", "Del Lowenthal": "Del Lowenthal"}
-        assert normalise_byline("Del Loewenthal", registry) == "Del Loewenthal"
+        registry = {"Del Marrable": "Del Marable", "Del Marable": "Del Marable"}
+        assert normalise_byline("Del Marrable", registry) == "Del Marrable"
 
     def test_a_disagreement_is_reported_so_a_person_can_judge(self):
         registry = {"Dida Mitchell": "Diana Mitchell", "Diana Mitchell": "Diana Mitchell"}
@@ -172,15 +171,15 @@ class TestNormaliseByline:
         # title, losing four authors.
         from derive_toc import parse_contents
         text = (
-            "Process and Outcome Research in Existential Psychotherapy\t\n"
+            "Soundings and Depth Records in Estuary Pilotage\t\n"
             "78\n"
-            "Sofia Alegria, Ines Carvalho, Daniel Sousa, Edgar Agrela Correia, Joao Fonseca, \n"
-            "Branca Sa Pires, Sandra Fernandes\n"
+            "Sofia Alameda, Ines Carrasco, Daniel Soares, Edgar Aguiar Cordeiro, Joao Ferreiro, \n"
+            "Branca Sa Pinto, Sandra Figueiredo\n"
         )
         entries, _ = parse_contents(text, {})
-        assert entries[0]["title"] == "Process and Outcome Research in Existential Psychotherapy"
-        assert entries[0]["authors"].startswith("Sofia Alegria, ")
-        assert entries[0]["authors"].endswith("Sandra Fernandes")
+        assert entries[0]["title"] == "Soundings and Depth Records in Estuary Pilotage"
+        assert entries[0]["authors"].startswith("Sofia Alameda, ")
+        assert entries[0]["authors"].endswith("Sandra Figueiredo")
 
 
 class TestParseContents:
@@ -192,7 +191,7 @@ class TestParseContents:
         # The page number interrupts the title: line 1, then 241, then the rest.
         entries, _ = parse_contents(CONTENTS_37_2, {})
         assert entries[1]["title"] == (
-            "Psychophobia: How does it come into our practice and how might we reduce its impact?"
+            "Lighthouse Lore: How does it reach into our boatyard and how might we limit its sway?"
         )
 
     def test_the_byline_is_taken_and_not_folded_into_the_title(self):
@@ -207,7 +206,7 @@ class TestParseContents:
 
     def test_a_capitalised_continuation_is_not_stolen_as_a_byline(self):
         entries, _ = parse_contents(CONTENTS_30_1_FRAGMENT, {})
-        assert entries[0]["title"].endswith("Children, Adolescents And Adults")
+        assert entries[0]["title"].endswith("Pilots, Apprentices And Wardens")
         assert entries[0]["authors"] == "Verena J. Galt"
 
     def test_a_translation_credit_is_the_byline(self):

@@ -5,17 +5,17 @@ monthly resolution report:
 
 1. **A malformed DOI stored against a reference.** Greedy extraction swallowed a
    closing bracket, the next reference's prefix, or an OCR look-alike, and the
-   bad value was written to JATS and deposited. Live examples: four Proust
-   references carrying ``10.15697/10.5072/fk20p1509b`` (two DOIs run together),
-   and ``10.2466/17.04.PR0.113×17z0`` (U+00D7 for "x").
+   bad value was written to JATS and deposited. Examples (invented values):
+   ``10.5555/10.5072/fk20p1509b`` (two DOIs run together) and
+   ``10.5555/17.04.XR0.113×17z0`` (U+00D7 for "x").
 
 2. **A well-formed DOI link whose markup runs into the following text.** The
    ``href`` is correct, so no check on the DOI *value* can see it, but there is
    no whitespace between ``</a>`` and the next word — so anything reading the
    page as text (a crawler, a copy/paste, a PDF converter) requests the DOI with
-   that word stuck on the end. This is what put ``<prefix>/C8ECRH72LINKS`` and
-   ``<prefix>/CJF3PR23<prefix>`` into the failed-resolution report, and it was
-   live in 37.2 as ``<prefix>/nnfvfq11Kočiūnas,``.
+   that word stuck on the end. This is what puts ``<prefix>/ZZ8TEST1LINKS``,
+   ``<prefix>/ZZ8TEST2<prefix>`` or ``<prefix>/zz8test7Vočiūnas,`` into the
+   failed-resolution report.
 
 Both checks run over an issue once pipe5 has written the galleys, before it is
 imported into Harbour — see ``main()``:
@@ -148,9 +148,9 @@ def runon_doi_links(html):
 def bad_doi_links(html):
     """Find doi.org links whose DOI is unusable, whatever the markup around it.
 
-    Distinct from runon_doi_links(): here the href itself is wrong. Live example
-    in 35.2, where a reference carries a plain web address behind the DOI
-    resolver — ``https://doi.org/https://www.journal-psychoanalysis.eu/...``.
+    Distinct from runon_doi_links(): here the href itself is wrong, as when a
+    reference carries a plain web address behind the DOI resolver,
+    ``https://doi.org/https://www.example.org/...``.
     """
     problems = []
     for match in _ANCHOR_RE.finditer(html):
