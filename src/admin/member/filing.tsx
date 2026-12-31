@@ -40,7 +40,7 @@ export function filingItems(memberId: string, open: { archive: () => void; logEr
     {
       key: "erase",
       label: "Erase this person…",
-      note: "One record. Payments and Gift Aid stay, anonymised",
+      note: "One record. Payments and Gift Aid declarations are kept",
       danger: true,
       onSelect: open.erase,
     },

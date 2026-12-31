@@ -118,7 +118,7 @@ describe.skipIf(!hasDb)("erasing a member (integration)", () => {
     const [position] = await db.insert(schema.committeePositions).values({ title: "Chair" }).returning({ id: schema.committeePositions.id });
     await db.insert(schema.committeeAppointments).values({ positionId: position!.id, memberId });
     const inv = await svc.eraseInventory(actor, memberId);
-    expect(inv?.kept.find((k) => k.label === "1 committee appointment")?.reason).toBe("The Society’s record of who held office");
+    expect(inv?.kept.find((k) => k.label === "1 committee appointment")?.reason).toBe("The post and its dates are kept, without their name");
   });
 
   it("ends a two-sentence reason with a full stop", async () => {

@@ -90,7 +90,7 @@ export const MEMBER_LINKS: Record<string, MemberLink> = {
   "member_affiliations.member_id": own("affiliations", ["institution_id", "kind"]),
   "committee_appointments.member_id": own("committeeAppointments", "move", {
     label: ["committee appointment", "committee appointments"],
-    reason: "The Society’s record of who held office",
+    reason: "The post and its dates are kept, without their name",
   }),
   // The annual renewal: CPD, supervision and the officer's decisions hang off it.
   "accreditation_submissions.member_id": own("accreditationRenewals", ["year"]),
