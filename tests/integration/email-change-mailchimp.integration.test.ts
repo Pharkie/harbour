@@ -523,6 +523,18 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     expect(settings!.lastError).toContain("plan limit");
   });
 
+  it("leaves no clean run behind a move held at the plan limit", async () => {
+    contacts.delete(NEW);
+    elsewhere = 1500;
+    // Nobody else to add: the move is the only thing held back.
+    await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, admin.id));
+    await neverAsk();
+    await moved();
+    await night();
+    const [settings] = await db.select().from(schema.extensionSettings);
+    expect(settings!.lastError).toContain("plan limit");
+  });
+
   it("leaves an address nobody has proved out of the export", async () => {
     await db.delete(schema.auditLog);
     await change();
