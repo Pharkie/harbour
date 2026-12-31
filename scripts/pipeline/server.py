@@ -78,6 +78,10 @@ MAX_BODY_BYTES = 4 * 1024 * 1024
 # which is the worst shape of bug this service could have.
 _run_lock = threading.Lock()
 _running: dict[str, str] = {}
+# Held while a stage's result is written and the run lock freed, and while a
+# request looks at that lock, so a result is never readable before the next
+# request can start.
+_handover = threading.Lock()
 
 
 def _now() -> str:
@@ -214,7 +218,7 @@ def prepare_build(build_id: str) -> Path:
     return root
 
 
-def run_stage(build_id: str, stage: str) -> None:
+def run_stage(build_id: str, stage: str, finished) -> None:
     """Run one stage to completion, recording everything it said."""
     status = read_status(build_id)
     status.setdefault("stages", {})
@@ -273,7 +277,9 @@ def run_stage(build_id: str, stage: str) -> None:
     issue = issue_dir_for(build_id)
     if issue:
         status["volume"] = issue.name
-    write_status(build_id, status)
+    with _handover:
+        write_status(build_id, status)
+        finished()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -358,7 +364,9 @@ class Handler(BaseHTTPRequestHandler):
             # different files in the same stage. Refused rather than queued: the
             # office can press Save again in a moment, and a silent wait would
             # look like the button had not worked.
-            if _running:
+            with _handover:
+                busy = bool(_running)
+            if busy:
                 return self._send(409, {"error": "a stage is running — wait for it to finish, then save again"})
             issue = issue_dir_for(parts[1])
             if not issue:
@@ -406,19 +414,17 @@ class Handler(BaseHTTPRequestHandler):
             build_id, stage = parts[1], parts[3]
             if stage not in STAGE_ORDER:
                 return self._send(404, {"error": f"no such stage: {stage}"})
-            if not _run_lock.acquire(blocking=False):
+            with _handover:
+                acquired = _run_lock.acquire(blocking=False)
+            if not acquired:
                 return self._send(409, {"error": "another build is running", "running": dict(_running)})
 
-            # 🛑 THE LOCK IS RELEASED ON EVERY PATH OUT OF HERE, and this shape is
-            # the fix for a bug that wedged the service permanently. The first
-            # version released it in the worker thread and in an `except`, but
-            # RETURNED 409 for "derive has not run yet" while still holding it —
-            # so one out-of-order click made every later request answer
-            # `409 {"error": "another build is running", "running": {}}` for the
-            # life of the process. The empty `running` map was the tell: nothing
-            # was running, the lock was simply lost. Recovery was restarting the
-            # container, which is a developer with a terminal — the exact
-            # dependency this whole feature exists to remove.
+            # 🛑 THE LOCK IS RELEASED ON EVERY PATH OUT OF HERE, AND BEFORE THE
+            # ANSWER IS SENT. A path that returns still holding it leaves every
+            # later request answering "another build is running" for the life
+            # of the process, and recovery is restarting the container. One
+            # that answers first and releases after lets the client's next
+            # request arrive while the lock is still held.
             #
             # `handed_off` is what keeps the release single: once the thread is
             # started it owns the lock, and this frame must not touch it.
@@ -426,25 +432,34 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 prepare_build(build_id)
                 if stage != "derive" and not issue_dir_for(build_id):
-                    return self._send(409, {"error": "derive has not produced an issue directory yet"})
-                _running[build_id] = stage
+                    answer = 409, {"error": "derive has not produced an issue directory yet"}
+                else:
+                    _running[build_id] = stage
+                    held = True
 
-                def worker():
-                    try:
-                        run_stage(build_id, stage)
-                    finally:
-                        _running.pop(build_id, None)
-                        _run_lock.release()
+                    def free():
+                        nonlocal held
+                        if held:
+                            held = False
+                            _running.pop(build_id, None)
+                            _run_lock.release()
 
-                threading.Thread(target=worker, daemon=True).start()
-                handed_off = True
-                return self._send(202, {"accepted": True, "buildId": build_id, "stage": stage})
+                    def worker():
+                        try:
+                            run_stage(build_id, stage, free)
+                        finally:
+                            free()
+
+                    threading.Thread(target=worker, daemon=True).start()
+                    handed_off = True
+                    answer = 202, {"accepted": True, "buildId": build_id, "stage": stage}
             except Exception as e:  # noqa: BLE001
-                return self._send(500, {"error": f"{type(e).__name__}: {e}"})
+                answer = 500, {"error": f"{type(e).__name__}: {e}"}
             finally:
                 if not handed_off:
                     _running.pop(build_id, None)
                     _run_lock.release()
+            return self._send(*answer)
         return self._send(404, {"error": "no such route"})
 
 
