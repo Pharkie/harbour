@@ -218,30 +218,105 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     expect(archives()).toEqual([]);
   });
 
-  it("notes once that it has left both addresses of somebody never asked, until they answer", async () => {
+  const neverAsk = (id = memberId) => db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, id));
+  const person = async () => (await db.select().from(schema.members).where(eq(schema.members.id, memberId)))[0]!;
+
+  it.each(["staff edit", "confirmation link"])("moves the subscription of somebody never asked after a %s, recording no consent", async (how) => {
     contacts.delete(NEW);
-    await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, memberId));
+    await neverAsk();
+    const before = await person();
+    if (how === "staff edit") await change();
+    else {
+      const confirm = await confirmLink();
+      await night();
+      expect([contacts.get(OLD), contacts.has(NEW)]).toEqual(["subscribed", false]);
+      await confirm();
+    }
+    expect([contacts.get(NEW), contacts.get(OLD)]).toEqual(["subscribed", "archived"]);
+    expect(kept.get(NEW)?.merge).toEqual({ FNAME: "Jane", LNAME: "Hollis" });
+    expect(await notes()).toEqual([]);
+    const after = await person();
+    expect([after.marketingOptIn, after.marketingOptInAt, after.newsletterOptInAt, after.marketingOptInSource]).toEqual([before.marketingOptIn, before.marketingOptInAt, before.newsletterOptInAt, before.marketingOptInSource]);
+  });
+
+  it("only retires the old address where the new one is already on the list", async () => {
+    await neverAsk();
+    await change();
+    expect(calls.filter((c) => c.startsWith("PUT "))).toEqual([]);
+    expect([contacts.get(OLD), await notes()]).toEqual(["archived", []]);
+  });
+
+  it.each(["unsubscribed", "cleaned", "pending", "archived", "on the do-not-email list"])("leaves both alone, with a note, where the new address is %s", async (state) => {
+    await neverAsk();
+    if (state === "on the do-not-email list") {
+      contacts.delete(NEW);
+      await db.insert(schema.emailSuppressions).values({ email: NEW, reason: "bounce" });
+    } else contacts.set(NEW, state);
     await change();
     await night();
     await night(1);
+    expect([contacts.get(OLD), contacts.get(NEW)]).toEqual(["subscribed", state === "on the do-not-email list" ? undefined : state]);
     expect(await notes()).toMatchObject([{ body: expect.stringContaining(`${OLD} is still on the Mailchimp list`) }]);
-    expect(archives()).toEqual([]);
-    await db.update(schema.members).set({ unsubscribedAt: new Date() }).where(eq(schema.members.id, memberId));
-    await night(2);
-    expect(archives()).toContain(`DELETE ${OLD}`);
+  });
+
+  it.each(["unsubscribed", "cleaned", "archived", "missing"])("adds nobody when the old address is %s", async (state) => {
+    contacts.delete(NEW);
+    if (state === "missing") contacts.delete(OLD);
+    else contacts.set(OLD, state);
+    await neverAsk();
+    await change();
+    await night();
+    expect([contacts.has(NEW), await notes()]).toEqual([false, []]);
+  });
+
+  it("does not move a subscription whose address has complained", async () => {
+    contacts.delete(NEW);
+    await neverAsk();
+    await db.insert(schema.emailSuppressions).values({ email: OLD, reason: "complaint" });
+    await change();
+    expect([contacts.get(OLD), contacts.has(NEW)]).toEqual(["archived", false]);
+  });
+
+  it("moves it back when a wrong address is corrected", async () => {
+    contacts.delete(NEW);
+    await neverAsk();
+    await change(TYPO);
+    await change(OLD);
+    expect([contacts.get(OLD), contacts.get(TYPO)]).toEqual(["subscribed", "archived"]);
     expect(await notes()).toEqual([]);
   });
 
-  it.each(["never proved", "never asked"])("takes the note away once the office has acted, for an address %s", async (why) => {
+  it("tries again until Mailchimp takes the new address, and only then retires the old", async () => {
     contacts.delete(NEW);
-    if (why === "never proved") await db.delete(schema.auditLog);
-    else await db.update(schema.members).set({ marketingOptIn: false }).where(eq(schema.members.id, memberId));
+    await neverAsk();
+    down = ["PUT"];
     await change();
     await night();
-    expect(await notes()).toHaveLength(1);
-    contacts.set(OLD, "archived");
+    expect([archives(), await notes()]).toEqual([[], []]);
+    down = [];
     await night(1);
-    expect(await notes()).toEqual([]);
+    expect([contacts.get(NEW), contacts.get(OLD)]).toEqual(["subscribed", "archived"]);
+  });
+
+  it("leaves a contact Mailchimp will not take back, and notes it", async () => {
+    contacts.delete(NEW);
+    await neverAsk();
+    await change(TYPO);
+    compliance = true;
+    await change(OLD);
+    await night();
+    await night(1);
+    expect([contacts.get(OLD), contacts.get(TYPO)]).toEqual(["archived", "subscribed"]);
+    expect(await notes()).toMatchObject([{ body: expect.stringContaining(TYPO) }]);
+    expect(calls.filter((c) => c === `PUT ${OLD}`)).toHaveLength(1);
+  });
+
+  it("adds nobody past the plan limit", async () => {
+    contacts.delete(NEW);
+    for (let i = 0; i < 1499; i++) contacts.set(`other${i}@example.org`, "subscribed");
+    await neverAsk();
+    await change();
+    expect([contacts.has(NEW), contacts.get(OLD)]).toEqual([false, "subscribed"]);
   });
 
   it("leaves an address nobody has proved out of the export", async () => {
@@ -648,11 +723,22 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     expect(settings!.lastError).toContain("would archive 51");
   });
 
+  it("moves nobody on a night that stops at 50", async () => {
+    contacts.delete(NEW);
+    await neverAsk();
+    for (let i = 0; i < 51; i++) {
+      contacts.set(`gone${i}@example.org`, "subscribed");
+      await db.insert(schema.mailchimpFormerAddresses).values({ memberId, audienceId: "office", email: `gone${i}@example.org`, theirs: true });
+    }
+    await night();
+    expect([contacts.has(NEW), archives()]).toEqual([false, []]);
+  });
+
   // A record on the list, merged into one that has said yes, no, or nothing.
   it.each([
     ["said yes", { marketingOptIn: true }, 1],
     ["said no", { marketingOptIn: false, unsubscribedAt: new Date() }, 1],
-    ["never been asked", { marketingOptIn: false }, 0],
+    ["never been asked", { marketingOptIn: false }, 1],
   ])("merging into a record that has %s", async (_name, kept, archivedNow) => {
     if (!("marketingOptInAt" in kept) && archivedNow === 0) contacts.delete(NEW);
     const keep = await add(kept);
@@ -660,16 +746,15 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     expect(archives()).toHaveLength(archivedNow);
   });
 
-  it.each(["no", "yes"])("after a merge into a record never asked, their later %s retires the old address", async (answer) => {
+  it.each([
+    ["a record never asked takes the subscription", {}, ["archived", "subscribed"]],
+    ["one that said no does not", { unsubscribedAt: new Date() }, ["archived", undefined]],
+  ])("in a merge, %s", async (_name, said, listed) => {
     contacts.delete(NEW);
-    const keep = await add({ marketingOptIn: false });
+    await neverAsk();
+    const keep = await add({ marketingOptIn: false, ...said });
     await merge(keep.id, memberId);
-    await night();
-    expect(archives()).toEqual([]);
-    const said = answer === "yes" ? { marketingOptIn: true } : { marketingOptIn: false, unsubscribedAt: new Date() };
-    await db.update(schema.members).set(said).where(eq(schema.members.id, keep.id));
-    await night();
-    expect(archives()).toContain(`DELETE ${OLD}`);
+    expect([contacts.get(OLD), contacts.get(NEW)]).toEqual(listed);
   });
 
   it("moves addresses still waiting with a merged record, and tries them for the record kept", async () => {
