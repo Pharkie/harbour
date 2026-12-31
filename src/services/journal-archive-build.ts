@@ -162,6 +162,18 @@ export async function latestArchiveBuild(actor: Actor, now: Date = new Date()): 
 export async function runArchiveBuild(buildId: string, now: Date = new Date()): Promise<ArchiveBuild> {
   const [row] = await db.select().from(journalArchiveBuilds).where(eq(journalArchiveBuilds.id, buildId)).limit(1);
   if (!row) throw new ServiceError("not_found", "No such archive build.");
+  // Builds run one at a time, so one already "building" lost its process part way
+  // (a restart, or killed for memory). It fails where the admin can see it: left
+  // as it is, it would block every new build until it expired.
+  if (row.status === "building") {
+    await rm(buildPath(buildId), { force: true }).catch(() => {});
+    const [failed] = await db
+      .update(journalArchiveBuilds)
+      .set({ status: "failed", error: "Harbour restarted before this was finished. Build it again." })
+      .where(eq(journalArchiveBuilds.id, buildId))
+      .returning();
+    return toBuild(failed!, now);
+  }
   if (row.status !== "queued") return toBuild(row, now);
 
   await db.update(journalArchiveBuilds).set({ status: "building" }).where(eq(journalArchiveBuilds.id, buildId));

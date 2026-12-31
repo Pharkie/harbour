@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { JOURNAL_ISSN_ONLINE, JOURNAL_TITLE, ORG_CONTACT_EMAIL, ORG_DOMAIN, ORG_NAME } from "../lib/org.js";
@@ -50,6 +50,7 @@ export const slugFromOaiId = (id: string): string | null => {
 // ── Data ────────────────────────────────────────────────────────────────────
 
 const ARTICLE_COLS = {
+  id: journalArticles.id,
   slug: journalArticles.slug,
   title: journalArticles.title,
   abstract: journalArticles.abstract,
@@ -59,20 +60,24 @@ const ARTICLE_COLS = {
   number: journalIssues.number,
 };
 
-async function withAuthors(rows: { slug: string; title: string; abstract: string | null; doi: string | null; publishedAt: Date | null; volume: number | null; number: number | null }[]): Promise<OaiArticle[]> {
-  return Promise.all(
-    rows.map(async (r) => {
-      const authors = await db
-        .select({ name: bylineName })
-        .from(articleAuthors)
-        .innerJoin(journalAuthors, eq(journalAuthors.id, articleAuthors.authorId))
-        .innerJoin(journalArticles, eq(journalArticles.id, articleAuthors.articleId))
-        .where(eq(journalArticles.slug, r.slug))
-        .orderBy(asc(articleAuthors.position));
-      const datestamp = r.publishedAt ?? new Date(0);
-      return { slug: r.slug, title: r.title, abstract: r.abstract, doi: r.doi, datestamp, year: r.publishedAt?.getUTCFullYear() ?? null, authors: authors.map((a) => a.name), volume: r.volume, number: r.number };
-    }),
-  );
+type ArticleRow = { id: string; slug: string; title: string; abstract: string | null; doi: string | null; publishedAt: Date | null; volume: number | null; number: number | null };
+
+/** Every row's authors in one query: a full list is the whole journal. */
+async function withAuthors(rows: ArticleRow[]): Promise<OaiArticle[]> {
+  if (!rows.length) return [];
+  const authors = new Map<string, string[]>(rows.map((r) => [r.id, []]));
+  const credits = await db
+    .select({ articleId: articleAuthors.articleId, name: bylineName })
+    .from(articleAuthors)
+    .innerJoin(journalAuthors, eq(journalAuthors.id, articleAuthors.authorId))
+    .innerJoin(journalArticles, eq(journalArticles.id, articleAuthors.articleId))
+    .where(inArray(articleAuthors.articleId, [...authors.keys()]))
+    .orderBy(asc(articleAuthors.position));
+  for (const c of credits) authors.get(c.articleId)!.push(c.name);
+  return rows.map((r) => {
+    const datestamp = r.publishedAt ?? new Date(0);
+    return { slug: r.slug, title: r.title, abstract: r.abstract, doi: r.doi, datestamp, year: r.publishedAt?.getUTCFullYear() ?? null, authors: authors.get(r.id)!, volume: r.volume, number: r.number };
+  });
 }
 
 /** Published articles, optionally within a [from, until] datestamp window. */
