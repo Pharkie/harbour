@@ -84,15 +84,19 @@ export type McMemberInput = {
  * applies when the contact is created and never touches an existing one, so
  * Mailchimp's own opt-outs survive every sync. Harbour-side opt-outs are handled by
  * archiving (see `archiveMember`), not by pushing a status.
+ *
+ * `status` is what Mailchimp says the contact is now, and `ok` alone does not
+ * mean they are on the list: both calls answer 200 for an archived contact and
+ * leave it archived. Only "subscribed" is on the list.
  */
-export async function upsertMember(audienceId: string, m: McMemberInput, updateOnly = false): Promise<McOk> {
+export async function upsertMember(audienceId: string, m: McMemberInput, updateOnly = false): Promise<McOk & { status?: string }> {
   if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
   const merge_fields: Record<string, string> = {
     ...(m.firstName ? { FNAME: m.firstName.slice(0, 100) } : {}),
     ...(m.lastName ? { LNAME: m.lastName.slice(0, 100) } : {}),
     ...(m.merge ?? {}),
   };
-  const res = await api(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(m.email)}`, {
+  const res = await api<{ status?: string }>(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(m.email)}`, {
     method: updateOnly ? "PATCH" : "PUT",
     body: JSON.stringify({
       email_address: m.email.trim().toLowerCase(),
@@ -101,7 +105,25 @@ export async function upsertMember(audienceId: string, m: McMemberInput, updateO
     }),
   });
   if (!res.ok) return { ok: false, reason: res.status === 404 ? "not_found" : "error", detail: res.detail };
-  return { ok: true };
+  return { ok: true, status: res.data.status };
+}
+
+/**
+ * Bring an archived contact back, keeping its tags and merge fields. The one
+ * call that sends `status`, so it overrides whatever the contact was: who may
+ * ask for it is `mayReviveArchivedContact` (services/mailchimp-sync.ts).
+ */
+export async function reviveMember(audienceId: string, email: string): Promise<McOk & { status?: string }> {
+  if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
+  const res = await api<{ status?: string }>(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}`, {
+    method: "PUT",
+    body: JSON.stringify({ email_address: email.trim().toLowerCase(), status: "subscribed" }),
+  });
+  // A contact Mailchimp will not take back (compliance state above all) stays
+  // archived: trying again changes nothing. A bad key or a rate limit is a failure.
+  if (!res.ok && res.status >= 400 && res.status < 500 && ![401, 403, 408, 429].includes(res.status)) return { ok: true, status: "archived" };
+  if (!res.ok) return { ok: false, reason: "error", detail: res.detail };
+  return { ok: true, status: res.data.status };
 }
 
 /**
@@ -142,11 +164,12 @@ export async function archiveMember(audienceId: string, email: string): Promise<
   return { ok: false, reason: "error", detail: res.detail };
 }
 
-/** A contact's status in the audience, or null when it holds no such contact. */
-export async function contactStatus(audienceId: string, email: string): Promise<McResult<{ status: string | null }>> {
+/** A contact's status in the audience, or null when it holds no such contact,
+ *  and when Mailchimp says it last changed. */
+export async function contactStatus(audienceId: string, email: string): Promise<McResult<{ status: string | null; lastChanged?: string }>> {
   if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
-  const res = await api<{ status?: string }>(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}?fields=status`);
-  if (res.ok) return { ok: true, status: res.data.status ?? "unknown" };
+  const res = await api<{ status?: string; last_changed?: string }>(`/lists/${encodeURIComponent(audienceId)}/members/${subscriberHash(email)}?fields=status,last_changed`);
+  if (res.ok) return { ok: true, status: res.data.status ?? "unknown", lastChanged: res.data.last_changed };
   return res.status === 404 ? { ok: true, status: null } : { ok: false, reason: "error", detail: res.detail };
 }
 
@@ -218,15 +241,15 @@ export async function campaignRecipients(campaignId: string): Promise<McResult<{
  * `fields` keeps the payload to just the addresses; on a 1,400-contact audience the
  * full member objects would be megabytes.
  */
-export async function listAudienceEmails(audienceId: string): Promise<McResult<{ contacts: { email: string; status: string }[]; total: number }>> {
+export async function listAudienceEmails(audienceId: string, only?: "archived"): Promise<McResult<{ contacts: { email: string; status: string; lastChanged?: string }[]; total: number }>> {
   if (!(await isMailchimpConfigured())) return { ok: false, reason: "not_configured" };
-  const contacts: { email: string; status: string }[] = [];
+  const contacts: { email: string; status: string; lastChanged?: string }[] = [];
   let total = 0;
   const pageSize = 1000;
   for (let offset = 0; offset < 50_000; offset += pageSize) {
-    type M = { email_address?: string; status?: string };
+    type M = { email_address?: string; status?: string; last_changed?: string };
     const res = await api<{ members?: M[]; total_items?: number }>(
-      `/lists/${encodeURIComponent(audienceId)}/members?fields=members.email_address,members.status,total_items&count=${pageSize}&offset=${offset}`,
+      `/lists/${encodeURIComponent(audienceId)}/members?fields=members.email_address,members.status,members.last_changed,total_items&count=${pageSize}&offset=${offset}${only ? `&status=${only}` : ""}`,
     );
     if (!res.ok) return { ok: false, reason: res.status === 404 ? "not_found" : "error", detail: res.detail };
     if (!Array.isArray(res.data?.members) || !validCount(res.data.total_items) || (offset > 0 && res.data.total_items !== total)) {
@@ -234,7 +257,7 @@ export async function listAudienceEmails(audienceId: string): Promise<McResult<{
     }
     total = res.data.total_items;
     const page = res.data.members
-      .map((m) => ({ email: typeof m?.email_address === "string" ? m.email_address.trim().toLowerCase() : "", status: m?.status ?? "unknown" }))
+      .map((m) => ({ email: typeof m?.email_address === "string" ? m.email_address.trim().toLowerCase() : "", status: m?.status ?? "unknown", lastChanged: m?.last_changed }))
       .filter((c) => c.email);
     contacts.push(...page);
     if (page.length < pageSize) break;

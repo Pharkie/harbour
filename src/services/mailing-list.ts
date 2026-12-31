@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { members } from "../db/schema/index.js";
@@ -70,7 +70,8 @@ export async function subscribeToMailingList(input: SignupInput): Promise<Subscr
   // asking to get it again.
   // Nor is a tick from a join never paid for: this form proves it.
   const [existing] = await db.select({ onNewsletter: newsletterSql(), source: members.marketingOptInSource }).from(members).where(eq(members.email, email)).limit(1);
-  if (existing?.onNewsletter && existing.source !== SOURCE_UNPROVEN_JOIN) return { ok: true };
+  // Nor is somebody left archived in Mailchimp: confirming is what brings them back.
+  if (existing?.onNewsletter && existing.source !== SOURCE_UNPROVEN_JOIN && !(await (await import("./mailchimp-sync.js")).isLeftArchived(email))) return { ok: true };
   if (!(await consume(`subscribe-to:${email}`, 3, 24 * 60 * 60))) return { ok: true };
 
   const token = sealSignup({ email, firstName: first, lastName: last, source: input.source });
@@ -116,14 +117,18 @@ export async function confirmMailingListSignup(token: string, now: Date = new Da
     .limit(1);
 
   if (existing) {
-    if (existing.onNewsletter && existing.source !== SOURCE_UNPROVEN_JOIN) return { ok: true };
+    if (existing.onNewsletter && existing.source !== SOURCE_UNPROVEN_JOIN) {
+      // Their consent stands as recorded; only the fresh yes is dated.
+      if (await (await import("./mailchimp-sync.js")).isLeftArchived(email)) await db.update(members).set({ newsletterOptInAt: now }).where(eq(members.id, existing.id));
+      return { ok: true };
+    }
     // Fill a missing name, never replace one we hold. The record may be a member
     // called Samantha who typed "Sam" into a newsletter box; the newsletter box is
     // not the place that gets to rename her.
     const nameFix = !existing.first.trim() && !existing.last.trim() ? { firstName: first, lastName: last } : {};
     await db
       .update(members)
-      .set({ ...nameFix, marketingOptIn: true, unsubscribedAt: null, marketingOptInAt: now, marketingOptInSource: source, updatedAt: now })
+      .set({ ...nameFix, marketingOptIn: true, unsubscribedAt: null, marketingOptInAt: now, marketingOptInSource: source, newsletterOptInAt: now, updatedAt: now })
       .where(eq(members.id, existing.id));
     await restoreNewsletter(existing.id);
     return { ok: true };
@@ -138,6 +143,8 @@ export async function confirmMailingListSignup(token: string, now: Date = new Da
       marketingOptIn: true,
       marketingOptInAt: now,
       marketingOptInSource: source,
+      // The database's clock, as `created_at` reads it.
+      newsletterOptInAt: sql`now()`,
       // 🛑 A CONTACT, NOT A MEMBER. The column defaults to `member`; a contact
       // is somebody with no membership ever (migration 0115), and joining later
       // files them as a member.

@@ -514,6 +514,7 @@ export async function memberRecord(memberId: string) {
       marketingOptIn: person.marketingOptIn,
       marketingOptInAt: iso(person.marketingOptInAt),
       marketingOptInSource: person.marketingOptInSource,
+      newsletterOptInAt: iso(person.newsletterOptInAt),
       unsubscribedAt: iso(person.unsubscribedAt),
       // When they proved this address was theirs, by opening the link a free-year
       // application sends. The member's own fact, and evidence: it is what
