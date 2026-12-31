@@ -757,6 +757,16 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     expect([contacts.get(OLD), contacts.get(NEW)]).toEqual(listed);
   });
 
+  it("in a merge, a carried yes retires the old address once the kept one is added", async () => {
+    contacts.delete(NEW);
+    await db.update(schema.members).set({ marketingOptInAt: yesterday(), marketingOptInSource: "account:email-preferences" }).where(eq(schema.members.id, memberId));
+    const keep = await add({ marketingOptIn: false });
+    await merge(keep.id, memberId);
+    expect([contacts.get(OLD), contacts.get(NEW)]).toEqual(["subscribed", undefined]);
+    await night();
+    expect([contacts.get(OLD), contacts.get(NEW)]).toEqual(["archived", "subscribed"]);
+  });
+
   it("moves addresses still waiting with a merged record, and tries them for the record kept", async () => {
     down = ["DELETE"];
     await change();
