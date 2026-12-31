@@ -218,6 +218,25 @@ Use **`status_if_new`**, which applies only when the contact is created and neve
 touches an existing one. Harbour's own opt-outs are handled by *removing* people
 from the sync set (and archiving them), not by pushing a status.
 
+An archived contact is not brought back by `status_if_new`: the PUT answers 200
+with status `archived`, and the default member listing leaves archived contacts
+out. So only an answer of `subscribed` counts as on the list; the nightly job's
+summary line counts the rest of the consenting as "left archived".
+`mayReviveArchivedContact` (`services/mailchimp-sync.ts`) brings one back only
+for somebody who may be sent the newsletter now, and either:
+
+- Harbour archived that address itself while it was subscribed, and staff have
+  not opted them in since; or
+- their own yes (`members.newsletter_opt_in_at`: they turned the newsletter on,
+  or confirmed the public form) is later than the contact's `last_changed` and
+  than Harbour's own last archive of it, and the address is proved theirs or was
+  on their record when they said it. A form saved with its boxes as drawn is no
+  yes.
+
+Never while a spam complaint stands; after one, only the second way. Otherwise, and where Mailchimp refuses to take the
+contact back, it stays archived and the office gets one note on the person's
+record. An archived contact is never written to.
+
 ## One audience, saved views as tags
 
 The office picks an audience in Mailchimp's own UI by tag. Settled — don't
@@ -269,6 +288,20 @@ office.
   Opt-outs the nightly import brings in are archived by that same run, so they
   count, and so are the monthly auto-archive's; somebody's own opt-out, or staff
   archiving one person, goes through at once and does not.
+
+A confirmed change of sign-in email, an edit by staff and a merge also archive
+the old address, but only on evidence that the contact was this person's: a link
+emailed to it was used (not one staff copied), or Harbour itself put it on the
+list for them. It waits until the person's current address is on the list,
+unless their record says no. Harbour leaves it alone without that evidence, and
+for somebody never asked, whose new address it does not add; either way a note
+goes on the person's record while the old address is still subscribed. A mistyped
+address so costs nobody their newsletter. The nightly run archives former
+addresses under the same 50-contact stop as other archives, and a note goes on
+the record if one is still failing after a week. Erasure deletes a former address
+for good only with that evidence and while Mailchimp shows it archived. Any other
+the audience holds is listed for the office: to delete by hand if it is known to
+be theirs and was never archived, and otherwise to check first.
 
 ## 🛑 The webhook NEVER changes a sign-in email
 
