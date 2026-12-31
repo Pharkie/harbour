@@ -60,9 +60,10 @@ const DAY_SECONDS = 24 * 60 * 60;
  */
 export const PASSWORD_PURPOSES = ["reset", "set-password", "welcome"] as const satisfies readonly TokenPurpose[];
 
-/** A person's password links: what a newer one replaces. A link that only
- *  confirms an address is left alone. */
-const passwordLinksOf = (memberId: string) => and(eq(passwordResetTokens.memberId, memberId), inArray(passwordResetTokens.purpose, [...PASSWORD_PURPOSES]));
+/** What a newer password link replaces: every link the person holds, `verify`
+ *  included because it signs its opener in, but the one that only confirms an
+ *  address. */
+const linksReplacedFor = (memberId: string) => and(eq(passwordResetTokens.memberId, memberId), ne(passwordResetTokens.purpose, "confirm-address"));
 
 const isPurpose = (value: string, among: readonly TokenPurpose[]): value is TokenPurpose => (among as readonly string[]).includes(value);
 
@@ -117,7 +118,7 @@ export async function requestPasswordReset(email: string, opts: { baseUrl: strin
  * Returns the path to link to.
  */
 export async function issueSetPasswordToken(memberId: string, { keepEarlier = false } = {}): Promise<string> {
-  if (!keepEarlier) await db.delete(passwordResetTokens).where(passwordLinksOf(memberId));
+  if (!keepEarlier) await db.delete(passwordResetTokens).where(linksReplacedFor(memberId));
   const token = randomBytes(32).toString("base64url");
   await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE["set-password"]), purpose: "set-password" });
   return `/reset-password/${token}`;
@@ -170,7 +171,7 @@ export async function accountPathFor(memberId: string, opts: { keepEarlier?: boo
 export async function endEarlierLinks(memberId: string, keptPath: string): Promise<void> {
   const kept = tokenId(keptPath.split("/").pop() ?? "");
   // Compared in the database: a JavaScript date drops the microseconds.
-  await db.delete(passwordResetTokens).where(and(passwordLinksOf(memberId), sql`${passwordResetTokens.createdAt} < (select created_at from password_reset_tokens where id = ${kept})`));
+  await db.delete(passwordResetTokens).where(and(linksReplacedFor(memberId), sql`${passwordResetTokens.createdAt} < (select created_at from password_reset_tokens where id = ${kept})`));
 }
 
 /**
@@ -295,7 +296,7 @@ export async function issueAdminResetLink(actor: Actor, memberId: string, opts: 
     .limit(1);
   if (!m) throw new ServiceError("not_found", "Member not found.");
 
-  await db.delete(passwordResetTokens).where(passwordLinksOf(m.id));
+  await db.delete(passwordResetTokens).where(linksReplacedFor(m.id));
   const token = randomBytes(32).toString("base64url");
   await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId: m.id, expiresAt: new Date(Date.now() + TOKEN_TTL), purpose: "reset" });
   const link = `${opts.baseUrl}/reset-password/${token}`;
@@ -364,7 +365,7 @@ export async function emailSignInLink(
   // 🛑 The older links die only once a new one has really left: a failed or
   // withheld send must not destroy a live welcome link in the member's inbox,
   // and its own unsent token is no use to anyone.
-  if (emailed) await db.delete(passwordResetTokens).where(and(passwordLinksOf(m.id), ne(passwordResetTokens.id, tokenId(token))));
+  if (emailed) await db.delete(passwordResetTokens).where(and(linksReplacedFor(m.id), ne(passwordResetTokens.id, tokenId(token))));
   else if (!unconfirmed) await db.delete(passwordResetTokens).where(eq(passwordResetTokens.id, tokenId(token)));
 
   await recordAudit({
