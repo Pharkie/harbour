@@ -114,7 +114,13 @@ test("§5.4 Enter in the box returns to the search's own area", async ({ page })
 test("§5 the phone's full-screen map lists the therapists as the list's rows say them, after a tick too", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, "N5 2TX");
-  const squash = (els: Element[]) => els.map((el) => (el.textContent ?? "").replace(/\s+/g, ""));
+  // The built page puts the avatar's script inside the first row that draws one.
+  const squash = (els: Element[]) =>
+    els.map((el) => {
+      const row = el.cloneNode(true) as Element;
+      row.querySelectorAll("script").forEach((s) => s.remove());
+      return (row.textContent ?? "").replace(/\s+/g, "");
+    });
   const inSheet = page.locator(".overscroll-contain > a");
   const same = async () => {
     await page.getByRole("button", { name: "Expand map" }).click();
