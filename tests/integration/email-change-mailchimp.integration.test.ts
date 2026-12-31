@@ -442,12 +442,49 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     expect(addOn!.lastError).toBeNull();
   });
 
-  it("lets somebody left archived sign up again on the public form", async () => {
+  it("leaves a refused one alone until a later yes", async () => {
+    compliance = true;
+    archivedThere(yesterday().toISOString());
+    await yesOn(new Date());
+    await sync();
+    compliance = false;
+    calls = [];
+    expect(await sync()).toMatchObject({ leftArchived: 1, failed: 0 });
+    expect(calls).not.toContain(`PUT ${OLD}`);
+    await yesOn(new Date());
+    await sync();
+    expect(contacts.get(OLD)).toBe("subscribed");
+    expect((await row())!.reviveRefusedAt).toBeNull();
+  });
+
+  /** A signed-out join at OLD, paid: the card is proved, the address is not. */
+  const paidJoin = async () => {
+    await db.delete(schema.auditLog);
+    await db.update(schema.members).set({ marketingOptInSource: "join:unproven" }).where(eq(schema.members.id, memberId));
+    archivedThere(yesterday().toISOString());
+    await (await prefsService()).setJoinMarketing(memberId, true, new Date());
+  };
+
+  it("keeps a paid signed-out join off until the emailed link is used", async () => {
+    await paidJoin();
+    await sync();
+    expect(contacts.get(OLD)).toBe("archived");
+    await prove(memberId);
+    await sync();
+    expect(contacts.get(OLD)).toBe("subscribed");
+  });
+
+  it.each([
+    ["somebody", async () => {}],
+    ["a join not yet proved", paidJoin],
+  ])("lets %s left archived sign up again on the public form", async (_who, arrange) => {
+    await arrange();
     const list = await import("../../src/services/mailing-list.js");
     const signUp = () => list.subscribeToMailingList({ email: OLD, firstName: "Jane", lastName: "Hollis", source: "mailing-list:home" });
-    await signUp();
+    // On the list already, so nothing to confirm.
+    if (contacts.get(OLD) === "subscribed") await signUp();
     expect(sent).toHaveLength(0);
-    archivedThere();
+    if (contacts.get(OLD) === "subscribed") archivedThere();
     await sync();
     await signUp();
     expect(sent).toHaveLength(1);

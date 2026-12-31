@@ -150,12 +150,6 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
   });
   if (!claimed) return { ok: false, reason: "used" };
 
-  const joinMarketing = joinMarketingIn(token);
-  if (joinMarketing !== undefined) {
-    const { setJoinMarketing } = await import("./email-prefs.js");
-    await setJoinMarketing(row.memberId, joinMarketing, now);
-  }
-
   // The actor IS the subject, as it is for a password set by emailed link:
   // whoever held the link acted as them, and this row is what answers a member
   // who says they never confirmed anything.
@@ -166,6 +160,13 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
     subjectLabel: "email address confirmed by link",
     detail: { via: "verify-link" },
   });
+
+  // After the audit row, which is the mailing list's proof of the address.
+  const joinMarketing = joinMarketingIn(token);
+  if (joinMarketing !== undefined) {
+    const { setJoinMarketing } = await import("./email-prefs.js");
+    await setJoinMarketing(row.memberId, joinMarketing, now);
+  }
 
   const application = await readApplication(row.memberId);
   await notifyIfQueued(application);
