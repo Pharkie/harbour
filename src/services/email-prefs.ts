@@ -11,7 +11,7 @@ import { SOURCE_JOIN, SOURCE_UNPROVEN_JOIN, allSubscribed, EMAIL_CATEGORIES, fol
 // row for every member who saved their preferences.
 const MEMBER_EMAIL_CATEGORY_KEYS: EmailCategory[] = MEMBER_EMAIL_CATEGORIES.map((c) => c.key);
 import { assertCan, assertSection, type Actor } from "./authz.js";
-import { newsletterSql } from "./people-facets.js";
+import { marketingOnSql, newsletterSql } from "./people-facets.js";
 
 // Per-member, per-category marketing preferences. Storage is opt-OUT rows in
 // member_email_prefs (absence = subscribed); see lib/email-prefs.ts for the
@@ -101,7 +101,7 @@ async function setMarketingMaster(memberId: string, optIn: boolean, source: stri
     .from(members)
     .where(eq(members.id, memberId))
     .limit(1);
-  const isNewConsent = opts?.restamp === true || !before?.optIn || before.at == null || before.source == null;
+  const isNewConsent = opts?.restamp === true || !before?.optIn || before.at == null || before.source == null || before.source === SOURCE_UNPROVEN_JOIN;
   await db
     .update(members)
     .set({
@@ -129,7 +129,7 @@ export async function setOnboardingMarketing(actor: Actor, optIn: boolean, categ
   if (!actor?.id) return;
   // The step draws each box as `master && stored`: a refuser saw them all empty.
   const drawnPrefs = await loadPrefs(actor.id);
-  const [was] = await db.select({ optIn: members.marketingOptIn }).from(members).where(eq(members.id, actor.id)).limit(1);
+  const [was] = await db.select({ optIn: marketingOnSql() }).from(members).where(eq(members.id, actor.id)).limit(1);
   const drawn = was?.optIn ? drawnPrefs : (Object.fromEntries(MEMBER_EMAIL_CATEGORY_KEYS.map((k) => [k, false])) as CategoryPrefs);
   const had = await getsNewsletter(actor.id);
   await setMarketingMaster(actor.id, optIn, "onboarding:welcome", { restamp: true });
@@ -216,7 +216,7 @@ export type OwnMarketing = { optIn: boolean; categories: CategoryPrefs };
 
 export async function getOwnMarketing(actor: Actor): Promise<OwnMarketing | null> {
   if (!actor?.id) return null;
-  const [m] = await db.select({ optIn: members.marketingOptIn }).from(members).where(eq(members.id, actor.id)).limit(1);
+  const [m] = await db.select({ optIn: marketingOnSql() }).from(members).where(eq(members.id, actor.id)).limit(1);
   if (!m) return null;
   return { optIn: m.optIn, categories: await loadPrefs(actor.id) };
 }
@@ -243,7 +243,7 @@ export async function setOwnMarketing(actor: Actor, optIn: boolean, categories: 
 export async function getMemberMarketing(actor: Actor, memberId: string): Promise<OwnMarketing | null> {
   assertCan(actor, "person.comms", "read");
   if (!UUID_RE.test(memberId)) return null;
-  const [m] = await db.select({ optIn: members.marketingOptIn }).from(members).where(eq(members.id, memberId)).limit(1);
+  const [m] = await db.select({ optIn: marketingOnSql() }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m) return null;
   return { optIn: m.optIn, categories: await loadPrefs(memberId) };
 }
@@ -283,7 +283,7 @@ export async function setMemberMarketingMaster(actor: Actor, memberId: string, o
  *  preferences page. The caller MUST have verified the token first. */
 export async function getMarketingByMember(memberId: string): Promise<(OwnMarketing & { firstName: string }) | null> {
   if (!UUID_RE.test(memberId)) return null;
-  const [m] = await db.select({ optIn: members.marketingOptIn, firstName: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
+  const [m] = await db.select({ optIn: marketingOnSql(), firstName: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m) return null;
   return { optIn: m.optIn, categories: await loadPrefs(memberId), firstName: m.firstName };
 }

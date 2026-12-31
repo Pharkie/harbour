@@ -140,6 +140,7 @@ describe.skipIf(!hasDb)("member merge (integration)", () => {
     ["the kept record is archived", { ...NEVER, filingState: "archived" }, YES],
     ["the kept record holds an earlier answer", { ...NEVER, marketingOptInAt: new Date("2025-01-01T00:00:00Z") }, YES],
     ["the merged record's tick was never proved", NEVER, { marketingOptIn: true, marketingOptInSource: "join:unproven" }],
+    ["the merged record's yes has no source", NEVER, { marketingOptIn: true }],
   ])("carries no yes when %s", async (_case, kept, gone, off) => {
     expect((await answerAfterMerge(kept, gone, off)).marketingOptIn).toBe(false);
   });
