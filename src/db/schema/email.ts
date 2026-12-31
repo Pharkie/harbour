@@ -160,6 +160,9 @@ export const mailchimpFormerAddresses = pgTable(
     complained: boolean("complained").notNull().default(false),
     /** The note saying the address was left archived despite their yes. */
     leftOffNoteId: uuid("left_off_note_id"),
+    /** Mailchimp would not take the archived contact back then: it is left alone
+     *  until a later yes. Null once it is on the list. */
+    reviveRefusedAt: timestamp("revive_refused_at", { withTimezone: true }),
   },
   (t) => [unique("mailchimp_former_addresses_audience_email").on(t.audienceId, t.email)],
 );

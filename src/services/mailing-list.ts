@@ -3,7 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { members } from "../db/schema/index.js";
 import { baseUrl } from "../lib/env.js";
-import { SOURCE_UNPROVEN_JOIN } from "../lib/email-prefs.js";
+import { SOURCE_JOIN, SOURCE_UNPROVEN_JOIN } from "../lib/email-prefs.js";
 import { restoreNewsletter } from "./email-prefs.js";
 import { newsletterSql } from "./people-facets.js";
 import { consume } from "./rate-limit.js";
@@ -118,8 +118,10 @@ export async function confirmMailingListSignup(token: string, now: Date = new Da
 
   if (existing) {
     if (existing.onNewsletter && existing.source !== SOURCE_UNPROVEN_JOIN) {
-      // Their consent stands as recorded; only the fresh yes is dated.
-      if (await (await import("./mailchimp-sync.js")).isLeftArchived(email)) await db.update(members).set({ newsletterOptInAt: now }).where(eq(members.id, existing.id));
+      // Their consent stands as recorded and the fresh yes is dated. A join's
+      // tick takes this form as its source: the link just proved the address.
+      const proof = existing.source === SOURCE_JOIN ? { marketingOptInAt: now, marketingOptInSource: source } : {};
+      if (await (await import("./mailchimp-sync.js")).isLeftArchived(email)) await db.update(members).set({ newsletterOptInAt: now, ...proof }).where(eq(members.id, existing.id));
       return { ok: true };
     }
     // Fill a missing name, never replace one we hold. The record may be a member

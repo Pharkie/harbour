@@ -231,11 +231,12 @@ for somebody who may be sent the newsletter now, and either:
   or confirmed the public form) is later than the contact's `last_changed` and
   than Harbour's own last archive of it, and the address is proved theirs or was
   on their record when they said it. A form saved with its boxes as drawn is no
-  yes.
+  yes. The box on a signed-out join counts only once the address is proved theirs
+  (the emailed link): a payment proves a card, not the address.
 
 Never while a spam complaint stands; after one, only the second way. Otherwise, and where Mailchimp refuses to take the
 contact back, it stays archived and the office gets one note on the person's
-record. An archived contact is never written to.
+record; the refusal is dated, and only a later yes tries again. An archived contact is never written to.
 
 ## One audience, saved views as tags
 
