@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 
-import { SOURCE_UNPROVEN_JOIN } from "../lib/email-prefs.js";
 import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, notExists, notInArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
@@ -656,7 +655,6 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
       email,
       firstName: createNew.firstName,
       lastName: createNew.lastName,
-      marketingOptIn: input.marketingOptIn ?? false,
       tierId: tier.id,
       application: freeJoin ? application : null,
       checkoutSessionId: opened.sessionId,
@@ -939,7 +937,6 @@ async function createJoiner(args: {
   email: string;
   firstName: string;
   lastName: string;
-  marketingOptIn: boolean;
   tierId: string;
   application: FreeYearApplicationInput | null;
   /** The Checkout Session already opened for this join, remembered for a
@@ -958,12 +955,12 @@ async function createJoiner(args: {
   try {
     return await db.transaction(async (tx) => {
       // Marketing consent is explicit opt-in for self-serve joiners (the column
-      // defaults true for migrated established members; a new joiner gets exactly
-      // what they ticked — PECR/GDPR: no pre-ticked consent). A box left empty
-      // is recorded as a no only once paid or confirmed (`setJoinMarketing`).
+      // defaults true for migrated established members; PECR/GDPR: no
+      // pre-ticked consent). The join's box, ticked or empty, is recorded only
+      // once paid or confirmed (`setJoinMarketing`): anybody can type an address.
       const [created] = await tx
         .insert(members)
-        .values({ id: args.id, email, firstName, lastName, slug, marketingOptIn: args.marketingOptIn, marketingOptInSource: args.marketingOptIn ? SOURCE_UNPROVEN_JOIN : null, membershipCheckoutSessionId: args.checkoutSessionId })
+        .values({ id: args.id, email, firstName, lastName, slug, marketingOptIn: false, membershipCheckoutSessionId: args.checkoutSessionId })
         .returning({ id: members.id });
       const id = created!.id;
       await tx.insert(memberships).values({

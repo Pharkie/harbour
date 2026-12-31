@@ -157,9 +157,9 @@ export async function setRejoinMarketing(memberId: string, optIn: boolean): Prom
 
 /**
  * A signed-out joiner's marketing box, recorded only once the payment or the
- * emailed link has proved it: a tick as consent, an empty box as a no. The only
- * answer it overturns is the tick that same unfinished join stored
- * (`SOURCE_UNPROVEN_JOIN`), never one given any other way.
+ * emailed link has proved it: a tick as consent, an empty box as a no. It
+ * overturns no recorded answer; an unproven tick on an older row
+ * (`SOURCE_UNPROVEN_JOIN`) is not one.
  */
 export async function setJoinMarketing(memberId: string, optIn: boolean, now: Date): Promise<void> {
   const written = await db

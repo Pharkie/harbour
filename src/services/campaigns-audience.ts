@@ -10,6 +10,7 @@ import { assertEventsReach } from "./event-access.js";
 import { queryPeople, type MemberRecord } from "./members.js";
 import { listSavedViews } from "./saved-views.js";
 import { subscribedToCategory } from "./email-prefs.js";
+import { marketingOnSql } from "./people-facets.js";
 import type { EmailCategory } from "../lib/email-prefs.js";
 import { CONFERENCE_CATEGORY } from "../lib/event-comp.js";
 
@@ -127,7 +128,7 @@ export async function audienceForFilter(filter: SavedViewFilter, category?: Emai
 function membersSendWhere(ids: string[], respectOptOut: boolean, category?: EmailCategory, listed = false) {
   const conds = [isNull(members.deletedAt), inArray(members.id, ids), listed ? not(notSuppressed) : notSuppressed];
   if (respectOptOut) {
-    conds.push(eq(members.marketingOptIn, true));
+    conds.push(marketingOnSql());
     if (category) conds.push(subscribedToCategory(category));
   }
   return and(...conds);

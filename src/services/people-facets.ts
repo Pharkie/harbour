@@ -8,6 +8,7 @@ import { attendedKindsOf, type AttendedKind } from "../lib/people-filter.js";
 import { listFieldVisible } from "../lib/people-list.js";
 import { RENEWAL_IN_STATUSES, submittableRegistrationYear, UKCP_ROUNDS } from "../lib/registration-cycle.js";
 import { subscribedToCategory } from "./email-prefs.js";
+import { SOURCE_UNPROVEN_JOIN } from "../lib/email-prefs.js";
 import { zoomConnectedCol } from "./event-attendance-sql.js";
 
 // What KIND of person somebody is, derived from their real records rather than
@@ -46,9 +47,15 @@ export function onCommitteeSql() {
   return sql<boolean>`exists (${sql`select 1 from ${committeeAppointments} inner join ${committeePositions} on ${committeePositions.id} = ${committeeAppointments.positionId} where ${committeeAppointments.memberId} = ${members.id} and ${committeePositions.active}`})`;
 }
 
+/** The marketing switch as consent: on, and not a tick from a join that was
+ *  never paid or confirmed. */
+export function marketingOnSql() {
+  return sql<boolean>`(${members.marketingOptIn} and ${members.marketingOptInSource} is distinct from ${SOURCE_UNPROVEN_JOIN})`;
+}
+
 /** Consenting to the newsletter now: the marketing switch AND the category. */
 export function newsletterSql() {
-  return sql<boolean>`(${members.marketingOptIn} and ${subscribedToCategory("newsletter")})`;
+  return sql<boolean>`(${marketingOnSql()} and ${subscribedToCategory("newsletter")})`;
 }
 
 /** The events each person spoke at, by event id. One query for everybody: the

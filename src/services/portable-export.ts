@@ -1,5 +1,6 @@
 import { and, asc, eq, isNotNull, isNull, ne } from "drizzle-orm";
 
+import { SOURCE_UNPROVEN_JOIN } from "../lib/email-prefs.js";
 import { membershipsShown, registersShown, registerWords, throughSociety } from "../lib/member-options.js";
 import { db } from "../db/client.js";
 import {
@@ -389,7 +390,7 @@ const MEMBERS_CSV = (base: string, now: Date): Column<PersonRow>[] => [
   ["Membership level key", "The level's stable slug, which survives the level being renamed. Joins to membershipTiers in society.json.", ({ ms }) => plain(ms?.tierSlug)],
   ["Renews automatically", "Yes if the membership renews by card, No if renewed by hand.", ({ ms }) => (ms ? yesNo(ms.renewalType === "auto") : "")],
   ["Record state", "Member, Archived or Contact. Archived is not deleted: a member filed away, out of Find a therapist and out of mailings, record kept in full. Contact never held a membership.", ({ r }) => RECORD_STATE[r.person.filingState] ?? r.person.filingState],
-  ["Marketing consent", "Yes if this person may receive campaign email. Receipts and password resets do not depend on it.", ({ r }) => yesNo(r.person.marketingOptIn)],
+  ["Marketing consent", "Yes if this person may receive campaign email. Receipts and password resets do not depend on it.", ({ r }) => yesNo(r.person.marketingOptIn && r.person.marketingOptInSource !== SOURCE_UNPROVEN_JOIN)],
   ["Consent given on", "When that consent was recorded. Blank for people who predate the record-keeping.", ({ r }) => isoTimestamp(r.person.marketingOptInAt)],
   ["Consent source", "Where the consent was given: a form, an import, a staff entry.", ({ r }) => plain(r.person.marketingOptInSource)],
   ["Unsubscribed on", "When they said no to marketing email, if they did.", ({ r }) => isoTimestamp(r.person.unsubscribedAt)],

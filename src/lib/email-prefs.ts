@@ -42,9 +42,10 @@ export const WIZARD_ESSENTIAL_EMAILS_NOTE =
  *  `unsubscribed_at` is the import's time, so it never beats a dated yes. */
 export const SOURCE_UNDATED_UNSUBSCRIBE = "import:mailchimp-unsubscribed-undated";
 
-/** The consent source of a box ticked on a join that is not yet paid or
- *  confirmed. That join's last submission may still overturn it, and nothing
- *  else reads it as an answer. */
+/** The consent source of a box ticked on a join that was never paid or
+ *  confirmed, on rows stored while the tick was saved at the join. Nothing
+ *  writes it now: the tick waits for the proof (`setJoinMarketing`). Such a row
+ *  is not a yes and not a no (`marketingOnSql`, services/people-facets.ts). */
 export const SOURCE_UNPROVEN_JOIN = "join:unproven";
 
 /** The same tick once paid or confirmed. A payment proves a card, not the

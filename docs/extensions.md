@@ -281,8 +281,12 @@ office.
   person the old site held no answer for) is left as Mailchimp has them. A
   Mailchimp signup is not copied into Harbour as consent.
 - A signed-out join writes its marketing box to nobody until the payment or the
-  emailed link proves it, and never over an answer given any other way (that same unfinished join's own tick
-  gives way to the box as last submitted).
+  emailed link proves it, and never over an answer given any other way. A tick
+  an earlier version stored at the join (`join:unproven`) is not a yes and not a
+  no until that proof arrives.
+- A merge gives the kept record the other's newsletter yes, with its date and
+  source, when the kept record has no answer of its own. A no on either wins,
+  and an unproved tick never carries.
 - A run that would archive more than 50 contacts archives nobody and says so,
   every night, until a person confirms it:
   `bun -e 'const m=await import("./src/services/mailchimp-sync.ts"); console.log(await m.syncMailchimpAudience({ confirmedBulkArchive: true }))'`.

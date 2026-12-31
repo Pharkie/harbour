@@ -500,6 +500,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       ["a contact staff added, a speaker or an event booker", { filingState: "contact" }],
       ["a member never asked", { filingState: "member" }],
       ["an imported person the old site held no answer for", { marketingOptInSource: "import:wordpress:no-consent-record" }],
+      ["a tick from a join never paid for", { marketingOptIn: true, marketingOptInSource: "join:unproven" }],
     ])("%s stays", async (_kind, row) => {
       expect(await outcome((await record(row)).id)).toEqual(kept);
     });
