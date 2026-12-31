@@ -180,12 +180,12 @@ export async function assertEventCancel(actor: Actor, eventId: string, body: Rec
 /** Cancel it, as the owner allowed: the event screen's Cancel event
  *  (`cancelEvent`), which refunds and emails everyone booked and files "Event
  *  cancelled" (and each refund) via the key. */
-export async function cancelEventForKey(actor: Actor, eventId: string, body: Record<string, unknown>): Promise<{ id: string; title: string; notified: number; refunded: number; refundFailures: number }> {
+export async function cancelEventForKey(actor: Actor, eventId: string, body: Record<string, unknown>): Promise<{ id: string; title: string; notified: number; refunded: number; refundFailures: number; refundsUnconfirmed: number }> {
   const plan = await assertEventCancel(actor, eventId, body);
   const { cancelEvent } = await import("./events.js");
   const done = await cancelEvent(actor, eventId, { reason: plan.reason ?? undefined });
   if (!done.ok) throw new ServiceError(done.reason === "not_found" ? "not_found" : "invalid", done.reason === "not_found" ? "No such event." : "This event is already cancelled.");
-  return { id: eventId, title: plan.title, notified: done.notified, refunded: done.refunded, refundFailures: done.refundFailures };
+  return { id: eventId, title: plan.title, notified: done.notified, refunded: done.refunded, refundFailures: done.refundFailures, refundsUnconfirmed: done.refundsUnconfirmed };
 }
 
 // ── Starting an erasure request ──────────────────────────────────────────────

@@ -266,8 +266,8 @@ export async function giftAidTotals(actor: Actor): Promise<GiftAidTotals> {
       declaredCount: sql<number>`count(*)::int`,
       donorCount: sql<number>`count(distinct coalesce(${giftAidDeclarations.memberId}::text, lower(trim(${giftAidDeclarations.declarantName})) || '|' || lower(replace(coalesce(${giftAidDeclarations.declarantPostcode}, ''), ' ', ''))))::int`,
       declaredPennies: sql<number>`coalesce(sum(${netPennies}), 0)::int`,
-      unclaimedCount: sql<number>`count(*) filter (where ${giftAidDeclarations.claimId} is null and ${netPennies} > 0)::int`,
-      unclaimedPennies: sql<number>`coalesce(sum(${netPennies}) filter (where ${giftAidDeclarations.claimId} is null), 0)::int`,
+      unclaimedCount: sql<number>`count(*) filter (where ${giftAidDeclarations.claimId} is null and ${netPennies} > 0 and ${noRefundWaiting})::int`,
+      unclaimedPennies: sql<number>`coalesce(sum(${netPennies}) filter (where ${giftAidDeclarations.claimId} is null and ${noRefundWaiting}), 0)::int`,
     })
     .from(giftAidDeclarations)
     .innerJoin(contributions, eq(contributions.id, giftAidDeclarations.contributionId))
@@ -323,13 +323,19 @@ export function latestClaimableDay(now: Date = new Date()): string {
  *  A donation Session lives 24 hours, so the two can be a day apart. */
 const settledAt = sql`coalesce(${contributions.settledAt}, ${contributions.createdAt})`;
 
-/** Declared, settled, worth something, in no claim, and settled on or before `upTo`. */
+/** No refund still owed or unconfirmed: what a gift is worth is not known
+ *  until that is settled. */
+const noRefundWaiting = sql`(${contributions.refundNote} is null and ${contributions.metadata}->'refundUnconfirmed' is null)`;
+
+/** Declared, settled, worth something, in no claim, settled on or before
+ *  `upTo`, and with no refund waiting. */
 function claimable(upTo: string) {
   const { endExclusive } = londonDayRange(upTo, upTo);
   return and(
     isNull(giftAidDeclarations.claimId),
     sql`not exists (select 1 from ${paymentDisputes} where ${paymentDisputes.paymentIntentId} = ${contributions.stripePaymentIntentId} and ${paymentDisputes.outcome} in ('open', 'awaiting_payment'))`,
     eq(contributions.status, "succeeded"),
+    noRefundWaiting,
     sql`${settledAt} < ${endExclusive.toISOString()}::timestamptz`,
     sql`${netPennies} > 0`,
   );

@@ -49,6 +49,7 @@ vi.mock("stripe", async (importActual) => {
 });
 
 vi.mock("../../src/services/system-emails.js", () => ({
+  resolveSystemEmail: async () => ({ subject: "Subject" }),
   sendSystemEmail: async (key: string, to: string | string[], opts: { ctaUrl?: string } = {}) => {
     systemEmails.push({ key, to, ctaUrl: opts.ctaUrl });
     // The suite runs with no AWS credentials and no EMAIL_SENDING_ENABLED, so

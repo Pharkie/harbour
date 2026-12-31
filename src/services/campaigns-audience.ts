@@ -1,4 +1,4 @@
-import { eq, sql, isNull, isNotNull, and, inArray, ne } from "drizzle-orm";
+import { eq, sql, isNull, isNotNull, and, inArray, ne, not } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { UUID_RE } from "../lib/ids.js";
 import { EMPTY_PEOPLE_FILTERS, filterIsHandled, matchesPeopleFilter, normaliseStoredFilter } from "../lib/people-filter.js";
@@ -124,8 +124,8 @@ export async function audienceForFilter(filter: SavedViewFilter, category?: Emai
  *  BUT deliverability suppression (hard bounces / complaints) is ALWAYS applied —
  *  we must never send to a bounced or complained address. Deleted people are
  *  always excluded. */
-function membersSendWhere(ids: string[], respectOptOut: boolean, category?: EmailCategory) {
-  const conds = [isNull(members.deletedAt), inArray(members.id, ids), notSuppressed];
+function membersSendWhere(ids: string[], respectOptOut: boolean, category?: EmailCategory, listed = false) {
+  const conds = [isNull(members.deletedAt), inArray(members.id, ids), listed ? not(notSuppressed) : notSuppressed];
   if (respectOptOut) {
     conds.push(eq(members.marketingOptIn, true));
     if (category) conds.push(subscribedToCategory(category));
@@ -140,6 +140,12 @@ export async function audienceForMembers(ids: string[], respectOptOut: boolean, 
   const seen = new Map<string, { id: string; email: string; first: string; last: string }>();
   for (const r of rows) if (!seen.has(r.id)) seen.set(r.id, r);
   return [...seen.values()];
+}
+
+/** Whether `consentingPerson` leaves this person out ONLY because their address
+ *  is on the do-not-email list, for the office's notice. */
+export async function consentingButListed(memberId: string, category: EmailCategory): Promise<boolean> {
+  return (await audienceBase().where(membersSendWhere([memberId], true, category, true))).length > 0;
 }
 
 /**

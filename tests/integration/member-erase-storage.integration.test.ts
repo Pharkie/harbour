@@ -159,7 +159,7 @@ describe.skipIf(!hasDb)("erasing a member's files with R2 on (integration)", () 
 
   it("🛑 keeps the bin rows of a folder it could not list, and tells the superadmins", async () => {
     const notice = await import("../../src/services/staff-change-notice.js");
-    const sent = vi.spyOn(notice, "sendStaffNotice").mockResolvedValue();
+    const sent = vi.spyOn(notice, "sendStaffNotice").mockResolvedValue(true);
     const { sweepErasedPhotos } = await import("../../src/services/photo-bin.js");
     const bin = async () => db.select({ id: schema.siteFilesBin.id }).from(schema.siteFilesBin);
     await db.insert(schema.siteFilesBin).values({ id: crypto.randomUUID(), row: { photoOf: memberId, kind: "profile" }, title: "Profile photo", storageKey: `members/${memberId}/bin/x.jpg`, fileId: memberId, membersOnly: true });

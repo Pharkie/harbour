@@ -1,10 +1,12 @@
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { firstJoinedByMember } from "./membership-history.js";
 import { db } from "../db/client.js";
+import { WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 import { ONLY_TO_NOTE, onlyToStampAddresses, reachedMember, STAFF_ONLY_NOTE, STAFF_ONLY_STAMP } from "../lib/email-only-to.js";
 import { fullDate } from "../lib/format.js";
 import { issueName } from "../lib/issue-name.js";
 import { UUID_RE } from "../lib/ids.js";
+import { paymentStatusLabel, refundStateOf } from "../lib/refund-state.js";
 import { adminEventHref, type MemberEventActivityKind } from "../lib/member-activity.js";
 import { memberEventActivity } from "./member-activity.js";
 import { memberProposalHistory } from "./event-proposals.js";
@@ -119,7 +121,7 @@ export async function getMemberHistory(actor: Actor, memberId: string): Promise<
     contribTypes.length === 0
       ? []
       : await db
-          .select({ id: contributions.id, type: contributions.type, amountPennies: contributions.amountPennies, status: contributions.status, createdAt: contributions.createdAt })
+          .select({ id: contributions.id, type: contributions.type, amountPennies: contributions.amountPennies, status: contributions.status, refundNote: contributions.refundNote, createdAt: contributions.createdAt })
           .from(contributions)
           .where(and(eq(contributions.memberId, memberId), inArray(contributions.type, contribTypes)));
   for (const c of contribs) {
@@ -128,12 +130,13 @@ export async function getMemberHistory(actor: Actor, memberId: string): Promise<
     // member's standing — not the fact that a card was charged.
     const group: HistoryGroup | null = c.type === "subscription" ? "membership" : c.type === "registration_fee" ? "cpd" : null;
     if (!group) continue;
+    const status = paymentStatusLabel(c.status, refundStateOf(c.refundNote, c.status));
     entries.push({
       id: `contrib:${c.id}`,
       at: c.createdAt,
       group,
       kind: group === "cpd" ? "CPD" : "Membership",
-      detail: `${CONTRIB_NOUN[c.type] ?? "Payment"} · ${gbp(c.amountPennies)}${c.status !== "succeeded" ? ` (${c.status})` : ""}`,
+      detail: `${CONTRIB_NOUN[c.type] ?? "Payment"} · ${gbp(c.amountPennies)}${status !== "Paid" ? ` (${status.toLowerCase()})` : ""}`,
     });
   }
 
@@ -189,6 +192,8 @@ export async function getMemberHistory(actor: Actor, memberId: string): Promise<
           sentAt: memberCommunications.sentAt,
           campaignId: memberCommunications.campaignId,
           redirectedTo: memberCommunications.redirectedTo,
+          // A send SES did not answer keeps only these words as its body.
+          unconfirmed: sql<boolean>`${memberCommunications.body} = ${WELCOME_UNCONFIRMED}`,
         })
         .from(memberCommunications)
         .where(eq(memberCommunications.memberId, memberId));
@@ -215,7 +220,9 @@ export async function getMemberHistory(actor: Actor, memberId: string): Promise<
       group: "emails",
       kind: "Email",
       detail: reachedMember(e.redirectedTo, staffNow, signIn)
-        ? e.subject
+        ? e.unconfirmed
+          ? `${e.subject} · ${WELCOME_UNCONFIRMED}`
+          : e.subject
         : e.redirectedTo === STAFF_ONLY_STAMP
           ? `${e.subject} · ${STAFF_ONLY_NOTE}`
           : onlyToStampAddresses(e.redirectedTo)

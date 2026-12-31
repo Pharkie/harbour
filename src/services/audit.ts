@@ -2,7 +2,7 @@ import { and, count, desc, eq, inArray, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { auditLog, emailCampaigns, events, journalArticles, journalAuthors, journalIssues, members, siteFiles, siteFolders, sitePages } from "../db/schema/index.js";
-import { AUDIT_ID_FIELDS, type AuditIdFamily, type AuditNames } from "../lib/audit-detail.js";
+import { AUDIT_ID_FIELDS, readableDetail, type AuditIdFamily, type AuditNames } from "../lib/audit-detail.js";
 import { issueName } from "../lib/issue-name.js";
 import {
   actionsForKinds,
@@ -185,12 +185,15 @@ const toEntry = (r: typeof auditLog.$inferSelect, names: AuditNames = {}): Audit
   actionLabel: AUDIT_LABELS[r.action as AuditAction] ?? r.action,
   subjectId: r.subjectId,
   subjectLabel: r.subjectLabel,
-  detail: r.detail ?? null,
+  detail: readableDetail(r.detail),
   names,
   createdAt: r.createdAt.toISOString(),
 });
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The ids a detail value holds: one, or a list of them. */
+const idsIn = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter((one): one is string => typeof one === "string" && UUID.test(one));
 
 /** Each family's names for a set of ids: one query a family. */
 const NAME_LOOKUPS: Record<AuditIdFamily, (ids: string[]) => Promise<{ id: string; name: string }[]>> = {
@@ -222,9 +225,9 @@ async function detailNames(rows: (typeof auditLog.$inferSelect)[]): Promise<Map<
   for (const r of rows) {
     for (const [k, v] of Object.entries(r.detail ?? {})) {
       const family = AUDIT_ID_FIELDS[k]?.family;
-      if (!family || typeof v !== "string" || !UUID.test(v)) continue;
+      if (!family) continue;
       if (!wanted.has(family)) wanted.set(family, new Set());
-      wanted.get(family)!.add(v);
+      for (const id of idsIn(v)) wanted.get(family)!.add(id);
     }
   }
   const found = await Promise.all([...wanted].map(([family, ids]) => NAME_LOOKUPS[family]([...ids])));
@@ -234,7 +237,7 @@ async function detailNames(rows: (typeof auditLog.$inferSelect)[]): Promise<Map<
 /** The names one entry's details need, from the page's lookup. */
 function namesFor(r: typeof auditLog.$inferSelect, all: Map<string, string>): AuditNames {
   const out: AuditNames = {};
-  for (const v of Object.values(r.detail ?? {})) if (typeof v === "string" && all.has(v)) out[v] = all.get(v)!;
+  for (const v of Object.values(r.detail ?? {})) for (const id of idsIn(v)) if (all.has(id)) out[id] = all.get(id)!;
   return out;
 }
 
@@ -287,7 +290,7 @@ export function auditPagePeople(entries: readonly AuditEntry[]): string[] {
   const ids = new Set<string>();
   for (const e of entries) {
     if (e.subjectId) ids.add(e.subjectId);
-    for (const [k, v] of Object.entries(e.detail ?? {})) if (AUDIT_ID_FIELDS[k]?.family === "member" && typeof v === "string" && UUID.test(v)) ids.add(v);
+    for (const [k, v] of Object.entries(e.detail ?? {})) if (AUDIT_ID_FIELDS[k]?.family === "member") for (const id of idsIn(v)) ids.add(id);
   }
   return [...ids];
 }

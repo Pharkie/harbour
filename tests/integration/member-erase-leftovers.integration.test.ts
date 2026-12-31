@@ -51,6 +51,15 @@ describe.skipIf(!hasDb)("what an erasure leaves of a person (integration)", () =
     expect((await row(given)).refundNote).toBeNull();
   });
 
+  it("keeps the unconfirmed note, which a later confirmation clears", async () => {
+    const maya = await person("maya@example.org");
+    const { UNCONFIRMED_REFUND_NOTE } = await import("../../src/services/stripe-refunds.js");
+    const waiting = await payment({ memberId: maya, refundNote: UNCONFIRMED_REFUND_NOTE, refundAmountPennies: 1000, metadata: { refundUnconfirmed: { "0": 1000 } } });
+
+    expect(await erase.eraseMember(actor, maya, "Maya Kosch")).toEqual({ ok: true });
+    expect((await row(waiting)).refundNote).toBe(UNCONFIRMED_REFUND_NOTE);
+  });
+
   it("does the same for a payment made by a record merged into the person", async () => {
     const keep = await person("keep@example.org");
     const dup = await person("dup@example.org");
@@ -84,7 +93,7 @@ describe.skipIf(!hasDb)("what an erasure leaves of a person (integration)", () =
     // A surname alone or no name could be anybody's at that address.
     const unsure = [await seat("Kosch"), await seat(null)];
     const notice = await import("../../src/services/staff-change-notice.js");
-    const sent = vi.spyOn(notice, "sendStaffNotice").mockResolvedValue();
+    const sent = vi.spyOn(notice, "sendStaffNotice").mockResolvedValue(true);
     const partnerGift = await gift("Sam Kosch");
     const ownGift = await gift("Maya Kosch");
 
@@ -119,7 +128,7 @@ describe.skipIf(!hasDb)("what an erasure leaves of a person (integration)", () =
 
   it("sends nothing when nothing is left", async () => {
     const notice = await import("../../src/services/staff-change-notice.js");
-    const sent = vi.spyOn(notice, "sendStaffNotice").mockResolvedValue();
+    const sent = vi.spyOn(notice, "sendStaffNotice").mockResolvedValue(true);
     const maya = await person("maya@example.org");
 
     expect(await erase.eraseMember(actor, maya, "Maya Kosch")).toEqual({ ok: true });

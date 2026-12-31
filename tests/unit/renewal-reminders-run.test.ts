@@ -16,29 +16,42 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ACCEPTED = { result: { ok: true as const, id: "ses-test" }, subject: "Subject", text: "Body", html: "<p>Body</p>" };
 const sendSystemEmail = vi.fn(async () => ACCEPTED);
-vi.mock("../../src/services/system-emails.js", () => ({ sendSystemEmail }));
+vi.mock("../../src/services/system-emails.js", () => ({ sendSystemEmail, resolveSystemEmail: async () => ({ subject: "Subject" }) }));
 
 // Email is "live" throughout. A dormant run is the integration suite's business.
-vi.mock("../../src/services/email.js", () => ({
+vi.mock("../../src/services/email.js", async (importActual) => ({
+  ...(await importActual<typeof import("../../src/services/email.js")>()),
   isEmailConfigured: () => true,
   sendEmail: vi.fn(async () => ({ ok: true, id: "unused" })),
   normaliseRecipients: (to: string | string[]) => (Array.isArray(to) ? to : [to]),
 }));
 
-/** Every `member_communications` row the run wrote. The insert is the ONLY thing
- *  that should reach the database once the collectors are injected, so `select`
- *  throws rather than returning something plausible. */
+/** Every `member_communications` row the run kept. A claim and its closing are
+ *  the ONLY writes that should reach the database once the collectors are
+ *  injected, so `select` answers nothing rather than something plausible. */
 const inserted: Record<string, unknown>[] = [];
 vi.mock("../../src/db/client.js", () => ({
   db: {
     insert: () => ({
-      values: async (row: Record<string, unknown>) => {
-        inserted.push(row);
+      values: (row: Record<string, unknown>) => ({
+        onConflictDoNothing: () => ({
+          returning: async () => {
+            inserted.push(row);
+            return [{ id: "claim" }];
+          },
+        }),
+      }),
+    }),
+    update: () => ({ set: () => ({ where: async () => {} }) }),
+    // A claim given back: the one just made, as the sends run one at a time.
+    delete: () => ({
+      where: async () => {
+        inserted.pop();
       },
     }),
-    select: () => {
-      throw new Error("the run read the database: the collectors are injected and should not run");
-    },
+    // Only the run's look for unconfirmed emails, which has no joins: a
+    // collector that ran would reach for one.
+    select: () => ({ from: () => ({ where: async () => [] }) }),
   },
 }));
 
@@ -91,7 +104,7 @@ describe("one kind's send", () => {
 
 describe("a send the provider rejects", () => {
   it("🛑 is counted and carries its reason, and still writes no communications row", async () => {
-    sendSystemEmail.mockResolvedValueOnce({ result: { ok: false, reason: "error", detail: "Email address is not verified (SES sandbox)" }, subject: "s", text: "t", html: "h" } as never);
+    sendSystemEmail.mockResolvedValueOnce({ result: { ok: false, reason: "error", cause: "rejected", detail: "Email address is not verified (SES sandbox)" }, subject: "s", text: "t", html: "h" } as never);
 
     const result = await sendReminderKind("membership", [recipient(1), recipient(2), recipient(3)], advanceMail);
 
@@ -106,7 +119,7 @@ describe("a send the provider rejects", () => {
   });
 
   it("logs ONE line for the kind, with a count and the first cause, not one line per failure", async () => {
-    sendSystemEmail.mockResolvedValue({ result: { ok: false, reason: "error", detail: "MessageRejected" }, subject: "s", text: "t", html: "h" } as never);
+    sendSystemEmail.mockResolvedValue({ result: { ok: false, reason: "error", cause: "rejected", detail: "MessageRejected" }, subject: "s", text: "t", html: "h" } as never);
 
     const result = await sendReminderKind("membership", Array.from({ length: 20 }, (_, i) => recipient(i)), advanceMail);
     expect(result.failed).toBe(20);

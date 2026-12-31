@@ -600,7 +600,7 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
     "cancel_event",
     {
       description:
-        "Cancel an event on the site, by id, with an optional reason (at most 400 characters, no links or phone numbers) for the email everyone booked receives. Harbour's own Cancel event: it refunds every card payment, emails each person booked once, closes booking and keeps the event on the site marked cancelled. An event that is over, or not on the site, is refused.",
+        "Cancel an event on the site, by id, with an optional reason (at most 400 characters, no links or phone numbers) for the email everyone booked receives. Harbour's own Cancel event: it refunds every card payment, emails each person booked once, closes booking and keeps the event on the site marked cancelled. An unconfirmed refund is one Stripe has not answered for: check it in Stripe before refunding it. An event that is over, or not on the site, is refused.",
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       inputSchema: { event_id: uuid, reason: z.string().max(400).optional(), ...WRITE_ARGS },
     },
@@ -608,7 +608,7 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
       screened(caller, "cancel_event", args, async () => {
         const { cancelEventForKey } = await import("./agent-wide-changes.js");
         const done = await cancelEventForKey(actor, args.event_id, args);
-        return { cancelled: true, id: done.id, title: untrusted(done.title), emailed: done.notified, refunded: done.refunded, refunds_failed: done.refundFailures, harbour_link: `${baseUrl()}/admin/events/${done.id}` };
+        return { cancelled: true, id: done.id, title: untrusted(done.title), emailed: done.notified, refunded: done.refunded, refunds_failed: done.refundFailures, refunds_unconfirmed: done.refundsUnconfirmed, harbour_link: `${baseUrl()}/admin/events/${done.id}` };
       }),
   );
   // ── Phase 3a (services/agent-events-changes.ts) ───────────────────────
@@ -639,7 +639,7 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
   server.registerTool(
     "cancel_booking",
     {
-      description: `Cancel one booking, by its id (event_attendees gives it), with an optional reason (at most 400 characters, no links or phone numbers) for the email they receive. Harbour's own Cancel booking: it refunds the place to the card it was paid with (its share, on a booking of several), emails the person once, stops their own Zoom link and offers the place to whoever is waiting. It can't be undone. A booking already cancelled, or on a cancelled event, is refused.`,
+      description: `Cancel one booking, by its id (event_attendees gives it), with an optional reason (at most 400 characters, no links or phone numbers) for the email they receive. Harbour's own Cancel booking: it refunds the place to the card it was paid with (its share, on a booking of several), emails the person once, stops their own Zoom link and offers the place to whoever is waiting. An unconfirmed refund is one Stripe has not answered for: check it in Stripe before refunding it. It can't be undone. A booking already cancelled, or on a cancelled event, is refused.`,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       inputSchema: { booking_id: uuid, reason: z.string().max(400).optional(), ...WRITE_ARGS },
     },
@@ -647,7 +647,7 @@ export function registerEventTools(server: McpServer, caller: McpCaller): void {
       screened(caller, "cancel_booking", args, async () => {
         const { cancelBookingForKey } = await import("./agent-events-changes.js");
         const done = await cancelBookingForKey(actor, args.booking_id, args);
-        return { cancelled: true, id: done.id, emailed: done.emailed, refunded: done.refunded, refund_failed: done.refund_failed, harbour_link: `${baseUrl()}/admin/events/${done.event_id}` };
+        return { cancelled: true, id: done.id, emailed: done.emailed, refunded: done.refunded, refund_failed: done.refund_failed, refund_unconfirmed: done.refund_unconfirmed, harbour_link: `${baseUrl()}/admin/events/${done.event_id}` };
       }),
   );
 

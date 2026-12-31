@@ -52,6 +52,8 @@ export type SendResult =
        *  message will never be accepted). See services/ses.ts `SesFailure`.
        *  Left off the other two reasons, which SES was never asked about. */
       cause?: SesFailure;
+      /** It failed before SES was asked (services/ses.ts). */
+      neverLeft?: true;
     };
 
 /**
@@ -85,7 +87,7 @@ const neverConnected = (detail: string | undefined): boolean => /^(Unable to con
  */
 export function surelyNotSent(result: SendResult): boolean {
   if (result.ok) return false;
-  if (result.reason !== "error") return true;
+  if (result.reason !== "error" || result.neverLeft) return true;
   if (result.cause === "transient") return neverConnected(result.detail);
   return result.cause === "rejected" || result.cause === "throttled" || result.cause === "not_configured";
 }
@@ -112,5 +114,5 @@ export async function sendEmail(msg: EmailMessage): Promise<SendResult> {
   const res = await sendSes({ to, subject: msg.subject, text: msg.text, ...(msg.html ? { html: msg.html } : {}), ...(reply ? { replyTo: reply } : {}), ...(from ? { from } : {}), ...(msg.attachments?.length ? { attachments: msg.attachments } : {}) });
   if (res.ok) return { ok: true, id: res.messageId, ...(res.withheld ? { withheld: true as const } : {}), ...(res.dropped ? { dropped: res.dropped } : {}) };
   if (res.reason === "not_configured") return { ok: false, reason: "not_configured" };
-  return { ok: false, reason: "error", detail: res.detail, cause: res.reason };
+  return { ok: false, reason: "error", detail: res.detail, cause: res.reason, ...(res.neverLeft ? { neverLeft: true as const } : {}) };
 }

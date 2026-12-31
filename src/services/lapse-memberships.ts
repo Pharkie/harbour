@@ -1,12 +1,13 @@
 import { and, eq, gte, inArray, isNotNull, lt, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
-import { db } from "../db/client.js";
+import { db, type DbOrTx } from "../db/client.js";
 import { auditLog, members, membershipTiers, memberships } from "../db/schema/index.js";
 import { recordAuditIn } from "./audit.js";
 import { isEmailConfigured } from "./email.js";
-import { deliverReminder, unsent } from "./renewal-reminders.js";
-import { cancelMandateForLapsedMembership, hasStripePaymentAhead } from "./stripe-mandates.js";
+import { deliverReminder, newSendRun, noteOutcome, tellStaffOfRefused, unsent } from "./renewal-reminders.js";
+import { liveMembership } from "./membership-check.js";
+import { cancelMandateForLapsedMembership, cancelOneMandate, hasStripePaymentAhead } from "./stripe-mandates.js";
 import { isStripeConfigured } from "./stripe.js";
 import { baseUrl } from "../lib/env.js";
 import { longDayKey } from "../lib/format.js";
@@ -61,6 +62,8 @@ export type LapseReport = {
   sample: string[];
   /** What the members whose membership just ended were TOLD. */
   notice: LapseNoticeResult;
+  /** Why this run could not look for earlier lapses' subscriptions still live. */
+  mandatesNotChecked?: string;
 };
 
 const SAMPLE_CAP = 10;
@@ -141,8 +144,13 @@ export type LapseNoticeResult = {
   due: number;
   /** Delivered and logged. */
   sent: number;
-  /** Attempted, and the sender rejected it. No row written for these. */
+  /** Attempted, and not sent or not confirmed. One SES did not answer is logged
+   *  as not confirmed and not sent again; the others have no row. */
   failed: number;
+  /** Of those failed, how many the do-not-email list refused: staff are told. */
+  refused?: number;
+  /** Given up part way: SES was not answering, and the rest are still owed. */
+  stopped?: true;
   /** Owed a notice but never attempted, because email is dormant. */
   skipped: number;
   /** The first sender error of the run, so a log line carries a cause and not
@@ -213,20 +221,25 @@ export async function notifyLapsed(lapsed: Candidate[]): Promise<LapseNoticeResu
   let sent = 0;
   let failed = 0;
   let firstError: string | undefined;
+  const run = newSendRun();
   for (const d of due) {
-    // `deliverReminder` writes the row only on a successful send, so a row here
-    // is an email somebody received.
+    if (run.stopped) break;
+    // `deliverReminder` writes a row for an email somebody received, or one that
+    // may have left, which says so ("Not confirmed as sent.").
     const outcome = await deliverReminder(d, { key: "membership-lapsed", vars: d.vars, ctaUrl: `${baseUrl()}${LAPSE_CTA_PATH}` });
+    noteOutcome(run, outcome);
     if (outcome.ok) sent += 1;
-    else {
+    else if (!outcome.taken) {
       failed += 1;
-      firstError ??= outcome.error;
+      if (!outcome.refused) firstError ??= outcome.error;
     }
   }
   // One line for the batch, carrying the first cause: a line per failure hides
   // the count in the noise.
-  if (failed > 0) console.error(`[lapse] ${failed} of ${due.length} membership-ended notices were rejected by the sender — first was "${firstError}"`);
-  return { emailLive: true, due: due.length, sent, failed, skipped: 0, ...(firstError ? { firstError } : {}) };
+  if (failed > 0) console.error(`[lapse] ${failed} of ${due.length} membership-ended notices were rejected by the sender — first was "${firstError ?? "on the do-not-email list"}"`);
+  await tellStaffOfRefused(run);
+  const refused = run.refused.length;
+  return { emailLive: true, due: due.length, sent, failed, skipped: 0, ...(firstError ? { firstError } : {}), ...(refused ? { refused } : {}), ...(run.stopped ? { stopped: true as const } : {}) };
 }
 
 /**
@@ -251,6 +264,18 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
     return { ...empty, ranWhileDormant: true };
   }
 
+  // First, so a row that stops this run cannot also stop the earlier ones'.
+  const graceCutoff = new Date(now.getTime() - graceDays * 24 * 3600 * 1000);
+  // A failure here must not stop tonight's lapses or notices; the job fails
+  // afterwards (`runLapseJob`).
+  let mandatesNotChecked: string | undefined;
+  try {
+    await finishLapsedMandates(graceCutoff);
+  } catch (err) {
+    mandatesNotChecked = err instanceof Error ? err.message : String(err);
+    console.error("[lapse] could not check earlier lapses' subscriptions", err);
+  }
+
   const rows = await db
     .select({
       id: memberships.id,
@@ -271,7 +296,7 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
     .leftJoin(membershipTiers, eq(membershipTiers.id, memberships.tierId))
     .where(and(eq(memberships.status, "active"), sql`${members.deletedAt} is null`));
 
-  const report: LapseReport = { ...empty };
+  const report: LapseReport = { ...empty, ...(mandatesNotChecked ? { mandatesNotChecked } : {}) };
   const toLapse: typeof rows = [];
   const gate = await welcomeGate(rows.map((c) => c.memberId));
   for (const c of rows) {
@@ -280,7 +305,6 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
     else report.skipped[v] += 1;
   }
 
-  const graceCutoff = new Date(now.getTime() - graceDays * 24 * 3600 * 1000);
   const lapsedIds: string[] = [];
   for (const c of toLapse) {
     // A cancelled mandate may still have a paid invoice in flight. Check
@@ -311,7 +335,9 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
         action: "membership.lapsed",
         subjectId: c.memberId,
         subjectLabel,
-        detail: { membershipId: c.id, endedAt: c.endsAtSnapshot, graceDays },
+        // The subscription is what lets a later run finish the cancel
+        // (`finishLapsedMandates`).
+        detail: { membershipId: c.id, endedAt: c.endsAtSnapshot, graceDays, ...(c.subscriptionId ? { subscriptionId: c.subscriptionId } : {}) },
       });
       return { ...changed, auditId };
     });
@@ -372,6 +398,100 @@ export async function runLapseMemberships(opts: { now?: Date; graceDaysOverride?
   return report;
 }
 
+/**
+ * Cancel what an earlier run ended and did not cancel: it died in between, or
+ * Stripe refused or did not answer. No time limit; each run asks until the
+ * subscription is cancelled or gone.
+ *
+ * 🛑 ONLY A SUBSCRIPTION THE JOB'S OWN LAPSE LINE NAMES, still on that
+ * membership, lapsed, on the same end date and the same person (a merge moves
+ * the person), who holds no live membership. `cancelOneMandate` keeps the lapse
+ * path's own exceptions: a payment ahead, or Stripe still retrying.
+ *
+ * The `old_mandate_cancelled` line is what stops the asking. A failure is filed
+ * once per subscription, however many nights it lasts. An id Stripe has never
+ * heard of files nothing and is asked again: a wrong key would answer the same.
+ */
+async function finishLapsedMandates(graceCutoff: Date): Promise<void> {
+  if (!isStripeConfigured()) return;
+  const cancelled = alias(auditLog, "mandate_cancelled");
+  const subscription = sql<string>`${auditLog.detail}->>'subscriptionId'`;
+  const stillOwed = (tx: DbOrTx) => and(
+      eq(auditLog.action, "membership.lapsed"),
+      eq(memberships.status, "lapsed"),
+      sql`(${auditLog.detail}->>'endedAt')::timestamptz = ${memberships.currentPeriodEnd}`,
+      sql`${members.deletedAt} is null`,
+      // Their own live membership, or anybody's on this subscription.
+      notExists(tx.select({ id: memberships.id }).from(memberships).where(and(
+        or(eq(memberships.memberId, members.id), eq(memberships.stripeSubscriptionId, subscription)),
+        liveMembership(new Date()),
+      ))),
+    );
+  const owed = (tx: DbOrTx) => tx
+    .selectDistinct({ subscriptionId: subscription, membershipId: memberships.id, memberId: members.id, fullName: members.fullName, first: members.firstName, last: members.lastName })
+    .from(auditLog)
+    .innerJoin(members, eq(members.id, auditLog.subjectId))
+    .innerJoin(memberships, and(
+      eq(memberships.memberId, members.id),
+      sql`${memberships.id}::text = ${auditLog.detail}->>'membershipId'`,
+      eq(memberships.stripeSubscriptionId, subscription),
+    ));
+
+  const pending = await owed(db).where(and(
+    stillOwed(db),
+    notExists(db.select({ id: cancelled.id }).from(cancelled).where(and(
+      eq(cancelled.action, "membership.old_mandate_cancelled"),
+      sql`${cancelled.detail}->>'subscriptionId' = ${subscription}`,
+    ))),
+  ));
+
+  for (const p of pending) {
+    try {
+      // One transaction, so a second run waits at the lock and then finds the
+      // line this one wrote.
+      await db.transaction(async (tx) => {
+        // In the order a merge locks them.
+        const lock = () => tx.select({ id: memberships.id }).from(memberships).where(eq(memberships.memberId, p.memberId)).orderBy(memberships.id).for("update");
+        const filed = async (action: string) => (await tx.select({ id: auditLog.id }).from(auditLog)
+          .where(and(eq(auditLog.action, action), sql`${auditLog.detail}->>'subscriptionId' = ${p.subscriptionId}`))
+          .limit(1)).length > 0;
+
+        // Asked again under the lock, after Stripe has answered: a renewal or a
+        // rejoin may have landed since the list was read.
+        const outcome = await cancelOneMandate(p.subscriptionId, graceCutoff, async () => {
+          await lock();
+          const [still] = await owed(tx).where(and(stillOwed(tx), eq(memberships.id, p.membershipId)));
+          return Boolean(still);
+        });
+        if (outcome.kind === "already_gone" && !outcome.status) {
+          console.warn(`[lapse] Stripe has no subscription ${p.subscriptionId}; the next run asks again`);
+          return;
+        }
+        if (outcome.kind !== "cancelled" && outcome.kind !== "already_gone" && outcome.kind !== "failed") return;
+
+        await lock();
+        const action = outcome.kind === "failed" ? "membership.old_mandate_not_cancelled" : "membership.old_mandate_cancelled";
+        if ((await filed("membership.old_mandate_cancelled")) || (await filed(action))) return;
+        await recordAuditIn(tx, {
+          actor: null,
+          action,
+          subjectId: p.memberId,
+          subjectLabel: nameOf({ fullName: p.fullName, firstName: p.first, lastName: p.last }),
+          detail: {
+            subscriptionId: p.subscriptionId,
+            context: "lapse",
+            // Stripe's word for one that had ended without this run ending it.
+            ...(outcome.kind === "already_gone" ? { status: outcome.status } : {}),
+            ...(outcome.kind === "failed" ? { error: outcome.detail } : {}),
+          },
+        });
+      });
+    } catch (err) {
+      console.error(`[lapse] could not finish subscription ${p.subscriptionId}; the next run tries again`, err);
+    }
+  }
+}
+
 /** How many days after the job lapses a membership it keeps trying to send the
  *  notice. A week of SES refusals is an outage someone is already on; past it,
  *  "your membership has ended" is late enough to be news nobody needs. */
@@ -418,9 +538,12 @@ async function recentlyLapsed(now: Date, lapsedIds: string[]): Promise<Candidate
 }
 
 /**
- * The lapse job's run, for the queue: throws when a notice was refused, so the
- * job ends `failed` and monitor-daily's nightly-jobs check pages. The refused
- * notice is sent by the retry or the next night's run (`recentlyLapsed`).
+ * The lapse job's run, for the queue: throws when a notice failed, so the job
+ * ends `failed` and monitor-daily's nightly-jobs check pages. The queue has no
+ * retry (jobs.ts): a notice that certainly did not leave, or was not tried, is
+ * sent by the next night's run (`recentlyLapsed`), and one that may have left
+ * is never sent again. One the do-not-email list refused does not fail the job:
+ * staff have been told.
  */
 export async function runLapseJob(opts: Parameters<typeof runLapseMemberships>[0] = {}): Promise<string> {
   // A paid renewal moves a waiting tier change before the lapse run looks at the
@@ -432,7 +555,8 @@ export async function runLapseJob(opts: Parameters<typeof runLapseMemberships>[0
   const movesNote = applied || dropped ? ` · tier moves ${applied} applied, ${dropped} dropped` : "";
   if (r.ranWhileDormant) return `skipped: billing is not configured${movesNote}`;
   const summary = `${r.lapsed} lapsed · ${describeLapseNotices(r.notice)}${movesNote}`;
-  if (r.notice.failed > 0) throw new Error(`[lapse] ${summary} (first refusal: ${r.notice.firstError ?? "unknown"})`);
+  if (r.notice.failed > (r.notice.refused ?? 0)) throw new Error(`[lapse] ${summary} (first refusal: ${r.notice.firstError ?? "unknown"})`);
+  if (r.mandatesNotChecked) throw new Error(`[lapse] ${summary} · earlier lapses' subscriptions not checked: ${r.mandatesNotChecked}`);
   return summary;
 }
 
@@ -441,7 +565,7 @@ export async function runLapseJob(opts: Parameters<typeof runLapseMemberships>[0
 export function describeLapseNotices(n: LapseNoticeResult): string {
   if (!n.emailLive) return "notices dormant (email not configured)";
   const failed = n.failed ? `, ${n.failed} failed` : "";
-  return `notices ${n.sent}/${n.due}${failed}`;
+  return `notices ${n.sent}/${n.due}${failed}${n.stopped ? ", stopped early" : ""}`;
 }
 
 /** Memberships that WOULD lapse on the next run — for a preview before anyone

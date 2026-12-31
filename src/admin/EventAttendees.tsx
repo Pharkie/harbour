@@ -11,6 +11,7 @@ import { PrintCaption } from "./Print";
 import { usePersonHref } from "./me-context";
 import { RecRegion } from "./record/parts";
 import { dayMonthKey, londonDayKey, shortDateTime } from "../lib/format";
+import { bookingCancelledNotice } from "../lib/refund-notices";
 import type { TicketAudience } from "../lib/ticket-audience";
 
 // ONE EVENT'S ATTENDEES (design §84). The events admin lists events, not
@@ -197,18 +198,12 @@ export function AttendeesPanel({ id, takenLabel }: { id: string; takenLabel?: st
   const cancelBooking = async (ticketId: string) => {
     setCancelBusy(true);
     try {
-      const r = await api<{ refunded?: boolean; refundFailed?: boolean }>("POST", `/api/bookings/${ticketId}/cancel`, {
+      const r = await api<{ refunded?: boolean; refundFailed?: boolean; refundUnconfirmed?: boolean }>("POST", `/api/bookings/${ticketId}/cancel`, {
         reason: cancelReason.trim() || undefined,
       });
       setConfirmId(null);
       setCancelReason("");
-      setNotice(
-        r.refundFailed
-          ? "Cancelled, but the REFUND FAILED — refund this in Stripe."
-          : r.refunded
-            ? "Cancelled and refunded."
-            : "Cancelled. (Nothing to refund.)",
-      );
+      setNotice(bookingCancelledNotice(r));
       await load();
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "Couldn’t cancel that booking.");
@@ -542,7 +537,7 @@ export function AttendeesPanel({ id, takenLabel }: { id: string; takenLabel?: st
         </div>
       </div>
       {notice && (
-        <p role="status" className={`mt-2 text-ui-xs ${notice.includes("FAILED") ? "font-medium text-danger" : "text-foreground-muted"}`}>
+        <p role="status" className={`mt-2 text-ui-xs ${notice.includes("FAILED") || notice.includes("confirmed the refund") ? "font-medium text-danger" : "text-foreground-muted"}`}>
           {notice}
         </p>
       )}

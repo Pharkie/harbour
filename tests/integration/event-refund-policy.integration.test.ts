@@ -16,7 +16,7 @@ vi.mock("stripe", () => {
     refunds = {
       create: async (params: unknown, opts: unknown) => {
         refundAttempts.push({ params, opts });
-        if (stripeRefuses) throw new Error("charge is disputed");
+        if (stripeRefuses) throw Object.assign(new Error("charge is disputed"), { type: "StripeInvalidRequestError" });
         return { id: "re_fake_policy", amount: 4500 };
       },
     };

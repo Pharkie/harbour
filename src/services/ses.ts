@@ -92,7 +92,8 @@ export type SesResult =
   /** `dropped`: recipients left off because they are on the do-not-email list;
    *  the rest were sent to. */
   | { ok: true; messageId: string; withheld?: true; dropped?: string[] }
-  | { ok: false; reason: SesFailure; detail?: string };
+  /** `neverLeft`: it failed before SES was asked, so nothing can have gone. */
+  | { ok: false; reason: SesFailure; detail?: string; neverLeft?: true };
 
 /**
  * Which kind of failure an SES error response is. Pure, and exported so it is
@@ -172,6 +173,7 @@ export const SUPPRESSED_DETAIL = "on the do-not-email list";
  *  Nothing leaves without the keys AND the kill switch. */
 export async function sendSes(msg: SesMessage): Promise<SesResult> {
   if (!isSesConfigured() || !isSendingEnabled()) return { ok: false, reason: "not_configured" };
+  let requested = false;
   try {
     // 🛑 STAFF ONLY: the recipients are cut to those holding a staff role, and
     // with none left nothing goes. The lookup is inside the `try`, so a database
@@ -232,6 +234,7 @@ export async function sendSes(msg: SesMessage): Promise<SesResult> {
         },
       },
     };
+    requested = true;
     const res = await client().fetch(`https://email.${REGION}.amazonaws.com/v2/email/outbound-emails`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -247,6 +250,6 @@ export async function sendSes(msg: SesMessage): Promise<SesResult> {
   } catch (e) {
     // A throw here is the connection, not the message: DNS, TLS, a timeout, a
     // reset socket. All worth trying again.
-    return { ok: false, reason: "transient", detail: e instanceof Error ? e.message : "send failed" };
+    return { ok: false, reason: "transient", detail: e instanceof Error ? e.message : "send failed", ...(requested ? {} : { neverLeft: true as const }) };
   }
 }

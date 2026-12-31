@@ -17,7 +17,7 @@ import type { ScheduledEmailKind } from "./scheduled-emails.js";
 const CAMPAIGN_SEND_QUEUE = "campaign-send"; // a SCHEDULED campaign falling due
 const CAMPAIGN_DRAIN_QUEUE = "campaign-drain"; // working a campaign's queued recipients through SES
 type CampaignSendData = { campaignId: string; scheduledAtMs: number };
-type CampaignDrainData = { campaignId: string };
+type CampaignDrainData = { campaignId: string; attempt?: number };
 
 // DOI deposit to Crossref — one job per article (or per issue's own DOI) so a
 // single failure retries in isolation. Publishing an issue and the cut-over mass
@@ -71,7 +71,9 @@ type SendJobOutput = { summary: string };
 // carry, so they stay as they are: an event reminder's id is `reminderId`, a
 // call's `callId`.
 const SCHEDULED_EMAIL_KINDS: readonly ScheduledEmailKind[] = ["journal-call", "conference-call", "event-reminder"];
-type ScheduledEmailData = { callId?: string; reminderId?: string; sendAtMs: number };
+type ScheduledEmailData = { callId?: string; reminderId?: string; sendAtMs: number } & ReminderTry;
+/** Which go at a reminder SES stopped this is, and how many went before it. */
+export type ReminderTry = { attempt?: number; sentBefore?: number };
 
 // Once a day, the things that need doing about once a year: the net under the
 // call emails (re-runs an unsent one whose moment has passed, which also sends
@@ -201,6 +203,12 @@ type ProposalDecisionData = { proposalId: string; decidedAt: string };
 const NEWSLETTER_INDEX_QUEUE = "newsletter-index";
 type NewsletterIndexData = { fileId: string };
 type PaymentEmailRetryData = { retry: import("./payment-emails.js").PaymentEmailRetry };
+
+// The office's notice of an email that did not go, where it could not be sent
+// (services/refused-email-notice.ts). It holds names and ids, no address or link.
+// A failed one is kept two days, so the daily monitoring check counts it.
+const MISSED_NOTICE_QUEUE = "missed-email-notice";
+export type MissedNotice = { why: "refused" | "unconfirmed"; headline: { one: string; many: string }; missed: import("./refused-email-notice.js").MissedEmail[] };
 
 // The public forms that email an address only if it is on file: forgot
 // password, "email me a welcome link" and the mailing-list sign-up. QUEUED,
@@ -383,7 +391,7 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
   // rows nobody has claimed.
   await boss.work<CampaignDrainData>(CAMPAIGN_DRAIN_QUEUE, { batchSize: 1 }, async (jobs) => {
     const { drainCampaign } = await import("./campaigns.js");
-    for (const job of jobs) await drainCampaign(job.data.campaignId);
+    for (const job of jobs) await drainCampaign(job.data.campaignId, { attempt: job.data.attempt ?? 1 });
   });
   if (journal) {
     await boss.createQueue(DOI_DEPOSIT_QUEUE);
@@ -419,7 +427,9 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
   // the job sits at `queued` for ever. Found by pressing the button and watching
   // the row never move — every other queue here does the same two-step.
   if (journal) {
-    await boss.createQueue(JOURNAL_ARCHIVE_QUEUE);
+    // The heartbeat is what says a build's process died; the retry it causes
+    // marks that build failed (services/journal-archive-build.ts).
+    await createBulkSendQueue(boss, JOURNAL_ARCHIVE_QUEUE);
     // batchSize 1: one 626 MB build at a time. Two at once would double the disk
     // and the CPU to produce two copies of the same thing.
     await boss.work<JournalArchiveData>(JOURNAL_ARCHIVE_QUEUE, { batchSize: 1 }, async (jobs) => {
@@ -451,19 +461,27 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
     const { runPaymentEmailRetry } = await import("./payment-emails.js");
     for (const job of jobs) await runPaymentEmailRetry(job.data.retry, { lastAttempt: job.retryCount >= job.retryLimit });
   });
+  await boss.createQueue(MISSED_NOTICE_QUEUE, { deleteAfterSeconds: 2 * 24 * 60 * 60 });
+  await boss.work<MissedNotice>(MISSED_NOTICE_QUEUE, async (jobs) => {
+    const { tellStaffMissed } = await import("./refused-email-notice.js");
+    for (const job of jobs) {
+      const { why, headline, missed } = job.data;
+      if (!(await tellStaffMissed(why, headline, missed, { retry: false }))) throw new Error("the office's notice of a missed email did not go");
+    }
+  });
   await boss.createQueue(PROPOSAL_RECEIPT_QUEUE);
-  await boss.work<ProposalReceiptData>(PROPOSAL_RECEIPT_QUEUE, async (jobs) => {
+  await boss.work<ProposalReceiptData, void, { includeMetadata: true }>(PROPOSAL_RECEIPT_QUEUE, { includeMetadata: true }, async (jobs) => {
     const { sendProposalReceipt } = await import("./event-proposals.js");
-    for (const job of jobs) await sendProposalReceipt(job.data.proposalId);
+    for (const job of jobs) await sendProposalReceipt(job.data.proposalId, new Date(), job.retryCount >= job.retryLimit);
   });
   await boss.createQueue(ADDRESS_REQUEST_QUEUE, { deleteAfterSeconds: 3600 });
   await boss.work<AddressRequestData>(ADDRESS_REQUEST_QUEUE, async (jobs) => {
     for (const job of jobs) await runAddressRequest(job.data.request);
   });
   await boss.createQueue(PROPOSAL_DECISION_QUEUE);
-  await boss.work<ProposalDecisionData>(PROPOSAL_DECISION_QUEUE, async (jobs) => {
+  await boss.work<ProposalDecisionData, void, { includeMetadata: true }>(PROPOSAL_DECISION_QUEUE, { includeMetadata: true }, async (jobs) => {
     const { sendProposalDecision } = await import("./event-proposals.js");
-    for (const job of jobs) await sendProposalDecision(job.data.proposalId, job.data.decidedAt);
+    for (const job of jobs) await sendProposalDecision(job.data.proposalId, job.data.decidedAt, job.retryCount >= job.retryLimit);
   });
   await boss.createQueue(NEWSLETTER_INDEX_QUEUE);
   await boss.work<NewsletterIndexData>(NEWSLETTER_INDEX_QUEUE, async (jobs) => {
@@ -480,23 +498,18 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
   });
 
   await boss.createQueue(RENEWAL_REMINDERS_QUEUE);
+  // 🛑 No retries, as the welcome reminders below: a run that gave up must end
+  // failed, and an immediate second one would try more people into the same
+  // outage. Tomorrow's run takes the rest.
+  await boss.updateQueue(RENEWAL_REMINDERS_QUEUE, { retryLimit: 0 });
   // 🛑 THIS RUN REPORTS ITS COUNTS, ON EVERY LIVE RUN: a silent job and a job
   // with nothing to do are the two states that must not look alike here.
   await boss.work(RENEWAL_REMINDERS_QUEUE, async (jobs): Promise<SendJobOutput | undefined> => {
-    const { runRenewalReminders, describeKind } = await import("./renewal-reminders.js");
+    const { runRenewalReminderJob } = await import("./renewal-reminders.js");
     let output: SendJobOutput | undefined;
     for (const _ of jobs) {
-      const r = await runRenewalReminders();
-      if (!r.emailLive) continue; // dormant until the SES keys land — no counts to report
-      const line = [
-        describeKind("membership", r.membership),
-        describeKind("card-expiry", r.cardExpiry),
-        describeKind("registration", r.registration),
-        describeKind("annual-check", r.annualCheck),
-        describeKind("five-year-heads-up", r.fiveYearHeadsUp),
-      ].join(" · ");
-      console.log(`[renewal-reminders] ${line}`);
-      output = { summary: line };
+      const summary = await runRenewalReminderJob();
+      if (summary) output = { summary }; // null while dormant: no counts to report
     }
     return output;
   });
@@ -526,7 +539,7 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
     await createBulkSendQueue(boss, kind);
     await boss.work<ScheduledEmailData>(kind, { batchSize: 1 }, async (jobs) => {
       const { runScheduledEmail } = await import("./scheduled-emails.js");
-      for (const job of jobs) await runScheduledEmail(kind, job.data.reminderId ?? job.data.callId ?? "", job.data.sendAtMs);
+      for (const job of jobs) await runScheduledEmail(kind, job.data.reminderId ?? job.data.callId ?? "", job.data.sendAtMs, job.data);
     });
   }
   await boss.createQueue(MAILCHIMP_SYNC_QUEUE);
@@ -557,6 +570,9 @@ export async function registerJobs(boss: JobsBoss): Promise<void> {
     await sweepMergeMandates();
   });
   await boss.createQueue(LAPSE_QUEUE);
+  // No retries, for the reason on the renewal reminders: the notices it could
+  // not send go out on the next night's run.
+  await boss.updateQueue(LAPSE_QUEUE, { retryLimit: 0 });
   await boss.work(LAPSE_QUEUE, async (jobs): Promise<SendJobOutput> => {
     const { runLapseJob } = await import("./lapse-memberships.js");
     let output: SendJobOutput = { summary: "" };
@@ -699,6 +715,20 @@ export async function dailyHousekeeping(now: Date = new Date()): Promise<void> {
     ],
   ];
   const steps: Step[] = [
+    [
+      "refunds",
+      async () => {
+        const { asked, released } = await (await import("./refund-sweep.js")).sweepWaitingRefunds(now);
+        return asked ? `asked Stripe about ${asked} payment(s) with a refund waiting; ${released} never received` : null;
+      },
+    ],
+    [
+      "refunds-recent",
+      async () => {
+        const { failed, made, left } = await (await import("./refund-sweep.js")).sweepRecentRefunds(now);
+        return failed.length || made.length || left.length ? `applied ${failed.length} failed and ${made.length} made refund(s) Harbour had not heard of; left ${left.length} imported` : null;
+      },
+    ],
     ...(moduleOn("journal") ? journal : []),
     [
       "conference-calls",
@@ -786,7 +816,7 @@ export async function enqueueScheduledSend(campaignId: string, when: Date): Prom
  *  cover a worker dying mid-drain: the drain re-queries the queued rows and
  *  claims each before sending, so a retry, or a second drain of the same
  *  campaign, resumes without sending anyone a second copy. */
-export async function enqueueCampaignDrain(campaignId: string, startAfter?: Date): Promise<void> {
+export async function enqueueCampaignDrain(campaignId: string, startAfter?: Date, attempt?: number): Promise<void> {
   const boss = await ensureJobs();
   if (!boss) return;
   // `startAfter` is the send's countdown, whatever the office has set it to —
@@ -795,17 +825,18 @@ export async function enqueueCampaignDrain(campaignId: string, startAfter?: Date
   // arrives early — a retry, a restart, a clock that disagrees — still waits.
   // Belt and braces, because the thing being prevented is an email that cannot
   // be recalled.
-  await boss.send(CAMPAIGN_DRAIN_QUEUE, { campaignId }, { retryLimit: 3, retryBackoff: true, ...(startAfter ? { startAfter } : {}) });
+  await boss.send(CAMPAIGN_DRAIN_QUEUE, { campaignId, ...(attempt ? { attempt } : {}) }, { retryLimit: 3, retryBackoff: true, ...(startAfter ? { startAfter } : {}) });
 }
 
 /** Queue one scheduled email to fire at `when`. No `singletonKey`: a
  *  reschedule adds a fresh job and the old one no-ops on the `sendAtMs`
  *  mismatch. */
-export async function enqueueScheduledEmail(kind: ScheduledEmailKind, id: string, when: Date): Promise<void> {
+export async function enqueueScheduledEmail(kind: ScheduledEmailKind, id: string, when: Date, again: ReminderTry & { startAfter?: Date } = {}): Promise<void> {
   const boss = await ensureJobs();
   if (!boss) return;
-  const data: ScheduledEmailData = kind === "event-reminder" ? { reminderId: id, sendAtMs: when.getTime() } : { callId: id, sendAtMs: when.getTime() };
-  await boss.send(kind, data, { startAfter: when });
+  const { startAfter = when, ...go } = again;
+  const data: ScheduledEmailData = kind === "event-reminder" ? { reminderId: id, sendAtMs: when.getTime(), ...go } : { callId: id, sendAtMs: when.getTime() };
+  await boss.send(kind, data, { startAfter });
 }
 
 /** Run the Mailchimp projection now (the admin's "Sync now" button). No-ops when
@@ -909,6 +940,14 @@ export async function enqueuePaymentEmailRetry(retry: import("./payment-emails.j
   await boss.send(PAYMENT_EMAIL_RETRY_QUEUE, { retry }, { retryLimit: 6, retryBackoff: true, retryDelay: 60 });
 }
 
+/** Queue the office's notice to be tried again, for over a day: what stopped
+ *  the email stops it too. */
+export async function enqueueMissedNotice(notice: MissedNotice): Promise<void> {
+  const boss = await ensureJobs();
+  if (!boss) return;
+  await boss.send(MISSED_NOTICE_QUEUE, notice, { retryLimit: 9, retryDelay: 300, retryBackoff: true, startAfter: 300 });
+}
+
 /**
  * Queue a proposal's receipt, once, from the submission that made the
  * proposal. Retried with backoff for a transient SES failure (the send throws
@@ -971,8 +1010,8 @@ export async function enqueueDoiStatusCheck(target: DoiTarget, byMemberId: strin
  *
  * The row is created first (services/journal-archive-build.ts) so the admin has
  * something to show immediately; this only asks the runner to pick it up. A
- * double-click is harmless because the build runs only from `queued`: a second
- * job for the same build finds it building or built and returns.
+ * double-click is harmless because the build runs only from `queued` and one job
+ * runs at a time: a second job for the same build finds it built and returns.
  */
 export async function enqueueJournalArchiveBuild(buildId: string): Promise<void> {
   const boss = await ensureJobs();

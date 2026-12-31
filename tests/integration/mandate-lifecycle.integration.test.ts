@@ -538,6 +538,157 @@ describe.skipIf(!hasDb)("no subscription outlives the period it paid for (integr
       expect((await auditFor(id)).some((r) => r.action === "membership.old_mandate_not_cancelled")).toBe(true);
     });
 
+    const endedWith = (email: string, subscriptionId: string) =>
+      aMemberWith(email, { status: "active", subscriptionId, endsAt: new Date(now.getTime() - 45 * DAY) });
+    const nextNight = () => lapse.runLapseMemberships({ now: new Date(now.getTime() + DAY), graceDaysOverride: 30, force: true });
+    const actions = async (id: string, action: string) => (await auditFor(id)).filter((r) => r.action === action);
+
+    /** The state a run leaves when it dies between ending the membership and
+     *  cancelling: ended, on the record, and nothing asked of Stripe. */
+    const lapseAndDie = async () => {
+      stripeOff = true;
+      await runLapse();
+      stripeOff = false;
+    };
+
+    it("🛑 cancels on the next night what a run that died never got to, and asks Stripe no more", async () => {
+      const id = await endedWith("died@example.org", "sub_left");
+      subs.set("sub_left", { status: "active" });
+      await lapseAndDie();
+      expect(cancelled).toEqual([]);
+
+      await nextNight();
+      expect(cancelled).toEqual(["sub_left"]);
+      expect(await actions(id, "membership.old_mandate_cancelled")).toHaveLength(1);
+
+      retrieved.length = 0;
+      await nextNight();
+      expect(retrieved).toEqual([]);
+    });
+
+    it("🛑 tries a failed cancel again each night, telling the office once", async () => {
+      const id = await endedWith("again@example.org", "sub_again");
+      subs.set("sub_again", { status: "active" });
+      cancelRefusedWith.set("sub_again", new Error("no answer"));
+      await runLapse();
+      await nextNight();
+      await nextNight();
+      expect(await actions(id, "membership.old_mandate_not_cancelled")).toHaveLength(1);
+
+      cancelRefusedWith.clear();
+      await nextNight();
+      expect(cancelled).toEqual(["sub_again"]);
+      expect(await actions(id, "membership.old_mandate_cancelled")).toHaveLength(1);
+    });
+
+    it("records a subscription Stripe had already ended, with Stripe's word for it, and asks no more", async () => {
+      const id = await endedWith("gone@example.org", "sub_gone");
+      subs.set("sub_gone", { status: "canceled" });
+      await runLapse();
+      retrieved.length = 0;
+      await nextNight();
+      await nextNight();
+      expect(retrieved).toEqual(["sub_gone"]);
+      expect((await actions(id, "membership.old_mandate_cancelled"))[0]!.detail).toMatchObject({ status: "canceled" });
+    });
+
+    it("🛑 never counts a subscription Stripe has not heard of as done", async () => {
+      const id = await endedWith("unknown@example.org", "sub_unknown");
+      subs.delete("sub_unknown");
+      await runLapse();
+      retrieved.length = 0;
+      await nextNight();
+      await nextNight();
+      expect(retrieved).toEqual(["sub_unknown", "sub_unknown"]);
+      expect(await actions(id, "membership.old_mandate_cancelled")).toEqual([]);
+    });
+
+    /** Each change made to somebody between the run that ended their membership
+     *  and the next. Each is held off by its own condition. */
+    const itLeavesAlone = (name: string, change: (memberId: string) => Promise<unknown>) =>
+      it(`🛑 leaves alone ${name}`, async () => {
+        const id = await endedWith("changed@example.org", "sub_changed");
+        await lapseAndDie();
+        await change(id);
+        await nextNight();
+        expect(cancelled).toEqual([]);
+      });
+    const onTheirRow = (memberId: string, set: Partial<typeof schema.memberships.$inferInsert>) =>
+      db.update(schema.memberships).set(set).where(eq(schema.memberships.memberId, memberId));
+    const later = () => Math.floor(now.getTime() / 1000) + 300 * 86400;
+
+    itLeavesAlone("somebody who has rejoined on a new row", (id) =>
+      db.insert(schema.memberships).values({ memberId: id, tierId, status: "active" }));
+    itLeavesAlone("a row given a new subscription", async (id) => {
+      subs.set("sub_new", { status: "active" });
+      await onTheirRow(id, { stripeSubscriptionId: "sub_new" });
+    });
+    itLeavesAlone("a row whose end date has moved", (id) => onTheirRow(id, { currentPeriodEnd: new Date(now.getTime() - 40 * DAY) }));
+    itLeavesAlone("a row staff have put back to pending", (id) => onTheirRow(id, { status: "pending" }));
+    itLeavesAlone("a row a merge has moved to another person", async (id) => {
+      const survivor = await aMemberWith("survivor@example.org", { status: "lapsed" });
+      await db.delete(schema.memberships).where(eq(schema.memberships.memberId, survivor));
+      await onTheirRow(id, { memberId: survivor });
+    });
+    itLeavesAlone("an archived record", (id) =>
+      db.update(schema.members).set({ deletedAt: new Date() }).where(eq(schema.members.id, id)));
+    itLeavesAlone("an erased person", (id) => db.delete(schema.members).where(eq(schema.members.id, id)));
+    itLeavesAlone("a subscription somebody else is live on", async () => {
+      const other = await aMemberWith("other@example.org", { status: "active" });
+      await onTheirRow(other, { stripeSubscriptionId: "sub_changed" });
+    });
+    itLeavesAlone("a subscription Stripe is retrying", async () => {
+      subs.set("sub_changed", { status: "past_due" });
+    });
+    itLeavesAlone("a payment ahead that Harbour has not heard of", async () => {
+      subs.set("sub_changed", { status: "active", items: { data: [{ current_period_end: later() }] }, latest_invoice: { status: "paid", lines: { data: [{ period: { end: later() } }] } } });
+    });
+
+    it("🛑 asks again under the lock: a renewal landing while Stripe answers is not cancelled", async () => {
+      const id = await endedWith("midway@example.org", "sub_midway");
+      await lapseAndDie();
+      beforeSubscriptionRead = async () => {
+        await onTheirRow(id, { status: "active", currentPeriodEnd: new Date(now.getTime() + 300 * DAY) });
+      };
+      await nextNight();
+      expect(cancelled).toEqual([]);
+    });
+
+    it("🛑 two runs at once file one cancel and no failure", async () => {
+      const id = await endedWith("twice@example.org", "sub_twice");
+      await lapseAndDie();
+      // Both have read Stripe before either cancels, and Stripe refuses the second.
+      let reads = 0;
+      let bothRead!: () => void;
+      const both = new Promise<void>((resolve) => (bothRead = resolve));
+      beforeSubscriptionRead = async () => {
+        if (++reads === 2) bothRead();
+        await both;
+      };
+      beforeSubscriptionCancel = (sub) => cancelRefusedWith.set(sub, new Error("already canceled"));
+
+      await Promise.all([nextNight(), nextNight()]);
+
+      expect(await actions(id, "membership.old_mandate_cancelled")).toHaveLength(1);
+      expect(await actions(id, "membership.old_mandate_not_cancelled")).toEqual([]);
+    });
+
+    it("🛑 still lapses tonight when the list of earlier ones cannot be read, and fails the job", async () => {
+      const id = await endedWith("tonight@example.org", "sub_tonight");
+      const { db: appDb } = await import("../../src/db/client.js");
+      const real = appDb.selectDistinct.bind(appDb);
+      const spy = vi.spyOn(appDb, "selectDistinct").mockImplementation(((fields: Record<string, never>) => {
+        if ("membershipId" in fields) throw new Error("list unreadable");
+        return real(fields);
+      }) as typeof appDb.selectDistinct);
+
+      await expect(lapse.runLapseJob({ now, graceDaysOverride: 30, force: true })).rejects.toThrow("list unreadable");
+      spy.mockRestore();
+
+      expect((await membershipRows(id))[0]!.status).toBe("lapsed");
+      expect(cancelled).toEqual(["sub_tonight"]);
+    });
+
     it("leaves a membership that is not lapsing alone entirely", async () => {
       await aMemberWith("current@example.org", {
         status: "active",

@@ -162,7 +162,7 @@ describe.skipIf(!hasDb)("refund audit trail (integration)", () => {
   // no `payment.refunded` row. A trail that files a refund which did not
   // happen is worse than silence.
   describe("Stripe refuses the refund", () => {
-    const refusal = () => Object.assign(new Error("Charge ch_123 has already been refunded."), { code: "charge_already_refunded" });
+    const refusal = () => Object.assign(new Error("Charge ch_123 has already been refunded."), { type: "StripeInvalidRequestError", code: "charge_already_refunded" });
 
     it("releases the claim, so the row does not sit there looking refunded", async () => {
       const id = await paidContribution(null);
@@ -208,7 +208,7 @@ describe.skipIf(!hasDb)("refund audit trail (integration)", () => {
 
     it("a very long Stripe message is truncated rather than rejected by the column", async () => {
       const id = await paidContribution(null);
-      refundRefusal = new Error("x".repeat(2000));
+      refundRefusal = Object.assign(new Error("x".repeat(2000)), { type: "StripeInvalidRequestError" });
       const res = await stripe.refundContribution(id, { actor: staff });
       expect(res.ok).toBe(false);
       const [row] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, id));
@@ -219,10 +219,9 @@ describe.skipIf(!hasDb)("refund audit trail (integration)", () => {
     it("the released row can be refunded again once Stripe is willing", async () => {
       // The whole point of releasing the claim. A refusal that was transient —
       // an insufficient balance on the Stripe account, cleared by the next
-      // payout — has to leave the refund possible, and the idempotency key means
-      // a genuine double is still refused by Stripe rather than by us.
+      // payout — has to leave the refund possible.
       const id = await paidContribution(null);
-      refundRefusal = new Error("Insufficient funds in your Stripe balance.");
+      refundRefusal = Object.assign(new Error("Insufficient funds in your Stripe balance."), { type: "StripeInvalidRequestError" });
       expect((await stripe.refundContribution(id, { actor: staff })).ok).toBe(false);
 
       refundRefusal = null;
@@ -232,13 +231,10 @@ describe.skipIf(!hasDb)("refund audit trail (integration)", () => {
 
       const [row] = await db.select().from(schema.contributions).where(eq(schema.contributions.id, id));
       expect(row!.status).toBe("refunded");
-      // 🛑 THE SAME IDEMPOTENCY KEY BOTH TIMES — guard 2. Derived from the
-      // contribution id, so a released-then-retried refund is the same request to
-      // Stripe as the first attempt, and a race that slipped past the claim gets
-      // the original refund back rather than a second one.
-      expect(refundAttempts).toHaveLength(2);
-      expect(refundAttempts[0]!.opts).toEqual({ idempotencyKey: `harbour-refund-${id}` });
-      expect(refundAttempts[1]!.opts).toEqual(refundAttempts[0]!.opts);
+      // 🛑 A NEW KEY AFTER A REFUSAL. Stripe replays a cached answer for 24 hours
+      // on the same key, so the old one would refuse again. Safe because a
+      // refusal made no refund; an unanswered claim is never sent again.
+      expect(refundAttempts.map((a) => a.opts)).toEqual([{ idempotencyKey: `harbour-refund-${id}`, maxNetworkRetries: 0 }, { idempotencyKey: `harbour-refund-${id}-after-0-r1`, maxNetworkRetries: 0 }]);
     });
   });
 });

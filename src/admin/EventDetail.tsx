@@ -44,6 +44,7 @@ import { placesLine } from "../lib/event-capacity";
 import { onSaleLabel } from "../lib/event-on-sale";
 import { eventEndedLocal, speakerEmailErrors } from "../lib/event-speakers";
 import { cpdHoursToSave } from "../lib/event-cpd";
+import { eventCancelledNotice } from "../lib/refund-notices";
 import { programmeReachable, type EventNoteAudience } from "../lib/event-notes";
 import { inputCls } from "./field-styles";
 
@@ -565,18 +566,13 @@ export function EventDetail({ basemap, me }: { basemap?: BasemapStyles; me: Me }
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ reason: cancelReason.trim() || undefined }),
       });
-      const d: { notified?: number; refunded?: number; refundFailures?: number; error?: string } = await r.json();
+      const d: { notified?: number; refunded?: number; refundFailures?: number; refundsUnconfirmed?: number; error?: string } = await r.json();
       if (!r.ok) throw new Error(d.error ?? `HTTP ${r.status}`);
       const fresh = await fetch(`/api/events/${id}`).then((x) => x.json() as Promise<{ event?: AdminEventFull }>);
       if (fresh.event) setEvent(fresh.event);
       setStatusOpen(null);
       loadMoney();
-      // Lead with any refund FAILURES — those are the ones needing a human.
-      const failed = d.refundFailures ?? 0;
-      setNotice(
-        `Event cancelled. ${d.notified ?? 0} attendee${d.notified === 1 ? "" : "s"} emailed, ${d.refunded ?? 0} refunded.` +
-          (failed > 0 ? ` ${failed} REFUND${failed === 1 ? "" : "S"} FAILED — refund manually in Stripe.` : ""),
-      );
+      setNotice(eventCancelledNotice(d));
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Couldn’t cancel the event.");
     } finally {

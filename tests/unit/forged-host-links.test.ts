@@ -1,5 +1,9 @@
+import type { IncomingMessage } from "node:http";
+
+import { createRequestFromNodeRequest } from "astro/app/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { allowedDomains } from "../../src/lib/allowed-domains.js";
 import { ORG_ADMIN_HOST, ORG_PUBLIC_HOSTS } from "../../src/lib/org.js";
 
 // A reset link is emailed with an origin taken from configuration. A request
@@ -69,5 +73,34 @@ describe("the middleware and a foreign Host", () => {
       expect((await r.res).status).toBe(421);
       expect(r.next).not.toHaveBeenCalled();
     }
+  });
+});
+
+// Through the adapter's own request builder: for a host it was not told of, the
+// URL says `localhost`, so only the header says what the caller asked for.
+describe("the middleware behind Astro's Node adapter", () => {
+  const status = async (host: string, built: string) => {
+    const { onRequest } = await import("../../src/middleware.js");
+    const req = { method: "GET", url: "/account", headers: { host }, socket: { on() {}, off() {} } } as unknown as IncomingMessage;
+    const request = createRequestFromNodeRequest(req, { allowedDomains: allowedDomains([ORG_ADMIN_HOST, ...ORG_PUBLIC_HOSTS], built), port: 4321 });
+    const context = { url: new URL(request.url), request, cookies: { get: () => undefined }, locals: {} };
+    const res = await (onRequest as unknown as (c: unknown, n: unknown) => Promise<Response>)(context, async () => new Response("ok"));
+    return { url: new URL(request.url).host, status: res.status };
+  };
+
+  it("refuses an unlisted host on a local installation, whose URL reads localhost", async () => {
+    vi.stubEnv("PUBLIC_BASE_URL", "http://localhost:4321");
+    expect(await status("evil.example", "http://localhost:4321")).toEqual({ url: "localhost:4321", status: 421 });
+  });
+
+  it("keeps a loopback server's own port when it is not the built one", async () => {
+    vi.stubEnv("PUBLIC_BASE_URL", "http://localhost:4321");
+    expect((await status("localhost:4322", "http://localhost:4321")).url).toBe("localhost:4322");
+  });
+
+  it("names no loopback host unless the build was made for a local address", () => {
+    const site = allowedDomains([ORG_ADMIN_HOST], undefined);
+    expect(site).toEqual([{ hostname: ORG_ADMIN_HOST, protocol: "https" }]);
+    expect(allowedDomains([ORG_ADMIN_HOST], `https://${ORG_ADMIN_HOST}`)).toEqual(site);
   });
 });

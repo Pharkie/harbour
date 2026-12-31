@@ -93,9 +93,7 @@ export const moneyKindOf = (type: string): MoneyKind | null => (isContributionTy
  * partial refund makes wrong (docs/reports.md; tests/unit/contributions.test.ts
  * and tests/integration/money-rule.integration.test.ts).
  *
- * Statuses arrive here as the DISPLAY strings ("Succeeded"), because the rows
- * this runs over are the ones on screen. Compared case-insensitively so it is
- * right whichever side calls it.
+ * Takes the stored status; compared case-insensitively.
  */
 export function netPennies(row: { amountPennies: number; refundedPennies: number | null; status: string }): number {
   const status = row.status.toLowerCase();
