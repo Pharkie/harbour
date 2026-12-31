@@ -11,6 +11,7 @@ import { SOURCE_UNPROVEN_JOIN, allSubscribed, EMAIL_CATEGORIES, followedSubscrip
 // row for every member who saved their preferences.
 const MEMBER_EMAIL_CATEGORY_KEYS: EmailCategory[] = MEMBER_EMAIL_CATEGORIES.map((c) => c.key);
 import { assertCan, assertSection, type Actor } from "./authz.js";
+import { newsletterSql } from "./people-facets.js";
 
 // Per-member, per-category marketing preferences. Storage is opt-OUT rows in
 // member_email_prefs (absence = subscribed); see lib/email-prefs.ts for the
@@ -58,6 +59,19 @@ export async function getFollowing(memberId: string): Promise<EmailCategory[]> {
   const rows = await db.select({ category: memberEmailPrefs.category }).from(memberEmailPrefs).where(eq(memberEmailPrefs.memberId, memberId));
   const held = new Set(rows.map((r) => r.category));
   return EMAIL_CATEGORIES.filter((c) => c.follows && !held.has(c.key) && !held.has(optInKey(c.key))).map((c) => c.key);
+}
+
+/** Whether they get the newsletter now: the switch and the category. */
+async function getsNewsletter(memberId: string): Promise<boolean> {
+  const [row] = await db.select({ on: newsletterSql() }).from(members).where(eq(members.id, memberId)).limit(1);
+  return row?.on === true;
+}
+
+/** Date the member's own act if it is what turned the newsletter on (`was`: off
+ *  before it). A box left as drawn turns nothing on, so it is dated nowhere:
+ *  only this date can bring an archived mailing-list contact back. */
+async function dateOwnYes(memberId: string, was: boolean): Promise<void> {
+  if (!was && (await getsNewsletter(memberId))) await db.update(members).set({ newsletterOptInAt: new Date() }).where(eq(members.id, memberId));
 }
 
 /**
@@ -117,8 +131,10 @@ export async function setOnboardingMarketing(actor: Actor, optIn: boolean, categ
   const drawnPrefs = await loadPrefs(actor.id);
   const [was] = await db.select({ optIn: members.marketingOptIn }).from(members).where(eq(members.id, actor.id)).limit(1);
   const drawn = was?.optIn ? drawnPrefs : (Object.fromEntries(MEMBER_EMAIL_CATEGORY_KEYS.map((k) => [k, false])) as CategoryPrefs);
+  const had = await getsNewsletter(actor.id);
   await setMarketingMaster(actor.id, optIn, "onboarding:welcome", { restamp: true });
   await applyFormCategories(actor.id, categories, { touched, drawn });
+  await dateOwnYes(actor.id, had);
   if (!optIn || categories.newsletter !== true) await mirrorConsent(actor.id);
 }
 
@@ -134,7 +150,9 @@ export async function setOnboardingMarketing(actor: Actor, optIn: boolean, categ
  * No actor: the webhook writes this, because the payment is what makes it real.
  */
 export async function setRejoinMarketing(memberId: string, optIn: boolean): Promise<void> {
+  const was = await getsNewsletter(memberId);
   await setMarketingMaster(memberId, optIn, "join:rejoin", { restamp: true });
+  await dateOwnYes(memberId, was);
 }
 
 /**
@@ -153,7 +171,10 @@ export async function setJoinMarketing(memberId: string, optIn: boolean, now: Da
     )
     .where(and(eq(members.id, memberId), isNull(members.deletedAt), ne(members.filingState, "archived"), or(eq(members.marketingOptIn, false), eq(members.marketingOptInSource, SOURCE_UNPROVEN_JOIN)), isNull(members.unsubscribedAt)))
     .returning({ id: members.id });
-  if (written.length > 0) await mirrorConsent(memberId);
+  if (written.length > 0) {
+    if (optIn) await dateOwnYes(memberId, false);
+    await mirrorConsent(memberId);
+  }
 }
 
 /** The public newsletter form, once confirmed, turns the Newsletter switch back on. */
@@ -206,8 +227,10 @@ export async function getOwnMarketing(actor: Actor): Promise<OwnMarketing | null
  *  so any absent key is treated as unsubscribed. */
 export async function setOwnMarketing(actor: Actor, optIn: boolean, categories: Partial<CategoryPrefs>, touched?: FormChoice["touched"]): Promise<OwnMarketing | null> {
   if (!actor?.id) return null;
+  const was = await getsNewsletter(actor.id);
   await setMarketingMaster(actor.id, optIn, "account:email-preferences");
   await applyFormCategories(actor.id, categories, { touched });
+  await dateOwnYes(actor.id, was);
   await mirrorConsent(actor.id);
   return getOwnMarketing(actor);
 }
@@ -231,6 +254,7 @@ export async function setMemberEmailPref(actor: Actor, memberId: string, categor
   assertSection(actor, "people", "write");
   if (!UUID_RE.test(memberId) || !isEmailCategory(category)) return null;
   await applyPref(memberId, category, subscribed);
+  if (subscribed && category === "newsletter") await staffOptedIn(memberId);
   // 🛑 AN OPT-OUT ONLY is mirrored to the mailing list: a refusal recorded by
   // staff must reach it too, and a staff opt-in never re-adds anybody there
   // (opting in is the member's own act).
@@ -247,6 +271,7 @@ export async function setMemberMarketingMaster(actor: Actor, memberId: string, o
   // different provenance from the member doing it themselves, and an auditor
   // asking "how do you know they agreed" deserves to see which it was.
   await setMarketingMaster(memberId, optIn, "admin:member-record");
+  if (optIn) await staffOptedIn(memberId);
   // An opt-out only, as above.
   if (!optIn) await mirrorConsent(memberId);
   return getMemberMarketing(actor, memberId);
@@ -261,6 +286,12 @@ export async function getMarketingByMember(memberId: string): Promise<(OwnMarket
   const [m] = await db.select({ optIn: members.marketingOptIn, firstName: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m) return null;
   return { optIn: m.optIn, categories: await loadPrefs(memberId), firstName: m.firstName };
+}
+
+/** A staff opt-in never brings an archived mailing-list contact back. */
+async function staffOptedIn(memberId: string): Promise<void> {
+  const { blockStaffRevival } = await import("./mailchimp-sync.js");
+  await blockStaffRevival(memberId);
 }
 
 /** Mirror a consent change out to any enabled extension (Mailchimp). Best-effort
@@ -281,8 +312,10 @@ export async function setMarketingByMember(memberId: string, optIn: boolean, cat
   if (!UUID_RE.test(memberId)) return false;
   const [m] = await db.select({ id: members.id }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m) return false;
+  const was = await getsNewsletter(memberId);
   await setMarketingMaster(memberId, optIn, "email-preferences:token");
   await applyFormCategories(memberId, categories, { touched });
+  await dateOwnYes(memberId, was);
   await mirrorConsent(memberId);
   return true;
 }

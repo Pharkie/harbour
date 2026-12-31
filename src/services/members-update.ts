@@ -487,9 +487,16 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
   // second table would mean erasure has two places to reach.
   const changedFields = Object.keys(patch);
   let emailAuditId: string | undefined;
+  const mailingList = emailChanged && previousEmail ? await import("./mailchimp-sync.js") : null;
+  const audience = mailingList ? await mailingList.formerAddressAudience(previousEmail!, patch.email as string) : null;
   await db.transaction(async (tx) => {
     if (input.trainedInstitutionIds != null || input.currentInstitutionIds != null) {
       await replaceMemberAffiliations(id, input.trainedInstitutionIds ?? [], input.currentInstitutionIds ?? [], tx);
+    }
+    if (emailChanged && previousEmail) {
+      const [current] = await tx.select({ email: members.email }).from(members).where(eq(members.id, id)).for("update");
+      if (current?.email !== previousEmail) throw new ServiceError("invalid", "The sign-in email changed. Reload this record.");
+      if (audience) await mailingList!.rememberFormerAddress(tx, audience, id, previousEmail);
     }
     if (changedFields.length > 0) await tx.update(members).set({ ...patch, updatedAt: new Date() }).where(eq(members.id, id));
     // A link sent to the old address must not outlive it.
@@ -514,6 +521,7 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
     // values, and only those the save actually changed.
     if (membershipChanged.length > 0) await recordAuditIn(tx, { actor, action: "member.membership_updated", subjectId: id, detail: { fields: membershipChanged } });
   });
+  if (audience) await mailingList!.archiveFormerAddresses(id);
   // Committed: the superadmins are told when it is a staff member's sign-in.
   if (emailChanged) {
     const { announceAudit } = await import("./audit.js");

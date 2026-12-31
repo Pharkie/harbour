@@ -51,7 +51,7 @@ export function EraseDialog({
   const [error, setError] = useState<string | null>(null);
   // Set when the person is erased but something is left for the office to do
   // by hand: Mailchimp refused, or a headshot still in use stays in Website files.
-  const [left, setLeft] = useState<{ mailchimp: string[]; files: string[] } | null>(null);
+  const [left, setLeft] = useState<{ mailchimp: string[]; check: string[]; files: string[] } | null>(null);
   const nameFieldRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -97,10 +97,10 @@ export function EraseDialog({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ action: "erase", typedName: typed }),
       });
-      const d: { ok?: boolean; error?: string; mailchimpByHand?: string[]; keptFiles?: string[] } = await r.json();
+      const d: { ok?: boolean; error?: string; mailchimpByHand?: string[]; mailchimpToCheck?: string[]; keptFiles?: string[] } = await r.json();
       if (!r.ok || !d.ok) throw new Error(d.error ?? `HTTP ${r.status}`);
-      if (d.mailchimpByHand?.length || d.keptFiles?.length) {
-        setLeft({ mailchimp: d.mailchimpByHand ?? [], files: d.keptFiles ?? [] });
+      if (d.mailchimpByHand?.length || d.mailchimpToCheck?.length || d.keptFiles?.length) {
+        setLeft({ mailchimp: d.mailchimpByHand ?? [], check: d.mailchimpToCheck ?? [], files: d.keptFiles ?? [] });
         setBusy(false);
         return;
       }
@@ -146,6 +146,11 @@ export function EraseDialog({
         <div className="text-ui-sm text-danger" role="alert">
           <p className="m-0">Erased.</p>
           {left.mailchimp.length > 0 && <p className="mt-1.5 mb-0">Delete in Mailchimp by hand: {left.mailchimp.join(", ")}</p>}
+          {left.check.length > 0 && (
+            <p className="mt-1.5 mb-0">
+              Check in Mailchimp: {left.check.join(", ")} may be somebody else’s. Delete {left.check.length === 1 ? "it only if it was" : "them only if they were"} theirs.
+            </p>
+          )}
           {left.files.length > 0 && <p className="mt-1.5 mb-0">Still in use, so left in Website files: {left.files.join(", ")}</p>}
         </div>
       )}

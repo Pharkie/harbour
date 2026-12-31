@@ -1,4 +1,4 @@
-import { boolean, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { boolean, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 
 import { apiKeys } from "./api-keys.js";
 import { events } from "./events.js";
@@ -126,6 +126,43 @@ export const emailSuppressions = pgTable("email_suppressions", {
   detail: text("detail"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * An address the mailing list may hold for a person besides what their record
+ * says now (services/mailchimp-sync.ts): a sign-in email they no longer use, or
+ * one Harbour itself put on the list, which becomes that when it changes.
+ * `theirs` is the evidence that the contact is this person's; without it
+ * Harbour leaves the contact alone. `archivedFrom` is the audience it has been
+ * dealt with in. `noteId` is the office note written about it.
+ */
+export const mailchimpFormerAddresses = pgTable(
+  "mailchimp_former_addresses",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    memberId: uuid("member_id")
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    audienceId: text("audience_id").notNull(),
+    email: text("email").notNull(),
+    noteId: uuid("note_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    archivedFrom: text("archived_from"),
+    firstFailedAt: timestamp("first_failed_at", { withTimezone: true }),
+    theirs: boolean("theirs").notNull().default(false),
+    /** When Harbour last archived this address in `audienceId`. Never cleared:
+     *  a later yes must be later than it. */
+    harbourArchivedAt: timestamp("harbour_archived_at", { withTimezone: true }),
+    /** It was subscribed then, so current consent brings it back. False once it
+     *  is on the list again, the address changes, or staff opt them in. */
+    harbourArchivedSubscribed: boolean("harbour_archived_subscribed").notNull().default(false),
+    /** Archived after this member's spam complaint: only their own later yes,
+     *  with the address off the do-not-email list, brings it back. */
+    complained: boolean("complained").notNull().default(false),
+    /** The note saying the address was left archived despite their yes. */
+    leftOffNoteId: uuid("left_off_note_id"),
+  },
+  (t) => [unique("mailchimp_former_addresses_audience_email").on(t.audienceId, t.email)],
+);
 
 // Per-member, per-category marketing opt-OUT. Absence of a row = subscribed
 // (default true, like a fresh member's marketing_opt_in), so we only store the
