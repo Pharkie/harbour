@@ -47,6 +47,10 @@ export const SOURCE_UNDATED_UNSUBSCRIBE = "import:mailchimp-unsubscribed-undated
  *  else reads it as an answer. */
 export const SOURCE_UNPROVEN_JOIN = "join:unproven";
 
+/** The same tick once paid or confirmed. A payment proves a card, not the
+ *  address (services/mailchimp-sync.ts). */
+export const SOURCE_JOIN = "join";
+
 export type EmailCategory = "newsletter" | "noticeboard" | "announcements" | "ad-hoc" | "event-reminders" | "journal";
 
 export type EmailCategoryDef = {

@@ -3,7 +3,7 @@ import { and, eq, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { members, memberEmailPrefs } from "../db/schema/index.js";
 import { UUID_RE } from "../lib/ids.js";
-import { SOURCE_UNPROVEN_JOIN, allSubscribed, EMAIL_CATEGORIES, followedSubscription, isEmailCategory, optInKey, isMemberSelectable, MEMBER_EMAIL_CATEGORIES, type EmailCategory } from "../lib/email-prefs.js";
+import { SOURCE_JOIN, SOURCE_UNPROVEN_JOIN, allSubscribed, EMAIL_CATEGORIES, followedSubscription, isEmailCategory, optInKey, isMemberSelectable, MEMBER_EMAIL_CATEGORIES, type EmailCategory } from "../lib/email-prefs.js";
 
 // 🛑 THE WRITE PATHS ITERATE THE MEMBER-FACING LIST, NOT EVERY KEY. These
 // forms post every switch they DREW and the services treat an absent key as
@@ -166,7 +166,7 @@ export async function setJoinMarketing(memberId: string, optIn: boolean, now: Da
     .update(members)
     .set(
       optIn
-        ? { marketingOptIn: true, marketingOptInAt: now, marketingOptInSource: "join" }
+        ? { marketingOptIn: true, marketingOptInAt: now, marketingOptInSource: SOURCE_JOIN }
         : { marketingOptIn: false, unsubscribedAt: now, marketingOptInSource: sql`nullif(${members.marketingOptInSource}, ${SOURCE_UNPROVEN_JOIN})` },
     )
     .where(and(eq(members.id, memberId), isNull(members.deletedAt), ne(members.filingState, "archived"), or(eq(members.marketingOptIn, false), eq(members.marketingOptInSource, SOURCE_UNPROVEN_JOIN)), isNull(members.unsubscribedAt)))

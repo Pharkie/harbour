@@ -5,6 +5,7 @@ import { emailSuppressions, mailchimpCampaigns, mailchimpFormerAddresses, member
 import { consentingPeople, mailableSharedViews } from "./campaigns.js";
 import { audienceForMembers } from "./campaigns-audience.js";
 import { newsletterSql } from "./people-facets.js";
+import { SOURCE_JOIN } from "../lib/email-prefs.js";
 import { MAILCHIMP_CLEANED } from "../lib/suppression.js";
 import { extensionConfig, extensionLive, recordExtensionSync } from "./extensions.js";
 import { accountBillableContacts, archiveMember, audienceStats, campaignRecipients, contactStatus, deleteMemberPermanently, isMailchimpConfigured, listAudienceEmails, listSentCampaigns, MAILCHIMP_PLAN_LIMIT, planHeadroom, reviveMember, setMemberTags, upsertMember, verifyAudience, type McMemberInput, type McOk } from "./mailchimp.js";
@@ -220,16 +221,24 @@ async function complainedOfSpam(email: string): Promise<Date | null> {
  * complaint stands. Either Harbour archived it while it was subscribed, with no
  * complaint, and nobody but them has opted them in since; or their own yes is later than the contact's
  * last change in Mailchimp and than Harbour's last archive of it, and the
- * address is shown to be theirs or was on their record when they said it.
+ * address is shown to be theirs or was on their record when they said it. A
+ * join's yes needs the address shown to be theirs: anybody can type one and pay.
+ * Once Mailchimp has refused, only a yes later than that tries again.
  */
 async function mayReviveArchivedContact(audienceId: string, memberId: string, email: string, lastChanged: string | undefined): Promise<boolean> {
   const [row] = await db.select().from(mailchimpFormerAddresses).where(recordedAs(audienceId, email));
   if (await complainedOfSpam(email)) return false;
+  const refused = row?.reviveRefusedAt?.getTime();
+  if (refused !== undefined) {
+    const [said] = await db.select({ yes: members.newsletterOptInAt }).from(members).where(eq(members.id, memberId));
+    if (!said?.yes || said.yes.getTime() <= refused) return false;
+  }
   if (row?.memberId === memberId && row.harbourArchivedSubscribed && !row.complained) return true;
   const changed = Date.parse(lastChanged ?? "");
   const [m] = await db
     .select({
       yes: members.newsletterOptInAt,
+      source: members.marketingOptInSource,
       proved: provedSql(memberId),
       // Whole milliseconds, as `yes` is read.
       addressSetAt: sql<number>`floor(extract(epoch from coalesce((select max(a.created_at) from audit_log a where a.subject_id = ${memberId} and a.action = 'member.email_changed'), ${members.createdAt})) * 1000)::float8`,
@@ -239,7 +248,7 @@ async function mayReviveArchivedContact(audienceId: string, memberId: string, em
   const yes = m?.yes?.getTime();
   if (!m || yes === undefined || Number.isNaN(changed)) return false;
   if (yes <= changed || (row?.harbourArchivedAt && yes <= row.harbourArchivedAt.getTime())) return false;
-  return m.proved || yes >= m.addressSetAt;
+  return m.proved || (m.source !== SOURCE_JOIN && yes >= m.addressSetAt);
 }
 
 /** Harbour has just archived this current address. `before` is what it was then;
@@ -303,6 +312,15 @@ async function staysArchived(audienceId: string, people: { id: string; email: st
   return left;
 }
 
+/** Mailchimp would not take an archived contact back: leave it alone. */
+async function rememberRefused(audienceId: string, memberId: string, email: string): Promise<void> {
+  const reviveRefusedAt = new Date();
+  await db
+    .insert(mailchimpFormerAddresses)
+    .values({ memberId, audienceId, email: normalEmail(email), reviveRefusedAt })
+    .onConflictDoUpdate({ target: onSameAddress.target, set: { reviveRefusedAt } });
+}
+
 /** Tell the office, once, that a person was left archived despite their yes. */
 async function noteLeftOff(audienceId: string, memberId: string, email: string): Promise<void> {
   const [row] = await db.select().from(mailchimpFormerAddresses).where(recordedAs(audienceId, email));
@@ -342,7 +360,7 @@ async function forgetListed(audienceId: string, listed: Set<string>, readAt: Dat
   for (const row of rows) {
     if (!listed.has(row.email) || (row.harbourArchivedAt && row.harbourArchivedAt >= readAt)) continue;
     await dropNote(row.leftOffNoteId);
-    await db.update(mailchimpFormerAddresses).set({ harbourArchivedSubscribed: false, leftOffNoteId: null }).where(eq(mailchimpFormerAddresses.id, row.id));
+    await db.update(mailchimpFormerAddresses).set({ harbourArchivedSubscribed: false, leftOffNoteId: null, reviveRefusedAt: null }).where(eq(mailchimpFormerAddresses.id, row.id));
   }
 }
 
@@ -358,7 +376,10 @@ async function addContact(audienceId: string, memberId: string, member: McMember
       return { ok: true, status: "archived" };
     }
     res = await reviveMember(audienceId, member.email);
-    if (res.ok && res.status === "archived") await noteLeftOff(audienceId, memberId, member.email);
+    if (res.ok && res.status === "archived") {
+      await rememberRefused(audienceId, memberId, member.email);
+      await noteLeftOff(audienceId, memberId, member.email);
+    }
   } else res = await upsertMember(audienceId, member);
   // `theirs` only when there was no such contact before.
   if (res.ok && res.status === "subscribed") await rememberAdded(audienceId, memberId, member.email, contact.ok && contact.status === null);
@@ -655,7 +676,7 @@ async function rememberAdded(audienceId: string, memberId: string, email: string
   await db
     .insert(mailchimpFormerAddresses)
     .values({ memberId, audienceId, email: normalEmail(email), theirs: created })
-    .onConflictDoUpdate({ target: onSameAddress.target, set: { ...onSameAddress.set, leftOffNoteId: null } });
+    .onConflictDoUpdate({ target: onSameAddress.target, set: { ...onSameAddress.set, leftOffNoteId: null, reviveRefusedAt: null } });
 }
 
 /** The audience a change of address must be taken out of, or null when none was
