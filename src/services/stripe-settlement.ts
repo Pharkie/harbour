@@ -338,7 +338,7 @@ async function applySettleContribution(s: Extract<Settlement, { kind: "settle_co
       // link goes out for the purchase they still hold.
       if (journalPurchase) {
         const { sendRestoreLink } = await import("./payment-emails.js");
-        await sendRestoreLink(repeats).catch((e) => console.error(`[stripe] no restoring link (${e instanceof Error ? e.message : String(e)})`));
+        await sendRestoreLink(repeats, s.contributionId).catch((e) => console.error(`[stripe] no restoring link (${e instanceof Error ? e.message : String(e)})`));
       }
       return { applied: s.kind, changed: rows.length };
     }

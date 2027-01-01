@@ -49,6 +49,7 @@ export async function setCitationFields(exec: DbOrTx, citationId: string, fields
           spanStart: f.spanStart,
           spanEnd: f.spanEnd,
           value: f.value,
+          styled: f.styled ?? null,
           source: f.source,
           confidence: f.confidence ?? null,
         })),
@@ -117,7 +118,7 @@ async function replaceIn(tx: DbOrTx, articleId: string, refs: { position: number
     if (!kept) return [];
     return oldFields
       .filter((f) => f.citationId === kept.id)
-      .map((f) => ({ citationId: n.id, field: f.field, ordinal: f.ordinal, spanStart: f.spanStart, spanEnd: f.spanEnd, value: f.value, source: f.source, confidence: f.confidence }));
+      .map((f) => ({ citationId: n.id, field: f.field, ordinal: f.ordinal, spanStart: f.spanStart, spanEnd: f.spanEnd, value: f.value, styled: f.styled, source: f.source, confidence: f.confidence }));
   });
   if (carried.length) await tx.insert(citationFields).values(carried);
 }
@@ -148,7 +149,7 @@ export async function readReferences(exec: DbOrTx, articleId?: string): Promise<
     .orderBy(asc(citations.position));
   const fieldRows = rows.length
     ? await exec
-        .select({ citationId: citationFields.citationId, field: citationFields.field, ordinal: citationFields.ordinal, spanStart: citationFields.spanStart, spanEnd: citationFields.spanEnd, value: citationFields.value })
+        .select({ citationId: citationFields.citationId, field: citationFields.field, ordinal: citationFields.ordinal, spanStart: citationFields.spanStart, spanEnd: citationFields.spanEnd, value: citationFields.value, styled: citationFields.styled })
         .from(citationFields)
         .where(articleId ? inArray(citationFields.citationId, rows.map((r) => r.id)) : undefined)
     : [];

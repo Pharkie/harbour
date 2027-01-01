@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import { and, eq, gt, inArray, isNull, ne, not, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, ne, not, notInArray, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { auditLog, authCredentials, members, passwordResetTokens, sessions } from "../db/schema/index.js";
+import { auditLog, authCredentials, contributions, members, passwordResetTokens, sessions } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
 import { passwordProblem } from "../lib/password-rules.js";
 import { isBreachedPassword } from "./breached-passwords.js";
@@ -99,14 +99,17 @@ export type ResetOutcome = { result: ResetResult; memberId?: string; purpose?: T
  * The link goes only to the address on file, so it proves the address as
  * every other reset does.
  *
- * 🛑 AN ARCHIVED RECORD IS SENT NOTHING: sign-in would refuse what the link
- * set. The page answers the same for every address.
+ * 🛑 AN ARCHIVED RECORD IS SENT NOTHING it could not use: sign-in would refuse
+ * what a reset link set. The one exception is a journal buyer the record's
+ * purchase may restore (`sendFreshRestoreLink`). The page answers the same for
+ * every address.
  */
 export async function requestPasswordReset(email: string, opts: { baseUrl: string }): Promise<void> {
   const normalised = email.trim().toLowerCase();
   if (!normalised) return;
   const [m] = await db.select({ id: members.id, firstName: members.firstName, filingState: members.filingState }).from(members).where(and(eq(members.email, normalised), isNull(members.deletedAt))).limit(1);
-  if (!m || !canSignIn(m)) return;
+  if (!m) return;
+  if (!canSignIn(m)) return sendFreshRestoreLink(m.id, normalised, opts);
   // Per person as well as per IP (the route's limit), so a stranger rotating
   // IPs cannot fill one inbox with reset emails. Silent, like the route's.
   if (!(await consume(`reset-to:${m.id}`, LINKS_PER_DAY, DAY_SECONDS))) return;
@@ -119,6 +122,27 @@ export async function requestPasswordReset(email: string, opts: { baseUrl: strin
 
   const link = `${opts.baseUrl}/reset-password/${token}`;
   await sendSystemEmail("password-reset", normalised, { vars: { first_name: m.firstName }, ctaUrl: link });
+}
+
+/**
+ * A paid, unrefunded journal purchase that may still restore this record
+ * (`purchaseRestoreVerdict`, the rule the first link was sent under) sends a
+ * fresh restoring link for the newest one: the first lasts seven days, and an
+ * expired one sends its holder here. Any other archived record gets nothing;
+ * the office was told at the purchase. Earlier links stay live, so a stranger
+ * asking cannot end the one the buyer holds.
+ */
+async function sendFreshRestoreLink(memberId: string, email: string, opts: { baseUrl: string }): Promise<void> {
+  const [bought] = await db
+    .select({ id: contributions.id })
+    .from(contributions)
+    .where(and(eq(contributions.memberId, memberId), eq(contributions.status, "succeeded"), inArray(contributions.type, ["article_purchase", "issue_purchase"])))
+    .orderBy(desc(contributions.createdAt), desc(contributions.id))
+    .limit(1);
+  if (!bought || (await purchaseRestoreVerdict(memberId, bought.id)) !== "restore") return;
+  if (!(await consume(`reset-to:${memberId}`, LINKS_PER_DAY, DAY_SECONDS))) return;
+  const token = await addPublicLinkToken(memberId, "restore", { restores: { sentTo: email, contributionId: bought.id } });
+  if (token) await sendPurchaseAccessEmail(email, `/reset-password/${token}`, opts);
 }
 
 /**
@@ -224,7 +248,7 @@ const LIVE_LINKS_MAX = 5;
  * concurrent requests cannot pass the cap, and `requireNoPassword` is judged
  * after any password was set rather than before.
  */
-async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome" | "set-password", opts: { requireNoPassword?: boolean } = {}): Promise<string | null> {
+async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome" | "set-password" | "restore", opts: { requireNoPassword?: boolean; restores?: { sentTo: string; contributionId: string } } = {}): Promise<string | null> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${memberId}, 0))`);
     if (opts.requireNoPassword || purpose === "set-password") {
@@ -244,8 +268,8 @@ async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome"
     await tx.delete(passwordResetTokens).where(and(ofKind, not(live)));
     const held = await tx.select({ id: passwordResetTokens.id }).from(passwordResetTokens).where(and(ofKind, live));
     if (held.length >= LIVE_LINKS_MAX) return null;
-    const token = randomBytes(32).toString("base64url");
-    await tx.insert(passwordResetTokens).values({ id: tokenId(token), memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE[purpose]), purpose });
+    const token = opts.restores ? newRestoreToken(opts.restores.contributionId) : randomBytes(32).toString("base64url");
+    await tx.insert(passwordResetTokens).values({ id: tokenId(token), memberId, sentTo: opts.restores?.sentTo, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE[purpose]), purpose });
     return token;
   });
 }
@@ -258,10 +282,12 @@ async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome"
  * vouches for.
  */
 export async function issueRestoreToken(memberId: string, sentTo: string, contributionId: string): Promise<string> {
-  const token = contributionId.replaceAll("-", "") + randomBytes(32).toString("base64url");
+  const token = newRestoreToken(contributionId);
   await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId, sentTo, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE.restore), purpose: "restore" });
   return `/reset-password/${token}`;
 }
+
+const newRestoreToken = (contributionId: string) => contributionId.replaceAll("-", "") + randomBytes(32).toString("base64url");
 
 /** The purchase a `restore` token was issued for, or null. */
 function purchaseOf(token: string): string | null {
@@ -285,8 +311,11 @@ export async function sendPurchaseAccessLink(memberId: string, email: string, op
   const [m] = await db.select({ filingState: members.filingState }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m || !canSignIn(m)) return;
   const token = await addPublicLinkToken(memberId, "set-password");
-  if (!token) return;
-  const path = `/reset-password/${token}`;
+  if (token) await sendPurchaseAccessEmail(email, `/reset-password/${token}`, opts);
+}
+
+/** Send the purchase-access email carrying `path`; a link that did not leave is dropped. */
+async function sendPurchaseAccessEmail(email: string, path: string, opts: { baseUrl: string }): Promise<void> {
   let left = false;
   try {
     const { result } = await sendSystemEmail("purchase-access", email, { ctaUrl: `${opts.baseUrl}${path}` });

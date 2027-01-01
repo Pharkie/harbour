@@ -704,16 +704,87 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
       expect(where).toContain("error=invalid");
     });
 
-    it("a forgotten-password request is sent nothing, and the link still restores", async () => {
+    it("a welcome resend is sent nothing", async () => {
       const owner = await archived();
       await settle(await paidGuest(EMAIL));
-      const token = tokenIn(accessEmails()[0]!);
       const before = sent.length;
       const pwd = await import("../../src/services/password-reset.js");
-      await pwd.requestPasswordReset(EMAIL, { baseUrl: "http://localhost" });
       expect(await pwd.resendWelcome(owner, { baseUrl: "http://localhost" })).toBe(false);
       expect(sent).toHaveLength(before);
-      expect(await submit(token)).toBe("/sign-in?reset=set");
+    });
+
+    const forgot = async () => {
+      sent.length = 0;
+      const pwd = await import("../../src/services/password-reset.js");
+      await pwd.requestPasswordReset(EMAIL, { baseUrl: "http://localhost" });
+    };
+    const expire = () => db.update(schema.passwordResetTokens).set({ expiresAt: new Date(Date.now() - 1000) });
+
+    it("a forgotten-password request after the link expired sends a fresh one, which restores", async () => {
+      const owner = await archived();
+      await settle(await paidGuest(EMAIL));
+      await expire();
+      await forgot();
+      expect(accessEmails()).toHaveLength(1);
+      expect([accessEmails()[0]!.to].flat()).toEqual([EMAIL]);
+      expect(await submit(tokenIn(accessEmails()[0]!))).toBe("/sign-in?reset=set");
+      expect((await record(owner)).filingState).not.toBe("archived");
+    });
+
+    it("the fresh link is for the newest paid purchase, and an earlier live link stays", async () => {
+      await archived();
+      const first = await paidGuest(EMAIL);
+      await settle(first);
+      const earlier = tokenIn(accessEmails()[0]!);
+      const second = await paidGuest(EMAIL, "issue");
+      await settle(second);
+      await forgot();
+      expect(tokenIn(accessEmails()[0]!).startsWith(second.contributionId.replaceAll("-", ""))).toBe(true);
+      expect(await submit(earlier)).toBe("/sign-in?reset=set");
+    });
+
+    it.each(["refunded", "asked to be erased", "archived by hand", "never bought"] as const)("a forgotten-password request is sent nothing when %s", async (how) => {
+      const chair = await existing("chair@example.org", "superadmin");
+      const owner = await archived(how === "archived by hand" ? { archivedBy: chair, archivedReason: "Asked to leave" } : {});
+      if (how !== "never bought") {
+        const paid = await paidGuest(EMAIL);
+        await settle(paid);
+        if (how === "refunded") await db.update(schema.contributions).set({ status: "refunded" }).where(eq(schema.contributions.id, paid.contributionId));
+      }
+      if (how === "asked to be erased") await openRequest(owner);
+      await expire();
+      await forgot();
+      expect(sent).toHaveLength(0);
+    });
+
+    it("forgotten-password requests are limited to three links a day", async () => {
+      await archived();
+      await settle(await paidGuest(EMAIL));
+      sent.length = 0;
+      const pwd = await import("../../src/services/password-reset.js");
+      for (let i = 0; i < 5; i++) await pwd.requestPasswordReset(EMAIL, { baseUrl: "http://localhost" });
+      expect(accessEmails()).toHaveLength(3);
+    });
+
+    it("a fresh link whose email did not leave is not left live", async () => {
+      await archived();
+      await settle(await paidGuest(EMAIL));
+      await db.delete(schema.passwordResetTokens);
+      refusal = { ok: false, reason: "error", cause: "rejected" };
+      await forgot();
+      expect(await db.select().from(schema.passwordResetTokens)).toHaveLength(0);
+    });
+
+    it("buying again after the link expired sends another", async () => {
+      await archived();
+      await settle(await paidGuest(EMAIL));
+      await expire();
+      sent.length = 0;
+
+      await settle(await paidGuest(EMAIL));
+
+      expect(accessEmails()).toHaveLength(1);
+      expect(await submit(tokenIn(accessEmails()[0]!))).toBe("/sign-in?reset=set");
     });
 
     it.each(["send", "copy"] as const)("a staff link (%s), used or not, leaves the link alone", async (route) => {

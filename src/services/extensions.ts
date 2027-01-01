@@ -242,7 +242,8 @@ export async function setExtensionEnabled(actor: Actor, key: string, enabled: bo
   await db
     .insert(extensionSettings)
     .values({ key, enabled, updatedBy: actor?.id ?? null, updatedAt: new Date() })
-    .onConflictDoUpdate({ target: extensionSettings.key, set: { enabled, updatedBy: actor?.id ?? null, updatedAt: new Date() } });
+    // Off drops a stopped bulk archive, and any yes given to it.
+    .onConflictDoUpdate({ target: extensionSettings.key, set: { enabled, updatedBy: actor?.id ?? null, updatedAt: new Date(), ...(enabled ? {} : { heldArchive: null }) } });
   await recordAudit({
     actor,
     action: enabled ? "extension.turned_on" : "extension.turned_off",
@@ -332,6 +333,7 @@ export async function setExtensionSettings(actor: Actor, key: string, incoming: 
   await db
     .insert(extensionSettings)
     .values({ key, settings: next, updatedBy: actor?.id ?? null, updatedAt: new Date() })
-    .onConflictDoUpdate({ target: extensionSettings.key, set: { settings: next, updatedBy: actor?.id ?? null, updatedAt: new Date() } });
+    // A stopped bulk archive belongs to the audience it was listed from.
+    .onConflictDoUpdate({ target: extensionSettings.key, set: { settings: next, updatedBy: actor?.id ?? null, updatedAt: new Date(), ...(next.audienceId === current.audienceId ? {} : { heldArchive: null }) } });
   return (await extensionStatus(key))!;
 }
