@@ -36,6 +36,8 @@ export const JOURNAL_PARITY: AreaParity = {
     // The article screen's save (which deposits its DOI again), its Add
     // article, and the new author its byline picker adds.
     "PATCH /api/journal/[id]": ["change_article"],
+    "PUT /api/journal/[id]/pages": ["change_article"],
+    "POST /api/journal/[id]/pdf": ["upload_journal_pdf"],
     "POST /api/journal": ["change_article"],
     "POST /api/journal/authors": ["change_article"],
     // Phase 3b.
