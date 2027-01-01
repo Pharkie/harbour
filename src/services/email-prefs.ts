@@ -12,6 +12,7 @@ import { SOURCE_JOIN, SOURCE_UNPROVEN_JOIN, allSubscribed, EMAIL_CATEGORIES, fol
 const MEMBER_EMAIL_CATEGORY_KEYS: EmailCategory[] = MEMBER_EMAIL_CATEGORIES.map((c) => c.key);
 import { recordAuditIn } from "./audit.js";
 import { assertCan, assertSection, type Actor } from "./authz.js";
+import { keptRecordId } from "./member-kept.js";
 import { marketingOnSql, newsletterSql } from "./people-facets.js";
 
 // Per-member, per-category marketing preferences. Storage is opt-OUT rows in
@@ -57,7 +58,8 @@ async function applyPref(memberId: string, category: EmailCategory, subscribed: 
 
 /** The follower categories this member holds no choice for: they follow, and the
  *  page lets the box mirror the one it follows until they touch it. */
-export async function getFollowing(memberId: string): Promise<EmailCategory[]> {
+export async function getFollowing(id: string): Promise<EmailCategory[]> {
+  const memberId = await keptRecordId(id);
   const rows = await db.select({ category: memberEmailPrefs.category }).from(memberEmailPrefs).where(eq(memberEmailPrefs.memberId, memberId));
   const held = new Set(rows.map((r) => r.category));
   return EMAIL_CATEGORIES.filter((c) => c.follows && !held.has(c.key) && !held.has(optInKey(c.key))).map((c) => c.key);
@@ -358,8 +360,9 @@ export async function setMemberMarketingMaster(actor: Actor, memberId: string, o
 
 /** Master switch + category prefs for a member, keyed by id — for the no-sign-in
  *  preferences page. The caller MUST have verified the token first. */
-export async function getMarketingByMember(memberId: string): Promise<(OwnMarketing & { firstName: string }) | null> {
-  if (!UUID_RE.test(memberId)) return null;
+export async function getMarketingByMember(linkId: string): Promise<(OwnMarketing & { firstName: string }) | null> {
+  if (!UUID_RE.test(linkId)) return null;
+  const memberId = await keptRecordId(linkId);
   const [m] = await db.select({ optIn: marketingOnSql(), firstName: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m) return null;
   return { optIn: m.optIn, categories: await loadPrefs(memberId), firstName: m.firstName };
@@ -385,8 +388,9 @@ async function mirrorConsent(memberId: string): Promise<void> {
 }
 
 /** Save a member's marketing prefs from the token page (no session; token-verified). */
-export async function setMarketingByMember(memberId: string, optIn: boolean, categories: Partial<CategoryPrefs>, touched?: FormChoice["touched"]): Promise<boolean> {
-  if (!UUID_RE.test(memberId)) return false;
+export async function setMarketingByMember(linkId: string, optIn: boolean, categories: Partial<CategoryPrefs>, touched?: FormChoice["touched"]): Promise<boolean> {
+  if (!UUID_RE.test(linkId)) return false;
+  const memberId = await keptRecordId(linkId);
   const [m] = await db.select({ id: members.id }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m) return false;
   const was = await getsNewsletter(memberId);
@@ -402,7 +406,8 @@ export async function setMarketingByMember(memberId: string, optIn: boolean, cat
 /** Opt a member out of ONE category (a category-scoped unsubscribe link). The
  *  caller must have verified the HMAC token. Idempotent; returns the member's
  *  first name for the confirmation page. */
-export async function optOutCategory(memberId: string, category: EmailCategory, opts: { mirror?: boolean; pressed?: boolean } = {}): Promise<{ ok: boolean; name?: string }> {
+export async function optOutCategory(id: string, category: EmailCategory, opts: { mirror?: boolean; pressed?: boolean } = {}): Promise<{ ok: boolean; name?: string }> {
+  const memberId = await keptRecordId(id);
   const [m] = await db.select({ first: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m) return { ok: false };
   await applyPref(memberId, category, false);
@@ -424,12 +429,15 @@ export async function optOutCategory(memberId: string, category: EmailCategory, 
  * as consent evidence but do not gate a send: the alternative is an invisible
  * preference the member can neither see nor change. `TRUE` rather than a
  * narrower clause so the query planner drops it entirely.
+ *
+ * 🛑 The outer column is `members.id` in full: in a selected field Drizzle drops
+ * the table from a column.
  */
 export function subscribedToCategory(category: EmailCategory): SQL {
   if (!isMemberSelectable(category)) return sql`true`;
-  const notOptedOut = sql`not exists (select 1 from member_email_prefs p where p.member_id = ${members.id} and p.category = ${category})`;
+  const notOptedOut = sql`not exists (select 1 from member_email_prefs p where p.member_id = members.id and p.category = ${category})`;
   const follows = EMAIL_CATEGORIES.find((c) => c.key === category)?.follows;
   if (!follows) return notOptedOut;
   // The same rule as `followedSubscription`: an explicit choice wins, else follow.
-  return sql`(${notOptedOut} and (exists (select 1 from member_email_prefs p where p.member_id = ${members.id} and p.category = ${optInKey(category)}) or ${subscribedToCategory(follows)}))`;
+  return sql`(${notOptedOut} and (exists (select 1 from member_email_prefs p where p.member_id = members.id and p.category = ${optInKey(category)}) or ${subscribedToCategory(follows)}))`;
 }

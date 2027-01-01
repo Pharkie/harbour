@@ -89,7 +89,7 @@ async function withAdditionLock<T>(run: () => Promise<T>): Promise<T> {
  * 🛑 Names `members.` in full: in a selected field Drizzle drops the table from
  * a column, and a subquery then reads its own.
  */
-const yesForThisAddressSql = () => sql<boolean>`(members.newsletter_opt_in_at >= coalesce((select max(a.created_at) from audit_log a where a.subject_id = members.id and a.action = 'member.email_changed'), '-infinity')
+export const yesForThisAddressSql = () => sql<boolean>`(members.newsletter_opt_in_at >= coalesce((select max(a.created_at) from audit_log a where a.subject_id = members.id and a.action = 'member.email_changed'), '-infinity')
   and not exists (select 1 from members g where g.merged_into_id = members.id and g.newsletter_opt_in_at = members.newsletter_opt_in_at))`;
 
 /** Whether their own yes is dated after the contact's last change in Mailchimp.
@@ -590,9 +590,9 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
 // and a Mailchimp signup is not copied into Harbour.
 
 /** A record that says no. `newsletterSql`, read beside it, wins. */
-const saidNoSql = () => sql<boolean>`(${members.unsubscribedAt} is not null
+export const saidNoSql = () => sql<boolean>`(${members.unsubscribedAt} is not null
   or ${members.filingState} = 'archived'
-  or exists (select 1 from member_email_prefs p where p.member_id = ${members.id} and p.category = 'newsletter'))`;
+  or exists (select 1 from member_email_prefs p where p.member_id = members.id and p.category = 'newsletter'))`;
 
 /** Must this address leave the audience? An address nobody holds any more
  *  (changed, or erased) goes too: only Harbour's own writes ask about one. */
@@ -819,7 +819,7 @@ const waitingNote = (email: string): string => `The newsletter still goes to ${e
 /** A link emailed to the address the record holds now was used, since staff last
  *  changed it. A password set within an hour of staff copying a reset link (and
  *  no link emailed since the copy) proves nothing: the link never went there. */
-const provedSql = (memberId: string) => sql<boolean>`exists (
+export const provedSql = (memberId: string) => sql<boolean>`exists (
   select 1 from audit_log a where a.subject_id = ${memberId}
     and (a.action = 'member.email_verified'
       or (a.action = 'auth.password_set' and a.detail->>'via' = 'reset-link'
