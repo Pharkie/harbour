@@ -8,7 +8,7 @@ import { DEFAULT_RECORDING_MEMBER_PRICE_PENNIES, DEFAULT_RECORDING_PRICE_PENNIES
 import { recordAudit } from "./audit.js";
 import { ServiceError, type Actor } from "./authz.js";
 import { assertEventAccess } from "./event-access.js";
-import { listRecordingsForViewer } from "./event-recordings.js";
+import { canWatchAny } from "./event-recordings.js";
 import { isCurrentMember } from "./membership-check.js";
 import { closeEarlierCheckout, isStripeConfigured } from "./stripe.js";
 
@@ -199,10 +199,6 @@ export async function bookRecording(actor: Actor, eventId: string, now: Date = n
   // press; unknown, nobody is charged twice on a guess.
   const written = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`recording:${eventId}:${memberId}`}, 0))`);
-    // A delete under way holds the row (`deleteEvent`): wait for it here, so a
-    // purchase that loses finds no event, before anything is written or paid.
-    const [still] = await tx.select({ id: events.id }).from(events).where(and(eq(events.id, eventId), eq(events.published, true))).for("key share");
-    if (!still) return "not_found" as const;
     const pending = await tx
       .select({ id: contributions.id })
       .from(eventRecordingTickets)
@@ -219,6 +215,11 @@ export async function bookRecording(actor: Actor, eventId: string, now: Date = n
       if (earlier === "unknown") return "unavailable" as const;
       reuse ??= p.id;
     }
+    // A delete under way holds the row (`deleteEvent`): wait for it here, so a
+    // purchase that loses finds no event, before anything is written or paid.
+    // Taken after Stripe has answered, so no lock on the event waits on it.
+    const [still] = await tx.select({ id: events.id }).from(events).where(and(eq(events.id, eventId), eq(events.published, true))).for("key share");
+    if (!still) return "not_found" as const;
     // Holds a live place (their own, or one they paid for: the rule
     // `bookedEventIds` opens recordings by) or has bought it already.
     const [place] = await tx
@@ -276,5 +277,5 @@ export async function ownRecordingTickets(actor: Actor): Promise<OwnRecording[]>
     .innerJoin(events, eq(events.id, eventRecordingTickets.eventId))
     .where(and(eq(eventRecordingTickets.memberId, actor.id), eq(contributions.status, "succeeded")))
     .orderBy(desc(eventRecordingTickets.createdAt));
-  return Promise.all(rows.map(async ({ onSite, ...r }) => ({ ...r, watchable: onSite && (await listRecordingsForViewer(actor, r.eventId)).some((rec) => !rec.locked) })));
+  return Promise.all(rows.map(async ({ onSite, ...r }) => ({ ...r, watchable: onSite && (await canWatchAny(actor, r.eventId)) })));
 }

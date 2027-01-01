@@ -133,6 +133,20 @@ const toVisible = (r: RecordingRow): VisibleRecording => ({
 
 // ── Reads: the gate ──────────────────────────────────────────────────────────
 
+/** Which of one event's recordings may this viewer watch? */
+async function watchGate(actor: Actor, eventId: string, rows: Pick<RecordingRow, "visibility">[]): Promise<(r: Pick<RecordingRow, "visibility">) => boolean> {
+  const rights = await recordingRightsFor(actor);
+  const booked = rows.some((r) => r.visibility === "booked") && !rights.staff ? (await bookedEventIds(actor, [eventId])).has(eventId) : false;
+  return (r) => canSeeRecording(r.visibility, rights, booked);
+}
+
+/** Is there anything here this viewer may watch? Reads no passcode, so one that
+ *  can't be decrypted fails its event's page and not a list of events. */
+export async function canWatchAny(actor: Actor, eventId: string): Promise<boolean> {
+  const rows = await db.select({ visibility: eventRecordings.visibility }).from(eventRecordings).where(eq(eventRecordings.eventId, eventId));
+  return rows.some(await watchGate(actor, eventId, rows));
+}
+
 /**
  * The recordings of ONE event as this viewer may see them listed, in the
  * organiser's order — watchable ones in full, a members' one they may not watch
@@ -143,10 +157,9 @@ export async function listRecordingsForViewer(actor: Actor, eventId: string): Pr
   if (!UUID_RE.test(eventId)) return [];
   const rows = await db.select().from(eventRecordings).where(eq(eventRecordings.eventId, eventId)).orderBy(asc(eventRecordings.position), asc(eventRecordings.createdAt));
   if (rows.length === 0) return [];
-  const rights = await recordingRightsFor(actor);
-  const booked = rows.some((r) => r.visibility === "booked") && !rights.staff ? (await bookedEventIds(actor, [eventId])).has(eventId) : false;
+  const mayWatch = await watchGate(actor, eventId, rows);
   return rows.map((r): ListedRecording => {
-    if (canSeeRecording(r.visibility, rights, booked)) return toVisible(r);
+    if (mayWatch(r)) return toVisible(r);
     return r.visibility === "booked" ? { locked: true, id: r.id, label: r.label, audience: RECORDING_LOCKED_AUDIENCE_BOOKED, for: "booked" } : { locked: true, id: r.id, label: r.label, audience: RECORDING_LOCKED_AUDIENCE, for: "members" };
   });
 }

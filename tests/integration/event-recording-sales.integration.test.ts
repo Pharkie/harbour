@@ -229,6 +229,12 @@ describe.skipIf(!hasDb)("selling an event's recording (integration)", () => {
       expect(await watchable()).toBe(false);
     });
 
+    it("offers Watch even when a passcode can't be decrypted", async () => {
+      await settle(await buy(other));
+      await db.update(schema.eventRecordings).set({ accessNote: "enc:v1:bm90IGEgcmVhbCBjaXBoZXJ0ZXh0IGF0IGFsbCwgbm8=" });
+      expect(await sales.ownRecordingTickets(other)).toMatchObject([{ watchable: true }]);
+    });
+
     /** A paid ticket written straight to the tables. */
     const ticket = async (tx: Pick<typeof db, "insert">, memberId: string | null) => {
       const [c] = await tx.insert(schema.contributions).values({ memberId, type: "event_ticket", amountPennies: 500, status: "succeeded" }).returning({ id: schema.contributions.id });
