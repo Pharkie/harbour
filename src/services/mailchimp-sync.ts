@@ -656,6 +656,12 @@ async function storeHeldArchive(held: Awaited<ReturnType<typeof storedHeldArchiv
   await db.update(extensionSettings).set({ heldArchive: held }).where(eq(extensionSettings.key, KEY));
 }
 
+/** How many contacts wait, for an agent: no names, no addresses. */
+export async function heldArchiveCount(): Promise<number> {
+  const stored = await storedHeldArchive();
+  return stored && !stored.confirmed ? stored.emails.length : 0;
+}
+
 /** The stopped archive still waiting for a superadmin, with who each address
  *  belongs to where Harbour knows. Null when none waits. */
 export async function heldArchive(): Promise<HeldArchive | null> {

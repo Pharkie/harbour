@@ -677,9 +677,9 @@ export function registerEmailTools(server: McpServer, caller: McpCaller): void {
       screened(caller, "email_settings", args, async () => {
         const { readPanelForKey } = await import("./settings.js");
         const email = await readPanelForKey(actor, "email");
-        const { heldArchive } = await import("./mailchimp-sync.js");
+        const { heldArchiveCount } = await import("./mailchimp-sync.js");
         return {
-          mailchimp_archive_waiting: (await heldArchive())?.contacts.length ?? 0,
+          mailchimp_archive_waiting: await heldArchiveCount(),
           add_ons_link: `${baseUrl()}/admin/settings/add-ons`,
           from_name: email.fromName,
           from_address: email.fromEmail,
