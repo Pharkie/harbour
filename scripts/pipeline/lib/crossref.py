@@ -452,7 +452,7 @@ def _title_similarity(crossref_title, ref_text):
 
 
 def _fold(text):
-    """Lowercase and strip diacritics, so "Rédei" and "Redei" compare equal."""
+    """Lowercase and strip diacritics, so "Rétvári" and "Retvari" compare equal."""
     decomposed = unicodedata.normalize('NFKD', text)
     return ''.join(c for c in decomposed if not unicodedata.combining(c)).lower()
 

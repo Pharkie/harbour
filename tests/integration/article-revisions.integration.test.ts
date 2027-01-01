@@ -56,8 +56,8 @@ describe.skipIf(!hasDb)("superseding an article (integration)", () => {
     const [article] = await db
       .insert(schema.journalArticles)
       .values({
-        title: "Psychophobia in practice",
-        slug: "psychophobia-in-practice",
+        title: "Lamplighting in practice",
+        slug: "lamplighting-in-practice",
         access: "open",
         issueId: issue!.id,
         publishedAt: new Date("2026-07-01"),

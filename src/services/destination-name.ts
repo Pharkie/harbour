@@ -11,7 +11,7 @@ import { getPublishedPage } from "./site-pages.js";
  *
  * The completion page ends a walk the funnel started, and the member was going
  * somewhere when it intercepted them (lib/required-actions.ts). Its plain link
- * names the destination: "Continue to The Twelve-Day War Experience" hands the
+ * names the destination: "Continue to The Nine-Night Flood Experience" hands the
  * member back the thing they asked for; "Continue" alone makes them press it to
  * find out what it was.
  *

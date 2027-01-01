@@ -6,10 +6,10 @@ IMPORTANT: These tests encode what the CORRECT behaviour should be, determined
 by human judgement — NOT by observing what the code currently does. If a test
 fails, the CODE is wrong, not the test.
 
-The cases are the readers' findings of 11 Nov 2026 (30.1 Re-visioning
-Person-Centred Therapy, 5.1 Heuristic Research, 1.1 Crisis Intervention, the
-12.2-21.1 editorials signed by two editors, 21.2 Power and the Social
-Dimension), with the sentences around them made up.
+The cases are the readers' findings of 11 Nov 2026 (30.1,
+5.1, 1.1, the
+12.2-21.1 editorials signed by two editors, 
+21.2), with the sentences around them made up.
 
 Run: pytest scripts/pipeline/tests/test_correct_print_structure.py -v
 """
@@ -281,7 +281,7 @@ def test_list_print_numbers_on_is_made_one_list():
 
 
 def test_each_item_its_own_list_is_made_one_list():
-    # 10.1 Using Language: every item a list of its own, print numbering 1. to 3.
+    # 10.1: every item a list of its own, print numbering 1. to 3.
     flow = flow_of("1. Words associate by sound. 2. Sometimes words do not associate because of their sound. "
                    "3. Sometimes a word links many meanings together.")
     web = ("<ol><li>Words associate by sound.</li></ol>\n<ol><li>Sometimes words do not associate because of their sound.</li></ol>"
@@ -341,16 +341,16 @@ def test_signature_is_added_in_jats_markup_before_the_back_matter():
 
 
 def test_signature_after_the_references_is_found():
-    # 19.2 The Myth of the Chemical Cure: the reviewer signs after the reference list.
+    # 19.2: the reviewer signs after the reference list.
     lines = [body("I started reading this book " + ENDING), body("References", cls="ref"),
-             body("Szasz, T. (1994). Cruel Compassion. Wiley.", cls="ref"), body("Dina Prentice", cls="big"),
-             body("Where Three Roads Meet", cls="big")]
+             body("Sands, T. (1994). Careful Moorings. Saltmarsh.", cls="ref"), body("Dina Prentice", cls="big"),
+             body("Where Two Rivers Join", cls="big")]
     printed, _ = sign_lines(lines, fold("I started reading this book " + ENDING), ["Dina Prentice"])
     assert printed == ["Dina Prentice"]
 
 
 def test_a_name_in_a_reference_or_a_sentence_is_not_a_signature():
-    lines = [body("Our thanks go to " + ENDING), body("Heaney, J. (2010). The Talking Cure.", cls="ref"),
+    lines = [body("Our thanks go to " + ENDING), body("Harker, J. (2010). The Rowing Hour.", cls="ref"),
              body("Jon Heaney writes about this in his book on Wittgenstein.")]
     printed, why = sign_lines(lines, fold("Our thanks go to " + ENDING), ["Jon Heaney"])
     assert printed == [] and why
@@ -364,7 +364,7 @@ def test_next_articles_byline_is_not_taken():
 
 
 def test_signature_set_at_the_end_of_the_last_line():
-    # Word-era layouts: "...masterly biography. Simon du" / "Plock"
+    # Word-era layouts: "...masterly biography. Sabine du" / "Pont"
     lines = [body("Time Passes, and makes a fitting end to this masterly biography. Sabine du Pont")]
     printed, _ = sign_lines(lines, fold("Time Passes, and makes a fitting end to this masterly biography."),
                             ["Sabine du Pont"])
@@ -409,7 +409,7 @@ def test_marker_turned_into_a_stray_quote_is_replaced():
 
 
 def test_marker_set_as_plain_digits_is_raised():
-    # 10.2 Memento Mori: "Being and Time 14)" in plain text.
+    # 10.2: "Being and Time 14)" in plain text.
     text = "as Heidegger says in his great work (Being and Time) and goes on to say more"
     lines = [marked(text, [("2", text.index(") and"))])]
     src = "<p>as Heidegger says in his great work (Being and Time 2) and goes on to say more</p>" + NOTES

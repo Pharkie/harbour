@@ -47,7 +47,7 @@ export function words(s: string): string[] {
 /** A title reduced to its words, so punctuation, case and accents never decide a match. */
 export const normTitle = (s: string): string => words(s).join(" ");
 
-/** A name reduced to its letters: "du Plock", "Du-Plock" and "duplock" agree. */
+/** A name reduced to its letters: "du Pont", "Du-Pont" and "dupont" agree. */
 export const normName = (s: string): string => foldText(s).replace(/[^a-z]/g, "");
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
@@ -79,8 +79,8 @@ export function htmlHeadings(html: string): string[] {
 // ─── Names ───────────────────────────────────────────────────────────────────
 
 /**
- * Whether a display name ("Simon du Plock") carries a family name
- * ("du Plock"): the folded display name ends with the folded family name.
+ * Whether a display name ("Sabine du Pont") carries a family name
+ * ("du Pont"): the folded display name ends with the folded family name.
  * Comparing endings, not last tokens, is what keeps particles ("van",
  * "du", "de") and double-barrelled names from failing.
  */

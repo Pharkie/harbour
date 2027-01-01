@@ -9,7 +9,7 @@ matched DOIs as <pub-id> elements in JATS.
 Usage:
     # Single article
     python3 backfill/html_pipeline/pipe4b_match_dois.py \\
-        --volume 35.1 --article 02-who-do-we-think-we-are \\
+        --volume 35.1 --article 02-where-does-the-tide-turn \\
         --verbose --email user@example.com
 
     # Full issue
@@ -303,7 +303,7 @@ def write_dois_to_jats(jats_path, refs):
     # title similarity, so an author citing their own earlier work under a
     # near-identical title matches the citing article itself — five articles in
     # the corpus ended up with a reference that linked back to the page the
-    # reader was already on (e.g. 37.2/13 cites "Mohammadi, R. (2026)...
+    # reader was already on (e.g. 37.2/13 cites "Marchbank, R. (2026)...
     # [Unpublished manuscript]", which is a DIFFERENT work, and got this
     # article's own DOI). Self-matches are dropped, never written.
     own_doi_el = root.find(".//article-id[@pub-id-type='doi']")

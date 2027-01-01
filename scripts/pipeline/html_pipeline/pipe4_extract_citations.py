@@ -54,8 +54,8 @@ def split_collapsed_references(item):
     Some authors set their reference list as a single paragraph with <br>
     between entries rather than one paragraph per reference. By the time it
     reaches here those breaks are newlines inside a single item, so the whole
-    list becomes one citation: "The He - art of Being" (7.2) had all 18
-    references as one, "Sex and Circuses" (22.2) all 25.
+    list becomes one citation: one 7.2 article had all 18
+    references as one, one in 22.2 all 25.
 
     Only split when the lines actually read as references. 12.1 carries a
     letter's address block — "The Editors / The Journal ... / Regents College"
@@ -234,7 +234,7 @@ def extract_from_jats(jats_path: Path) -> dict:
 
     # Scan trailing <p> elements for bios and contacts that aren't inside
     # a headed bio section. These are bare paragraphs like
-    # "Del Loewenthal is Emeritus Professor..." at the end of the body,
+    # "Bel Hartenfeld is Emeritus Professor..." at the end of the body,
     # either as direct children of <body> or inside the last <sec>.
     trailing_bio_elements = []
     trailing_bio_parts = []
@@ -271,7 +271,7 @@ def extract_from_jats(jats_path: Path) -> dict:
                 return True
         # Fallback: match by first name only when it's distinctive (>4 chars)
         # and appears at the start followed by a bio verb. Handles transliteration
-        # variants where surname differs (e.g. Yesselson vs Eselson).
+        # variants where surname differs (e.g. Yarrowson vs Arrowson).
         for name in author_full:
             first_name = name.split()[0] if name else ''
             if len(first_name) > 4 and text_lower.startswith(first_name):
@@ -339,7 +339,7 @@ def extract_from_jats(jats_path: Path) -> dict:
                 # with the new one (bios at the end are more likely to be
                 # the real bio than body text earlier that mentions the author).
                 # Match by first name + surname, ignoring middle names/initials
-                # ("Ian R. Owen" vs "Ian Owen").
+                # ("Ida R. Vale" vs "Ida Vale").
                 author_parts = bio_author.split()
                 match_first = author_parts[0] if author_parts else ''
                 match_last = author_parts[-1] if len(author_parts) > 1 else ''
@@ -569,7 +569,7 @@ def write_back_matter_to_jats(jats_path: Path, extracted: dict,
     # The same paragraph can be collected twice — once by the body-wide scan and
     # again as an item of a trailing section — and the join below then writes the
     # sentence out twice ("A version of this paper was given at... A version of
-    # this paper was given at..."). Seen in 12.1 "Practising Phenomenology".
+    # this paper was given at..."). Seen in 12.1.
     # Genuinely distinct provenance notes are kept and still joined.
     prov = list(dict.fromkeys(prov))
     if prov:

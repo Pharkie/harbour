@@ -117,10 +117,10 @@ describe.skipIf(!hasDb)("journal export (integration)", () => {
         id: artAccent,
         issueId,
         sectionId: sectionArticles,
-        title: "Eschatology and Existential Psychotherapy: An inquiry into the Überwelt",
+        title: "Estuaries and Existential Psychotherapy: An inquiry into the Übergang",
         abstract: "Notions as hope, death and Überwelt are at the centre of the inquiry.",
-        keywords: ["Existential psychotherapy", "eschatology, Christian"],
-        slug: "eschatology",
+        keywords: ["Existential psychotherapy", "estuaries, tidal"],
+        slug: "estuaries",
         doi: "10.5555/a2",
         doiStatus: "registered",
         access: "paywall",
@@ -141,7 +141,7 @@ describe.skipIf(!hasDb)("journal export (integration)", () => {
       },
     ]);
     await db.insert(schema.journalAuthors).values([
-      { id: authorAccent, name: "Anna C. Rédei", affiliation: "Lund University", orcid: "0000-0002-1825-0097", orcidAuthenticated: false },
+      { id: authorAccent, name: "Anna C. Rétvári", affiliation: "Lund University", orcid: "0000-0002-1825-0097", orcidAuthenticated: false },
       { id: authorSecond, name: "Ó Súilleabháin", orcidAuthenticated: true },
     ]);
     await db.insert(schema.articleAuthors).values([
@@ -204,7 +204,7 @@ describe.skipIf(!hasDb)("journal export (integration)", () => {
     const expected = archive.articlePath(
       "harbour",
       { volume: 37, number: 2, year: 2026, slug: "vol-37-no-2" },
-      { order: 2, orderWidth: 2, title: "Eschatology and Existential Psychotherapy: An inquiry into the Überwelt", authors: ["Anna C. Rédei", "Ó Súilleabháin"], slug: "eschatology" },
+      { order: 2, orderWidth: 2, title: "Estuaries and Existential Psychotherapy: An inquiry into the Übergang", authors: ["Anna C. Rétvári", "Ó Súilleabháin"], slug: "estuaries" },
       "pdf",
     );
     expect(byKey.get(`journal/${artAccent}/pdf.pdf`)).toBe(expected);
@@ -226,11 +226,11 @@ describe.skipIf(!hasDb)("journal export (integration)", () => {
     expect(col).toBeGreaterThan(-1);
     const byId = new Map(rows.slice(1).map((r) => [r[0]!, r]));
     // Semicolons, because a keyword can hold a comma.
-    expect(byId.get(artAccent)![col]).toBe("Existential psychotherapy; eschatology, Christian");
+    expect(byId.get(artAccent)![col]).toBe("Existential psychotherapy; estuaries, tidal");
     expect(byId.get(artEditorial)![col]).toBe("");
 
     const table = files["reference/tables/journal_articles.ndjson"]!.trim().split("\n").map((l) => JSON.parse(l) as { id: string; keywords: string[] | null });
-    expect(table.find((t) => t.id === artAccent)!.keywords).toEqual(["Existential psychotherapy", "eschatology, Christian"]);
+    expect(table.find((t) => t.id === artAccent)!.keywords).toEqual(["Existential psychotherapy", "estuaries, tidal"]);
     expect(table.find((t) => t.id === artEditorial)!.keywords).toBeNull();
   });
 

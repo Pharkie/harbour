@@ -11,6 +11,7 @@ import { slugify } from "../lib/slug.js";
 import { eventProposals, eventTicketTypes, eventTickets, events, venues, type EventAttachment, type EventLink, type EventSpeaker } from "../db/schema/index.js";
 import { listImageRefs } from "./site-media.js";
 import { recordAudit } from "./audit.js";
+import { recordingBuyerCount } from "./event-recording-sales.js";
 import { cleanEventOrganisers, eventOrganisersForEditor, setEventOrganisers } from "./event-organisers.js";
 import { type PersonHit } from "./people-lookup.js";
 import { cleanEventPeople, cleanPersonCards, eventGuests, eventPeopleForEditor, eventPersonCardsForEditor, setEventPersonCards, type EventPersonCard, MAX_EVENT_PEOPLE, setEventGuests, programmeMark, setEventPeople, TOO_MANY_EVENT_PEOPLE, type EventPersonLink } from "./event-people.js";
@@ -98,6 +99,8 @@ export type AdminEventFull = {
    *  still delete the meeting (before the start, event-zoom.ts
    *  `syncEventMeeting`); 0 otherwise. The editor warns with it. */
   zoomLinkHolders: number;
+  /** Who has bought its recording (`recordingBuyerCount`): Unpublish says so. */
+  recordingBuyers: number;
   /** 'zoom' | 'teams' | 'meet' | 'other'; null for in-person. */
   onlinePlatform: string | null;
   /** What a booker gets back if they cancel their own place (lib/event-refund.ts). */
@@ -945,6 +948,7 @@ async function eventForAdmin(actor: Actor, id: string, now: Date = new Date()): 
     zoomLive: await zoomLive(),
     zoomMeetingId: row.zoomMeetingId,
     zoomLinkHolders: row.zoomMeetingId && row.startsAt.getTime() > now.getTime() ? await zoomLinkHolders(row.id) : 0,
+    recordingBuyers: await recordingBuyerCount(row.id),
     onlinePlatform: row.onlinePlatform,
     refundPolicy: asRefundPolicy(row.refundPolicy),
     cpdHours: row.cpdHours,

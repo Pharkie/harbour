@@ -210,8 +210,8 @@ describe.skipIf(!hasDb)("mergeMembers: refusal and membership history (integrati
 
     it("keeps the earlier first-joined date and the merged record's history when the survivor's current membership stands", async () => {
       const tierId = await tier();
-      const survivor = await person("martin.milton@example.org", "Martin", "Milton", { marketingOptIn: true });
-      const merged = await person("m.milton@example.org", "Martin", "Milton", { marketingOptIn: true });
+      const survivor = await person("martin.marlow@example.org", "Martin", "Marlow", { marketingOptIn: true });
+      const merged = await person("m.marlow@example.org", "Martin", "Marlow", { marketingOptIn: true });
       await db.insert(schema.memberships).values(paying(survivor, tierId));
       // A lapsed 2022 row with no period of its own, and a period from 2023.
       await db.insert(schema.memberships).values(lapsed(merged, tierId, "2022-03-01T00:00:00Z", "2023-03-01T00:00:00Z"));

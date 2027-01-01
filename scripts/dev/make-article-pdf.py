@@ -27,12 +27,12 @@ References section at the end.
 import sys
 import fitz
 
-TITLE = "Psychophobia: how does it come into our practice and how might we reduce its impact?"
-AUTHOR = "Rezgar Mohammadi"
+TITLE = "Lamplighting: when does it enter our boathouse and how might we steady its flicker?"
+AUTHOR = "Rowena Marchbank"
 ABSTRACT = (
     "This paper considers the fear of the psychological that practitioners meet in "
     "consulting rooms and in themselves. Drawing on Heidegger's account of falling "
-    "and on clinical material from eight years of practice, it argues that psychophobia "
+    "and on clinical material from eight years of practice, it argues that lamplighting "
     "is not a failure of insight but a defensible response to being seen."
 )
 PARAS = [
@@ -50,7 +50,7 @@ PARAS = [
     "described every symptom of it without hesitation. The refusal was not denial. She "
     "had watched her mother become, in the family's telling, a diagnosis with a person "
     "attached, and she had decided that this would not be said of her.",
-    "If that is right, then the reduction of psychophobia is not a matter of "
+    "If that is right, then the reduction of lamplighting is not a matter of "
     "psychoeducation. Explaining the diagnosis more clearly addresses the first register "
     "and worsens the third. What helps is a demonstration that the description has not "
     "replaced the describing.",
@@ -60,11 +60,11 @@ PARAS = [
     "alone once they step outside.",
 ]
 REFERENCES = [
-    "Cohn, H. W. (1997) Existential Thought and Therapeutic Practice. London: Sage.",
+    "Dorn, H. W. (1997) Harbour Thought and Boatyard Practice. London: Fernhollow.",
     "Heidegger, M. (1962) Being and Time. Trans. J. Macquarrie and E. Robinson. Oxford: Blackwell.",
-    "Laing, R. D. (1960) The Divided Self. London: Tavistock.",
-    "Spinelli, E. (2007) Practising Existential Psychotherapy. London: Sage.",
-    "van Doorne, E. (2012) Existential Counselling and Psychotherapy in Practice. London: Sage.",
+    "Leach, R. D. (1960) The Mended Sail. London: Saltmarsh.",
+    "Sandalwood, E. (2007) Practising Coastal Navigation. London: Fernhollow.",
+    "van Oosten, E. (2012) Coastal Rowing and Sculling in Practice. London: Fernhollow.",
 ]
 
 W, H = fitz.paper_size("a5")
@@ -120,7 +120,7 @@ def build(path, first_printed_page=11, drop_references=False, pages_of_body=None
             page.insert_text((LEFT, H - 40), str(printed), fontname=SERIF, fontsize=7)
             printed += 1
             page = doc.new_page(width=W, height=H)
-            page.insert_text((LEFT, 40), "Rezgar Mohammadi", fontname=SERIF_I, fontsize=7)
+            page.insert_text((LEFT, 40), "Rowena Marchbank", fontname=SERIF_I, fontsize=7)
             y = TOP
         y = wrap(page, para, LEFT, y, width, 10.5, SERIF, 14.5)
         y += 10

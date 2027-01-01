@@ -68,7 +68,7 @@ describe.skipIf(!hasDb)("journal files of unpublished articles and issues (integ
     const iss = await issue(tag, PAST);
     const [article] = await db
       .insert(schema.journalArticles)
-      .values({ title: "Psychophobia in practice", slug: `psychophobia-${tag}`, access: "open", issueId: iss.id, publishedAt })
+      .values({ title: "Lamplighting in practice", slug: `lamplighting-${tag}`, access: "open", issueId: iss.id, publishedAt })
       .returning();
     const key = `journal/${article!.id}/pdf.pdf`;
     await storage.putObject(key, new TextEncoder().encode("%PDF-1.4\n%%EOF\n"), "application/pdf");

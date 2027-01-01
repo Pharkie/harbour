@@ -158,10 +158,10 @@ class TestBackMatterOrder:
 PRODUCT_FULL = (
     '<product>'
     '<person-group person-group-type="author">'
-    '<name><surname>Chopra</surname><given-names>Samir</given-names></name>'
+    '<name><surname>Dorn</surname><given-names>Samir</given-names></name>'
     '</person-group>'
     '<year>2024</year>'
-    '<source>Anxiety: A philosophical guide</source>'
+    '<source>Weather: A philosophical guide</source>'
     '<publisher-loc>Princeton</publisher-loc>'
     '<publisher-name>Princeton University Press</publisher-name>'
     '</product>'
@@ -170,11 +170,11 @@ PRODUCT_FULL = (
 PRODUCT_EDITORS = (
     '<product>'
     '<person-group person-group-type="editor">'
-    '<name><surname>van Doorne</surname><given-names>Edda</given-names></name>'
-    '<name><surname>Iliadou</surname><given-names>Susan</given-names></name>'
+    '<name><surname>van Oosten</surname><given-names>Edda</given-names></name>'
+    '<name><surname>Verrall</surname><given-names>Susan</given-names></name>'
     '</person-group>'
     '<year>2013</year>'
-    '<source>Existential Perspectives on Relationship Therapy</source>'
+    '<source>Coastal Perspectives on Harbour Navigation</source>'
     '<publisher-loc>Basingstoke</publisher-loc>'
     '<publisher-name>Palgrave Macmillan</publisher-name>'
     '</product>'
@@ -187,8 +187,8 @@ class TestProductRendering:
     def test_full_product_renders(self):
         html = _html_from_jats(front_content=PRODUCT_FULL)
         assert '<div class="jats-reviewed-work">' in html
-        assert 'Samir Chopra (2024).' in html
-        assert '<em>Anxiety: A philosophical guide.</em>' in html
+        assert 'Samir Dorn (2024).' in html
+        assert '<em>Weather: A philosophical guide.</em>' in html
         assert 'Princeton: Princeton University Press' in html
 
     def test_product_before_body(self):
@@ -199,7 +199,7 @@ class TestProductRendering:
 
     def test_multiple_authors(self):
         html = _html_from_jats(front_content=PRODUCT_EDITORS)
-        assert 'Edda van Doorne, Susan Iliadou' in html
+        assert 'Edda van Oosten, Susan Verrall' in html
 
     def test_no_product_no_div(self):
         html = _html_from_jats(front_content='<title-group><article-title>Test</article-title></title-group>')
@@ -213,15 +213,15 @@ class TestProductRendering:
         product = (
             '<product>'
             '<person-group person-group-type="author">'
-            '<name><surname>Cox</surname><given-names>Gary</given-names></name>'
+            '<name><surname>Wendover</surname><given-names>Garth</given-names></name>'
             '</person-group>'
             '<year>2024</year>'
-            '<source>Is hell other people?</source>'
+            '<source>Is fog other weather?</source>'
             '</product>'
         )
         html = _html_from_jats(front_content=product)
-        assert 'Is hell other people?</em>' in html
-        assert 'people?.' not in html
+        assert 'Is fog other weather?</em>' in html
+        assert 'weather?.' not in html
 
 class TestSubheadingRendering:
     """h3 subheadings must survive the JATS round-trip (pipe3 → pipe5)."""

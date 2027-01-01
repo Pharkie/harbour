@@ -354,16 +354,16 @@ class TestBioGrouping:
         </sec>
         <sec><title>References</title>
         <p>Bennet-Lowe, J. (2001). The value of solo drill. Rowing and Sailing Practice, 29.</p>
-        <p>Diana Mitchell</p>
+        <p>Rosalind Leach</p>
         </sec>
-        """, authors=[('Diana', 'Mitchell')])
+        """, authors=[('Rosalind', 'Leach')])
         with tempfile.NamedTemporaryFile(suffix='.jats.xml', mode='w', delete=False) as f:
             f.write(jats)
             f.flush()
             result = extract_from_jats(Path(f.name))
         os.unlink(f.name)
         for note in result['notes']:
-            assert 'Diana Mitchell' not in note, \
+            assert 'Rosalind Leach' not in note, \
                 f"Author sign-off classified as note: {note}"
 
 

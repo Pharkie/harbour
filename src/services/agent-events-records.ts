@@ -16,7 +16,9 @@ import { fullDate } from "../lib/format.js";
 import { UUID_RE } from "../lib/ids.js";
 import { RECORDING_ACTIONS, type RecordingAction } from "../lib/mcp-tools/events.js";
 import { certificateName, hasDistinctLegalName, nameOf } from "../lib/member-name.js";
+import { deleteBuyersLine, lockOutWarning } from "../lib/recording-sale.js";
 import { isRecordingVisibility, recordingHost, type RecordingVisibility } from "../lib/recordings.js";
+import { recordingBuyerCount } from "./event-recording-sales.js";
 import { keyWords, lookalikesIn } from "./agent-changes.js";
 import { assertPlain, eventInHarbour } from "./agent-events-changes.js";
 import { ServiceError, type Actor } from "./authz.js";
@@ -70,6 +72,8 @@ export async function assertDraftDelete(actor: Actor, eventId: string): Promise<
   if (!ev) throw new ServiceError("not_found", NO_EVENT);
   if (ev.published) throw new ServiceError("invalid", "This event is on the site: cancel it instead (cancel_event), so anyone who booked is told.");
   if ((await countWhere(eventTickets, eventId)) > 0) throw new ServiceError("invalid", "This draft has bookings against it: cancel it in Harbour instead.");
+  const buyers = await recordingBuyerCount(eventId);
+  if (buyers > 0) throw new ServiceError("invalid", deleteBuyersLine(buyers));
   if ((await countWhere(eventProposals, eventId)) > 0) throw new ServiceError("invalid", "People have proposed sessions for this event, so it can't be deleted.");
   return { title: ev.title };
 }
@@ -81,6 +85,7 @@ export async function deleteDraftForKey(actor: Actor, eventId: string): Promise<
   const ev = await eventRow(eventId);
   const { deleteEvent } = await import("./events-cancel.js");
   const done = await deleteEvent(actor, eventId);
+  if (!done.ok && done.reason === "has_buyers") throw new ServiceError("invalid", deleteBuyersLine(done.buyers));
   if (!done.ok) throw new ServiceError(done.reason === "not_found" ? "not_found" : "invalid", done.reason === "not_found" ? NO_EVENT : "This draft can no longer be deleted: it has been published, booked or proposed to since.");
   const { recordAudit } = await import("./audit.js");
   await recordAudit({ actor, action: "event.draft_deleted", subjectLabel: title, detail: { eventId, startsAt: ev?.startsAt.toISOString() ?? null } });
@@ -280,6 +285,11 @@ export async function assertRecordingChange(actor: Actor, eventId: string, body:
   if (existing?.visibility === "public" && fields.visibility !== "members") {
     const { HarboursAlone } = await import("./agent-soon-email.js");
     throw new HarboursAlone({ what: "remove a recording, or show one to the public", where: "Events, on the event, Recordings" });
+  }
+  // 🛑 The panel asks a person before this; a key can't answer, so it is theirs.
+  if (existing?.visibility === "booked" && fields.visibility === "members") {
+    const buyers = await recordingBuyerCount(eventId);
+    if (buyers > 0) throw new ServiceError("invalid", `${lockOutWarning(buyers)} Change it on the event's page in Harbour: ${eventInHarbour(eventId)}`);
   }
   const note = existing ? await noteOf(existing) : "";
   if (fields.label !== undefined) {

@@ -1044,7 +1044,7 @@ const priorRegYear = registrationYears.find((y) => y.year < (reg0?.year ?? 0)) ?
           {boughtRecordings.map((r) => (
             <p class="border-b border-section py-3 text-small leading-normal text-foreground">
               {r.title} · bought {fullDate(r.boughtOn)} ·
-              <a href={`/events/${r.slug}#recordings`} class="ml-1">Watch →</a>
+              {r.watchable ? <a href={`/events/${r.slug}#recordings`} class="ml-1">Watch →</a> : <span class="ml-1">Not available at the moment</span>}
             </p>
           ))}
         </div>

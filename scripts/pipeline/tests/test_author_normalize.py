@@ -19,7 +19,7 @@ from split_pipeline.split4_normalize_authors import (
 
 class TestNormalizeKey:
     def test_lowercase(self):
-        assert normalize_key('Kim Loliya') == 'kim loliya'
+        assert normalize_key('Pim Lorova') == 'pim lorova'
 
     def test_strip_accents(self):
         assert normalize_key('Aleksandar Dimitrijević') == 'aleksandar dimitrijevic'
@@ -36,7 +36,7 @@ class TestNormalizeKey:
 
 class TestExtractSurname:
     def test_simple_name(self):
-        assert extract_surname('Kim Loliya') == 'loliya'
+        assert extract_surname('Pim Lorova') == 'lorova'
 
     def test_particle_van(self):
         assert extract_surname('Edda van Doorne') == 'van doorne'
@@ -57,7 +57,7 @@ class TestExtractSurname:
 
 class TestExtractFirstInitial:
     def test_simple(self):
-        assert extract_first_initial('Kim Loliya') == 'k'
+        assert extract_first_initial('Pim Lorova') == 'p'
 
     def test_with_particle(self):
         assert extract_first_initial('Edda van Doorne') == 'e'
@@ -65,7 +65,7 @@ class TestExtractFirstInitial:
 
 class TestSplitMultipleAuthors:
     def test_single_author(self):
-        assert split_multiple_authors('Kim Loliya') == ['Kim Loliya']
+        assert split_multiple_authors('Pim Lorova') == ['Pim Lorova']
 
     def test_two_authors(self):
         result = split_multiple_authors('Shona Boateng-Dale & Nerys Osborne')
@@ -153,12 +153,12 @@ class TestAuthorRegistry:
     def test_lookup_fuzzy_surname_initial(self):
         """Surname + first initial match returns fuzzy."""
         registry, path = self._make_registry({
-            'Kim Loliya': {'variants': [], 'articles': 3},
+            'Pim Lorova': {'variants': [], 'articles': 3},
         })
         try:
-            canonical, match_type = registry.lookup('K. Loliya')
+            canonical, match_type = registry.lookup('P. Lorova')
             assert match_type == 'fuzzy'
-            assert canonical == 'Kim Loliya'
+            assert canonical == 'Pim Lorova'
         finally:
             os.unlink(path)
 
@@ -181,15 +181,15 @@ class TestAuthorRegistry:
 
     def test_add_variant(self):
         registry, path = self._make_registry({
-            'Kim Loliya': {'variants': [], 'articles': 1},
+            'Pim Lorova': {'variants': [], 'articles': 1},
         })
         try:
-            registry.add('Kim Loliya', variant='K. Loliya')
-            assert 'K. Loliya' in registry.entries['Kim Loliya']['variants']
+            registry.add('Pim Lorova', variant='P. Lorova')
+            assert 'P. Lorova' in registry.entries['Pim Lorova']['variants']
             # After adding variant, lookup should be exact
-            canonical, match_type = registry.lookup('K. Loliya')
+            canonical, match_type = registry.lookup('P. Lorova')
             assert match_type == 'exact'
-            assert canonical == 'Kim Loliya'
+            assert canonical == 'Pim Lorova'
         finally:
             os.unlink(path)
 
@@ -205,11 +205,11 @@ class TestAuthorRegistry:
 
     def test_increment(self):
         registry, path = self._make_registry({
-            'Kim Loliya': {'variants': [], 'articles': 2},
+            'Pim Lorova': {'variants': [], 'articles': 2},
         })
         try:
-            registry.increment('Kim Loliya')
-            assert registry.entries['Kim Loliya']['articles'] == 3
+            registry.increment('Pim Lorova')
+            assert registry.entries['Pim Lorova']['articles'] == 3
         finally:
             os.unlink(path)
 

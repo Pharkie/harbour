@@ -7,9 +7,8 @@ import { displayOrcid, hasValidChecksum, normaliseOrcid, orcidError } from "../.
  *  `https?://orcid.org/[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[X0-9]{1}`. */
 const CROSSREF_ORCID_RE = /^https?:\/\/orcid\.org\/\d{4}-\d{4}-\d{4}-\d{3}[X0-9]$/;
 
-// Real iDs below: 0000-0002-1825-0097 is ORCID's own documented example;
-// 0000-0003-2744-9978 is Simon du Plock's, as printed in 36.2 and deposited
-// with the journal's DOIs.
+// 0000-0002-1825-0097 is ORCID's own documented example; 0000-0002-9000-0017
+// is made up, with a valid check digit.
 describe("normaliseOrcid", () => {
   it.each([
     ["0000-0002-1825-0097", "https://orcid.org/0000-0002-1825-0097"],
@@ -17,7 +16,7 @@ describe("normaliseOrcid", () => {
     ["http://orcid.org/0000-0002-1825-0097", "https://orcid.org/0000-0002-1825-0097"],
     ["orcid.org/0000-0002-1825-0097", "https://orcid.org/0000-0002-1825-0097"],
     ["https://orcid.org/0000-0002-1825-0097/", "https://orcid.org/0000-0002-1825-0097"],
-    ["  0000-0003-2744-9978  ", "https://orcid.org/0000-0003-2744-9978"],
+    ["  0000-0002-9000-0017  ", "https://orcid.org/0000-0002-9000-0017"],
   ])("accepts %s", (input, expected) => {
     expect(normaliseOrcid(input)).toBe(expected);
   });
@@ -40,13 +39,13 @@ describe("normaliseOrcid", () => {
 describe("hasValidChecksum", () => {
   it("accepts real iDs and rejects a transposed digit", () => {
     expect(hasValidChecksum("0000-0002-1825-0097")).toBe(true);
-    expect(hasValidChecksum("0000-0003-2744-9978")).toBe(true);
+    expect(hasValidChecksum("0000-0002-9000-0017")).toBe(true);
     expect(hasValidChecksum("0000-0002-8125-0097")).toBe(false);
   });
 });
 
 describe("what normaliseOrcid stores, Crossref accepts", () => {
-  it.each(["0000-0002-1825-0097", "http://orcid.org/0000-0002-1694-233X/", "orcid.org/0000-0003-2744-9978"])("%s", (input) => {
+  it.each(["0000-0002-1825-0097", "http://orcid.org/0000-0002-1694-233X/", "orcid.org/0000-0002-9000-0017"])("%s", (input) => {
     expect(normaliseOrcid(input)).toMatch(CROSSREF_ORCID_RE);
   });
 });
@@ -67,7 +66,7 @@ describe("orcidError", () => {
 
   it("says a wrong check character is a typing slip, and names the author when asked", () => {
     expect(orcidError("0000-0002-1825-0098")).toMatch(/^That ORCID iD has a mistyped character/);
-    expect(orcidError("0000-0002-1825-0098", "Anna C. Rédei")).toMatch(/^The ORCID iD for Anna C. Rédei has a mistyped character/);
+    expect(orcidError("0000-0002-1825-0098", "Anna C. Rétvári")).toMatch(/^The ORCID iD for Anna C. Rétvári has a mistyped character/);
   });
 
   it("shows the shape when it is not an iD at all", () => {

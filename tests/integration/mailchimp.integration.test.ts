@@ -441,13 +441,14 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     let lastChanged: string | undefined;
     let unreadable = false;
     let contactUnreadable = false;
-    let refusing = false;
+    // The hashes Mailchimp fails to archive while it takes the rest.
+    let refusedOnly: string[] = [];
     const provider = vi.fn(async (url: string, init: RequestInit): Promise<Response> => {
       // As the real one: archived contacts are left out of the listing, and a PUT
       // or PATCH answers 200 with their status, unchanged.
       const listed = url.includes("status=archived") === (heldAs === "archived") ? held : [];
       if (!init.method && url.includes("/members?") && unreadable) return new Response(null, { status: 503 });
-      if (init.method === "DELETE" && refusing) return new Response(null, { status: 503 });
+      if (init.method === "DELETE" && refusedOnly.some((hash) => url.endsWith(hash))) return new Response(null, { status: 503 });
       if (!init.method && url.includes("/members?")) return Response.json({ members: listed.map((email_address) => ({ email_address, status: heldAs, last_changed: lastChanged })), total_items: listed.length });
       if (init.method === "PUT" || init.method === "PATCH") {
         if ((JSON.parse(String(init.body)) as { status?: string }).status) return Response.json({ status: (heldAs = "subscribed") });
@@ -471,7 +472,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       lastChanged = undefined;
       unreadable = false;
       contactUnreadable = false;
-      refusing = false;
+      refusedOnly = [];
       provider.mockClear();
       vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
       vi.stubGlobal("fetch", provider);
@@ -556,9 +557,15 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     const stopped = async () => {
       held = refusers(0, sync.MAX_UNCONFIRMED_ARCHIVES + 1);
       await join(held);
+      await shuffle();
       await sync.syncMailchimpAudience();
       return (await sync.heldArchive())!;
     };
+
+    /** The database promises no order: rewriting a row moves it, as freed space
+     *  does to a new one. */
+    const shuffle = () => db.update(schema.members).set({ firstName: "Said" }).where(eq(schema.members.email, held[25]!));
+    const inAnyOrder = (emails: string[]) => [...emails].sort();
 
     it("archives the confirmed contacts, and stops again for anyone more", async () => {
       const count = sync.MAX_UNCONFIRMED_ARCHIVES + 1;
@@ -630,18 +637,23 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       const [gone] = await db.select().from(schema.members).where(eq(schema.members.email, held[0]!));
       const { eraseMember } = await import("../../src/services/member-erase.js");
       expect(await eraseMember(admin as never, gone!.id, "Said No")).toMatchObject({ ok: true });
-      expect((await storedList())!.emails).toEqual(held.slice(1));
+      expect(inAnyOrder((await storedList())!.emails)).toEqual(inAnyOrder(held.slice(1)));
     });
 
-    it("keeps the yes for contacts Mailchimp failed to archive", async () => {
+    it.each(["all", "one"] as const)("keeps the yes for contacts Mailchimp failed to archive: %s of them", async (which) => {
       await sync.confirmHeldArchive(admin as never, (await stopped()).at);
       const queued = vi.spyOn(await import("../../src/services/jobs.js"), "enqueueMailchimpArchiveCheck").mockResolvedValue(undefined);
-      refusing = true;
-      expect(await sync.syncMailchimpAudience()).toMatchObject({ archived: 0, failed: held.length });
-      expect(await storedList()).toMatchObject({ confirmed: true, emails: held });
+      const { subscriberHash } = await import("../../src/services/mailchimp.js");
+      const failing = which === "all" ? held : held.slice(1, 2);
+      refusedOnly = failing.map((email) => subscriberHash(email));
+      const all = held.length;
+      expect(await sync.syncMailchimpAudience()).toMatchObject({ archived: all - failing.length, failed: failing.length });
+      const stored = (await storedList())!;
+      expect([stored.confirmed, inAnyOrder(stored.emails)]).toEqual([true, inAnyOrder(failing)]);
 
-      refusing = false;
-      expect((await sync.syncMailchimpAudience()).archived).toBe(held.length);
+      refusedOnly = [];
+      held = failing;
+      expect(await sync.syncMailchimpAudience()).toMatchObject({ archived: all, failed: 0 });
       expect(await storedList()).toBeNull();
       queued.mockRestore();
     });

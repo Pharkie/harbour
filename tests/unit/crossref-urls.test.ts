@@ -137,9 +137,9 @@ describe("landing-page URLs match what was actually deposited", () => {
   it("article URLs match buildCrossrefDeposit's <resource>", () => {
     const xml = buildCrossrefDeposit({
       doi: "10.5555/ea.37.2.001",
-      slug: "the-twelve-day-war-experience",
-      title: "The Twelve-Day War Experience",
-      authors: [{ name: "Rezgar Mohammadi" }],
+      slug: "the-nine-night-flood-experience",
+      title: "The Nine-Night Flood Experience",
+      authors: [{ name: "Rowena Marchbank" }],
       year: 2026,
       volume: 37,
       number: 2,
@@ -148,7 +148,7 @@ describe("landing-page URLs match what was actually deposited", () => {
     });
     const deposited = resourceOf(xml);
     expect(deposited).not.toBe("");
-    expect(articleResourceUrl(baseUrl(), "the-twelve-day-war-experience")).toBe(deposited);
+    expect(articleResourceUrl(baseUrl(), "the-nine-night-flood-experience")).toBe(deposited);
   });
 
   it("issue URLs match buildIssueCrossrefDeposit's <resource>", () => {

@@ -97,7 +97,7 @@ def extract_pdf_back_matter(pdf_path, title=None, authors=None):
     if title:
         skip_patterns.append(re.compile(re.escape(title.strip()), re.IGNORECASE))
     if authors:
-        # Author name as it appears in running headers (e.g. "Anthony Stadlen")
+        # Author name as it appears in running headers (e.g. "Marcus Ashby")
         author_str = authors if isinstance(authors, str) else ' and '.join(authors)
         for name in re.split(r'\s*[&,;]\s*|\s+and\s+', author_str):
             name = name.strip()
