@@ -149,42 +149,48 @@ describe.skipIf(!hasDb)("members-only folders (integration)", () => {
       return route.GET(ctx(id, actor, path) as any);
     };
 
-    it("signed out: a members-only file is refused at the picture address exactly as at the document address", async () => {
+    const png = () => new Uint8Array(readFileSync(new URL("../../public/apple-touch-icon.png", import.meta.url)));
+
+    it("a document asked for as a picture is sent on to its own address, whoever asks", async () => {
       const locked = await protectedFolder();
-      const issue = await media.uploadFile(editor, { bytes: pdf("circular"), mime: "application/pdf", filename: "hc.pdf", title: "April 2019", folderId: locked.id });
-
-      const viaImage = await open(issue.id, null, "image");
-      const viaDocument = await open(issue.id, null, "document");
-
-      expect(viaImage.status, "no bytes to a signed-out visitor").not.toBe(200);
-      expect(await viaImage.text()).not.toContain("circular");
-      expect(viaImage.status).toBe(viaDocument.status);
-      expect(viaImage.headers.get("location")).toBe(viaDocument.headers.get("location"));
-      expect(viaImage.headers.get("cache-control") ?? "").not.toMatch(/public/);
+      const folder = await media.ensureFolder(editor, "Policies");
+      for (const folderId of [locked.id, folder.id]) {
+        const doc = await media.uploadFile(editor, { bytes: pdf(`circular ${folderId}`), mime: "application/pdf", filename: "hc.pdf", title: "April 2019", folderId });
+        for (const actor of [null, { id: lapsedId, role: "member" as const }, { id: activeId, role: "member" as const }]) {
+          const res = await open(doc.id, actor, "image");
+          expect(res.status).toBe(302);
+          expect(res.headers.get("location")).toBe(`/api/website/document/${doc.id}`);
+          expect(await res.text()).toBe("");
+        }
+      }
     });
 
-    it("signed in but lapsed: refused at both addresses", async () => {
+    it("a members-only document or picture is refused at both addresses, signed out or lapsed", async () => {
       const locked = await protectedFolder();
-      const issue = await media.uploadFile(editor, { bytes: pdf("lapsed"), mime: "application/pdf", filename: "hc2.pdf", title: "May 2019", folderId: locked.id });
-      const lapsed = { id: lapsedId, role: "member" as const };
-
-      const viaImage = await open(issue.id, lapsed, "image");
-      const viaDocument = await open(issue.id, lapsed, "document");
-
-      expect(viaImage.status).not.toBe(200);
-      expect(viaImage.status).toBe(viaDocument.status);
-      expect(viaImage.headers.get("location")).toBe(viaDocument.headers.get("location"));
+      const doc = await media.uploadFile(editor, { bytes: pdf("circular"), mime: "application/pdf", filename: "hc.pdf", title: "May 2019", folderId: locked.id });
+      const picture = await media.uploadFile(editor, { bytes: png(), mime: "image/png", filename: "hall.png", title: "Members' hall", folderId: locked.id });
+      for (const actor of [null, { id: lapsedId, role: "member" as const }]) {
+        const answers = [await open(doc.id, actor, "document"), await open(picture.id, actor, "document"), await open(picture.id, actor, "image")];
+        for (const res of answers) {
+          expect(res.status).toBe(303);
+          expect(res.headers.get("location")).toBe(answers[0]!.headers.get("location"));
+          expect(await res.text()).toBe("");
+          expect(res.headers.get("cache-control") ?? "").not.toMatch(/public/);
+        }
+      }
     });
 
-    it("an active member gets it, never with a public cache header", async () => {
+    it("an active member gets both, never with a public cache header", async () => {
       const locked = await protectedFolder();
-      const issue = await media.uploadFile(editor, { bytes: pdf("for-members"), mime: "application/pdf", filename: "hc3.pdf", title: "June 2019", folderId: locked.id });
-
-      const res = await open(issue.id, { id: activeId, role: "member" }, "image");
-
-      expect(res.status).toBe(200);
-      expect(await res.text()).toContain("for-members");
-      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      const doc = await media.uploadFile(editor, { bytes: pdf("for-members"), mime: "application/pdf", filename: "hc3.pdf", title: "June 2019", folderId: locked.id });
+      const picture = await media.uploadFile(editor, { bytes: png(), mime: "image/png", filename: "hall.png", title: "Members' hall", folderId: locked.id });
+      const member = { id: activeId, role: "member" as const };
+      const [pdfAnswer, pictureAnswer] = [await open(doc.id, member, "document"), await open(picture.id, member, "image")];
+      expect(await pdfAnswer.text()).toContain("for-members");
+      for (const res of [pdfAnswer, pictureAnswer]) {
+        expect(res.status).toBe(200);
+        expect(res.headers.get("cache-control")).toBe("private, no-store");
+      }
     });
 
     it("an ordinary picture is public, cached only briefly as its folder may become members only", async () => {
