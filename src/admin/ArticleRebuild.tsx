@@ -7,7 +7,7 @@ import { inputCls, lbl } from "./field-styles";
 /**
  * Give one article its content from a PDF.
  *
- * The ONLY way to change an article's content. The PDF is the source; the JATS,
+ * The PDF is the source; the JATS,
  * the HTML galley and the body text are regenerated from it together, so they
  * cannot end up describing different versions of the same paper.
  *
@@ -22,9 +22,10 @@ import { inputCls, lbl } from "./field-styles";
  * machinery belong to a correction; on an addition there is no previous
  * version to keep and none is recorded.
  *
- * 🛑 THE ONE EXCEPTION, AND IT IS EXPLICIT. The full text may be uploaded by
- * hand, overriding what the PDF derives — a mangled table, a Greek character
- * the extractor lost. It is subordinate to the control above it and it is
+ * 🛑 TWO EXCEPTIONS, BOTH EXPLICIT. The full text may be uploaded by hand,
+ * overriding what the PDF derives (a mangled table, a Greek character the
+ * extractor lost), and the PDF may be replaced with the text left alone (a page
+ * missing from the file). Each is subordinate to the control above it and is
  * MARKED: every rendition shows whether it was generated or uploaded, and a
  * rebuild that would overwrite an upload says so and asks first, rather than
  * destroying it in silence.
@@ -96,6 +97,9 @@ const formFrom = (d: Derived): MetaForm => ({
   lastPage: d.lastPage == null ? "" : String(d.lastPage),
 });
 
+/** What a PDF chosen for "Replace only the PDF" looks like, before it is used. */
+type PdfPlan = { pageCount: number; checks: Check[]; refusals: Check[] };
+
 type Revision = {
   id: string;
   reason: string | null;
@@ -143,7 +147,7 @@ export function ArticleRebuild({
   const [plan, setPlan] = useState<Plan | null>(null);
   const [reason, setReason] = useState("");
   const [revisions, setRevisions] = useState<Revision[]>([]);
-  const [done, setDone] = useState<"added" | "replaced" | "overridden" | null>(null);
+  const [done, setDone] = useState<"added" | "replaced" | "overridden" | "pdf" | null>(null);
   const [fresh, setFresh] = useState<{ galleys: Galley[]; hasBody: boolean } | null>(null);
   const [meta, setMeta] = useState<MetaForm | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -151,6 +155,9 @@ export function ArticleRebuild({
   // cannot be confused with choosing the PDF the panel above is asking for.
   const htmlRef = useRef<HTMLInputElement>(null);
   const [htmlName, setHtmlName] = useState<string | null>(null);
+  // Replacing only the PDF: its own file, checked as soon as it is chosen.
+  const [pdfOnly, setPdfOnly] = useState<{ file: File; plan: PdfPlan | null } | null>(null);
+  const [pdfReason, setPdfReason] = useState("");
   /**
    * 🛑 EMPTY BY DEFAULT, EVERY TIME. Regenerating is what the office asked for
    * and keeps the renditions consistent; keeping an upload is the exception and
@@ -301,6 +308,35 @@ export function ArticleRebuild({
       await onBodyOverridden?.();
     });
 
+  const sendPdf = (file: File, fields: Record<string, string>) => {
+    const form = new FormData();
+    form.append("pdf", file);
+    for (const [k, v] of Object.entries(fields)) form.append(k, v);
+    return api(`/api/journal/${articleId}/pdf`, { method: "POST", body: form });
+  };
+
+  const choosePdfOnly = (file: File | undefined) => {
+    setPdfOnly(file ? { file, plan: null } : null);
+    setDone((d) => (d === "pdf" ? null : d));
+    if (file) {
+      void guard(async () => {
+        const body = await sendPdf(file, { check: "1" });
+        setPdfOnly((now) => (now?.file === file ? { file, plan: body.plan as PdfPlan } : now));
+      });
+    }
+  };
+
+  /** The PDF and nothing else: the text, the references and the DOI stay. */
+  const replacePdfOnly = () =>
+    void guard(async () => {
+      if (!pdfOnly) return;
+      await sendPdf(pdfOnly.file, { reason: pdfReason });
+      setPdfOnly(null);
+      setPdfReason("");
+      setDone("pdf");
+      await Promise.all([loadRevisions(), reloadState()]);
+    });
+
   const confirm = () =>
     void guard(async () => {
       // The PLAN's flag, not the props' — the server decided it, and it is the
@@ -352,6 +388,8 @@ export function ArticleRebuild({
             ? "Added."
             : done === "overridden"
               ? "Full text replaced. It is marked as uploaded until the article is rebuilt."
+              : done === "pdf"
+                ? "PDF replaced. The previous version is kept."
               : "Replaced. The previous version is kept."}{" "}
           <a href={`/journal/${slug}`} target="_blank" rel="noreferrer">
             View it ↗
@@ -435,10 +473,9 @@ export function ArticleRebuild({
               source and the renditions are not editable one at a time, but an
               uploaded full text may win over the generated one. So this is folded
               shut, sits under the control that regenerates everything, and offers
-              the FULL TEXT only — the one rendition an office has a real reason to
-              correct by hand when the extractor mangles a table or drops a Greek
-              character. Uploading only the PDF stays impossible: it would leave a
-              new PDF beside the old text with nothing saying they disagree.
+              the FULL TEXT, which an office has a real reason to correct by hand when
+              the extractor mangles a table or drops a Greek character. The PDF on
+              its own is the fold below.
 
               No sentence explaining itself: what it does is in the summary and
               the button, what it did is in the chips above, and what a later
@@ -473,6 +510,54 @@ export function ArticleRebuild({
                 >
                   {busy ? "Uploading…" : "Replace the full text"}
                 </button>
+              </div>
+            </details>
+          )}
+
+          {/* For a file that is wrong where the text is right: a last page left
+              out of the split. The file is checked when it is chosen, so what
+              the checks found is read before the button is pressed. */}
+          {pdf && (
+            <details className="border-t border-border pt-3">
+              <summary className="cursor-pointer text-ui-xs text-foreground-subtle">Replace only the PDF…</summary>
+              <div className="mt-3 flex flex-col gap-3">
+                <div data-file-drop ref={fileDropRef} className="file-drop-quiet flex flex-wrap items-center gap-3">
+                  <label className="btn btn-ghost cursor-pointer px-3 py-1.5 text-ui-xs focus-within:outline focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-[var(--color-primary)]">
+                    {pdfOnly ? "Choose a different PDF" : "Choose a PDF"}
+                    <input
+                      type="file"
+                      className="sr-only"
+                      accept="application/pdf,.pdf"
+                      disabled={busy}
+                      onChange={(e) => {
+                        choosePdfOnly(e.target.files?.[0]);
+                        e.target.value = ""; // the same file, corrected and chosen again, is a change
+                      }}
+                    />
+                  </label>
+                  <span className={pdfOnly ? "mono text-ui-xs text-foreground" : "text-ui-xs text-foreground-muted"}>
+                    {pdfOnly ? `${pdfOnly.file.name}${pdfOnly.plan ? `, ${pdfOnly.plan.pageCount} ${pdfOnly.plan.pageCount === 1 ? "page" : "pages"}` : ""}` : "No file chosen"}
+                  </span>
+                </div>
+                {pdfOnly?.plan?.checks.map((c) => (
+                  <p key={c.message} className={c.level === "refuse" ? "text-ui-sm text-danger" : "text-ui-sm text-foreground-muted"}>
+                    {c.level === "refuse" ? "Cannot continue: " : "Check: "}
+                    {c.message}
+                  </p>
+                ))}
+                {pdfOnly?.plan && pdfOnly.plan.refusals.length === 0 && (
+                  <>
+                    <div className="flex flex-col gap-1.5">
+                      <label htmlFor="pdf-only-reason" className={lbl}>
+                        Why it is being replaced
+                      </label>
+                      <input id="pdf-only-reason" className={`${inputCls} max-w-lg`} placeholder="The last page was missing" value={pdfReason} onChange={(e) => setPdfReason(e.target.value)} />
+                    </div>
+                    <button type="button" className="btn btn-primary self-start px-3 py-1.5 text-ui-xs" disabled={busy || !pdfReason.trim()} onClick={replacePdfOnly}>
+                      {busy ? "Replacing…" : "Replace the PDF"}
+                    </button>
+                  </>
+                )}
               </div>
             </details>
           )}

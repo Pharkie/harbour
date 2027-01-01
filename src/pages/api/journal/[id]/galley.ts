@@ -7,12 +7,10 @@ import { overrideHtmlGalley } from "../../../../services/galleys.js";
  * Replace an article's full text by hand — multipart, staff only. The multipart
  * Origin check passes via our middleware (same-origin SPA upload).
  *
- * 🛑 HTML ONLY. Uploading only the PDF would give the reader a new PDF beside
- * the old full text, with nothing on screen saying they disagree: the PDF is
- * the source and the rebuild is the only way to change it, and the JATS is
- * machine metadata derived from the same file. The full text is the one
- * rendition an office has a real reason to correct by hand — a mangled table,
- * a Greek character the extractor lost.
+ * 🛑 HTML ONLY. The PDF alone has its own route (`pdf.ts`), which checks it, and
+ * the JATS is machine metadata derived from the same file. The full text is what
+ * an office has a real reason to correct by hand: a mangled table, a Greek
+ * character the extractor lost.
  */
 export const prerender = false;
 

@@ -1,6 +1,7 @@
 import { cloneElement, isValidElement, useCallback, useEffect, useId, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
+import { ArticlePages } from "./ArticlePages";
 import { ArticleRebuild } from "./ArticleRebuild.js";
 import { Chip } from "./Chip";
 import { baseUrl } from "../lib/env";
@@ -468,6 +469,8 @@ export function ArticleDetail() {
           </div>
         </fieldset>
 
+        <ArticlePages articleId={a.id} firstPage={a.firstPage} lastPage={a.lastPage} onSaved={set} />
+
         {/* Reviewed work — only for the Book reviews section; shows "Review of: …"
             on the public page and feeds the Crossref isReviewOf relation (ISBN). */}
         {isBookReview && (
@@ -523,18 +526,14 @@ export function ArticleDetail() {
 
         <div className="lg:col-span-2">
           {/* 🛑 ONE CONTROL, NOT FOUR. The PDF is the source; the JATS, the HTML
-              galley and the body text are derived from it. Separately
-              replaceable renditions drift apart, and replacing only the PDF
-              leaves a new PDF beside the old full text with nothing on screen
-              saying they disagree.
+              galley and the body text are derived from it, and separately
+              replaceable renditions drift apart.
 
-              The one exception: the FULL TEXT may be uploaded by hand and win
-              over the generated one, because the database records whether each
-              rendition was generated or uploaded and the screen shows it. So
-              the panel below carries a folded override for the HTML alone,
-              every rendition is labelled with where its bytes came from, and a
-              rebuild that would overwrite an upload names it and asks first.
-              The PDF and the JATS are still not separately uploadable. */}
+              Two folded exceptions: the FULL TEXT, and the PDF with the text
+              left alone. Either may be uploaded by hand, because the database
+              records whether each rendition was generated or uploaded and every
+              one is labelled with where its bytes came from. The JATS is not
+              separately uploadable. */}
           <ArticleRebuild
             articleId={a.id}
             galleys={a.galleys}

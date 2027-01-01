@@ -11,6 +11,7 @@ import { TOKEN_TTL_BY_PURPOSE, type TokenPurpose } from "../lib/reset-links.js";
 import { recordAudit } from "./audit.js";
 import { hashPassword } from "./auth.js";
 import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
+import { canSignIn } from "./member-archive.js";
 import { hasCurrentMembership } from "./membership-check.js";
 import { clearAccountLimits, clearLimit, consume, isLimited } from "./rate-limit.js";
 import { serviceBlockFor } from "./email-suppression.js";
@@ -247,11 +248,15 @@ export async function discardPasswordLink(path: string, tx: Pick<typeof db, "del
 }
 
 /**
- * A journal purchase emails a password link to a buyer who has no password and
- * holds no link already sent to them. A link whose email did not leave is
+ * A journal purchase emails a password link to a buyer who can sign in, has no
+ * password and holds no link already sent to them. A link whose email did not leave is
  * dropped, so their next purchase sends one.
  */
 export async function sendPurchaseAccessLink(memberId: string, email: string, opts: { baseUrl: string }): Promise<void> {
+  // An archived record cannot sign in, so a password would open nothing. The
+  // browser they paid in still reads what they bought (purchase-grant.ts).
+  const [m] = await db.select({ filingState: members.filingState }).from(members).where(eq(members.id, memberId)).limit(1);
+  if (!m || !canSignIn(m)) return;
   const token = await addPublicLinkToken(memberId, "set-password");
   if (!token) return;
   const path = `/reset-password/${token}`;

@@ -55,6 +55,7 @@ const NOT_PEOPLE_TOOLS: Record<string, string> = {
   triage_proposal: "answers with the proposal's id and decision, and whether a member has its address or the proposer is speaking; nobody named",
   event_reminders: "answers with the event's and the reminder's ids and the change only; the audience is counted on the owner's card, nobody named",
   proposal_form: "answers with the form's questions; the proposals are counted, nobody named",
+  email_settings: "answers with the sender's name and address, the send delay and a count of contacts waiting to be archived in Mailchimp: no member named",
   email_audiences: "answers with the audiences by name (saved views, events) and size: no one's details",
   list_campaigns: "answers with each campaign's subject, audience name and figures; the staff member who sent it is the only name",
   get_campaign: "drops the recipient rows getCampaign reads (who it went to is campaign_recipients, which counts them); the sender is staff",
