@@ -658,9 +658,9 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
       lastName: createNew.lastName,
       tierId: tier.id,
       application: freeJoin ? application : null,
-      // A paid join's tick waits on the record too, for a payment made later,
-      // signed in. A free year's rides in its confirmation link.
-      waitingTick: !freeJoin && joinMarketing === true,
+      // The tick waits on the record too: the Checkout or the confirmation link
+      // carrying it may be left for one opened signed in, which carries none.
+      waitingTick: joinMarketing === true,
       checkoutSessionId: opened.sessionId,
       now,
     });
@@ -677,9 +677,9 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
     // a record, a rejoin's and a contact's included: a pointer to a Stripe
     // page is not a change to the person, and both can be paid twice.
     if (opened.sessionId) await rememberMembershipCheckout(memberId, opened.sessionId);
-    if (joinMarketing === false || (joinMarketing && freeJoin)) {
-      const { holdJoinTick } = await import("./email-prefs.js");
-      await holdJoinTick(memberId, joinMarketing);
+    if (joinMarketing === false) {
+      const { withdrawJoinTick } = await import("./email-prefs.js");
+      await withdrawJoinTick(memberId);
     }
   }
 
@@ -948,7 +948,7 @@ async function createJoiner(args: {
   tierId: string;
   application: FreeYearApplicationInput | null;
   /** They ticked the marketing box: held as not yet a yes
-   *  (`SOURCE_UNPROVEN_JOIN`) until a payment proves it. */
+   *  (`SOURCE_UNPROVEN_JOIN`) until a payment or a confirmed address proves it. */
   waitingTick: boolean;
   /** The Checkout Session already opened for this join, remembered for a
    *  second press to close (`closeEarlierMembershipCheckout`). */

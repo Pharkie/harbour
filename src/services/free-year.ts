@@ -103,7 +103,8 @@ export async function resendVerify(memberId: string, opts: { baseUrl: string; sp
 /**
  * After a sign-in address changes: an applicant still to confirm theirs gets a
  * fresh link at the new one, because the change ends the link sent to the old.
- * The marketing box the old link carried goes with it, unrecorded. Never throws:
+ * The marketing box the old link carried, held tick included, goes with it,
+ * unrecorded. Never throws:
  * the address has already changed.
  *
  * True when they are such an applicant (or it could not be told): that email is
@@ -112,6 +113,8 @@ export async function resendVerify(memberId: string, opts: { baseUrl: string; sp
 export async function resendVerifyAfterAddressChange(memberId: string): Promise<boolean> {
   try {
     if ((await readApplication(memberId))?.stage !== "awaiting_verification") return false;
+    const { withdrawJoinTick } = await import("./email-prefs.js");
+    await withdrawJoinTick(memberId);
     await resendVerify(memberId, { baseUrl: baseUrl() });
   } catch (e: unknown) {
     console.error("[free-year] no new confirmation link after an address change", e);
@@ -193,11 +196,12 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
   if (row.purpose === "confirm-address") return { ok: true, memberId: row.memberId, stage: null, signIn: false };
 
   // After the audit row, which is the mailing list's proof of the address.
+  // A link asked for signed in (applying again) carries no box: the tick held on
+  // the record since the join is the one this proves.
   const joinMarketing = joinMarketingIn(token);
-  if (joinMarketing !== undefined) {
-    const { setJoinMarketing } = await import("./email-prefs.js");
-    await setJoinMarketing(row.memberId, joinMarketing, now);
-  }
+  const { setJoinMarketing, setWaitingJoinMarketing } = await import("./email-prefs.js");
+  if (joinMarketing === undefined) await setWaitingJoinMarketing(row.memberId, now);
+  else await setJoinMarketing(row.memberId, joinMarketing, now);
 
   const application = await readApplication(row.memberId);
   await notifyIfQueued(application);
@@ -593,10 +597,6 @@ export async function approveFreeYear(actor: Actor, memberId: string, now: Date 
     // record of what was claimed cannot be reviewed afterwards.
     detail: { tier: row.tierName, course: row.course, institution: row.institution, registryEmail: row.registryEmail, freeUntil: freeUntil.toISOString() },
   });
-
-  // A re-applicant's tick, if the office got here before their new link.
-  const { setWaitingJoinMarketing } = await import("./email-prefs.js");
-  await setWaitingJoinMarketing(memberId, now);
 
   // Best-effort, and outside anything transactional on purpose: an email that
   // fails must not undo an approval the office has made. Dormant SES simply

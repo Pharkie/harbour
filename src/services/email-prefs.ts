@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { members, memberEmailPrefs } from "../db/schema/index.js";
@@ -192,7 +192,7 @@ export async function setJoinMarketing(memberId: string, optIn: boolean, now: Da
 }
 
 /**
- * A payment or an approval has proved a tick held on the record since the join
+ * A payment or a confirmed address has proved a tick held on the record since the join
  * (`SOURCE_UNPROVEN_JOIN`). Anything else is left alone.
  */
 export async function setWaitingJoinMarketing(memberId: string, now: Date): Promise<void> {
@@ -200,25 +200,13 @@ export async function setWaitingJoinMarketing(memberId: string, now: Date): Prom
   if (m?.source === SOURCE_UNPROVEN_JOIN) await setJoinMarketing(memberId, true, now);
 }
 
-/**
- * A later signed-out join on a record already on file. Nobody has proved who
- * pressed it, so an empty box only withdraws a waiting tick, and a tick is held
- * only for a free-year applicant whose address is already confirmed and who has
- * given no answer: the office may approve before the new link is opened.
- */
-export async function holdJoinTick(memberId: string, ticked: boolean): Promise<void> {
+/** Drop a tick held since the join: a later signed-out press left the box empty,
+ *  or the address it was typed with has changed. Nothing else is written. */
+export async function withdrawJoinTick(memberId: string): Promise<void> {
   await db
     .update(members)
-    .set({ marketingOptInSource: ticked ? SOURCE_UNPROVEN_JOIN : null })
-    .where(
-      and(
-        eq(members.id, memberId),
-        eq(members.marketingOptIn, false),
-        ticked
-          ? and(isNull(members.marketingOptInSource), isNull(members.unsubscribedAt), isNotNull(members.emailVerifiedAt))
-          : eq(members.marketingOptInSource, SOURCE_UNPROVEN_JOIN),
-      ),
-    );
+    .set({ marketingOptInSource: null })
+    .where(and(eq(members.id, memberId), eq(members.marketingOptIn, false), eq(members.marketingOptInSource, SOURCE_UNPROVEN_JOIN)));
 }
 
 /** The public newsletter form, once confirmed, turns the Newsletter switch back on. */
