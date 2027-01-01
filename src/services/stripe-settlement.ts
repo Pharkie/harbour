@@ -329,9 +329,16 @@ async function applySettleContribution(s: Extract<Settlement, { kind: "settle_co
     // paid for one article, say, settling to one account. Given back, with
     // no receipt and no invite: the purchase it repeats has both.
     // The same for a recording bought twice (services/event-recording-sales.ts).
-    if ((journalPurchase || recordingPurchase) && (await repeatPurchaseOf(s.contributionId))) {
+    const repeats = journalPurchase || recordingPurchase ? await repeatPurchaseOf(s.contributionId) : null;
+    if (repeats) {
       const [payer] = await db.select({ memberId: contributions.memberId }).from(contributions).where(eq(contributions.id, s.contributionId)).limit(1);
       await refundSecondPaymentLine(s.contributionId, payer?.memberId ?? null, onePaymentOf(c)?.what ?? "one item");
+      // Buying it again is how an archived reader asks to get back to it: the
+      // link goes out for the purchase they still hold.
+      if (journalPurchase) {
+        const { sendRestoreLink } = await import("./payment-emails.js");
+        await sendRestoreLink(repeats).catch((e) => console.error(`[stripe] no restoring link (${e instanceof Error ? e.message : String(e)})`));
+      }
       return { applied: s.kind, changed: rows.length };
     }
 
