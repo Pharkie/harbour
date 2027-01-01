@@ -5,6 +5,7 @@ import { getFileMetaForServing } from "../../../../services/site-media.js";
 import { getObject } from "../../../../services/storage.js";
 import { GET as serveDocument } from "../document/[id].js";
 import { contentDisposition } from "../../../../lib/content-disposition.js";
+import { PICTURE_MAX_BYTES } from "../../../../lib/large-pictures.js";
 import { fileCacheControl, isPictureType } from "../../../../lib/site-files.js";
 
 // Serve an image. PUBLIC: it appears on public pages, and an image that needed
@@ -23,10 +24,10 @@ export const GET: APIRoute = async (context) => {
   if (!isUuid(params.id)) return new Response("Not found", { status: 404 });
   const meta = await getFileMetaForServing(params.id);
   if (!meta) return new Response("Not found", { status: 404 });
-  // A document is sent from its own address, whoever asked for it here: limits set
-  // by address (a proxy's, a log's) then see it for what it is, and members only is
-  // decided in one place.
-  if (!isPictureType(meta.contentType)) return context.redirect(`/api/website/document/${params.id}`, 302);
+  // A document, or a big picture, is sent from the document's address, whoever asked for
+  // it here: limits set by address (a proxy's, a log's) then see it for what it is, and
+  // members only is decided in one place.
+  if (!isPictureType(meta.contentType) || meta.sizeBytes > PICTURE_MAX_BYTES) return context.redirect(`/api/website/document/${params.id}`, 302);
   // 🛑 A MEMBERS-ONLY PICTURE IS THE DOCUMENT ROUTE'S TO ANSWER. Handing the request
   // over, rather than repeating the check, means the two addresses cannot give
   // different answers: the same refusal, the same `private` cache header.
