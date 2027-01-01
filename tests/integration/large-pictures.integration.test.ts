@@ -66,9 +66,9 @@ describe.skipIf(!hasDb)("big pictures (integration)", () => {
 
   const others = [
     ["cover", `/api/journal/issues/${issue}/cover`, { id: issue }, "cover.png", 3_000_000],
-    ["email", `/campaign-images/${email}`, { file: email }, `campaign-images/${email}`, 3_000_000],
-    ["photo", `/api/members/${person}/photo`, { id: person }, "photo.png", 1_000_000],
-    ["speaker", `/api/members/${person}/speaker-photo`, { id: person }, "photo.png", 1_000_000],
+    ["email", `/campaign-images/${email}`, { file: email }, `campaign-images/${email}`, 500_000],
+    ["photo", `/api/members/${person}/photo`, { id: person }, "photo.png", 500_000],
+    ["speaker", `/api/members/${person}/speaker-photo`, { id: person }, "photo.png", 500_000],
   ] as const;
   it.each(others)("sends a big one from its own address with ?large: %s", async (route, path, params, key, most) => {
     await put(key, most);
@@ -80,7 +80,7 @@ describe.skipIf(!hasDb)("big pictures (integration)", () => {
   });
 
   it("asks who may see a photo at both addresses", async () => {
-    await put("photo.png", 1_000_001);
+    await put("photo.png", 500_001);
     for (const search of ["", "?large"]) expect((await get("photo", `/api/members/${person}/photo${search}`, { id: person })).status).toBe(404);
   });
 });

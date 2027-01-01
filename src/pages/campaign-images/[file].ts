@@ -1,6 +1,6 @@
 import type { APIRoute } from "astro";
 
-import { largeAddress, PICTURE_MAX_BYTES } from "../../lib/large-pictures.js";
+import { largeAddress, PHOTO_MAX_BYTES } from "../../lib/large-pictures.js";
 import { getObject } from "../../services/storage.js";
 
 // Public serving for newsletter block images (referenced by absolute URL in sent
@@ -16,7 +16,7 @@ export const GET: APIRoute = async ({ params, url, redirect }) => {
   if (!FILE_RE.test(file)) return new Response("Not found", { status: 404 });
   const bytes = await getObject(`campaign-images/${file}`);
   if (!bytes) return new Response("Not found", { status: 404 });
-  const large = largeAddress(url, `/campaign-images/${file}`, bytes.byteLength, PICTURE_MAX_BYTES);
+  const large = largeAddress(url, `/campaign-images/${file}`, bytes.byteLength, PHOTO_MAX_BYTES);
   if (large) return redirect(large, 302);
   const ext = (file.split(".").pop() ?? "").toLowerCase();
   // Cast: TS 5.7's Uint8Array<ArrayBufferLike> isn't structurally BodyInit, but it is at runtime.
