@@ -85,7 +85,7 @@ describe.skipIf(!hasDb)("MCP holds on one person (integration)", () => {
     await db.insert(schema.memberRoles).values(staff.map((s) => ({ memberId: s.id, role: s.role })));
     await db.insert(schema.memberTwoFactor).values(staff.map((w) => ({ memberId: w.id, secret: SECRET, confirmedAt: new Date() })));
     const [tier] = await db.insert(schema.membershipTiers).values({ slug: "uk", name: "UK member", pricePennies: 9500, billingInterval: "year" }).returning();
-    const end = new Date("2027-03-01T00:00:00Z");
+    const end = new Date("2099-03-01T00:00:00Z");
     const [a] = await db.insert(schema.memberships).values({ memberId: ANN, tierId: tier!.id, status: "active", renewalType: "auto", stripeSubscriptionId: "sub_ann", currentPeriodEnd: end }).returning();
     const [b] = await db.insert(schema.memberships).values({ memberId: BEN, tierId: tier!.id, status: "active", renewalType: "manual", currentPeriodEnd: end }).returning();
     annMs = a!.id;
@@ -137,10 +137,10 @@ describe.skipIf(!hasDb)("MCP holds on one person (integration)", () => {
   describe("set_membership_dates", () => {
     it("sets the status and date at once through the record's own save, audited via the key with the request", async () => {
       const made = await keyFor(boss);
-      const r = await call(made.secret, "set_membership_dates", { person_id: BEN, status: "lapsed", renewal_date: "2027-04-01", request: "Ben has let it lapse" });
+      const r = await call(made.secret, "set_membership_dates", { person_id: BEN, status: "lapsed", renewal_date: "2099-04-01", request: "Ben has let it lapse" });
       expect(r.isError, r.text).toBe(false);
       expect((await membership(benMs)).status).toBe("lapsed");
-      expect((await membership(benMs)).currentPeriodEnd?.toISOString()).toBe("2027-04-01T00:00:00.000Z");
+      expect((await membership(benMs)).currentPeriodEnd?.toISOString()).toBe("2099-04-01T00:00:00.000Z");
       const [audit] = await audits("member.membership_updated");
       viaKey(audit);
       expect(audit!.detail).toMatchObject({ keyRequest: "Ben has let it lapse" });
@@ -153,7 +153,7 @@ describe.skipIf(!hasDb)("MCP holds on one person (integration)", () => {
       await refused(made.secret, "set_membership_dates", { person_id: BEN, status: "active" }, "nothing would change");
       await refused(made.secret, "set_membership_dates", { person_id: ed.id, status: "active" }, "no membership");
       // 🛑 The date drives the reminders and the nightly lapse.
-      await refused(made.secret, "set_membership_dates", { person_id: ANN, renewal_date: "2027-06-01" }, "Stripe sets the renewal date");
+      await refused(made.secret, "set_membership_dates", { person_id: ANN, renewal_date: "2099-06-01" }, "Stripe sets the renewal date");
       await refused(made.secret, "set_membership_dates", { person_id: BEN, renewal_date: "2026-01-01" }, "still to come");
     });
   });
