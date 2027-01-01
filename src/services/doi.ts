@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
 
-import { db } from "../db/client.js";
+import { db, type DbOrTx } from "../db/client.js";
 import { baseUrl, env } from "../lib/env.js";
 import { splitAuthorName } from "../lib/author-name.js";
 import { UUID_RE } from "../lib/ids.js";
@@ -274,12 +274,11 @@ async function crossrefPoll(batchId: string): Promise<{ status: "registered" | "
   return { status: "submitted", detail: "still processing" };
 }
 
-async function articleBundle(id: string, from: Pick<typeof db, "select"> = db) {
-  const db = from;
-  const [art] = await db.select().from(journalArticles).where(eq(journalArticles.id, id)).limit(1);
+async function articleBundle(id: string, from: DbOrTx = db) {
+  const [art] = await from.select().from(journalArticles).where(eq(journalArticles.id, id)).limit(1);
   if (!art) return null;
-  const issue = art.issueId ? (await db.select().from(journalIssues).where(eq(journalIssues.id, art.issueId)).limit(1))[0] : undefined;
-  const authors = await db
+  const issue = art.issueId ? (await from.select().from(journalIssues).where(eq(journalIssues.id, art.issueId)).limit(1))[0] : undefined;
+  const authors = await from
     // Crossref takes the name as published, so a byline printed under an
     // earlier name deposits that name.
     .select({ name: bylineName, orcid: journalAuthors.orcid, orcidAuthenticated: journalAuthors.orcidAuthenticated })
@@ -287,7 +286,7 @@ async function articleBundle(id: string, from: Pick<typeof db, "select"> = db) {
     .innerJoin(journalAuthors, eq(journalAuthors.id, articleAuthors.authorId))
     .where(eq(articleAuthors.articleId, id))
     .orderBy(asc(articleAuthors.position));
-  const refs: DepositReference[] = (await readReferences(db, id)).map((r) => ({ raw: r.text, doi: r.doi, placed: r.placed, plain: r.plain, kind: r.kind, fields: r.fields }));
+  const refs: DepositReference[] = (await readReferences(from, id)).map((r) => ({ raw: r.text, doi: r.doi, placed: r.placed, plain: r.plain, kind: r.kind, fields: r.fields }));
   return { art, issue, authors, refs };
 }
 
