@@ -287,6 +287,43 @@ describe.skipIf(!hasDb)("equality monitoring (integration)", () => {
     });
   });
 
+  describe("what people typed", () => {
+    const gender = (text: string) => ({ gender: "another-way", genderDescribe: text });
+    const belief = (text: string) => ({ religion: "another-belief", religionDescribe: text });
+    const typedOf = async (question: string) => (await eq.equalityAggregate()).typed.find((t) => t.question === question)!;
+
+    it("🛑 shows none of it until ten people have typed in that box: screen data and CSV", async () => {
+      await submitMany(9, gender("Genderfluid"));
+      await submitMany(10, belief("Pagan"));
+      const reports = await import("../../src/services/reports.js");
+      const lib = await import("../../src/lib/reports.js");
+      const table = await reports.runReport({ id: "x", role: "superadmin" } as never, "equality-monitoring");
+      expect((await typedOf("gender")).answers).toBeNull();
+      expect(JSON.stringify(table) + lib.reportToCsv(table)).not.toContain("Genderfluid");
+      expect(table.rows).toContainEqual({ cells: ["Describe your gender", null, "fewer than 10"] });
+      expect(table.rows).toContainEqual({ cells: ["Describe your religion or belief", "Pagan", 10] });
+    });
+
+    it("lists each box alphabetically, identical answers together, with no id or date", async () => {
+      await submitMany(10, gender("Zed"));
+      await submitMany(2, gender("agender"));
+      await submitMany(1, gender("  Agender "));
+      expect((await typedOf("gender")).answers).toEqual([
+        { text: "Agender", count: null },
+        { text: "Zed", count: 10 },
+      ]);
+      // The other lists are their own, and say nothing about these people.
+      expect((await typedOf("religion")).answers).toBeNull();
+    });
+
+    it("🛑 has no lists under a filter, which could be subtracted from another", async () => {
+      await submitMany(12, gender("Genderfluid"));
+      const agg = await eq.equalityAggregate(undefined, { accessNeeds: ["None recorded"] });
+      expect(agg.reportable).toBe(true);
+      expect(agg.typed).toEqual([]);
+    });
+  });
+
   describe("the suppression rule", () => {
     it("publishes a group of ten or more", async () => {
       await submitMany(10, { disability: "no" });

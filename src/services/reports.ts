@@ -608,6 +608,11 @@ async function equalityMonitoringReport(filter: EqualityFilter): Promise<ReportT
         ...(i === 0 ? { anchor } : {}),
       });
     });
+    // What people typed beside this question's "another …" option, under the
+    // box's own label. Not a chart: free text is a list.
+    const typed = agg.typed.find((t) => t.question === b.key);
+    if (typed?.answers === null) rows.push({ cells: [typed.label, null, SUPPRESSED_LABEL] });
+    for (const a of typed?.answers ?? []) rows.push({ cells: [typed!.label, a.text, a.count ?? SUPPRESSED_LABEL] });
 
     // 🛑 THE CHART IS THE PUBLISHED CELLS AND NOTHING ELSE. A suppressed cell is
     // not a segment, and the bar is scaled to the segments it has rather than to

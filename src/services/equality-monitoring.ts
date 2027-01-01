@@ -278,6 +278,16 @@ export type EqualityFilter = Partial<Record<EqualityFacetKey, string[]>>;
 export type EqualityFacetOption = { value: string; count: number | null; live: boolean; selected: boolean };
 export type EqualityFacetGroup = { key: EqualityFacetKey; label: string; options: EqualityFacetOption[] };
 
+/** What people typed in one describe box. `answers` is null while fewer than
+ *  `SUPPRESSION_THRESHOLD` people have typed in it; a `count` is null below the
+ *  same figure. */
+export type EqualityTyped = {
+  /** The question whose "another …" option the box belongs to. */
+  question: EqualityQuestionKey;
+  label: string;
+  answers: { text: string; count: number | null }[] | null;
+};
+
 export type EqualityAggregate = {
   cycle: string;
   /** Whether this view may be drawn at all — see the floor. */
@@ -296,6 +306,8 @@ export type EqualityAggregate = {
   responseRate: number | null;
   suppressedCells: number;
   breakdowns: EqualityBreakdown[];
+  /** Empty under a filter and on a withheld view (`typedAnswers`). */
+  typed: EqualityTyped[];
   facets: EqualityFacetGroup[];
   filtered: boolean;
   /** Responses this cycle carrying no stamps — recorded before they existed, so
@@ -426,7 +438,7 @@ export async function equalityAggregate(cycle: string = equalityCycle(), filter:
     // stamped row). The rail's job is the way back out, and the unfiltered rail
     // does it.
     const escape = await facetsFor(cycle, {}, filter);
-    return { cycle, cycleResponses: roundFigure(cycleTotal), reportable: false, responses: null, asked: roundFigure(askedCount), responseRate: null, suppressedCells: 0, breakdowns: [], facets: escape, filtered, unstamped: null };
+    return { cycle, cycleResponses: roundFigure(cycleTotal), reportable: false, responses: null, asked: roundFigure(askedCount), responseRate: null, suppressedCells: 0, breakdowns: [], typed: [], facets: escape, filtered, unstamped: null };
   }
 
   const breakdowns: EqualityBreakdown[] = [];
@@ -471,10 +483,55 @@ export async function equalityAggregate(cycle: string = equalityCycle(), filter:
     responseRate: !filtered && askedCount > 0 ? Math.round((roundFigure(responses) / roundFigure(askedCount)) * 100) : null,
     suppressedCells,
     breakdowns,
+    // 🛑 NEVER UNDER A FILTER. Exact words cannot be rounded: two large views
+    // one person apart would differ by what that person typed, and would tie it
+    // to the stamped facts the filter names.
+    typed: filtered ? [] : await typedAnswers(cycle),
     facets,
     filtered,
     unstamped: unstamped == null ? null : roundFigure(unstamped),
   };
+}
+
+/**
+ * The describe boxes, one list each.
+ *
+ * 🛑 NOTHING THAT LINES ONE LIST UP WITH ANOTHER, or with a person: each box is
+ * read on its own, as text and a count, with no id or month, and put in
+ * alphabetical order, so the order says nothing about when an answer came in.
+ * Identical answers (ignoring case and spacing) are one line.
+ */
+async function typedAnswers(cycle: string): Promise<EqualityTyped[]> {
+  const order = new Intl.Collator("en-GB");
+  const out: EqualityTyped[] = [];
+  for (const q of EQUALITY_QUESTIONS) {
+    if (!q.describe) continue;
+    const column = sql.identifier(columnName(q.describe.key));
+    const rows = await db.execute<{ value: string; n: number }>(
+      sql`select ${column} as value, count(*)::int as n from equality_responses where cycle = ${cycle} and ${column} is not null group by 1`,
+    );
+    const merged = new Map<string, { text: string; n: number }>();
+    // Sorted first, so the spelling a line shows does not depend on row order.
+    for (const r of [...rows].sort((a, b) => (a.value < b.value ? -1 : 1))) {
+      const text = r.value.normalize("NFC").replace(/\s+/g, " ").trim();
+      const key = text.toLocaleLowerCase("en-GB");
+      const held = merged.get(key);
+      if (held) held.n += Number(r.n);
+      else merged.set(key, { text, n: Number(r.n) });
+    }
+    const people = [...merged.values()].reduce((sum, a) => sum + a.n, 0);
+    out.push({
+      question: q.key,
+      label: q.describe.label,
+      answers:
+        people < SUPPRESSION_THRESHOLD
+          ? null
+          : [...merged.values()]
+              .sort((a, b) => order.compare(a.text, b.text))
+              .map((a) => ({ text: a.text, count: a.n < SUPPRESSION_THRESHOLD ? null : roundFigure(a.n) })),
+    });
+  }
+  return out;
 }
 
 /**
@@ -511,6 +568,6 @@ function suppress(cells: { value: string; label: string; raw: number }[]): Equal
 
 export { SUPPRESSED_LABEL };
 
-function columnName(key: EqualityQuestionKey): string {
+function columnName(key: EqualityQuestionKey | EqualityDescribeKey): string {
   return key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 }
