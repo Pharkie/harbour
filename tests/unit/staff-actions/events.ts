@@ -21,6 +21,7 @@ export const EVENTS_ACTIONS: Record<string, Record<string, Entry>> = {
   "event-messages": { listEventMessages: "event read", sendEventMessage: "event edit", listSpeakerNoteRecipients: "event edit", eventAttendeeAudience: "event edit", sendSpeakerNote: "event edit" },
   "event-money": { getEventMoney: "event read" },
   "event-new-speaker": { addNewSpeaker: ["events part", { name: "Ada Nkemelu", email: "ada.nkemelu@example.org" }] },
+  "event-speaker-email": { correctableSpeakerEmail: ["events part", "00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000000"], correctSpeakerEmail: ["events part", { eventId: "00000000-0000-0000-0000-000000000000", memberId: "00000000-0000-0000-0000-000000000000", email: "ada.nkemelu@example.org" }] },
   "event-feedback": { ensureFeedbackForm: "event edit", getFeedbackAdmin: "event read", updateFeedbackSettings: "event edit", getFeedbackResults: "event read",
     exportFeedbackCsv: "event read", findFeedbackWriter: "superadmin", setFeedbackSessions: "event edit" },
   "event-people": { fillFromPastGuest: ["events part", []], takeBackPastGuestFill: ["events part", { memberId: "00000000-0000-0000-0000-000000000000" }] },

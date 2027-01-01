@@ -761,6 +761,7 @@ export function DetailsFields({
         <div className="mt-1.5 flex flex-col gap-3">
           {draft.people.map((p) => (
             <PersonCard
+              eventId={draft.id}
               key={p.memberId}
               card={cardFor(p.memberId, p.name)}
               onChange={setCard}
@@ -898,7 +899,7 @@ export function DetailsFields({
                 />
               );
             }
-            return <PersonCard key={o.id} card={cardFor(o.id, o.name)} onChange={setCard} removeLabel={label} onRemove={remove} />;
+            return <PersonCard key={o.id} eventId={draft.id} card={cardFor(o.id, o.name)} onChange={setCard} removeLabel={label} onRemove={remove} />;
           })}
           <div className={adderBoxCls}>
             <PersonPicker
