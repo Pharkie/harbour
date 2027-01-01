@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { members, memberEmailPrefs } from "../db/schema/index.js";
@@ -112,6 +112,17 @@ async function setMarketingMaster(memberId: string, optIn: boolean, source: stri
     .where(eq(members.id, memberId));
 }
 
+/** A preferences form's master switch, written unless the box was drawn empty
+ *  and left empty: that is not an answer, and must not record a no over a tick
+ *  still waiting (`SOURCE_UNPROVEN_JOIN`). */
+async function saveMaster(memberId: string, optIn: boolean, source: string): Promise<void> {
+  if (!optIn) {
+    const [drawn] = await db.select({ optIn: marketingOnSql() }).from(members).where(eq(members.id, memberId)).limit(1);
+    if (!drawn?.optIn) return;
+  }
+  await setMarketingMaster(memberId, optIn, source);
+}
+
 /**
  * The cut-over welcome flow's consent moment: the master switch AND all four
  * categories, because the step asks about all five.
@@ -131,6 +142,9 @@ export async function setOnboardingMarketing(actor: Actor, optIn: boolean, categ
   const drawnPrefs = await loadPrefs(actor.id);
   const [was] = await db.select({ optIn: marketingOnSql() }).from(members).where(eq(members.id, actor.id)).limit(1);
   const drawn = was?.optIn ? drawnPrefs : (Object.fromEntries(MEMBER_EMAIL_CATEGORY_KEYS.map((k) => [k, false])) as CategoryPrefs);
+  // Empty boxes left empty are not an answer: nothing is written, so a waiting
+  // tick (`SOURCE_UNPROVEN_JOIN`) is not turned into a no.
+  if (!optIn && !was?.optIn) return;
   const had = await getsNewsletter(actor.id);
   await setMarketingMaster(actor.id, optIn, "onboarding:welcome", { restamp: true });
   await applyFormCategories(actor.id, categories, { touched, drawn });
@@ -175,6 +189,36 @@ export async function setJoinMarketing(memberId: string, optIn: boolean, now: Da
     if (optIn) await dateOwnYes(memberId, false);
     await mirrorConsent(memberId);
   }
+}
+
+/**
+ * A payment or an approval has proved a tick held on the record since the join
+ * (`SOURCE_UNPROVEN_JOIN`). Anything else is left alone.
+ */
+export async function setWaitingJoinMarketing(memberId: string, now: Date): Promise<void> {
+  const [m] = await db.select({ source: members.marketingOptInSource }).from(members).where(eq(members.id, memberId)).limit(1);
+  if (m?.source === SOURCE_UNPROVEN_JOIN) await setJoinMarketing(memberId, true, now);
+}
+
+/**
+ * A later signed-out join on a record already on file. Nobody has proved who
+ * pressed it, so an empty box only withdraws a waiting tick, and a tick is held
+ * only for a free-year applicant whose address is already confirmed and who has
+ * given no answer: the office may approve before the new link is opened.
+ */
+export async function holdJoinTick(memberId: string, ticked: boolean): Promise<void> {
+  await db
+    .update(members)
+    .set({ marketingOptInSource: ticked ? SOURCE_UNPROVEN_JOIN : null })
+    .where(
+      and(
+        eq(members.id, memberId),
+        eq(members.marketingOptIn, false),
+        ticked
+          ? and(isNull(members.marketingOptInSource), isNull(members.unsubscribedAt), isNotNull(members.emailVerifiedAt))
+          : eq(members.marketingOptInSource, SOURCE_UNPROVEN_JOIN),
+      ),
+    );
 }
 
 /** The public newsletter form, once confirmed, turns the Newsletter switch back on. */
@@ -228,7 +272,7 @@ export async function getOwnMarketing(actor: Actor): Promise<OwnMarketing | null
 export async function setOwnMarketing(actor: Actor, optIn: boolean, categories: Partial<CategoryPrefs>, touched?: FormChoice["touched"]): Promise<OwnMarketing | null> {
   if (!actor?.id) return null;
   const was = await getsNewsletter(actor.id);
-  await setMarketingMaster(actor.id, optIn, "account:email-preferences");
+  await saveMaster(actor.id, optIn, "account:email-preferences");
   await applyFormCategories(actor.id, categories, { touched });
   await dateOwnYes(actor.id, was);
   await mirrorConsent(actor.id);
@@ -313,7 +357,7 @@ export async function setMarketingByMember(memberId: string, optIn: boolean, cat
   const [m] = await db.select({ id: members.id }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m) return false;
   const was = await getsNewsletter(memberId);
-  await setMarketingMaster(memberId, optIn, "email-preferences:token");
+  await saveMaster(memberId, optIn, "email-preferences:token");
   await applyFormCategories(memberId, categories, { touched });
   await dateOwnYes(memberId, was);
   await mirrorConsent(memberId);

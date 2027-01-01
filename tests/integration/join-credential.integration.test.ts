@@ -127,6 +127,37 @@ describe.skipIf(!hasDb)("signing in after a signed-out join (integration)", () =
     expect([m.marketingOptIn, m.unsubscribedAt]).toEqual([false, null]);
   });
 
+  const ticked = (marketingOptIn: boolean) =>
+    membership.startJoin(null, { tierSlug: "uk-member", firstName: "Imogen", lastName: "Ashworth", email: ADDRESS, marketingOptIn }, { baseUrl: BASE });
+
+  // A Checkout opened signed in carries no marketing box (`pay`).
+  it.each([
+    ["is a yes", [true], true],
+    ["is withdrawn by a later empty box", [true, false], false],
+  ] as const)("a tick on a join left unpaid, then paid signed in, %s", async (_name, presses, yes) => {
+    for (const box of presses) await ticked(box);
+    const m = await memberOf();
+    expect([m.marketingOptIn, m.unsubscribedAt]).toEqual([false, null]);
+
+    await pay(m.id);
+
+    const after = await memberOf();
+    expect([after.marketingOptIn, after.marketingOptInSource, after.unsubscribedAt]).toEqual([yes, yes ? "join" : null, null]);
+  });
+
+  it("a tick follows a joiner merged before the payment to the record kept", async () => {
+    await ticked(true);
+    const joiner = await memberOf();
+    const [kept] = await db.insert(schema.members).values({ email: "kept@example.org", firstName: "Imogen", lastName: "Ashworth", marketingOptIn: false }).returning();
+    const { mergeMembers } = await import("../../src/services/member-merge.js");
+    await mergeMembers({ id: kept!.id, role: "superadmin" }, kept!.id, joiner.id);
+
+    await stripe.applySettlement({ kind: "activate_membership", subscriptionId: "sub_join", customerId: "cus_join", memberId: joiner.id, tierId, rejoinMemberId: null, rejoinMarketingOptIn: false, joinMarketing: true });
+
+    const [after] = await db.select().from(schema.members).where(eq(schema.members.id, kept!.id));
+    expect([after!.marketingOptIn, after!.marketingOptInSource]).toEqual([true, "join"]);
+  });
+
   it("🛑 a join nobody pays for leaves no way to sign in", async () => {
     const res = await join(FIRST_PASSWORD);
     expect(res).toMatchObject({ ok: true, isNew: true });

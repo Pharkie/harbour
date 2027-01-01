@@ -594,6 +594,10 @@ export async function approveFreeYear(actor: Actor, memberId: string, now: Date 
     detail: { tier: row.tierName, course: row.course, institution: row.institution, registryEmail: row.registryEmail, freeUntil: freeUntil.toISOString() },
   });
 
+  // A re-applicant's tick, if the office got here before their new link.
+  const { setWaitingJoinMarketing } = await import("./email-prefs.js");
+  await setWaitingJoinMarketing(memberId, now);
+
   // Best-effort, and outside anything transactional on purpose: an email that
   // fails must not undo an approval the office has made. Dormant SES simply
   // reports not_configured, and the member sees the same state on /account.

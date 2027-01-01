@@ -35,6 +35,7 @@ import {
   updateSubscriptionTier,
 } from "./stripe.js";
 import { nameOf } from "../lib/member-name.js";
+import { SOURCE_UNPROVEN_JOIN } from "../lib/email-prefs.js";
 
 // Membership join / subscribe. A new person signs up (account + pending
 // membership) and is sent to Stripe Checkout for the recurring subscription; the
@@ -657,6 +658,9 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
       lastName: createNew.lastName,
       tierId: tier.id,
       application: freeJoin ? application : null,
+      // A paid join's tick waits on the record too, for a payment made later,
+      // signed in. A free year's rides in its confirmation link.
+      waitingTick: !freeJoin && joinMarketing === true,
       checkoutSessionId: opened.sessionId,
       now,
     });
@@ -673,6 +677,10 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
     // a record, a rejoin's and a contact's included: a pointer to a Stripe
     // page is not a change to the person, and both can be paid twice.
     if (opened.sessionId) await rememberMembershipCheckout(memberId, opened.sessionId);
+    if (joinMarketing === false || (joinMarketing && freeJoin)) {
+      const { holdJoinTick } = await import("./email-prefs.js");
+      await holdJoinTick(memberId, joinMarketing);
+    }
   }
 
   // ── A free first year is APPLIED FOR ──────────────────────────────────────
@@ -939,6 +947,9 @@ async function createJoiner(args: {
   lastName: string;
   tierId: string;
   application: FreeYearApplicationInput | null;
+  /** They ticked the marketing box: held as not yet a yes
+   *  (`SOURCE_UNPROVEN_JOIN`) until a payment proves it. */
+  waitingTick: boolean;
   /** The Checkout Session already opened for this join, remembered for a
    *  second press to close (`closeEarlierMembershipCheckout`). */
   checkoutSessionId: string | null;
@@ -958,9 +969,10 @@ async function createJoiner(args: {
       // defaults true for migrated established members; PECR/GDPR: no
       // pre-ticked consent). The join's box, ticked or empty, is recorded only
       // once paid or confirmed (`setJoinMarketing`): anybody can type an address.
+      // A tick is held meanwhile, off (`waitingTick`).
       const [created] = await tx
         .insert(members)
-        .values({ id: args.id, email, firstName, lastName, slug, marketingOptIn: false, membershipCheckoutSessionId: args.checkoutSessionId })
+        .values({ id: args.id, email, firstName, lastName, slug, marketingOptIn: false, marketingOptInSource: args.waitingTick ? SOURCE_UNPROVEN_JOIN : null, membershipCheckoutSessionId: args.checkoutSessionId })
         .returning({ id: members.id });
       const id = created!.id;
       await tx.insert(memberships).values({

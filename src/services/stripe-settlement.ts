@@ -194,12 +194,17 @@ const CLEAR_PAYMENT_ACTION = { paymentActionRequiredAt: null, paymentActionInvoi
 /** `refused`: not settled, because the payment did not match what was owed. */
 type Applied = { applied: Settlement["kind"]; changed: number; refused?: "amount_mismatch" };
 
-/** The signed-out join form's box, now that the payment proves it. It never
- *  overturns a recorded answer (`setJoinMarketing`). */
+/** The signed-out join form's box, now that the payment proves it: as the
+ *  Checkout carried it, else the tick held on the record (a joiner who left the
+ *  payment page and paid signed in). A record merged since it was opened hands
+ *  it to the one kept. It never overturns a recorded answer (`setJoinMarketing`). */
 async function recordJoinMarketing(applied: Applied, memberId: string | null | undefined, optIn: boolean | undefined): Promise<Applied> {
-  if (optIn === undefined || applied.refused || !memberId || !UUID_RE.test(memberId)) return applied;
-  const { setJoinMarketing } = await import("./email-prefs.js");
-  await setJoinMarketing(memberId, optIn, new Date());
+  if (applied.refused || !memberId || !UUID_RE.test(memberId)) return applied;
+  const kept = await liveMemberOrMergedInto(eq(members.id, memberId), true);
+  if (!kept) return applied;
+  const { setJoinMarketing, setWaitingJoinMarketing } = await import("./email-prefs.js");
+  if (optIn === undefined) await setWaitingJoinMarketing(kept, new Date());
+  else await setJoinMarketing(kept, optIn, new Date());
   return applied;
 }
 

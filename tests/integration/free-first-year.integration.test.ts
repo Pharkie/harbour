@@ -434,6 +434,19 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
     await expect(freeYear.approveFreeYear(OFFICE, res.memberId)).rejects.toThrow(/already been approved/i);
   });
 
+  it("a re-applicant's tick survives an approval made before their new link is opened", async () => {
+    // A declined applicant, address confirmed, who has never answered.
+    const [applicant] = await db.insert(schema.members).values({ email: "retick@example.org", firstName: "Ada", lastName: "Bell", emailVerifiedAt: new Date(), marketingOptIn: false }).returning();
+    await db.insert(schema.memberships).values({ memberId: applicant!.id, tierId: studentTierId, status: "pending", renewalType: "manual", introductoryAppliedAt: new Date("2026-09-01T00:00:00Z"), introductoryDeclinedAt: new Date("2026-09-02T00:00:00Z"), introductoryCourse: COURSE, introductoryInstitution: INSTITUTION, introductoryRegistryEmail: REGISTRY });
+    const answer = async () => (await db.select().from(schema.members).where(eq(schema.members.id, applicant!.id)))[0]!;
+
+    expect((await membership.startJoin(null, { ...joinInput("retick@example.org", "student"), marketingOptIn: true }, OPTS)).ok).toBe(true);
+    expect((await answer()).marketingOptIn).toBe(false);
+
+    await freeYear.approveFreeYear(OFFICE, applicant!.id);
+    expect([(await answer()).marketingOptIn, (await answer()).marketingOptInSource]).toEqual([true, "join"]);
+  });
+
   it("declines with a reason, keeps the record findable, and refuses a decline with nothing said", async () => {
     const res = await apply("declined@example.org");
     await freeYear.verifyEmailToken(tokenOf(res.verifyPath!), new Date("2026-10-04T08:00:00Z"));
