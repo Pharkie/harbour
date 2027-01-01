@@ -709,18 +709,37 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     expect(contacts.get(OLD)).toBe("archived");
   });
 
+  const twoDaysAgo = () => new Date(Date.now() - 2 * 86_400_000).toISOString();
+  const staffChanged = () => db.insert(schema.auditLog).values({ actorLabel: "office", action: "member.email_changed", subjectId: memberId, createdAt: new Date(Date.now() - 3_600_000) });
   it.each([
-    ["on an address neither proved theirs nor older than their yes", false, "archived"],
-    ["on a proved address", true, "subscribed"],
-  ])("puts back %s: %s", async (_case, proved, status) => {
-    if (!proved) await db.delete(schema.auditLog);
-    archivedThere(new Date(Date.now() - 2 * 86_400_000).toISOString());
+    ["an address neither proved theirs nor older than their yes", "archived", false, true],
+    ["a proved address they have had since before their yes", "subscribed", true, false],
+    ["an address staff set after their yes, though since proved", "archived", true, true],
+  ])("on %s, leaves the contact %s", async (_case, status, proved, changedSince) => {
+    await db.delete(schema.auditLog);
+    archivedThere(twoDaysAgo());
     await yesOn(yesterday());
-    // Staff set this address after the yes.
-    await db.insert(schema.auditLog).values({ actorLabel: "office", action: "member.email_changed", subjectId: memberId, createdAt: new Date(Date.now() - 3_600_000) });
+    if (changedSince) await staffChanged();
     if (proved) await prove(memberId);
     await sync();
     expect(contacts.get(OLD)).toBe(status);
+  });
+
+  it("does not bring the new address back on a yes given before a confirm link moved them there", async () => {
+    contacts.set(NEW, "archived");
+    changed.set(NEW, twoDaysAgo());
+    await yesOn(yesterday());
+    await (await confirmLink())();
+    await sync();
+    expect(contacts.get(NEW)).toBe("archived");
+  });
+
+  it("does not bring a contact back on a yes a merge carried from another address", async () => {
+    archivedThere(twoDaysAgo());
+    const other = await add({ email: "other@example.org", marketingOptIn: true, newsletterOptInAt: yesterday() });
+    await merge(memberId, other.id);
+    await sync();
+    expect(contacts.get(OLD)).toBe("archived");
   });
 
   it("counts one Mailchimp will not take back as left archived, not as a failure", async () => {

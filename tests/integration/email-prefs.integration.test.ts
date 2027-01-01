@@ -227,4 +227,38 @@ describe.skipIf(!hasDb)("email preferences (integration)", () => {
       expect((await rowsOf(a.id))[0]!.at.toISOString()).toBe("2026-01-02T03:04:05.000Z");
     });
   });
+
+  describe("a link sent to a record since merged", () => {
+    // `gone` merged into `middle`, then `middle` into `kept`.
+    async function merged() {
+      const who = (email: string) => ({ email, firstName: "Test", lastName: "Person", marketingOptIn: true });
+      await db.insert(schema.members).values({ id: admin.id, email: "admin@example.com", firstName: "Ad", lastName: "Min" });
+      const [gone, middle, kept] = await db.insert(schema.members).values([who("gone@example.com"), who("middle@example.com"), who("kept@example.com")]).returning();
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      await mergeMembers(admin, middle!.id, gone!.id);
+      await mergeMembers(admin, kept!.id, middle!.id);
+      return { gone: gone!.id, kept: kept!.id };
+    }
+    const record = async (id: string) => (await db.select().from(schema.members).where(eq(schema.members.id, id)))[0]!;
+
+    it("unsubscribes the kept record from a category", async () => {
+      const { gone, kept } = await merged();
+      await prefs.optOutCategory(gone, "journal", { pressed: true });
+      expect((await prefs.getMemberMarketing(admin, kept))?.categories.journal).toBe(false);
+    });
+
+    it("unsubscribes the kept record from all marketing", async () => {
+      const { gone, kept } = await merged();
+      await campaigns.recordUnsubscribe(gone);
+      expect([(await record(kept)).marketingOptIn, (await record(kept)).unsubscribedAt === null]).toEqual([false, false]);
+    });
+
+    it("shows and saves the kept record's preferences", async () => {
+      const { gone, kept } = await merged();
+      await prefs.optOutCategory(kept, "journal");
+      expect((await prefs.getMarketingByMember(gone))?.categories.journal).toBe(false);
+      await prefs.setMarketingByMember(gone, false, {});
+      expect((await record(kept)).marketingOptIn).toBe(false);
+    });
+  });
 });

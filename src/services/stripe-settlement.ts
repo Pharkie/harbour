@@ -1,5 +1,5 @@
 import type Stripe from "stripe";
-import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, notExists, or, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { baseUrl } from "../lib/env.js";
@@ -16,6 +16,7 @@ import { asString, idOf, subscriptionPeriodEnd, type Settlement } from "./stripe
 import { cancelMandates, fileSupersededMandate, invoicePaymentIntent, isStaleActivation, recordActivationOn, refundSecondSubscription, refuseIfSuperseded, secondSubscriptionOf, subscriptionHolder, supersededMandateIds } from "./stripe-mandates.js";
 import { fileHeldMembershipPayment, heldMembershipPayment } from "./stripe-held-payment-notice.js";
 import { contributionsOwed, fileAmountMismatch, matchesWhatWasOwed, tierOwed } from "./stripe-settlement-amount.js";
+import { liveMemberOrMergedInto } from "./member-kept.js";
 import { sendCardUpdateReminder, sendMembershipRenewalReceipt, sendMembershipWelcome, sendRenewalConfirmationAsk } from "./stripe-settlement-emails.js";
 
 // ── Settlement: the applier ──────────────────────────────────────────────────
@@ -1644,26 +1645,6 @@ async function memberForInvoice(memberIdFromMetadata: string | null, customerId:
   }
   if (!customerId) return null;
   return liveMemberOrMergedInto(eq(members.stripeCustomerId, customerId), followMerge);
-}
-
-/**
- * The live record a lookup lands on: itself, or, when it was merged away, the
- * record it was merged into (`merged_into_id`, followed down a chain), so a
- * Stripe event on a merged record's customer or subscription reaches the person.
- */
-async function liveMemberOrMergedInto(where: SQL, followMerge: boolean): Promise<string | null> {
-  const rows = await db.select({ id: members.id, deletedAt: members.deletedAt, mergedIntoId: members.mergedIntoId }).from(members).where(where);
-  const live = rows.find((r) => !r.deletedAt);
-  if (live) return live.id;
-  if (!followMerge) return null;
-  let next = rows.find((r) => r.mergedIntoId)?.mergedIntoId ?? null;
-  for (let hops = 0; next && hops < 10; hops++) {
-    const [m] = await db.select({ id: members.id, deletedAt: members.deletedAt, mergedIntoId: members.mergedIntoId }).from(members).where(eq(members.id, next)).limit(1);
-    if (!m) return null;
-    if (!m.deletedAt) return m.id;
-    next = m.mergedIntoId;
-  }
-  return null;
 }
 
 /**
