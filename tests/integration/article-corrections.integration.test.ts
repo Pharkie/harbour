@@ -10,11 +10,21 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
 // Every deposit queued is caught here: a correction must queue none.
 const deposits = vi.hoisted(() => [] as unknown[]);
-// The next write of a live PDF is refused, as storage refusing it.
-const storing = vi.hoisted(() => ({ refuse: false }));
+// How the next writes of a live PDF fail: refused outright, answered no or thrown
+// after the file was taken, or left half written.
+const storing = vi.hoisted(() => ({ fail: null as null | "refused" | "answered-no" | "threw" | "half" }));
 vi.mock("../../src/services/storage.js", async (importActual) => {
   const actual = await importActual<typeof import("../../src/services/storage.js")>();
-  return { ...actual, putObject: async (key: string, body: Uint8Array, type: string) => (storing.refuse && /^journal\/[^/]+\/pdf\.pdf$/.test(key) ? false : actual.putObject(key, body, type)) };
+  return {
+    ...actual,
+    putObject: async (key: string, body: Uint8Array, type: string) => {
+      const fail = /^journal\/[^/]+\/pdf\.pdf$/.test(key) ? storing.fail : null;
+      if (fail === "refused") return false;
+      const ok = await actual.putObject(key, fail === "half" ? body.slice(0, 10) : body, type);
+      if (fail === "threw") throw new Error("reply lost");
+      return fail ? false : ok;
+    },
+  };
 });
 vi.mock("../../src/services/jobs.js", async (importActual) => ({
   ...(await importActual<typeof import("../../src/services/jobs.js")>()),
@@ -79,7 +89,7 @@ describe.skipIf(!hasDb)("article corrections (integration)", () => {
   beforeEach(async () => {
     await resetDb();
     deposits.length = 0;
-    storing.refuse = false;
+    storing.fail = null;
     await db.insert(schema.members).values([jed, ed].map((s) => ({ id: s.id, email: `${s.role}@example.org`, firstName: "Staff", lastName: s.role })));
     const [issue] = await db.insert(schema.journalIssues).values({ volume: 36, number: 1, slug: "ea-36-1" }).returning();
     const base = { issueId: issue!.id, publishedAt: new Date("2025-01-01T00:00:00Z"), bodyHtml: "<p>Body.</p>", doiStatus: "registered" as const };
@@ -158,7 +168,9 @@ describe.skipIf(!hasDb)("article corrections (integration)", () => {
 
   it("🛑 keeps one of two replacements made at once, and refuses the other", async () => {
     const third = await pdfOf(6);
-    const both = await Promise.allSettled([NEW, third].map((bytes) => corrections.replaceArticlePdf(jed, id, bytes, { reason: "r", provenance: "uploaded" })));
+    // Both over the file that was there when they were chosen, however they interleave.
+    const checked = (await corrections.articlePdfPlan(jed, id, NEW.slice())).current!;
+    const both = await Promise.allSettled([NEW, third].map((bytes) => corrections.replaceArticlePdf(jed, id, bytes.slice(), { reason: "r", provenance: "uploaded", expected: checked })));
     expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
     expect((both.find((r) => r.status === "rejected") as PromiseRejectedResult).reason.message).toBe("The PDF has changed since.");
     expect(await db.select().from(schema.articleRevisions)).toHaveLength(1);
@@ -170,12 +182,44 @@ describe.skipIf(!hasDb)("article corrections (integration)", () => {
   });
 
   it("🛑 records nothing when the new PDF can't be stored", async () => {
-    storing.refuse = true;
+    storing.fail = "refused";
     await expect(corrections.replaceArticlePdf(jed, id, NEW, { reason: "r", provenance: "uploaded" })).rejects.toThrow("could not be stored");
     expect(await db.select().from(schema.articleRevisions)).toHaveLength(0);
     expect(await audits("journal.article.pdf_replaced")).toHaveLength(0);
     expect((await stored("pdf")).equals(Buffer.from(OLD))).toBe(true);
   });
+
+  const galleySize = async () => (await db.select().from(schema.articleGalleys).where(eq(schema.articleGalleys.format, "pdf")))[0]!.sizeBytes;
+
+  it.each(["answered-no", "threw"] as const)("🛑 finishes a replacement storage took but %s", async (fail) => {
+    storing.fail = fail;
+    const { revisionId } = await corrections.replaceArticlePdf(jed, id, NEW, { reason: "r", provenance: "uploaded" });
+    expect((await stored("pdf")).equals(Buffer.from(NEW))).toBe(true);
+    expect(await galleySize()).toBe(NEW.length);
+    expect(await audits("journal.article.pdf_replaced")).toHaveLength(1);
+    const { getRevisionGalley } = await import("../../src/services/article-revisions.js");
+    expect(Buffer.from((await getRevisionGalley(jed, revisionId, "pdf"))!.bytes).equals(Buffer.from(OLD))).toBe(true);
+  });
+
+  it("🛑 keeps the previous version where the live file is neither old nor new", async () => {
+    storing.fail = "half";
+    await expect(corrections.replaceArticlePdf(jed, id, NEW, { reason: "r", provenance: "uploaded" })).rejects.toThrow("may not have been stored");
+    const [kept] = await db.select().from(schema.articleRevisions);
+    const { getRevisionGalley } = await import("../../src/services/article-revisions.js");
+    expect(Buffer.from((await getRevisionGalley(jed, kept!.id, "pdf"))!.bytes).equals(Buffer.from(OLD))).toBe(true);
+    expect(await audits("journal.article.pdf_unconfirmed")).toHaveLength(1);
+    expect(await audits("journal.article.pdf_replaced")).toHaveLength(0);
+  });
+
+  it("🛑 replaces twelve articles' PDFs at once without running out of connections", async () => {
+    const made = await db
+      .insert(schema.journalArticles)
+      .values(Array.from({ length: 12 }, (_, i) => ({ title: TITLE, slug: `many-${i}` })))
+      .returning();
+    for (const a of made) await galleys.uploadGalley(jed, a.id, "pdf", OLD, "generated");
+    const done = await Promise.all(made.map((a) => corrections.replaceArticlePdf(jed, a.id, NEW.slice(), { reason: "r", provenance: "uploaded" })));
+    expect(done).toHaveLength(12);
+  }, 30_000);
 
   it("refuses a PDF too long, too wordy or password-protected, saying which", async () => {
     const check = (bytes: Uint8Array) => corrections.articlePdfPlan(jed, id, bytes);

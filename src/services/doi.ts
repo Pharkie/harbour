@@ -413,15 +413,17 @@ export async function checkDoiStatus(actor: Actor, articleId: string): Promise<C
   // The article changed after this deposit was sent: what Crossref registered
   // is the older record, so the DOI still needs depositing again.
   const notStale = or(isNull(journalArticles.doiStatus), ne(journalArticles.doiStatus, "stale"));
+  // And only the batch that was asked about: one sent since has its own answer.
+  const polled = and(eq(journalArticles.id, articleId), eq(journalArticles.doiBatchId, art.doiBatchId));
   if (!isCrossrefConfigured()) return { status: "submitted", detail: "Crossref not configured" };
   try {
     const out = await crossrefPoll(art.doiBatchId);
     if (out.status === "registered") {
-      await db.update(journalArticles).set({ doiStatus: "registered", doiRegisteredAt: new Date(), doiError: null }).where(and(eq(journalArticles.id, articleId), notStale));
+      await db.update(journalArticles).set({ doiStatus: "registered", doiRegisteredAt: new Date(), doiError: null }).where(and(polled, notStale));
       return { status: "registered" };
     }
     if (out.status === "error") {
-      await db.update(journalArticles).set({ doiStatus: "error", doiError: out.detail ?? null }).where(eq(journalArticles.id, articleId));
+      await db.update(journalArticles).set({ doiStatus: "error", doiError: out.detail ?? null }).where(polled);
       return { status: "error", detail: out.detail };
     }
     return { status: "submitted", detail: out.detail };
@@ -673,22 +675,29 @@ export async function submitIssueOwnDoi(actor: Actor, issueId: string): Promise<
   if (!iss.publishedAt) return { ok: false, reason: "undated" };
   const stamp = crossrefTimestamp();
   const batchId = `sea-issue-${issueId}-${stamp}`;
-  const deposit = buildIssueCrossrefDeposit({
-    doi,
-    title: iss.title,
-    year: iss.publishedAt.getUTCFullYear(),
-    volume: iss.volume,
-    number: iss.number,
-    slug: iss.slug,
-    batchId,
-    timestamp: stamp,
-  });
+  const depositOf = (i: typeof iss) =>
+    buildIssueCrossrefDeposit({
+      doi,
+      title: i.title,
+      year: i.publishedAt!.getUTCFullYear(),
+      volume: i.volume,
+      number: i.number,
+      slug: i.slug,
+      batchId,
+      timestamp: stamp,
+    });
+  const deposit = depositOf(iss);
   const dep = await crossrefDeposit(deposit, `issue-${issueId}.xml`).catch((e) => ({ ok: false as const, detail: e instanceof Error ? e.message : "deposit failed" }));
   if (!dep.ok) {
     await db.update(journalIssues).set({ doiStatus: "error", doiError: dep.detail }).where(eq(journalIssues.id, issueId));
     return { ok: false, reason: "error", detail: dep.detail };
   }
-  await db.update(journalIssues).set({ doiStatus: "submitted", doiBatchId: batchId, doiSubmittedAt: new Date(), doiError: null }).where(eq(journalIssues.id, issueId));
+  // As the article's: an issue changed during the send is `stale`.
+  await db.transaction(async (tx) => {
+    const [now] = await tx.select().from(journalIssues).where(eq(journalIssues.id, issueId)).for("update");
+    const doiStatus = now?.publishedAt && depositOf(now) === deposit ? ("submitted" as const) : ("stale" as const);
+    await tx.update(journalIssues).set({ doiStatus, doiBatchId: batchId, doiSubmittedAt: new Date(), doiError: null }).where(eq(journalIssues.id, issueId));
+  });
   return { ok: true, doi, batchId };
 }
 
@@ -699,13 +708,14 @@ export async function checkIssueOwnDoi(actor: Actor, issueId: string): Promise<C
   if (!iss || !iss.doiBatchId) return { status: "unknown", detail: "nothing submitted" };
   if (!isCrossrefConfigured()) return { status: "submitted", detail: "Crossref not configured" };
   try {
+    const polled = and(eq(journalIssues.id, issueId), eq(journalIssues.doiBatchId, iss.doiBatchId));
     const out = await crossrefPoll(iss.doiBatchId);
     if (out.status === "registered") {
-      await db.update(journalIssues).set({ doiStatus: "registered", doiRegisteredAt: new Date(), doiError: null }).where(eq(journalIssues.id, issueId));
+      await db.update(journalIssues).set({ doiStatus: "registered", doiRegisteredAt: new Date(), doiError: null }).where(and(polled, or(isNull(journalIssues.doiStatus), ne(journalIssues.doiStatus, "stale"))));
       return { status: "registered" };
     }
     if (out.status === "error") {
-      await db.update(journalIssues).set({ doiStatus: "error", doiError: out.detail ?? null }).where(eq(journalIssues.id, issueId));
+      await db.update(journalIssues).set({ doiStatus: "error", doiError: out.detail ?? null }).where(polled);
       return { status: "error", detail: out.detail };
     }
     return { status: "submitted", detail: out.detail };

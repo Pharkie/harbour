@@ -63,6 +63,7 @@ type Derived = {
 };
 
 type Plan = {
+  currentPdf: string | null;
   buildId: string;
   checks: Check[];
   refusals: Check[];
@@ -348,7 +349,7 @@ export function ArticleRebuild({
         // ignores it on a replacement in any case — a correction does not
         // re-import its front matter — but sending it would be a lie about what
         // the office was asked to approve.
-        body: JSON.stringify({ buildId: plan?.buildId, reason, metadata: adding && meta ? meta : undefined, keepUploaded }),
+        body: JSON.stringify({ buildId: plan?.buildId, currentPdf: plan?.currentPdf, reason, metadata: adding && meta ? meta : undefined, keepUploaded }),
         headers: { "Content-Type": "application/json" },
       });
       setDone(adding ? "added" : "replaced");

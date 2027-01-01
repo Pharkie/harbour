@@ -1,18 +1,18 @@
 import { createHash } from "node:crypto";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { PDFDocument } from "pdf-lib";
 
 import { db } from "../db/client.js";
 import { articleGalleys, journalArticles } from "../db/schema/index.js";
 import { checkReplacementPdf, refusals, type PdfCheck } from "../lib/article-pdf-checks.js";
 import { UUID_RE } from "../lib/ids.js";
-import { supersedeArticle } from "./article-revisions.js";
+import { overArticlePdf, supersedeArticle } from "./article-revisions.js";
 import { recordAudit } from "./audit.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 import { uploadGalley, type GalleyProvenance } from "./galleys.js";
 import { extractPdfText, PdfTooLargeError, type PdfLimits } from "./pdf-text.js";
-import { getObject } from "./storage.js";
+import { getObject, readObject } from "./storage.js";
 
 /**
  * Two corrections to a published article that change one thing and nothing
@@ -153,9 +153,8 @@ export async function articlePdfPlan(actor: Actor, articleId: string, bytes: Uin
  * Replace the article's PDF and nothing else. The one it had is kept first, as
  * an earlier version with the reason; if it can't be, nothing is written.
  *
- * One at a time for an article, and only over the PDF that was checked
- * (`expected`, or the one there when this call read it): two at once would each
- * keep the same earlier file, and the first one's new PDF would be lost.
+ * Only over the PDF that was checked (`expected`, or the one there when this
+ * call read it).
  */
 export async function replaceArticlePdf(
   actor: Actor,
@@ -170,19 +169,39 @@ export async function replaceArticlePdf(
   if (!reason) throw new ServiceError("invalid", "Say why the PDF is being replaced.");
   // Before anything takes the buffer.
   const now = sha256(bytes);
-  return db.transaction(async (tx) => {
-    // Tried, never waited for: a queue of waiters would each hold a connection.
-    const [lock] = (await tx.execute(sql`select pg_try_advisory_xact_lock(hashtext(${`article-pdf:${articleId}`})) as ok`)) as unknown as [{ ok: boolean }];
-    if (!lock.ok) throw new ServiceError("invalid", PDF_CHANGED);
-    const [pdf] = await db.select({ fileKey: articleGalleys.fileKey }).from(articleGalleys).where(and(eq(articleGalleys.articleId, articleId), eq(articleGalleys.format, "pdf"))).limit(1);
-    const live = pdf ? await getObject(pdf.fileKey) : null;
-    if ((live ? sha256(live) : null) !== (opts.expected ?? plan.current)) throw new ServiceError("invalid", PDF_CHANGED);
+  const old = opts.expected ?? plan.current;
+  return overArticlePdf(articleId, old, PDF_CHANGED, async () => {
     const revisionId = await supersedeArticle(actor, articleId, {
       reason,
       changing: ["pdf"],
       action: "journal.article.pdf_replaced",
-      write: async () => ((await uploadGalley(actor, articleId, "pdf", bytes, opts.provenance)).ok ? null : "The PDF could not be stored, so the article keeps the one it had."),
+      write: () => storePdf(actor, articleId, bytes, opts.provenance, { old, now }),
     });
     return { ...plan, revisionId, now };
   });
+}
+
+/**
+ * Store the new PDF, and where that fails, say what the live file now is. 🛑 A
+ * refused write is not an unwritten one: storage answers no for a timeout or a
+ * lost reply too, after it may have taken the file. So the live file is read
+ * again, and the old version is given up only while it is still the live one.
+ */
+async function storePdf(actor: Actor, articleId: string, bytes: Uint8Array, provenance: GalleyProvenance, hash: { old: string | null; now: string }): Promise<{ message: string; takeBack: boolean } | null> {
+  try {
+    if ((await uploadGalley(actor, articleId, "pdf", bytes, provenance)).ok) return null;
+  } catch (e) {
+    console.error(`[article-corrections] storing the PDF of ${articleId} failed`, e);
+  }
+  const pdf = and(eq(articleGalleys.articleId, articleId), eq(articleGalleys.format, "pdf"));
+  const [galley] = await db.select({ fileKey: articleGalleys.fileKey }).from(articleGalleys).where(pdf).limit(1);
+  const live = galley ? await readObject(galley.fileKey) : null;
+  const liveHash = live?.status === "ok" ? sha256(live.bytes) : null;
+  if (liveHash !== null && liveHash === hash.old) return { message: "The PDF could not be stored, so the article keeps the one it had.", takeBack: true };
+  if (liveHash === hash.now) {
+    // It is there: finish what the failed write did not, and carry on.
+    await db.update(articleGalleys).set({ sizeBytes: bytes.length, provenance, provenanceAt: new Date() }).where(pdf);
+    return null;
+  }
+  return { message: "The new PDF may not have been stored. Check the article’s PDF: the one it had is under Previous versions.", takeBack: false };
 }

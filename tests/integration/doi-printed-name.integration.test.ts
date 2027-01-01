@@ -85,4 +85,30 @@ describe.skipIf(!hasDb)("Crossref deposit: the printed name (integration)", () =
     expect((await doi.submitDoi(admin, art!.id)).ok).toBe(true);
     expect(await status()).toBe("stale");
   });
+
+  const dated = new Date("2009-01-01T00:00:00Z");
+
+  it("🛑 marks an issue's own DOI stale when the issue changed while it was being sent", async () => {
+    const [issue] = await db.insert(schema.journalIssues).values({ volume: 40, number: 1, slug: "ea-40-1", publishedAt: dated }).returning();
+    vi.stubGlobal("fetch", async () => {
+      await db.update(schema.journalIssues).set({ title: "Retitled" });
+      return new Response("ok", { status: 200 });
+    });
+    expect((await doi.submitIssueOwnDoi(admin, issue!.id)).ok).toBe(true);
+    expect((await db.select().from(schema.journalIssues))[0]!.doiStatus).toBe("stale");
+  });
+
+  it("🛑 never marks registered a batch that has been replaced while it was polled", async () => {
+    const [issue] = await db.insert(schema.journalIssues).values({ volume: 40, number: 1, slug: "ea-40-1", publishedAt: dated, doi: "10.1/i", doiStatus: "submitted", doiBatchId: "first-issue" }).returning();
+    const [art] = await db.insert(schema.journalArticles).values({ title: "T", slug: "t", publishedAt: dated, doi: "10.1/t", doiStatus: "submitted", doiBatchId: "first-article" }).returning();
+    vi.stubGlobal("fetch", async (url: string) => {
+      const polled = url.includes("first-issue") ? schema.journalIssues : schema.journalArticles;
+      await db.update(polled).set({ doiBatchId: "second" });
+      return new Response('<doi_batch_diagnostic status="completed"><record_diagnostic status="Success"/></doi_batch_diagnostic>', { status: 200 });
+    });
+    await doi.checkDoiStatus(admin, art!.id);
+    await doi.checkIssueOwnDoi(admin, issue!.id);
+    expect((await db.select().from(schema.journalArticles))[0]!.doiStatus).toBe("submitted");
+    expect((await db.select().from(schema.journalIssues))[0]!.doiStatus).toBe("submitted");
+  });
 });

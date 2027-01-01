@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
+
 import { and, asc, desc, eq } from "drizzle-orm";
 
-import { db } from "../db/client.js";
+import { db, tryDatabaseSessionLock } from "../db/client.js";
 import { articleGalleys, articleRevisions, journalArticles, members } from "../db/schema/index.js";
 import { recordAudit } from "./audit.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
@@ -68,8 +70,10 @@ const EXT: Record<string, string> = { pdf: "pdf", jats: "xml", html: "html" };
  *
  * Returns the revision id. The caller writes the NEW content afterwards, so that
  * a failure to preserve the old version stops the rebuild before anything is
- * overwritten. A caller whose write can be refused passes it as `write`, which
- * answers why not: the version is then taken back and nothing is recorded.
+ * overwritten. A caller whose write can fail passes it as `write`, which answers
+ * nothing when it stored, or why not: `takeBack` only when the live file is
+ * known to be the old one still, and then nothing is recorded. Otherwise the
+ * version is kept, and the Activity entry says the replacement was only tried.
  *
  * 🛑 A COPY THAT FAILS MUST STOP THE REBUILD. `putObject` returns false rather
  * than throwing when the backend refuses, so its result is checked. Losing the
@@ -83,7 +87,7 @@ export async function supersedeArticle(
     reason: string | null;
     changing?: readonly GalleyFormat[];
     action?: "journal.article.superseded" | "journal.article.pdf_replaced";
-    write?: () => Promise<string | null>;
+    write?: () => Promise<{ message: string; takeBack: boolean } | null>;
   },
 ): Promise<string> {
   assertSection(actor, "journal", "write");
@@ -137,20 +141,45 @@ export async function supersedeArticle(
     .returning();
 
   const refused = await opts.write?.();
-  if (refused) {
+  if (refused?.takeBack) {
     await db.delete(articleRevisions).where(eq(articleRevisions.id, revisionId));
     for (const g of archived) if (g.storage_key) await deleteObject(g.storage_key);
-    throw new ServiceError("invalid", refused);
+    throw new ServiceError("invalid", refused.message);
   }
 
   await recordAudit({
     actor,
-    action: opts.action ?? "journal.article.superseded",
+    action: refused ? "journal.article.pdf_unconfirmed" : (opts.action ?? "journal.article.superseded"),
     subjectLabel: article.title,
     detail: { articleId, revisionId: revision!.id, galleys: archived.length, reason: opts.reason },
   });
 
+  if (refused) throw new ServiceError("invalid", refused.message);
   return revision!.id;
+}
+
+/** The article's live PDF as a sha256, or null where it has none to read. */
+export async function livePdfHash(articleId: string): Promise<string | null> {
+  const [g] = await db.select({ fileKey: articleGalleys.fileKey }).from(articleGalleys).where(and(eq(articleGalleys.articleId, articleId), eq(articleGalleys.format, "pdf"))).limit(1);
+  const bytes = g ? await getObject(g.fileKey) : null;
+  return bytes ? createHash("sha256").update(bytes).digest("hex") : null;
+}
+
+/**
+ * Run a write of an article's PDF: one at a time for an article, and only over
+ * the file `expected` names, else `changed` is the refusal. Two at once would
+ * each keep the same earlier file, and the first one's new PDF would be lost.
+ *
+ * A session lock on its own connection, tried and never waited for: the work
+ * inside takes pool connections while it waits on storage.
+ */
+export async function overArticlePdf<T>(articleId: string, expected: string | null, changed: string, run: () => Promise<T>): Promise<T> {
+  const locked = await tryDatabaseSessionLock(`article-pdf:${articleId}`, async () => {
+    if ((await livePdfHash(articleId)) !== expected) throw new ServiceError("invalid", changed);
+    return run();
+  });
+  if (!locked.ran) throw new ServiceError("invalid", changed);
+  return locked.value;
 }
 
 /** Every superseded version of one article, newest first. */
