@@ -4,7 +4,7 @@ import { and, eq, isNull } from "drizzle-orm";
 
 import { keyHides } from "../lib/api-key-grants.js";
 import { db } from "../db/client.js";
-import { committeeAppointments, committeePositions, emailCampaigns, events, members, memberships, membershipTiers, siteFiles, sitePages } from "../db/schema/index.js";
+import { articleGalleys, committeeAppointments, committeePositions, emailCampaigns, events, members, memberships, membershipTiers, siteFiles, sitePages } from "../db/schema/index.js";
 import { CONTACT_ARGS, type McpToolName } from "../lib/mcp-tools.js";
 import { PERSON_ARGS } from "../lib/mcp-tools/people.js";
 import { UUID_RE } from "../lib/ids.js";
@@ -620,6 +620,48 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
     },
   },
 
+  // Only what reaches a published article without Crossref: its printed pages,
+  // and its PDF (services/article-corrections.ts).
+  change_article: {
+    before: async (actor, args) => {
+      const { assertArticleChange, onlyPages } = await import("./agent-journal-changes.js");
+      if (!onlyPages(args)) return null;
+      const { row, pages } = await assertArticleChange(actor, args);
+      if (!row || !pages) return null;
+      const { before, after } = pages;
+      return { kind: "fields", id: row.id, changes: [{ field: "first_page", from: before.firstPage, to: after.firstPage }, { field: "last_page", from: before.lastPage, to: after.lastPage }] };
+    },
+    undo: async (actor, plan) => {
+      const { setArticlePages } = await import("./article-corrections.js");
+      const side = (k: "from" | "to") => {
+        const [first, last] = (plan.changes as FieldChange[]).map((c) => c[k] as number | null);
+        return { firstPage: first ?? null, lastPage: last ?? null };
+      };
+      await setArticlePages(actor, plan.id as string, side("from"), { expected: side("to") });
+    },
+  },
+  upload_journal_pdf: {
+    before: async (_actor, args) => {
+      if (args.as !== "article_pdf_only" || typeof args.article_id !== "string") return null;
+      const pdf = await livePdf(args.article_id);
+      return pdf ? { kind: "article_pdf", id: args.article_id, provenance: pdf.provenance } : null;
+    },
+    after: async (_actor, _args, _out, plan) => {
+      const { revisionsOldestFirst } = await import("./article-revisions.js");
+      const kept = (await revisionsOldestFirst(plan.id as string)).at(-1);
+      const pdf = await livePdf(plan.id as string);
+      return kept && pdf ? { ...plan, revisionId: kept.id, now: pdf.hash } : null;
+    },
+    undo: async (actor, plan) => {
+      if ((await livePdf(plan.id as string))?.hash !== plan.now) throw changedSince("The PDF");
+      const { getRevisionGalley } = await import("./article-revisions.js");
+      const old = await getRevisionGalley(actor, plan.revisionId as string, "pdf");
+      if (!old) throw new ServiceError("invalid", "The previous PDF can't be read, so this can't be undone here.");
+      const { replaceArticlePdf } = await import("./article-corrections.js");
+      await replaceArticlePdf(actor, plan.id as string, old.bytes, { reason: "An agent's replacement undone", provenance: plan.provenance as "generated" | "uploaded", reviewed: true });
+    },
+  },
+
   // 🛑 A PAGE ALREADY ON THE SITE GETS ITS OLD WORDS BACK, never taken off:
   // unpublishing it would take its live pages under it off too
   // (services/site-pages.ts `unpublishPage`). Only a page the call put on the
@@ -677,6 +719,14 @@ async function storedPhoto(memberId: string, kind: unknown): Promise<string | nu
   return bytes ? createHash("sha256").update(bytes).digest("hex") : null;
 }
 
+/** An article's PDF now: where it came from, and a hash of its bytes. */
+async function livePdf(articleId: string): Promise<{ provenance: string; hash: string } | null> {
+  const [g] = await db.select({ fileKey: articleGalleys.fileKey, provenance: articleGalleys.provenance }).from(articleGalleys).where(and(eq(articleGalleys.articleId, articleId), eq(articleGalleys.format, "pdf"))).limit(1);
+  const { getObject } = await import("./storage.js");
+  const bytes = g ? await getObject(g.fileKey) : null;
+  return g && bytes ? { provenance: g.provenance, hash: createHash("sha256").update(bytes).digest("hex") } : null;
+}
+
 async function eventFiles(eventId: string) {
   const [e] = await db.select({ attachments: events.attachments }).from(events).where(eq(events.id, eventId)).limit(1);
   return e?.attachments ?? [];
@@ -720,6 +770,8 @@ export function undoLine(plan: UndoPlan): string | null {
       return `Picture: ${shown(plan.fromName)} to ${shown(plan.toName)}`;
     case "event_file":
       return `File added: ${shown(plan.name)}`;
+    case "article_pdf":
+      return "PDF replaced";
     case "campaign_image":
       return "Image added to the draft";
     case "campaign_block": {

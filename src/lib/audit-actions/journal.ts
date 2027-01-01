@@ -22,6 +22,9 @@ export const JOURNAL_AUDIT_ACTIONS = [
   "journal.issue.build.publish",
   "journal.issue.build.discard",
   "journal.article.superseded",
+  // One thing corrected, the web text left alone (services/article-corrections.ts).
+  "journal.article.pdf_replaced",
+  "journal.article.pages_changed",
   // The journal's call timeline, and the calls it drafts. Filed under journal
   // rather than settings because a journal admin may change the first and the
   // daily job writes the second — the kind follows who acts, not which screen.
@@ -55,6 +58,8 @@ export const JOURNAL_AUDIT_LABELS: Record<JournalAuditAction, string> = {
   "journal.issue.build.publish": "Published an issue",
   "journal.issue.build.discard": "Discarded an issue in progress",
   "journal.article.superseded": "Replaced an article from a corrected PDF",
+  "journal.article.pdf_replaced": "Replaced an article's PDF",
+  "journal.article.pages_changed": "Changed an article's page numbers",
   "journal.call_defaults_changed": "Changed what a new issue's calls start as",
   "journal.call_scheduled": "Scheduled a call for contributions",
   "journal.call_removed": "Removed a call for contributions",
@@ -79,6 +84,8 @@ export const JOURNAL_AUDIT_KIND: Record<JournalAuditAction, AuditKind> = {
   "journal.issue.build.publish": "journal",
   "journal.issue.build.discard": "journal",
   "journal.article.superseded": "journal",
+  "journal.article.pdf_replaced": "journal",
+  "journal.article.pages_changed": "journal",
   "journal.call_defaults_changed": "journal",
   "journal.call_scheduled": "journal",
   "journal.call_removed": "journal",

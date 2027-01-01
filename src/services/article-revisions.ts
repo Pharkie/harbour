@@ -78,7 +78,7 @@ const EXT: Record<string, string> = { pdf: "pdf", jats: "xml", html: "html" };
 export async function supersedeArticle(
   actor: Actor,
   articleId: string,
-  opts: { reason: string | null; changing?: readonly GalleyFormat[] },
+  opts: { reason: string | null; changing?: readonly GalleyFormat[]; action?: "journal.article.superseded" | "journal.article.pdf_replaced" },
 ): Promise<string> {
   assertSection(actor, "journal", "write");
 
@@ -132,7 +132,7 @@ export async function supersedeArticle(
 
   await recordAudit({
     actor,
-    action: "journal.article.superseded",
+    action: opts.action ?? "journal.article.superseded",
     subjectLabel: article.title,
     detail: { articleId, revisionId: revision!.id, galleys: archived.length, reason: opts.reason },
   });

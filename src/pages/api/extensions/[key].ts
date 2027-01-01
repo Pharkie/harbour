@@ -15,7 +15,7 @@ export const prerender = false;
 
 export const PATCH: APIRoute = jsonRoute(async ({ params, request, locals }) => {
   const key = params.key ?? "";
-  let body: { enabled?: boolean; settings?: Record<string, unknown>; secrets?: Record<string, unknown>; action?: string } = {};
+  let body: { enabled?: boolean; settings?: Record<string, unknown>; secrets?: Record<string, unknown>; action?: string; at?: string } = {};
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -24,6 +24,13 @@ export const PATCH: APIRoute = jsonRoute(async ({ params, request, locals }) => 
 
   if (body.action === "sync") {
     // Fire-and-forget: the job self-gates on the extension being live.
+    await enqueueMailchimpSync();
+    return Response.json({ ok: true, queued: true });
+  }
+
+  if (body.action === "confirm-archive" && key === "mailchimp") {
+    const { confirmHeldArchive } = await import("../../../services/mailchimp-sync.js");
+    await confirmHeldArchive(locals.actor, String(body.at ?? ""));
     await enqueueMailchimpSync();
     return Response.json({ ok: true, queued: true });
   }
