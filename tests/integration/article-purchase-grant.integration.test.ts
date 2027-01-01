@@ -960,6 +960,45 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
         expect(sent).toHaveLength(0);
       });
 
+      const gone = {
+        "the event is unpublished": () => db.update(schema.events).set({ published: false }).where(eq(schema.events.id, eventId)),
+        "the recording is removed": () => db.delete(schema.eventRecordings).where(eq(schema.eventRecordings.eventId, eventId)),
+        "the recording is now members only": () => db.update(schema.eventRecordings).set({ visibility: "members" }).where(eq(schema.eventRecordings.eventId, eventId)),
+      };
+      const cases = Object.keys(gone) as (keyof typeof gone)[];
+
+      it.each(cases)("sends no link when %s", async (how) => {
+        const owner = await archived();
+        await gone[how]();
+        await settle(await recording(owner));
+        await forgot();
+        expect(sent).toHaveLength(0);
+      });
+
+      it.each(cases)("a link restores nothing once %s", async (how) => {
+        const owner = await archived();
+        await settle(await recording(owner));
+        const token = tokenIn(accessEmails()[0]!);
+        await gone[how]();
+        expect(await submit(token)).toContain("error=invalid");
+        expect((await record(owner)).filingState).toBe("archived");
+      });
+
+      it("the fresh link falls back to an older purchase that can still be watched", async () => {
+        const owner = await archived();
+        const older = await recording(owner, { status: "succeeded" });
+        const kept = eventId;
+        const [ev] = await db.insert(schema.events).values({ slug: "dread", title: "Dread", startsAt: new Date(Date.now() - 86_400_000), published: true }).returning({ id: schema.events.id });
+        eventId = ev!.id;
+        await recording(owner, { status: "succeeded" });
+        eventId = kept;
+        await forgot();
+        expect(accessEmails()).toHaveLength(1);
+        expect(tokenIn(accessEmails()[0]!).startsWith(older.contributionId.replaceAll("-", ""))).toBe(true);
+        expect(await submit(tokenIn(accessEmails()[0]!))).toBe("/sign-in?reset=set");
+        expect(await watches(owner)).toBe(true);
+      });
+
       it("buying it again still sends the link, for the purchase they hold", async () => {
         const owner = await archived();
         const first = await recording(owner, { status: "succeeded", stripePaymentIntentId: "pi_first" });

@@ -139,7 +139,7 @@ async function sendFreshRestoreLink(memberId: string, email: string, opts: { bas
   const [bought] = await db
     .select({ id: contributions.id, type: contributions.type, metadata: contributions.metadata })
     .from(contributions)
-    .where(and(eq(contributions.memberId, memberId), eq(contributions.status, "succeeded"), restorablePurchase, sql`${contributions.metadata}->>'secondPaymentOf' is null`))
+    .where(and(eq(contributions.memberId, memberId), eq(contributions.status, "succeeded"), restorablePurchase(), sql`${contributions.metadata}->>'secondPaymentOf' is null`))
     .orderBy(desc(contributions.createdAt), desc(contributions.id))
     .limit(1);
   if (!bought || (await purchaseRestoreVerdict(memberId, bought.id)) !== "restore") return;
