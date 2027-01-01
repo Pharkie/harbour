@@ -154,7 +154,7 @@ export async function confirmEmailChange(actor: Actor, token: string, now: Date 
       if (!updated) throw new Error("The sign-in email changed.");
       if (audience) await rememberFormerAddress(tx, audience, r.memberId, r.oldEmail);
       // A link sent to the old address must not outlive it.
-      await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, r.memberId), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify", "confirm-address"])));
+      await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, r.memberId), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify", "confirm-address", "restore"])));
       return true;
     })
     .catch(() => false);

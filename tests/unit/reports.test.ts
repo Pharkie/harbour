@@ -365,7 +365,7 @@ describe("who opens each report: the matrix", () => {
     "membership-breakdown": COUNTS,
     "membership-over-time": COUNTS,
     "members-by-country": COUNTS,
-    // Equality monitoring (anonymous totals).
+    // Equality monitoring (totals and typed answers, no names).
     "equality-monitoring": MEMBERSHIP_SECRETARY,
     // Reports that name members: renewals due, unplaced addresses, Find a therapist reports.
     "renewals-due": MEMBERSHIP_SECRETARY,

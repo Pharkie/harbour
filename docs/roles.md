@@ -124,6 +124,11 @@ characters at least. The Journal admin and the Conference organiser hold that
 and no other part of People, so a name on their own screens (an attendee, a
 proposer, an author) is plain text, not a link.
 
+**A new speaker from the event editor.** Whoever may change an event may add
+somebody to it by name and email, who is made a contact at once. The person who
+added them may correct that email address, from that event's editor, while
+nothing else uses the record (`services/event-speaker-email.ts`).
+
 **The Conference organiser: Events, for conferences only.** Every event not
 filed under Conference is refused wherever it is asked for: the Events list, a
 typed URL, every API route (`assertEventAccess`,
