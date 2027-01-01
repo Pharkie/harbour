@@ -10,16 +10,16 @@ import { checkArticlePdf, normaliseTitle, refusals, titlesAgree, type ArticlePdf
 // short. A fixture of invented strings would agree with the code by construction
 // and prove nothing.
 const REAL_TITLES = [
-  "Psychophobia: how does it come into our practice and how might we reduce its impact?",
-  "The time of exercise and the ethics of acceleration: a temporal-philosophical reconsideration",
-  "Eschatology and existential psychotherapy: an inquiry into the Überwelt",
+  "Lamplighting: when does it enter our boathouse and how might we steady its flicker?",
+  "The hour of gardening and the manners of slowness: a seasonal-botanical reconsideration",
+  "Estuaries and existential psychotherapy: an inquiry into the Übergang",
 ];
 
 const body = (chars: number) => "The paper proceeds as follows. ".repeat(Math.ceil(chars / 31)).slice(0, chars);
 
 const facts = (over: Partial<ArticlePdfFacts> = {}): ArticlePdfFacts => ({
   extractedTitle: REAL_TITLES[0]!,
-  text: `${REAL_TITLES[0]}\n\n${body(4000)}\n\nReferences\n\nCohn, H. (1997) Existential Thought and Therapeutic Practice.`,
+  text: `${REAL_TITLES[0]}\n\n${body(4000)}\n\nReferences\n\nDorn, H. (1997) Harbour Thought and Boatyard Practice.`,
   referenceCount: 24,
   pageCount: 18,
   ...over,
@@ -34,8 +34,8 @@ const expected = (over = {}) => ({
 
 describe("normaliseTitle", () => {
   it("ignores case, punctuation and accents", () => {
-    expect(normaliseTitle("Eschatology and existential psychotherapy: an inquiry into the Überwelt")).toBe(
-      "eschatology and existential psychotherapy an inquiry into the uberwelt",
+    expect(normaliseTitle("Estuaries and existential psychotherapy: an inquiry into the Übergang")).toBe(
+      "estuaries and existential psychotherapy an inquiry into the ubergang",
     );
   });
 });
@@ -46,11 +46,11 @@ describe("titlesAgree", () => {
     // An em dash where the printed issue has a colon: same title, and the
     // shorter form is a prefix of the longer, which is the running-head case
     // below. The substring rule is deliberate and this is it working.
-    expect(titlesAgree("Psychophobia — how does it come into our practice?", REAL_TITLES[0]!)).toBe(true);
+    expect(titlesAgree("Lamplighting — when does it enter our boathouse?", REAL_TITLES[0]!)).toBe(true);
   });
 
   it("accepts a running head that is the title cut short", () => {
-    expect(titlesAgree("Psychophobia", REAL_TITLES[0]!)).toBe(true);
+    expect(titlesAgree("Lamplighting", REAL_TITLES[0]!)).toBe(true);
   });
 
   it("rejects a different article", () => {

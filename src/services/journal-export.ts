@@ -330,7 +330,7 @@ export async function buildArchivePlan(actor: Actor): Promise<ArchivePlan> {
    * getIssueWithToc() in services/journal.ts uses to render the public TOC. The
    * archive's "01", "02", "03" have to agree with the website and with the
    * printed issue, so this sort is copied from there rather than invented; on
-   * issue 37.2 it reproduces the printed order (Editorial, Psychophobia, Time of
+   * issue 37.2 it reproduces the printed order (Editorial, then the articles, Time of
    * Exercise …).
    *
    * The one addition is the first key: an unpublished article sorts to the END,

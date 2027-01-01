@@ -390,7 +390,7 @@ def reviewed_works(article: dict) -> list[dict]:
     authors = [a.strip() for a in str(article.get('book_author', '')).split(' / ')]
     publishers = [x.strip() for x in str(article.get('publisher', '')).split(' / ')]
     if len(titles) > 1 and len(authors) == 1 and authors[0]:
-        authors = authors * len(titles)  # one author, several titles (22.2 Gary Cox, 34.1 Adam Phillips)
+        authors = authors * len(titles)  # one author, several titles (as in 22.2 and 34.1)
     if len(titles) < 2 or len(authors) != len(titles):
         return [{'title': str(article.get('book_title', '')), 'author': str(article.get('book_author', '')),
                  'year': article.get('book_year'), 'publisher': str(article.get('publisher', ''))}]

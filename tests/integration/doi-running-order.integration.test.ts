@@ -24,9 +24,9 @@ describe.skipIf(!hasDb)("assignDoi suffix follows the running order (integration
   // (running order, first page, title) — 37.2's real shape, abridged.
   const ARTICLES: [number, number, string][] = [
     [1, 236, "Editorial"],
-    [2, 241, "Psychophobia: How does it come into our practice"],
-    [3, 249, "The Time of Exercise and the Ethics of Acceleration"],
-    [4, 259, "Eschatology and Existential Psychotherapy"],
+    [2, 241, "Lamplighting: When does it enter our boathouse"],
+    [3, 249, "The Hour of Gardening and the Manners of Slowness"],
+    [4, 259, "Estuaries and Existential Psychotherapy"],
     [5, 274, "An Exploration of Sartre's Look"],
     [20, 438, "Book Review: Glass Hearts & Paper Bread"],
     [21, 445, "Book Review: Morning and Evening"],

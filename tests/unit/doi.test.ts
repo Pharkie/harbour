@@ -99,8 +99,8 @@ describe("buildCrossrefDeposit (rich)", () => {
     license: "https://creativecommons.org/licenses/by-nc/4.0/",
     issn: "2752-394X",
     references: [
-      { raw: "Barnett, L. (2009). When Death Enters the Therapeutic Space. Routledge.", doi: "10.4324/9780203891285" },
-      { raw: "Spinelli, E. (2007). Practising Existential Psychotherapy. Sage." },
+      { raw: "Leach, R. (2009). When Fog Enters the Harbour Approach. Fernhollow.", doi: "10.5555/9780000000002" },
+      { raw: "Sandalwood, E. (2007). Practising Coastal Navigation. Fernhollow." },
     ],
     batchId: "b1",
     timestamp: "123",
@@ -119,9 +119,9 @@ describe("buildCrossrefDeposit (rich)", () => {
   });
 
   it("splits a name at its last word, not its first", () => {
-    const xml = buildCrossrefDeposit({ doi: "10.5555/x", title: "T", year: 2026, volume: 1, number: 1, slug: "t", batchId: "b", timestamp: "1", authors: [{ name: "Hans W. Cohn" }, { name: "Paul T.P. Wong" }, { name: "Martin Luther King Jr." }] });
-    expect(xml).toContain("<given_name>Hans W.</given_name><surname>Cohn</surname>");
-    expect(xml).toContain("<given_name>Paul T.P.</given_name><surname>Wong</surname>");
+    const xml = buildCrossrefDeposit({ doi: "10.5555/x", title: "T", year: 2026, volume: 1, number: 1, slug: "t", batchId: "b", timestamp: "1", authors: [{ name: "Hans W. Dorn" }, { name: "Piet R.S. Vang" }, { name: "Martin Luther King Jr." }] });
+    expect(xml).toContain("<given_name>Hans W.</given_name><surname>Dorn</surname>");
+    expect(xml).toContain("<given_name>Piet R.S.</given_name><surname>Vang</surname>");
     expect(xml).toContain("<given_name>Martin Luther</given_name><surname>King</surname><suffix>Jr.</suffix>");
   });
 
@@ -134,14 +134,14 @@ describe("buildCrossrefDeposit (rich)", () => {
 
   it("emits a citation_list that keeps each reference's text beside a matched DOI", () => {
     expect(out).toContain(
-      '<citation_list><citation key="ref1"><doi>10.4324/9780203891285</doi>' +
-        "<unstructured_citation>Barnett, L. (2009). When Death Enters the Therapeutic Space. Routledge.</unstructured_citation></citation>" +
-        '<citation key="ref2"><unstructured_citation>Spinelli, E. (2007). Practising Existential Psychotherapy. Sage.</unstructured_citation></citation></citation_list>',
+      '<citation_list><citation key="ref1"><doi>10.5555/9780000000002</doi>' +
+        "<unstructured_citation>Leach, R. (2009). When Fog Enters the Harbour Approach. Fernhollow.</unstructured_citation></citation>" +
+        '<citation key="ref2"><unstructured_citation>Sandalwood, E. (2007). Practising Coastal Navigation. Fernhollow.</unstructured_citation></citation></citation_list>',
     );
   });
 
   it("gives a placed reference Crossref's structured elements and the plain form with its added quotes", () => {
-    const raw = "Kvale, S. (1994). Ten standard objections. Journal of Phenomenological Psychology, 25(2): 147-73.";
+    const raw = "Kvist, S. (1994). Six common complaints. Journal of Navigational Studies, 41(3): 208-31.";
     const span = (field: string, v: string) => {
       const i = raw.indexOf(v);
       return { field, spanStart: i, spanEnd: i + v.length, value: v };
@@ -153,16 +153,16 @@ describe("buildCrossrefDeposit (rich)", () => {
           raw,
           doi: null,
           placed: true,
-          plain: "Kvale, S. (1994). ‘Ten standard objections’. Journal of Phenomenological Psychology, 25(2): 147-73.",
+          plain: "Kvist, S. (1994). ‘Six common complaints’. Journal of Navigational Studies, 41(3): 208-31.",
           kind: "article",
-          fields: [span("author", "Kvale, S."), span("year", "1994"), span("title", "Ten standard objections"), span("container", "Journal of Phenomenological Psychology"), span("volume", "25"), span("issue", "2"), span("pages", "147-73")],
+          fields: [span("author", "Kvist, S."), span("year", "1994"), span("title", "Six common complaints"), span("container", "Journal of Navigational Studies"), span("volume", "41"), span("issue", "3"), span("pages", "208-31")],
         },
         { raw: "Unplaced, X. (2000). Whatever." },
       ],
     });
     expect(xml).toContain(
-      '<citation key="ref1"><journal_title>Journal of Phenomenological Psychology</journal_title><author>Kvale</author><volume>25</volume><issue>2</issue><first_page>147</first_page><cYear>1994</cYear><article_title>Ten standard objections</article_title>' +
-        "<unstructured_citation>Kvale, S. (1994). ‘Ten standard objections’. Journal of Phenomenological Psychology, 25(2): 147-73.</unstructured_citation></citation>",
+      '<citation key="ref1"><journal_title>Journal of Navigational Studies</journal_title><author>Kvist</author><volume>41</volume><issue>3</issue><first_page>208</first_page><cYear>1994</cYear><article_title>Six common complaints</article_title>' +
+        "<unstructured_citation>Kvist, S. (1994). ‘Six common complaints’. Journal of Navigational Studies, 41(3): 208-31.</unstructured_citation></citation>",
     );
     expect(xml).toContain('<citation key="ref2"><unstructured_citation>Unplaced, X. (2000). Whatever.</unstructured_citation></citation>');
   });
@@ -210,7 +210,7 @@ describe("buildCrossrefDeposit (book review)", () => {
   const base = {
     doi: "10.5555/ea.36.2.014",
     title: "Review of Existential Therapy",
-    authors: [{ name: "Simon du Plock" }],
+    authors: [{ name: "Sabine du Pont" }],
     year: 2026,
     volume: 36,
     number: 2,
@@ -237,11 +237,11 @@ describe("buildCrossrefDeposit (book review)", () => {
 describe("Crossref deposit: ORCID and timestamp", () => {
   const base = {
     doi: "10.5555/ea.37.2.001",
-    title: "A Walk on the Wild Side",
+    title: "A Row on the Calm Side",
     year: 2026,
     volume: 37,
     number: 2,
-    slug: "a-walk-on-the-wild-side",
+    slug: "a-row-on-the-calm-side",
     batchId: "sea-test",
     timestamp: "20260810130947000",
   };
@@ -250,11 +250,11 @@ describe("Crossref deposit: ORCID and timestamp", () => {
     const xml = buildCrossrefDeposit({
       ...base,
       authors: [
-        { name: "Simon du Plock", orcid: "https://orcid.org/0000-0003-2744-9978", orcidAuthenticated: true },
+        { name: "Sabine du Pont", orcid: "https://orcid.org/0000-0002-9000-0017", orcidAuthenticated: true },
         { name: "Marta van Halen", orcid: "0000-0002-1825-0097" },
       ],
     });
-    expect(xml).toContain('<ORCID authenticated="true">https://orcid.org/0000-0003-2744-9978</ORCID>');
+    expect(xml).toContain('<ORCID authenticated="true">https://orcid.org/0000-0002-9000-0017</ORCID>');
     // No attribute = Crossref's default of false, which is what an editorially
     // entered iD is.
     expect(xml).toContain("<ORCID>https://orcid.org/0000-0002-1825-0097</ORCID>");
@@ -299,12 +299,12 @@ describe("Crossref deposit: page numbers", () => {
   // behind it.
   const base = {
     doi: "10.5555/ea.37.2.004",
-    title: "Eschatology and Existential Psychotherapy",
-    authors: [{ name: "Anna C. Rédei" }],
+    title: "Estuaries and Existential Psychotherapy",
+    authors: [{ name: "Anna C. Rétvári" }],
     year: 2026,
     volume: 37,
     number: 2,
-    slug: "eschatology",
+    slug: "estuaries",
     license: "https://creativecommons.org/licenses/by-nc/4.0/",
     batchId: "sea-check-1",
     timestamp: "20260818000000000",

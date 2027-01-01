@@ -23,7 +23,7 @@ describe("authorList (APA-style)", () => {
 
   it("splits a name with middle names or initials at the last word", () => {
     expect(authorList(["Amir Ivo Tarsha"])).toBe("Tarsha, A. I.");
-    expect(authorList(["Paul T.P. Wong"])).toBe("Wong, P. T. P.");
+    expect(authorList(["Piet R.S. Vang"])).toBe("Vang, P. R. S.");
     expect(authorList(["Edda van Doorne"])).toBe("van Doorne, E.");
   });
 

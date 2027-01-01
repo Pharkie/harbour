@@ -35,7 +35,7 @@ const REAL_JATS = `<?xml version='1.0' encoding='utf-8'?>
 <contrib contrib-type="author">
 <contrib-id contrib-id-type="orcid">https://orcid.org/0000-0002-1825-0097</contrib-id>
 <name>
-<surname>Rédei</surname>
+<surname>Rétvári</surname>
 <given-names>Anna C.</given-names>
 </name>
 </contrib>
@@ -134,7 +134,7 @@ describe("parseJats, against a real galley", () => {
 
   it("reads the byline with its ORCID iD", () => {
     expect(a.authors).toEqual([
-      { name: "Anna C. Rédei", given: "Anna C.", surname: "Rédei", orcid: "https://orcid.org/0000-0002-1825-0097", affiliation: null },
+      { name: "Anna C. Rétvári", given: "Anna C.", surname: "Rétvári", orcid: "https://orcid.org/0000-0002-1825-0097", affiliation: null },
     ]);
   });
 

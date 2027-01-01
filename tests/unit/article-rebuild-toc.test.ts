@@ -11,9 +11,9 @@ import { singleArticleToc, type RebuildTarget } from "../../src/services/article
 // kind of failure nobody notices until a reader does.
 const target: RebuildTarget = {
   articleId: "11111111-1111-1111-1111-111111111111",
-  title: "Psychophobia: how does it come into our practice and how might we reduce its impact?",
+  title: "Lamplighting: when does it enter our boathouse and how might we steady its flicker?",
   section: "Articles",
-  authors: "Rezgar Mohammadi",
+  authors: "Rowena Marchbank",
   volume: 37,
   issue: 2,
   expectedPages: 18,
@@ -21,7 +21,7 @@ const target: RebuildTarget = {
 
 describe("singleArticleToc", () => {
   it("covers the whole uploaded PDF, 0-based and inclusive", () => {
-    const toc = singleArticleToc(target, { sourcePdf: "/work/x/input/a.pdf", pageCount: 18, splitPdf: "01-psychophobia.pdf" });
+    const toc = singleArticleToc(target, { sourcePdf: "/work/x/input/a.pdf", pageCount: 18, splitPdf: "01-lamplighting.pdf" });
     expect(toc.articles).toHaveLength(1);
     // 18 pages is indices 0..17. Not 1..18, and not 0..18.
     expect(toc.articles[0]!.pdf_page_start).toBe(0);
@@ -30,20 +30,20 @@ describe("singleArticleToc", () => {
   });
 
   it("handles a one-page article without inverting the range", () => {
-    const toc = singleArticleToc(target, { sourcePdf: "/work/x/input/a.pdf", pageCount: 1, splitPdf: "01-psychophobia.pdf" });
+    const toc = singleArticleToc(target, { sourcePdf: "/work/x/input/a.pdf", pageCount: 1, splitPdf: "01-lamplighting.pdf" });
     expect(toc.articles[0]!.pdf_page_start).toBe(0);
     expect(toc.articles[0]!.pdf_page_end).toBe(0);
   });
 
   it("refuses an empty PDF rather than emitting a negative range", () => {
-    expect(() => singleArticleToc(target, { sourcePdf: "/work/x/input/a.pdf", pageCount: 0, splitPdf: "01-psychophobia.pdf" })).toThrow(/no pages/i);
+    expect(() => singleArticleToc(target, { sourcePdf: "/work/x/input/a.pdf", pageCount: 0, splitPdf: "01-lamplighting.pdf" })).toThrow(/no pages/i);
   });
 
   it("carries the article's own title, byline and section", () => {
-    const toc = singleArticleToc(target, { sourcePdf: "/work/x/input/a.pdf", pageCount: 18, splitPdf: "01-psychophobia.pdf" });
+    const toc = singleArticleToc(target, { sourcePdf: "/work/x/input/a.pdf", pageCount: 18, splitPdf: "01-lamplighting.pdf" });
     expect(toc.articles[0]).toMatchObject({
       title: target.title,
-      authors: "Rezgar Mohammadi",
+      authors: "Rowena Marchbank",
       section: "Articles",
     });
     expect(toc.volume).toBe(37);
@@ -54,12 +54,12 @@ describe("singleArticleToc", () => {
     // In the real pipeline `article_pdf()` in lib/paths.py returns
     // None when the entry has no `split_pdf`, pipe1d `continue`s, and the stage
     // still reports ok — "0 written ... (of 0)" with a green tick on screen.
-    const toc = singleArticleToc(target, { sourcePdf: "/work/x/input/a.pdf", pageCount: 4, splitPdf: "01-psychophobia.pdf" });
-    expect(toc.articles[0]!.split_pdf).toBe("01-psychophobia.pdf");
+    const toc = singleArticleToc(target, { sourcePdf: "/work/x/input/a.pdf", pageCount: 4, splitPdf: "01-lamplighting.pdf" });
+    expect(toc.articles[0]!.split_pdf).toBe("01-lamplighting.pdf");
   });
 
   it("points at the uploaded file, since that is what split reads", () => {
-    const toc = singleArticleToc(target, { sourcePdf: "/work/abc/input/corrected.pdf", pageCount: 4, splitPdf: "01-psychophobia.pdf" });
+    const toc = singleArticleToc(target, { sourcePdf: "/work/abc/input/corrected.pdf", pageCount: 4, splitPdf: "01-lamplighting.pdf" });
     expect(toc.source_pdf).toBe("/work/abc/input/corrected.pdf");
   });
 });

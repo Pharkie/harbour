@@ -77,12 +77,12 @@ def parse_date(date_str):
 
 
 def split_author_name(full_name):
-    """Split 'Kim Loliya' into ('Kim', 'Loliya').
+    """Split 'Pim Lorova' into ('Pim', 'Lorova').
 
     Handles:
     - 'Edda van Doorne' -> ('Emmy', 'van Doorne')
-    - 'Sheba Boakye-Duah & Neresia Osbourne' -> [('Sheba', 'Boakye-Duah'), ('Neresia', 'Osbourne')]
-    - 'Michael R. Montgomery & Noah Cebuliak' -> [('Michael R.', 'Montgomery'), ('Noah', 'Cebuliak')]
+    - 'Shona Ashby-Vale & Nerys Oakhurst' -> [('Shona', 'Ashby-Vale'), ('Nerys', 'Oakhurst')]
+    - 'Martin R. Fairweather & Noah Pennock' -> [('Martin R.', 'Fairweather'), ('Noah', 'Pennock')]
     """
     if not full_name:
         return [('', '')]

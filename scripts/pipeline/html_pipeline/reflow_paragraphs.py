@@ -14,7 +14,7 @@ and, at the same time, it JOINED across real paragraph breaks without a space �
 "the new space as expanding.A distinct feature of mood was..." — so it is
 splitting where the text continues and joining where it stops. Exactly inverted.
 
-Reported on 37.2/13 (Mohammadi, The Twelve-Day War Experience) 2026-08-03.
+Reported on 37.2/13 (Marchbank, The Nine-Night Flood Experience) 2026-08-03.
 
 GROUND TRUTH
 ------------
@@ -149,7 +149,7 @@ def pdf_paragraphs(pdf_path: Path, furniture: set[str] | None = None) -> list[st
     Furniture is dropped at LINE level, before paragraphs are assembled, which
     is the only place it can be. A running head lands wherever the page breaks,
     so it usually falls in the middle of a wrapped paragraph and gets glued into
-    it — "...a state of anxiety The Twelve-Day War Experience: A
+    it — "...a state of anxiety The Nine-Night Flood Experience: A
     phenomenological-existential reappraisal and agitation...". Filtering
     assembled paragraphs, as an earlier version did, never sees it: the header
     is not a paragraph, it is a splinter inside one. Removing the line first

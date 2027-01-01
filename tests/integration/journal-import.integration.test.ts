@@ -69,7 +69,7 @@ ${opts.keywords ? `<kwd-group kwd-group-type="author">${opts.keywords.map((k) =>
         date: "July 2026",
         articles: [
           { title: "Editorial", authors: "Simon du Preez", section: "Editorial", journal_page_start: 236 },
-          { title: "Eschatology and the Überwelt", authors: "Anna C. Rédei", section: "Articles", journal_page_start: 259, keywords: ["eschatology"] },
+          { title: "Estuaries and the Übergang", authors: "Anna C. Rétvári", section: "Articles", journal_page_start: 259, keywords: ["estuaries"] },
         ],
       }),
     );
@@ -82,11 +82,11 @@ ${opts.keywords ? `<kwd-group kwd-group-type="author">${opts.keywords.map((k) =>
     writeFileSync(join(dir, "01-editorial.post.html"), "<p>POST INTERMEDIATE — must not be stored</p>");
 
     writeFileSync(
-      join(dir, "02-eschatology-and-the-uberwelt.jats.xml"),
-      jats({ title: "Eschatology and the Überwelt", doi: "10.5555/bbb", surname: "Rédei", given: "Anna C.", orcid: "0000-0003-4246-3153", fpage: 259, keywords: ["Existential psychotherapy", "eschatology"], refs: ["Clay, J. (1996). RD Laing."] }),
+      join(dir, "02-estuaries-and-the-ubergang.jats.xml"),
+      jats({ title: "Estuaries and the Übergang", doi: "10.5555/bbb", surname: "Rétvári", given: "Anna C.", orcid: "0000-0003-4246-3153", fpage: 259, keywords: ["Existential psychotherapy", "estuaries"], refs: ["Quill, J. (1996). RD Leach."] }),
     );
-    writeFileSync(join(dir, "02-eschatology-and-the-uberwelt.pdf"), "%PDF-1.7 eschatology");
-    writeFileSync(join(dir, "02-eschatology-and-the-uberwelt.galley.html"), "<p>Body with <script>alert(1)</script> in it.</p>");
+    writeFileSync(join(dir, "02-estuaries-and-the-ubergang.pdf"), "%PDF-1.7 estuaries");
+    writeFileSync(join(dir, "02-estuaries-and-the-ubergang.galley.html"), "<p>Body with <script>alert(1)</script> in it.</p>");
     writeFileSync(join(dir, "doi_matches.json"), "{}");
     writeFileSync(join(dir, "cover.jpg"), "\xff\xd8\xff fake jpeg");
     return dir;
@@ -137,7 +137,7 @@ ${opts.keywords ? `<kwd-group kwd-group-type="author">${opts.keywords.map((k) =>
     expect(issue!.sourceRef).toBe("pipeline:37.2");
 
     const articles = await db.select().from(schema.journalArticles);
-    expect(articles.map((a) => a.title).sort()).toEqual(["Editorial", "Eschatology and the Überwelt"]);
+    expect(articles.map((a) => a.title).sort()).toEqual(["Editorial", "Estuaries and the Übergang"]);
     // 🛑 A DOI found in the JATS is ASSIGNED, never registered: nothing has been
     // deposited, and a `registered` row is left out of the Crossref bulk URL
     // update, which cannot be fixed after the fact.
@@ -154,22 +154,22 @@ ${opts.keywords ? `<kwd-group kwd-group-type="author">${opts.keywords.map((k) =>
     const rows = await db.select().from(schema.journalArticles);
     const bySlugish = new Map(rows.map((r) => [r.title, r.access]));
     expect(bySlugish.get("Editorial")).toBe("open");
-    expect(bySlugish.get("Eschatology and the Überwelt")).toBe("paywall");
+    expect(bySlugish.get("Estuaries and the Übergang")).toBe("paywall");
   });
 
   it("stores each article's page range and keywords from its JATS", async () => {
     await svc.importIssue(admin, await svc.readIssueFolder(makeIssueFolder()), {});
     const rows = new Map((await db.select().from(schema.journalArticles)).map((r) => [r.title, r]));
-    const essay = rows.get("Eschatology and the Überwelt")!;
+    const essay = rows.get("Estuaries and the Übergang")!;
     expect([essay.firstPage, essay.lastPage]).toEqual([259, 269]);
-    expect(essay.keywords).toEqual(["Existential psychotherapy", "eschatology"]);
+    expect(essay.keywords).toEqual(["Existential psychotherapy", "estuaries"]);
     // No <kwd-group> is null, not an empty list.
     expect(rows.get("Editorial")!.keywords).toBeNull();
   });
 
   it("sanitises the galley HTML on the way in", async () => {
     await svc.importIssue(admin, await svc.readIssueFolder(makeIssueFolder()), {});
-    const [article] = await db.select().from(schema.journalArticles).where(eq(schema.journalArticles.title, "Eschatology and the Überwelt"));
+    const [article] = await db.select().from(schema.journalArticles).where(eq(schema.journalArticles.title, "Estuaries and the Übergang"));
     expect(article!.bodyHtml).toContain("Body with");
     // The column is rendered with set:html.
     expect(article!.bodyHtml).not.toContain("<script");
@@ -185,7 +185,7 @@ ${opts.keywords ? `<kwd-group kwd-group-type="author">${opts.keywords.map((k) =>
 
     // Override BOTH directions, so the test fails whichever way the reset goes.
     await db.update(schema.journalArticles).set({ access: "paywall" }).where(eq(schema.journalArticles.title, "Editorial"));
-    await db.update(schema.journalArticles).set({ access: "open" }).where(eq(schema.journalArticles.title, "Eschatology and the Überwelt"));
+    await db.update(schema.journalArticles).set({ access: "open" }).where(eq(schema.journalArticles.title, "Estuaries and the Übergang"));
 
     await svc.importIssue(admin, await svc.readIssueFolder(dir), {});
 
@@ -196,7 +196,7 @@ ${opts.keywords ? `<kwd-group kwd-group-type="author">${opts.keywords.map((k) =>
     expect(await db.select().from(schema.citations)).toHaveLength(1);
     const after = new Map((await db.select().from(schema.journalArticles)).map((r) => [r.title, r.access]));
     expect(after.get("Editorial")).toBe("paywall");
-    expect(after.get("Eschatology and the Überwelt")).toBe("open");
+    expect(after.get("Estuaries and the Übergang")).toBe("open");
   });
 
   it("🛑 refuses an issue that is already in Harbour under another source", async () => {

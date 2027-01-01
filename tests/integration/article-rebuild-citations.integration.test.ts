@@ -108,7 +108,7 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
 <contrib-group>
 <contrib contrib-type="author">
 <contrib-id contrib-id-type="orcid">https://orcid.org/0000-0002-1825-0097</contrib-id>
-<name><surname>Rédei</surname><given-names>Anna C.</given-names></name>
+<name><surname>Rétvári</surname><given-names>Anna C.</given-names></name>
 <aff>Lund University</aff>
 </contrib>
 <contrib contrib-type="author">
@@ -353,7 +353,7 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
         title: "Lighthouse lore in practice, corrected",
         subtitle: "a voyage into the signal room",
         abstract: "Whether the fear of fog shapes what a pilot is able to hear.",
-        authors: [{ name: "Anna C. Rédei", orcid: "0000-0002-1825-0097", affiliation: "Lund University" }],
+        authors: [{ name: "Anna C. Rétvári", orcid: "0000-0002-1825-0097", affiliation: "Lund University" }],
         firstPage: 259,
         lastPage: 273,
       },
@@ -395,7 +395,7 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
       .innerJoin(schema.journalAuthors, eq(schema.journalAuthors.id, schema.articleAuthors.authorId))
       .where(eq(schema.articleAuthors.articleId, article.id))
       .orderBy(asc(schema.articleAuthors.position));
-    expect(authors).toEqual([{ name: "Anna C. Rédei", orcid: "https://orcid.org/0000-0002-1825-0097", affiliation: "Lund University" }]);
+    expect(authors).toEqual([{ name: "Anna C. Rétvári", orcid: "https://orcid.org/0000-0002-1825-0097", affiliation: "Lund University" }]);
 
     // There was no previous version, so there is no revision of one.
     expect(revisionId).toBeNull();

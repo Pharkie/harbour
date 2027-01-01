@@ -235,7 +235,7 @@ def _region_is_hanging(region):
 
 
 REFERENCE_START = re.compile(
-    r"(?:(?:van|von|de|del|della|di|du|der|den|le|la|ten|ter|dos|da)\s+)*"    # "van Dyke, E.", "du Plock, S."
+    r"(?:(?:van|von|de|del|della|di|du|der|den|le|la|ten|ter|dos|da)\s+)*"    # "van Dyke, E.", "du Pont, S."
     r"(?:[A-Z\u00c0-\u00de][\w'\u2019.\- ]*,\s+[A-Z]"                          # "Williams, C." opens an entry
     r"|[A-Z\u00c0-\u00de][^()]*\(\d{4}[a-z]?\))"                              # "World Health Organization (2020)"
 )

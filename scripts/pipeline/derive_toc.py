@@ -11,10 +11,10 @@ and every later stage believes it.
 The journal's CONTENTS page already holds nearly the whole schema, laid out by
 the same InDesign template every issue uses:
 
-    Psychophobia: How does it come into our practice and how might we reduce<TAB>
+    Lamplighting: When does it enter our boathouse and how might we steady<TAB>
     241
-    its impact?
-    Carla Willig & Anna Vincent
+    its flicker?
+    Clara Wendover & Alys Verrall
 
 A tab leader ends the title's first line, the journal page number follows on its
 own line, and the title's continuation and the byline come after it. That is
@@ -185,10 +185,10 @@ def registry_disagreements(byline: str, canonical_of: dict[str, str]) -> list[tu
 
     🛑 REPORTED, NOT APPLIED, and that is a correction. This used to rewrite the
     byline to the registry's canonical spelling, on the argument that a misread
-    "Dida Mitchell" should come out as the published "Diana Mitchell". The
+    "Rosaiind Leach" should come out as the published "Rosalind Leach". The
     argument is half right and the implementation was dangerous: authors.json
-    records "Del Lowenthal" as canonical with the CORRECT "Del Loewenthal" as a
-    variant, while the published corpus uses Loewenthal six times and Lowenthal
+    records "Bel Hartfeld" as canonical with the CORRECT "Bel Hartenfeld" as a
+    variant, while the published corpus uses Hartenfeld six times and Hartfeld
     never. So canonicalising took a correctly printed name and misspelled it,
     silently, for a named living academic.
     Normalising names is `split4_normalize_authors.py`'s job and it runs later in
@@ -210,9 +210,9 @@ def load_registry(path: Path | str | None) -> dict[str, str]:
 
     Variants matter as much as canonical names here, and for two reasons. They
     are how a byline is RECOGNISED at all, and they are how a misread one is
-    repaired: the contents page of 35.2 yields "Dida Mitchell", which
-    authors.json records as a variant of Diana Mitchell, and the published
-    toc.json says Diana Mitchell. Mapping through the registry produces the
+    repaired: the contents page of 35.2 yields "Rosaiind Leach", which
+    authors.json records as a variant of Rosalind Leach, and the published
+    toc.json says Rosalind Leach. Mapping through the registry produces the
     published answer instead of the printed one -- and does the same thing
     `split4_normalize_authors.py` would do later anyway, only early enough that
     the person checking the draft sees the right name.
@@ -276,7 +276,7 @@ def parse_contents(text: str, registry: dict[str, str]) -> tuple[list[dict], lis
         authors on it. Six-author papers are real here — the longest byline in
         the corpus is 113 characters over 16 words — and when one wraps, the
         first half is not a byline on its own, so it was being glued onto the
-        title instead: the title gained "Sofia Alegria, Ines Carvalho," and
+        title instead: the title gained "Lia Marinho, Rui Penedo," and
         those authors vanished from the record entirely.
         So: walk BACKWARDS while the lines still look like a byline, and join
         what you collect. A title continuation does not look like a byline —
@@ -296,8 +296,8 @@ def parse_contents(text: str, registry: dict[str, str]) -> tuple[list[dict], lis
             # byline-shaped by every test here — walking back on shape alone ate
             # it and lost the words from the title. A wrapped byline always
             # breaks at a comma, verified on 27.1's contents page:
-            #   "Sofia Alegria, Ines Carvalho, ... Joao Fonseca, "
-            #   "Branca Sa Pires, Sandra Fernandes"
+            #   "Lia Marinho, Rui Penedo, ... Tiago Farol, "
+            #   "Marta de Sal, Clara Ribeiro"
             while rest and rest[-1].rstrip().endswith(",") and looks_like_byline(rest[-1], registry):
                 byline_lines.insert(0, rest.pop())
 
@@ -559,7 +559,7 @@ def derive_toc(pdf_path: Path | str, registry_path: Path | str | None = None) ->
             # published corpus records it as a real entry in its own section:
             # 38 of the 69 issues have a `Book Review Editorial`, written by the
             # reviews editor, occupying the page the contents page names. 37.2's
-            # is Ondine Smulders on page 421. Dropping it lost an article from
+            # is Odette Marlow on page 421. Dropping it lost an article from
             # every issue that has one, silently.
             #
             # The individual reviews are still not on the contents page and are

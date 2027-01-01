@@ -362,9 +362,9 @@ def test_a_modifier_letter_apostrophe_in_print_is_a_quote_not_a_letter():
 
 
 def test_a_bibliography_article_is_report_only():
-    assert protected_reason({"title": "An International Bibliography of the Writings of Medard Boss"}, "30.2", set()) == "bibliography"
-    assert protected_reason({"title": "Money and Time"}, "30.1", set()) == ""
-    assert protected_reason({"title": "Money and Time"}, "37.2", {"37.2"}) != ""
+    assert protected_reason({"title": "An International Bibliography of the Writings of Marcus Ashby"}, "30.2", set()) == "bibliography"
+    assert protected_reason({"title": "Salt and Tide"}, "30.1", set()) == ""
+    assert protected_reason({"title": "Salt and Tide"}, "37.2", {"37.2"}) != ""
     assert protected_reason({"title": "A", "_html_extractor": "layout-v1"}, "36.2", set()) == "layout-v1"
 
 
@@ -386,7 +386,7 @@ def test_running_heads_and_page_numbers_are_dropped():
         _line("Existential Analysis 30.1: January 2019", 18, size=7.0),
         _line(BEFORE + " they could", 100),
         _line("29", 570, size=7.0, page=1),
-        _line("Money and Time: Being With Money", 20, size=7.0, page=2),
+        _line("Salt and Tide: Being With Salt", 20, size=7.0, page=2),
         _line("not foresee " + AFTER, 41, page=2),
     ]
     st = build_stream(classify(lines))

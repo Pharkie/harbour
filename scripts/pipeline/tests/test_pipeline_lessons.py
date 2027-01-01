@@ -82,7 +82,7 @@ def test_the_publications_received_heading_is_recognised():
 
 MULTI = {
     'title': 'Book Review: Dawn and Dusk / A Quiet Beyond Tides',
-    'authors': 'Ondine Smulders',
+    'authors': 'Odette Marlow',
     'section': 'Book Reviews',
     'book_title': 'Dawn and Dusk / A Quiet Beyond Tides',
     'book_author': 'Jon Fossum / Peter Hanke',

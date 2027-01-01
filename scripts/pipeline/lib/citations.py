@@ -632,7 +632,7 @@ def _is_single_person_name(text: str) -> bool:
         if re.match(r'^[A-ZÀ-Ž]\.$', w_clean) or re.match(r'^(?:[A-ZÀ-Ž]\.)+$', w_clean):
             cap_count += 1
             continue
-        # Single capital letter without dot (e.g. "Kirk J Schneider")
+        # Single capital letter without dot (e.g. "Kurt J Ashby")
         if re.match(r'^[A-ZÀ-Ž]$', w_clean):
             cap_count += 1
             continue
@@ -661,9 +661,9 @@ def looks_like_person_name(text: str) -> bool:
     - Each word is capitalised, an initial, or a name particle
     - At least 2 capitalised words
 
-    Handles: "Titos Florides", "Edda van Doorne", "R.D. Laing",
-    "Ann-Helen Siirala", "Jiří Různička", "Del Loewenthal",
-    "Mohammed al-Rashid", "F. A. Jenner"
+    Handles: "Marcus Ashby", "Edda van Oosten", "R.D. Leach",
+    "Ana-Lise Virtanne", "Jiří Čermáček", "Bel Hartenfeld",
+    "Mohammed al-Farouqi", "F. A. Pennock"
     """
     clean = text.rstrip('.').strip()
     if not clean or len(clean) > 80:
