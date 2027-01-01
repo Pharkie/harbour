@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -141,7 +142,7 @@ describe("the R2 backend", () => {
   it("🛑 sends a single-try PUT once, and calls only an HTTP refusal definite", async () => {
     const s = await load(R2_ENV);
     const put = () => s.putObjectOnce("k.pdf", new Uint8Array([1]), "application/pdf");
-    for (const [status, says] of [[200, "stored"], [400, "refused"], [403, "refused"], [408, "unclear"], [500, "unclear"], [503, "unclear"]] as const) {
+    for (const [status, says] of [[200, "stored"], [400, "refused"], [403, "refused"], [408, "unclear"], [409, "unclear"], [429, "unclear"], [500, "unclear"], [503, "unclear"]] as const) {
       const calls = stubFetch(() => new Response(null, { status }));
       expect(await put(), String(status)).toBe(says);
       expect(calls, String(status)).toHaveLength(1);
@@ -151,6 +152,12 @@ describe("the R2 backend", () => {
     });
     expect(await put()).toBe("unclear");
   });
+
+  it("🛑 sends a single-try PUT once even when a reused connection drops under it", () => {
+    const env = { ...process.env, ...R2_ENV, STORAGE_DIR: tmp };
+    const out = execFileSync("bun", ["tests/unit/storage-put-once.fixture.ts"], { env, encoding: "utf8", timeout: 20_000 });
+    expect(JSON.parse(out.trim().split("\n").at(-1)!)).toEqual({ result: "unclear", puts: 1 });
+  }, 30_000);
 
   it("defaults the bucket name when R2_BUCKET is not set", async () => {
     const { R2_BUCKET: _omitted, ...withoutBucket } = R2_ENV;

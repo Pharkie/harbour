@@ -35,14 +35,10 @@ export const storageBackend = (): "r2" | "local" => (isR2Configured() ? "r2" : "
 const TRANSFER_TIMEOUT_MS = 10 * 60_000;
 const CALL_TIMEOUT_MS = 30_000;
 
-const newClient = (retries?: number) => new AwsClient({ accessKeyId: R2_KEY!, secretAccessKey: R2_SECRET!, region: "auto", service: "s3", retries });
 let _client: AwsClient | null = null;
 function r2(): AwsClient {
-  return (_client ??= newClient());
-}
-let _once: AwsClient | null = null;
-function r2Once(): AwsClient {
-  return (_once ??= newClient(0));
+  if (!_client) _client = new AwsClient({ accessKeyId: R2_KEY!, secretAccessKey: R2_SECRET!, region: "auto", service: "s3" });
+  return _client;
 }
 // e.g. https://<account>.eu.r2.cloudflarestorage.com/<bucket>/<key>
 const r2host = () => `${R2_ACCOUNT}.${R2_JURISDICTION ? `${R2_JURISDICTION}.` : ""}r2.cloudflarestorage.com`;
@@ -98,7 +94,7 @@ async function keepRevisionBytes(key: string, incoming: Uint8Array | null): Prom
 }
 
 export async function putObject(key: string, body: Uint8Array, contentType: string): Promise<boolean> {
-  return (await put(r2, key, body, contentType)) === "stored";
+  return (await put(false, key, body, contentType)) === "stored";
 }
 
 /** `refused`: nothing was stored. `unclear`: it may have been, or may yet be. */
@@ -110,27 +106,37 @@ export type PutResult = "stored" | "refused" | "unclear";
  * nothing about the try before it.
  */
 export async function putObjectOnce(key: string, body: Uint8Array, contentType: string): Promise<PutResult> {
-  return put(r2Once, key, body, contentType);
+  return put(true, key, body, contentType);
 }
 
-async function put(client: () => AwsClient, key: string, body: Uint8Array, contentType: string): Promise<PutResult> {
+async function put(once: boolean, key: string, body: Uint8Array, contentType: string): Promise<PutResult> {
   if (!(await keepRevisionBytes(key, body))) return "refused";
   if (isR2Configured()) {
     // Cast: TS 5.7's Uint8Array<ArrayBufferLike> isn't structurally BodyInit, but it is one at runtime.
-    const res = await client()
-      .fetch(r2url(key), { method: "PUT", body: body as unknown as BodyInit, headers: { "content-type": contentType }, signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) })
-      .catch((e: unknown) => {
-        console.error(`[storage] R2 did not take ${key}: ${e instanceof Error ? e.message : String(e)}`);
-        return null;
-      });
+    const init = { method: "PUT", body: body as unknown as BodyInit, headers: { "content-type": contentType }, signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) };
+    const res = await (once ? sendOnce(r2url(key), init) : r2().fetch(r2url(key), init)).catch((e: unknown) => {
+      console.error(`[storage] R2 did not take ${key}: ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    });
     if (res?.ok) return "stored";
-    // 408 is storage giving up waiting, not saying no.
-    return res && res.status >= 400 && res.status < 500 && res.status !== 408 ? "refused" : "unclear";
+    // 408 is storage giving up waiting; 409 and 429 can answer a second send
+    // while the first is still being saved. None of them says no.
+    return res && res.status >= 400 && res.status < 500 && ![408, 409, 429].includes(res.status) ? "refused" : "unclear";
   }
   const p = localPath(key);
   await mkdir(dirname(p), { recursive: true });
   await writeFile(p, body);
   return "stored";
+}
+
+/**
+ * One request, no more. The client's own `fetch` retries, and Bun's `fetch`
+ * sends a PUT again by itself when a reused connection closes before any reply,
+ * so this signs first and asks for a connection that is not kept.
+ */
+async function sendOnce(url: string, init: RequestInit): Promise<Response> {
+  const signed = await r2().sign(url, init);
+  return fetch(signed.url, { method: signed.method, headers: signed.headers, body: init.body, signal: init.signal, keepalive: false });
 }
 
 /**
