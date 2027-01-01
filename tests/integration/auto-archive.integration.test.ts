@@ -82,6 +82,15 @@ describe.skipIf(!hasDb)("auto-archive (integration)", () => {
     expect(m.by).toBeNull();
   });
 
+  it("keeps somebody who bought from the journal within the period, and counts them not due", async () => {
+    const id = await person("reader@example.org", { endsAt: LONG_AGO });
+    await db.insert(schema.contributions).values({ memberId: id, type: "article_purchase", amountPennies: 800, status: "succeeded", createdAt: RECENTLY });
+    const report = await svc.runAutoArchive(NOW);
+    expect(report.archived).toBe(0);
+    expect(report.skipped.notDueYet).toBe(1);
+    expect((await filingOf(id)).fs).toBe("member");
+  });
+
   it("REFUSES a null end date, and counts it", async () => {
     const id = await person("nodate@example.org", { endsAt: null });
     const report = await svc.runAutoArchive(NOW);

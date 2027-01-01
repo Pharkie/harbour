@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { accreditationSubmissions, authCredentials, contributions, eventTickets, events, giftAidDeclarations, journalArticles, journalIssues, memberCommunications, members, passwordResetTokens } from "../db/schema/index.js";
@@ -13,12 +13,14 @@ import { giftAidPennies } from "../lib/gift-aid.js";
 import { UUID_RE } from "../lib/ids.js";
 import { nameOf } from "../lib/member-name.js";
 import { ORG_RECEIPT_LINE } from "../lib/org.js";
+import { WELCOME_UNCONFIRMED } from "../lib/welcome-reminders.js";
 import { ukcpFeeItem } from "../lib/reaccreditation.js";
 import { asRefundPolicy, type RefundPolicy } from "../lib/event-refund.js";
 import { stripeCanRefund } from "./events-cancel.js";
 import { bookingTerms, editableEmailDef, type SystemEmailKey } from "../lib/system-email-templates.js";
 import { loadEventForEmail } from "./event-reminders.js";
-import { canSignIn } from "./member-archive.js";
+import { canSignIn, purchaseRestoreVerdict } from "./member-archive.js";
+import { discardPasswordLink, issueRestoreToken } from "./password-reset.js";
 import { consume } from "./rate-limit.js";
 import { resolveSystemEmail, sendSystemEmail } from "./system-emails.js";
 import { type SendResult, surelyNotSent } from "./email.js";
@@ -56,6 +58,7 @@ import { SUPPRESSED_DETAIL } from "./ses.js";
 const bookingKind = (ticketContributionId: string) => `booking-confirmed:${ticketContributionId}`;
 const receiptKind = (contributionId: string) => `receipt:${contributionId}`;
 const refundKind = (ref: string) => `payment-refunded:${ref}`;
+const restoreKind = (contributionId: string) => `restore-link:${contributionId}`;
 
 type Outcome = "sent" | "already_sent" | "not_sent";
 
@@ -71,6 +74,7 @@ export type PaymentEmailRetry =
   | { fn: "booking"; ticketContributionId: string; donationContributionId: string | null }
   | { fn: "donation"; contributionId: string }
   | { fn: "purchase"; contributionId: string }
+  | { fn: "restore-link"; contributionId: string }
   | { fn: "refund"; memberId: string; refundedPennies: number; contributionIds: string[]; ref: string; on?: string }
   | { fn: "welcome"; memberId: string }
   | { fn: "renewal-receipt"; subscriptionId: string; invoiceId: string | null; periodEnd: string | null; amountPaidPennies: number | null }
@@ -155,6 +159,8 @@ async function resend(retry: PaymentEmailRetry): Promise<Outcome> {
       return sendDonationReceipt(retry.contributionId);
     case "purchase":
       return sendPurchaseReceipt(retry.contributionId);
+    case "restore-link":
+      return sendRestoreLink(retry.contributionId);
     case "welcome":
     case "renewal-receipt":
     case "confirm-renewal": {
@@ -183,7 +189,7 @@ async function resend(retry: PaymentEmailRetry): Promise<Outcome> {
  *
  * `retry` is what a failure is re-tried with (see `afterFailedSend`).
  */
-async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKey; kind: string; vars: Record<string, string>; ctaUrl?: string | null; retry?: PaymentEmailRetry }): Promise<Outcome> {
+async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKey; kind: string; vars: Record<string, string>; ctaUrl?: string | null; retry?: PaymentEmailRetry; kept?: (text: string) => string }): Promise<Outcome> {
   const unsent = (e: unknown): Extract<SendResult, { ok: false }> => ({ ok: false, reason: "error", cause: "throttled", detail: e instanceof Error ? e.message : String(e) });
   // Until the subject is known, a notice names the email as System emails does.
   let subject = editableEmailDef(args.key)!.name;
@@ -215,7 +221,7 @@ async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKe
   // 🛑 THE CLAIM IS RELEASED FIRST, THEN THE RETRY IS QUEUED, and that order is
   // the whole of it: the job re-enters here and would find its own claim if the
   // row were still standing.
-  await settleClaim(claim, result, text);
+  await settleClaim(claim, result, args.kept ? args.kept(text) : text);
   if (result.ok) return "sent";
   await afterFailedSend(args, subject, result);
   return "not_sent";
@@ -448,19 +454,81 @@ export async function sendDonationReceipt(contributionId: string): Promise<Outco
   });
 }
 
+const SET_WITH_OUR_LINK = "Set a password with the link we emailed you, then sign in.";
+
+/**
+ * A journal buyer whose record is archived cannot sign in. Where the monthly
+ * job filed it, the address on the record is emailed a link that brings it back
+ * when used; otherwise the office is told. Once per purchase, and only for a
+ * paid one. Nothing here shows on the page the buyer sees.
+ */
+export async function sendRestoreLink(contributionId: string): Promise<Outcome> {
+  const [c] = await db
+    .select({ id: contributions.id, memberId: contributions.memberId, status: contributions.status, type: contributions.type, metadata: contributions.metadata })
+    .from(contributions)
+    .where(eq(contributions.id, contributionId))
+    .limit(1);
+  if (!c?.memberId || (c.type !== "article_purchase" && c.type !== "issue_purchase")) return "not_sent";
+  if (c.status !== "succeeded") return noLongerTrue(c.memberId, restoreKind(c.id));
+  const verdict = await purchaseRestoreVerdict(c.memberId);
+  if (verdict === "office") await tellStaffArchivedBuyer(c.memberId, c.id, await describeContribution(c));
+  const to = verdict === "restore" ? await recipient(c.memberId) : null;
+  if (!to) return noLongerTrue(c.memberId, restoreKind(c.id));
+  const path = await issueRestoreToken(c.memberId, to.email);
+  const url = `${baseUrl()}${path}`;
+  const outcome = await sendOnce({
+    memberId: c.memberId,
+    to: to.email,
+    key: "purchase-access",
+    kind: restoreKind(c.id),
+    vars: {},
+    ctaUrl: url,
+    // Staff read the copy kept on the record, and the link opens the account.
+    kept: (text) => text.replaceAll(url, ""),
+    retry: { fn: "restore-link", contributionId: c.id },
+  });
+  if (outcome === "already_sent") await discardPasswordLink(path);
+  return outcome;
+}
+
+/** Once per purchase: the success page and Stripe's redelivery both ask. */
+async function tellStaffArchivedBuyer(memberId: string, contributionId: string, item: string): Promise<void> {
+  try {
+    if (!(await consume(`archived-buyer:${contributionId}`, 1, 30 * 24 * 60 * 60))) return;
+    const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, memberId)).limit(1);
+    const { noticeText, sendStaffNotice } = await import("./staff-change-notice.js");
+    await sendStaffNotice({
+      headline: "An archived record bought from the journal",
+      what: `${noticeText(m ? nameOf(m) : "")} paid for “${noticeText(item)}”. Their record is archived and has not been restored, so they can’t sign in to read it. Reinstate the record if they should.`,
+      at: new Date(),
+    });
+  } catch (e) {
+    console.error(`[payment-emails] staff not told of an archived buyer (${e instanceof Error ? e.message : String(e)})`);
+  }
+}
+
 /**
  * A journal receipt's "To read" row, and the button's address for a buyer
  * who can sign in. Never a password link: a buyer with no password is pointed
  * at the one already emailed to them (`sendPurchaseAccessLink`, a welcome).
- * An archived record gets no row, and neither does a failed lookup: an
- * optional row must not cost the buyer their receipt.
+ * An archived record gets a row only once its restoring link has gone
+ * (`sendRestoreLink`), and a failed lookup none: an optional row must not cost
+ * the buyer their receipt.
  */
-async function howToRead(c: { memberId: string; type: string; metadata: Record<string, unknown> | null }): Promise<{ line: string; url: string | null }> {
+async function howToRead(c: { id: string; memberId: string; type: string; metadata: Record<string, unknown> | null }): Promise<{ line: string; url: string | null }> {
   const nothing = { line: "", url: null };
   if (c.type === "registration_fee") return nothing;
   try {
     const [m] = await db.select({ filingState: members.filingState }).from(members).where(eq(members.id, c.memberId)).limit(1);
-    if (!m || !canSignIn(m)) return nothing;
+    if (!m) return nothing;
+    if (!canSignIn(m)) {
+      const [sent] = await db
+        .select({ id: memberCommunications.id })
+        .from(memberCommunications)
+        .where(and(eq(memberCommunications.memberId, c.memberId), eq(memberCommunications.externalRef, restoreKind(c.id)), ne(memberCommunications.body, WELCOME_UNCONFIRMED)))
+        .limit(1);
+      return sent ? { line: SET_WITH_OUR_LINK, url: null } : nothing;
+    }
     if (await canSignInToAccount(c.memberId)) {
       const isArticle = c.type === "article_purchase";
       const table = isArticle ? journalArticles : journalIssues;
@@ -473,7 +541,7 @@ async function howToRead(c: { memberId: string; type: string; metadata: Record<s
       .from(passwordResetTokens)
       .where(and(eq(passwordResetTokens.memberId, c.memberId), inArray(passwordResetTokens.purpose, ["welcome", "set-password"]), isNull(passwordResetTokens.usedAt), gt(passwordResetTokens.expiresAt, sql`now()`)))
       .limit(1);
-    return link ? { line: "Set a password with the link we emailed you, then sign in.", url: null } : nothing;
+    return link ? { line: SET_WITH_OUR_LINK, url: null } : nothing;
   } catch (e) {
     console.error(`[payment-emails] receipt sent without "To read" (${e instanceof Error ? e.message : String(e)})`);
     return nothing;
@@ -494,7 +562,7 @@ export async function sendPurchaseReceipt(contributionId: string): Promise<Outco
   if (c.status !== "succeeded") return noLongerTrue(c.memberId, receiptKind(c.id));
   const to = await recipient(c.memberId);
   if (!to) return "not_sent";
-  const read = await howToRead({ memberId: c.memberId, type: c.type, metadata: c.metadata });
+  const read = await howToRead({ id: c.id, memberId: c.memberId, type: c.type, metadata: c.metadata });
   return sendOnce({
     memberId: c.memberId,
     to: to.email,
@@ -534,7 +602,12 @@ export async function sendSettlementEmails(contributionIds: string[]): Promise<v
       await sendDonationReceipt(gift.id);
       return;
     }
-    for (const r of settled) await sendPurchaseReceipt(r.id);
+    for (const r of settled) {
+      // First, so the receipt can point at the link.
+      // A fault here must not cost the buyer the receipt.
+      await sendRestoreLink(r.id).catch((e) => console.error(`[payment-emails] no restoring link (${e instanceof Error ? e.message : String(e)})`));
+      await sendPurchaseReceipt(r.id);
+    }
   } catch {
     // Best-effort, like every send in services/stripe.ts: the money is
     // recorded, and a mail fault must never fail the webhook over it.

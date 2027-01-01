@@ -11,7 +11,7 @@ import { TOKEN_TTL_BY_PURPOSE, type TokenPurpose } from "../lib/reset-links.js";
 import { recordAudit } from "./audit.js";
 import { hashPassword } from "./auth.js";
 import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
-import { canSignIn } from "./member-archive.js";
+import { canSignIn, purchaseRestoreVerdict, reinstateMemberForPurchase } from "./member-archive.js";
 import { hasCurrentMembership } from "./membership-check.js";
 import { clearAccountLimits, clearLimit, consume, isLimited } from "./rate-limit.js";
 import { serviceBlockFor } from "./email-suppression.js";
@@ -59,7 +59,7 @@ const DAY_SECONDS = 24 * 60 * 60;
  * seven days and nobody sent it as a password link; opened at
  * `/reset-password/<token>` it must set nothing.
  */
-export const PASSWORD_PURPOSES = ["reset", "set-password", "welcome"] as const satisfies readonly TokenPurpose[];
+export const PASSWORD_PURPOSES = ["reset", "set-password", "welcome", "restore"] as const satisfies readonly TokenPurpose[];
 
 /** What a newer password link replaces: every link the person holds, `verify`
  *  included because it signs its opener in, but the one that only confirms an
@@ -240,6 +240,17 @@ async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome"
     await tx.insert(passwordResetTokens).values({ id: tokenId(token), memberId, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE[purpose]), purpose });
     return token;
   });
+}
+
+/**
+ * The link a journal buyer whose record is archived is emailed: setting a
+ * password with it brings the record back (`resetPassword`). It is for the
+ * address it was sent to only.
+ */
+export async function issueRestoreToken(memberId: string, sentTo: string): Promise<string> {
+  const token = randomBytes(32).toString("base64url");
+  await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId, sentTo, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE.restore), purpose: "restore" });
+  return `/reset-password/${token}`;
 }
 
 /** End the one link at `path` (`/reset-password/<token>`, `/welcome/<token>`): its email did not leave. */
@@ -430,7 +441,7 @@ export async function lookupResetToken(token: string, purposes: readonly TokenPu
     .where(and(eq(passwordResetTokens.id, tokenId(token)), isNull(members.deletedAt)))
     .limit(1);
   if (!row || !isPurpose(row.purpose, purposes)) return { state: "unknown" };
-  if ((row.purpose === "verify" || row.purpose === "confirm-address") && !(await linkStillForAddress(row))) return { state: "unknown" };
+  if ((row.purpose === "verify" || row.purpose === "confirm-address" || row.purpose === "restore") && !(await linkStillForAddress(row))) return { state: "unknown" };
   const member = { id: row.memberId, name: nameOf(row), email: row.email };
   const base = { member, expiresAt: row.expiresAt, purpose: row.purpose };
   if (row.usedAt) return { state: "used", ...base };
@@ -439,7 +450,7 @@ export async function lookupResetToken(token: string, purposes: readonly TokenPu
 }
 
 /**
- * Is a `verify` or `confirm-address` link still for the address on the record?
+ * Is a `verify`, `confirm-address` or `restore` link still for the address on the record?
  * The link proves the inbox it went to and no other, however the address was
  * changed since. One with no address was made by the previous app version: good
  * only while no address change has been recorded since it was made.
@@ -537,6 +548,18 @@ export async function resetPassword(token: string, newPassword: string): Promise
   if (await isBreachedPassword(newPassword)) return { result: "breached" };
 
   const purpose = row.purpose;
+
+  // Asked again at use: since the email went, the record may have been erased,
+  // merged, asked to be erased, given another address or archived by hand.
+  if (purpose === "restore") {
+    const [m] = await db.select({ email: members.email }).from(members).where(and(eq(members.id, row.memberId), isNull(members.deletedAt))).limit(1);
+    if (!m || !(await linkStillForAddress({ ...row, email: m.email }))) return { result: "invalid" };
+    const verdict = await purchaseRestoreVerdict(row.memberId);
+    if (verdict === "office") return { result: "invalid" };
+    // Before the token is spent: a failure after it would leave a password on a
+    // record that sign-in refuses, and no link.
+    if (verdict === "restore") await reinstateMemberForPurchase(row.memberId);
+  }
 
   // One transaction: claim the token (conditional on it being unused, so of two
   // requests racing with one link only one goes on), write the credential, end
