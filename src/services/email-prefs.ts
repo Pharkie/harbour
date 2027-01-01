@@ -12,9 +12,7 @@ import { SOURCE_JOIN, SOURCE_UNPROVEN_JOIN, allSubscribed, EMAIL_CATEGORIES, fol
 const MEMBER_EMAIL_CATEGORY_KEYS: EmailCategory[] = MEMBER_EMAIL_CATEGORIES.map((c) => c.key);
 import { recordAuditIn } from "./audit.js";
 import { assertCan, assertSection, type Actor } from "./authz.js";
-import { recordUnsubscribe } from "./campaigns-tracking.js";
 import { marketingOnSql, newsletterSql } from "./people-facets.js";
-import { YEARLY_KEY, YEAR_SECONDS, isLimited, refreshBlock } from "./rate-limit.js";
 
 // Per-member, per-category marketing preferences. Storage is opt-OUT rows in
 // member_email_prefs (absence = subscribed); see lib/email-prefs.ts for the
@@ -37,11 +35,11 @@ async function loadPrefs(memberId: string): Promise<CategoryPrefs> {
 /** Apply a single category on/off for a member (opt-out row = off). Idempotent. */
 async function applyPref(memberId: string, category: EmailCategory, subscribed: boolean): Promise<void> {
   // A category that follows another records an explicit choice either way: an
-  // opt-out row, or an opt-in row (`optInKey`). 🛑 `created_at` is the refusal
-  // date the export shows. Applying what a row already says keeps it, so only the
-  // OPPOSITE row is deleted and the insert does nothing; a person saying it again
-  // themselves re-dates it (`dateNo`). One transaction, so two saves at once
-  // cannot collide on the primary key.
+  // opt-out row, or an opt-in row (`optInKey`). 🛑 A row that already says it
+  // keeps its date (`created_at` is the refusal date the export shows), so only
+  // the OPPOSITE row is deleted and the insert does nothing on a repeat; only an
+  // unsubscribe link re-dates it, on every opening (`optOutCategory`). One
+  // transaction, so two saves at once cannot collide on the primary key.
   if (EMAIL_CATEGORIES.find((c) => c.key === category)?.follows) {
     const [keep, drop] = subscribed ? [optInKey(category), category] : [category, optInKey(category)];
     await db.transaction(async (tx) => {
@@ -55,12 +53,6 @@ async function applyPref(memberId: string, category: EmailCategory, subscribed: 
   } else {
     await db.insert(memberEmailPrefs).values({ memberId, category }).onConflictDoNothing();
   }
-}
-
-/** The person has said this no again themselves, today: it beats a box ticked
- *  on the join form before now and not yet proved. Never for a staff change. */
-async function dateNo(memberId: string, category: EmailCategory): Promise<void> {
-  await db.update(memberEmailPrefs).set({ createdAt: new Date() }).where(and(eq(memberEmailPrefs.memberId, memberId), eq(memberEmailPrefs.category, category)));
 }
 
 /** The follower categories this member holds no choice for: they follow, and the
@@ -291,7 +283,6 @@ async function applyFormCategories(memberId: string, categories: Partial<Categor
       if (!changed) continue;
     }
     await applyPref(memberId, key, on);
-    if (key === "newsletter" && !on) await dateNo(memberId, key);
   }
 }
 
@@ -415,31 +406,11 @@ export async function optOutCategory(memberId: string, category: EmailCategory, 
   const [m] = await db.select({ first: members.firstName }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!m) return { ok: false };
   await applyPref(memberId, category, false);
-  // An unsubscribe link used is a no given today, whatever date a row held.
-  if (opts.pressed) await dateNo(memberId, category);
+  // The link pressed again is a no given today: it beats a box ticked on the
+  // join form since the first press.
+  if (opts.pressed) await db.update(memberEmailPrefs).set({ createdAt: new Date() }).where(and(eq(memberEmailPrefs.memberId, memberId), eq(memberEmailPrefs.category, category)));
   if (opts.mirror !== false) await mirrorConsent(memberId);
   return { ok: true, name: m.first };
-}
-
-/**
- * An unsubscribe link opened, by the person or by a mail scanner (the token is
- * the caller's to verify). Its first opening unsubscribes. Opening the same one
- * again changes nothing, so it cannot move the date of the no or undo a yes
- * given since; `off` says whether they are still unsubscribed. `sent` is the
- * link's stamp (`marketingFooterLinks`): a later email's link is a new answer.
- */
-export async function openUnsubscribeLink(memberId: string, category: EmailCategory | null, sent: string): Promise<{ ok: boolean; name?: string; off: boolean }> {
-  if (!UUID_RE.test(memberId)) return { ok: false, off: false };
-  const key = `${YEARLY_KEY}unsubscribe:${memberId}:${category ?? "all"}:${sent.slice(0, 16)}`;
-  if (await isLimited(key, 1, YEAR_SECONDS)) {
-    const now = await getMarketingByMember(memberId);
-    if (!now) return { ok: false, off: false };
-    return { ok: true, name: now.firstName, off: category ? !now.categories[category] : !now.optIn };
-  }
-  const done = category ? await optOutCategory(memberId, category, { pressed: true }) : await recordUnsubscribe(memberId);
-  // Marked only once it has taken, so a failed first opening is tried again.
-  if (done.ok) await refreshBlock(key, YEAR_SECONDS);
-  return { ...done, off: done.ok };
 }
 
 // ── Send-path filter ─────────────────────────────────────────────────────────

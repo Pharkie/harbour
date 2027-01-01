@@ -183,8 +183,6 @@ describe.skipIf(!hasDb)("signing in after a signed-out join (integration)", () =
   // A contact who unsubscribed long ago ticks, then says no again before paying.
   it.each([
     ["saving the preferences page with its empty box", async (id: string) => (await import("../../src/services/email-prefs.js")).setOwnMarketing({ id, role: "member" }, false, {})],
-    ["saving the preferences page with Newsletter already off", async (id: string) => (await import("../../src/services/email-prefs.js")).setOwnMarketing({ id, role: "member" }, true, {})],
-    ["saving the no-sign-in page with Newsletter already off", async (id: string) => (await import("../../src/services/email-prefs.js")).setMarketingByMember(id, true, {})],
     ["a second Newsletter unsubscribe link", async (id: string) => (await import("../../src/services/email-prefs.js")).optOutCategory(id, "newsletter", { pressed: true })],
   ])("a no given after the tick stands: %s", async (how, no) => {
     const old = new Date("2026-01-01T00:00:00Z");
