@@ -386,6 +386,20 @@ describe("bulkSend — the office's Pause and Cancel", () => {
 
 // ── The concurrency bound ────────────────────────────────────────────────────
 
+describe("bulkSend — stopping when SES stops answering", () => {
+  it("claims nothing more from a worker that was waiting its turn when the run stopped", async () => {
+    // A slow rate: the other workers are queued at the limiter while the third
+    // unanswered send comes back.
+    const items = Array.from({ length: 20 }, (_, i) => `r${i}`);
+    const send = vi.fn(async () => fail("transient", "socket hang up"));
+    const report = await bulkSend(items, { send, stopAfterUnanswered: 3, ratePerSec: 1, clock: virtualClock() });
+
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(report).toMatchObject({ stoppedBy: "unanswered", failed: 3 });
+    expect(report.unreached).toEqual(items.slice(3));
+  });
+});
+
 describe("bulkSend — a few in flight, never more", () => {
   it(`never runs more than ${BULK_CONCURRENCY} sends at once`, async () => {
     let inFlight = 0;
