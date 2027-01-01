@@ -757,6 +757,32 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
       expect(sent).toHaveLength(0);
     });
 
+    it("the fresh link passes over a repeat purchase the office is to refund", async () => {
+      await archived();
+      const first = await paidGuest(EMAIL);
+      await settle(first);
+      await expire();
+      const repeat = await paidGuest(EMAIL);
+      await settle(repeat);
+      await forgot();
+      expect(tokenIn(accessEmails()[0]!).startsWith(first.contributionId.replaceAll("-", ""))).toBe(true);
+    });
+
+    it("a fresh link is logged on the member's record, without the link", async () => {
+      const owner = await archived();
+      await settle(await paidGuest(EMAIL));
+      await expire();
+      const logged = async () => (await db.select().from(schema.memberCommunications).where(eq(schema.memberCommunications.memberId, owner))).filter((c) => c.kind?.startsWith("restore-link:"));
+      expect(await logged()).toHaveLength(1);
+      await forgot();
+      await forgot();
+      const rows = await logged();
+      expect(rows).toHaveLength(3);
+      expect(rows.map((r) => r.subject)).toEqual([rows[0]!.subject, rows[0]!.subject, rows[0]!.subject]);
+      expect(rows.map((r) => r.body).join()).not.toMatch(/reset-password\/./);
+      expect(rows.map((r) => r.body)).not.toContain("Not confirmed as sent.");
+    });
+
     it("forgotten-password requests are limited to three links a day", async () => {
       await archived();
       await settle(await paidGuest(EMAIL));

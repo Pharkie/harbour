@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 import { and, desc, eq, gt, inArray, isNull, ne, not, notInArray, sql } from "drizzle-orm";
 
@@ -12,13 +12,14 @@ import { UUID_RE } from "../lib/ids.js";
 import { recordAudit } from "./audit.js";
 import { hashPassword } from "./auth.js";
 import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
+import { claimEmail, settleClaim } from "./email-claim.js";
 import { canSignIn, purchaseRestoreVerdict, reinstateMemberForPurchase } from "./member-archive.js";
 import { hasCurrentMembership } from "./membership-check.js";
 import { clearAccountLimits, clearLimit, consume, isLimited } from "./rate-limit.js";
 import { serviceBlockFor } from "./email-suppression.js";
 import { SUPPRESSED_DETAIL } from "./ses.js";
 import { surelyNotSent } from "./email.js";
-import { sendSystemEmail } from "./system-emails.js";
+import { resolveSystemEmail, sendSystemEmail } from "./system-emails.js";
 import { mustSetUpTwoFactor } from "./two-factor.js";
 
 // Forgot-password reset. Mirrors the session model: a random token goes in the
@@ -128,7 +129,9 @@ export async function requestPasswordReset(email: string, opts: { baseUrl: strin
  * A paid, unrefunded journal purchase that may still restore this record
  * (`purchaseRestoreVerdict`, the rule the first link was sent under) sends a
  * fresh restoring link for the newest one: the first lasts seven days, and an
- * expired one sends its holder here. Any other archived record gets nothing;
+ * expired one sends its holder here. A repeat of something already held
+ * (`secondPaymentOf`) is to be given back, so no link is tied to it. The send
+ * goes on the record, as the first does. Any other archived record gets nothing;
  * the office was told at the purchase. Earlier links stay live, so a stranger
  * asking cannot end the one the buyer holds.
  */
@@ -136,13 +139,13 @@ async function sendFreshRestoreLink(memberId: string, email: string, opts: { bas
   const [bought] = await db
     .select({ id: contributions.id })
     .from(contributions)
-    .where(and(eq(contributions.memberId, memberId), eq(contributions.status, "succeeded"), inArray(contributions.type, ["article_purchase", "issue_purchase"])))
+    .where(and(eq(contributions.memberId, memberId), eq(contributions.status, "succeeded"), inArray(contributions.type, ["article_purchase", "issue_purchase"]), sql`${contributions.metadata}->>'secondPaymentOf' is null`))
     .orderBy(desc(contributions.createdAt), desc(contributions.id))
     .limit(1);
   if (!bought || (await purchaseRestoreVerdict(memberId, bought.id)) !== "restore") return;
   if (!(await consume(`reset-to:${memberId}`, LINKS_PER_DAY, DAY_SECONDS))) return;
   const token = await addPublicLinkToken(memberId, "restore", { restores: { sentTo: email, contributionId: bought.id } });
-  if (token) await sendPurchaseAccessEmail(email, `/reset-password/${token}`, opts);
+  if (token) await sendPurchaseAccessEmail(email, `/reset-password/${token}`, opts, { memberId, ref: `restore-link:${bought.id}:${randomUUID()}` });
 }
 
 /**
@@ -314,12 +317,17 @@ export async function sendPurchaseAccessLink(memberId: string, email: string, op
   if (token) await sendPurchaseAccessEmail(email, `/reset-password/${token}`, opts);
 }
 
-/** Send the purchase-access email carrying `path`; a link that did not leave is dropped. */
-async function sendPurchaseAccessEmail(email: string, path: string, opts: { baseUrl: string }): Promise<void> {
+/** Send the purchase-access email carrying `path`; a link that did not leave is
+ *  dropped. With `log`, the send goes on that member's record, without the
+ *  link, which opens the account (services/email-claim.ts). */
+async function sendPurchaseAccessEmail(email: string, path: string, opts: { baseUrl: string }, log?: { memberId: string; ref: string }): Promise<void> {
+  const url = `${opts.baseUrl}${path}`;
   let left = false;
   try {
-    const { result } = await sendSystemEmail("purchase-access", email, { ctaUrl: `${opts.baseUrl}${path}` });
+    const claim = log && (await claimEmail({ memberId: log.memberId, kind: log.ref, subject: (await resolveSystemEmail("purchase-access", { ctaUrl: url })).subject, externalRef: log.ref }));
+    const { result, text } = await sendSystemEmail("purchase-access", email, { ctaUrl: url });
     left = !surelyNotSent(result) && !(result.ok && result.withheld === true);
+    if (claim) await settleClaim(claim, result, text.replaceAll(url, ""));
   } finally {
     if (!left) await discardPasswordLink(path);
   }
