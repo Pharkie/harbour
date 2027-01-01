@@ -155,8 +155,11 @@ export function marketingFooterLinks(memberId: string, category: string): { unsu
   const base = baseUrl();
   const preferencesUrl = `${base}${emailPreferencesPath(memberId)}`;
   if (!isMemberSelectable(category)) return { preferencesUrl };
+  // Stamped so that this email's link is told from an earlier one's
+  // (`openUnsubscribeLink`). Unsigned: only the link's holder could change it.
+  const sent = Math.floor(Date.now() / 1000).toString(36);
   return {
-    unsubscribe: { url: `${base}${unsubscribePath(memberId, category)}`, label: emailCategoryLabel(category) },
+    unsubscribe: { url: `${base}${unsubscribePath(memberId, category)}&s=${sent}`, label: emailCategoryLabel(category) },
     preferencesUrl,
   };
 }

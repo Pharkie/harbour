@@ -1,38 +1,36 @@
 ---
 import SiteLayout from "../layouts/SiteLayout.astro";
-import { unsubscribeToken, verifyUnsubscribe } from "../services/unsubscribe.js";
-import { recordUnsubscribe } from "../services/campaigns.js";
-import { optOutCategory } from "../services/email-prefs.js";
+import { emailPreferencesPath, unsubscribeToken, verifyUnsubscribe } from "../services/unsubscribe.js";
+import { openUnsubscribeLink } from "../services/email-prefs.js";
 import { emailCategoryLabel, isEmailCategory } from "../lib/email-prefs.js";
 import { TITLE_SUFFIX } from "../lib/site-blocks.js";
 
 // One-click unsubscribe. The link carries the member id + an HMAC token, and
 // optionally a category (`c`): with one, we opt them out of just that category;
-// without, we flip the marketing master switch off. Idempotent. When a category
-// link succeeds we also offer an "all marketing" link (its own master token).
+// without, we flip the marketing master switch off. Only its first opening acts
+// (`openUnsubscribeLink`). When a category link succeeds we also offer an "all
+// marketing" link (its own master token).
 export const prerender = false;
 
 const m = Astro.url.searchParams.get("m") ?? "";
 const t = Astro.url.searchParams.get("t") ?? "";
 const c = Astro.url.searchParams.get("c") ?? "";
+const s = Astro.url.searchParams.get("s") ?? "";
 
 let ok = false;
 let name: string | undefined;
 let category: string | null = null; // the category we unsubscribed from, if any
 let allUrl: string | undefined; // "unsubscribe from all marketing" (from a category page)
 
-if (m && t) {
-  if (c && isEmailCategory(c) && verifyUnsubscribe(m, t, c)) {
-    const r = await optOutCategory(m, c, { pressed: true });
-    ok = r.ok;
-    name = r.name;
-    category = ok ? c : null;
-    if (ok) allUrl = `/unsubscribe?m=${m}&t=${unsubscribeToken(m)}`;
-  } else if (!c && verifyUnsubscribe(m, t)) {
-    const r = await recordUnsubscribe(m);
-    ok = r.ok;
-    name = r.name;
-  }
+const named = c && isEmailCategory(c) ? c : null;
+if (m && t && (named ? verifyUnsubscribe(m, t, named) : !c && verifyUnsubscribe(m, t))) {
+  const r = await openUnsubscribeLink(m, named, s);
+  // Said yes again since this link was first used: show what they get now.
+  if (r.ok && !r.off) return Astro.redirect(emailPreferencesPath(m), 303);
+  ok = r.ok;
+  name = r.name;
+  category = ok ? named : null;
+  if (category) allUrl = `/unsubscribe?m=${m}&t=${unsubscribeToken(m)}&s=${encodeURIComponent(s)}`;
 }
 ---
 

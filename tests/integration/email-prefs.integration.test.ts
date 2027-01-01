@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
@@ -225,6 +225,44 @@ describe.skipIf(!hasDb)("email preferences (integration)", () => {
       await prefs.setMemberEmailPref(admin, a.id, "noticeboard", false);
       await prefs.setMarketingByMember(a.id, true, { ...all, noticeboard: false }, { noticeboard: true });
       expect((await rowsOf(a.id))[0]!.at.toISOString()).toBe("2026-01-02T03:04:05.000Z");
+    });
+  });
+
+  describe("the date of a no", () => {
+    const aMember = async (email: string) => {
+      await db.insert(schema.members).values({ id: admin.id, email: "admin@example.com", firstName: "Ad", lastName: "Min" });
+      return (await db.insert(schema.members).values({ email, firstName: "Test", lastName: "Person", marketingOptIn: true }).returning())[0]!;
+    };
+    const old = new Date("2026-01-01T00:00:00Z");
+    const newsletterNo = async (id: string) => (await db.select().from(schema.memberEmailPrefs).where(and(eq(schema.memberEmailPrefs.memberId, id), eq(schema.memberEmailPrefs.category, "newsletter"))))[0]?.createdAt;
+    const masterNo = async (id: string) => (await db.select().from(schema.members).where(eq(schema.members.id, id)))[0]!.unsubscribedAt;
+
+    it("does not move when staff change another switch", async () => {
+      const m = await aMember("dated@example.com");
+      await db.insert(schema.memberEmailPrefs).values({ memberId: m.id, category: "newsletter", createdAt: old });
+      await prefs.setMemberEmailPref(admin, m.id, "events", false);
+      await prefs.setMemberEmailPref(admin, m.id, "events", true);
+      expect(await newsletterNo(m.id)).toEqual(old);
+    });
+
+    it.each(["newsletter", null])("an unsubscribe link (%s) dates its first load only, and never undoes a later yes", async (category) => {
+      const m = await aMember("link@example.com");
+      const noAt = category ? newsletterNo : masterNo;
+      const age = () => (category ? db.update(schema.memberEmailPrefs).set({ createdAt: old }).where(eq(schema.memberEmailPrefs.memberId, m.id)) : db.update(schema.members).set({ unsubscribedAt: old }).where(eq(schema.members.id, m.id)));
+      const open = (sent: string) => prefs.openUnsubscribeLink(m.id, category as "newsletter" | null, sent);
+
+      expect(await open("one")).toMatchObject({ ok: true, off: true });
+      await age();
+      expect(await open("one")).toMatchObject({ ok: true, off: true });
+      expect(await noAt(m.id)).toEqual(old);
+
+      await prefs.setOwnMarketing({ id: m.id, role: "member" }, true, { newsletter: true });
+      expect(await open("one")).toMatchObject({ ok: true, off: false });
+      expect(await noAt(m.id) ?? null).toBeNull();
+
+      // A later email's link is a new answer.
+      expect(await open("two")).toMatchObject({ ok: true, off: true });
+      expect(await noAt(m.id)).toBeTruthy();
     });
   });
 });
