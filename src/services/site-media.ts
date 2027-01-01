@@ -1303,7 +1303,7 @@ export async function getFileForServing(id: string): Promise<{ bytes: Uint8Array
 /** Everything the serving route needs to DECIDE, without moving any bytes. */
 export async function getFileMetaForServing(
   id: string,
-): Promise<{ storageKey: string; contentType: string; filename: string; membersOnly: boolean; folderId: string | null } | null> {
+): Promise<{ storageKey: string; contentType: string; sizeBytes: number; filename: string; membersOnly: boolean; folderId: string | null } | null> {
   if (!isUuid(id)) return null;
   const [row] = await db.select().from(siteFiles).where(eq(siteFiles.id, id)).limit(1);
   if (!row) return null;
@@ -1312,6 +1312,7 @@ export async function getFileMetaForServing(
   return {
     storageKey: row.storageKey,
     contentType: row.contentType,
+    sizeBytes: row.sizeBytes,
     filename: row.filename,
     membersOnly: row.folderId ? covered.has(row.folderId) : false,
     folderId: row.folderId,
