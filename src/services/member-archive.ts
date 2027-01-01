@@ -217,9 +217,10 @@ export async function reinstateMember(actor: Actor, memberId: string): Promise<A
  * Reinstate because the person REJOINED and paid — no staff actor, because
  * nobody in the office did this.
  *
- * 🛑 Called from exactly one place: the `activate_membership` settlement, and
- * only for a Checkout Session the join flow marked as a rejoin
- * (services/stripe.ts). It is NOT a general "un-archive on payment" — the
+ * 🛑 Called from the `activate_membership` settlement, only for a Checkout
+ * Session the join flow marked as a rejoin (services/stripe.ts), and by the
+ * one-off membership import, for a record archived as lapsed whose membership
+ * was renewed where it is coming from. It is NOT a general "un-archive on payment" — the
  * webhook guard that refuses a late payment on a stale mandate is untouched and
  * must stay that way. See the boundary note at `refuseIfArchived`.
  *
