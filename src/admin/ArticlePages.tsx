@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import type { AdminArticleFull } from "./data";
 import { inputCls, lbl } from "./field-styles";
@@ -20,6 +20,11 @@ export function ArticlePages({ articleId, firstPage, lastPage, onSaved }: { arti
   const [draft, setDraft] = useState<{ first: string; last: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const firstRef = useRef<HTMLInputElement>(null);
+  const editing = draft !== null;
+  useEffect(() => {
+    if (editing) firstRef.current?.focus();
+  }, [editing]);
 
   const save = async () => {
     if (!draft) return;
@@ -53,7 +58,7 @@ export function ArticlePages({ articleId, firstPage, lastPage, onSaved }: { arti
             void save();
           }}
         >
-          <input autoFocus aria-label="First page" inputMode="numeric" className={`${inputCls} w-20`} value={draft.first} onChange={(e) => setDraft({ ...draft, first: e.target.value })} />
+          <input ref={firstRef} aria-label="First page" inputMode="numeric" className={`${inputCls} w-20`} value={draft.first} onChange={(e) => setDraft({ ...draft, first: e.target.value })} />
           <span className="text-ui-sm text-foreground-muted">to</span>
           <input aria-label="Last page" inputMode="numeric" className={`${inputCls} w-20`} value={draft.last} onChange={(e) => setDraft({ ...draft, last: e.target.value })} />
           <div className="flex gap-2">
