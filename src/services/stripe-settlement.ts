@@ -194,12 +194,13 @@ const CLEAR_PAYMENT_ACTION = { paymentActionRequiredAt: null, paymentActionInvoi
 /** `refused`: not settled, because the payment did not match what was owed. */
 type Applied = { applied: Settlement["kind"]; changed: number; refused?: "amount_mismatch" };
 
-/** The signed-out join form's box, now that the payment proves it. It never
- *  overturns a recorded answer (`setJoinMarketing`). */
-async function recordJoinMarketing(applied: Applied, memberId: string | null | undefined, optIn: boolean | undefined): Promise<Applied> {
-  if (optIn === undefined || applied.refused || !memberId || !UUID_RE.test(memberId)) return applied;
+/** The signed-out join form's box, as the Checkout that carried it proves it:
+ *  only on a payment that activated or renewed a membership. It never overturns
+ *  a recorded answer (`setJoinMarketing`). */
+async function recordJoinMarketing(applied: Applied, memberId: string | null | undefined, optIn: boolean | undefined, tickedAt?: Date): Promise<Applied> {
+  if (optIn === undefined || !applied.changed || !memberId || !UUID_RE.test(memberId)) return applied;
   const { setJoinMarketing } = await import("./email-prefs.js");
-  await setJoinMarketing(memberId, optIn, new Date());
+  await setJoinMarketing(memberId, optIn, new Date(), tickedAt);
   return applied;
 }
 
@@ -214,13 +215,13 @@ export async function applySettlement(s: Settlement): Promise<Applied> {
       return applied;
     }
     case "activate_membership":
-      return recordJoinMarketing(await applyActivateMembership(s), s.memberId, s.joinMarketing);
+      return recordJoinMarketing(await applyActivateMembership(s), s.memberId, s.joinMarketing, s.joinTickedAt);
     case "start_autorenewal":
       return applyStartAutorenewal(s);
     case "renew_membership": {
       const applied = await applyRenewMembership(s);
       if (s.invoiceId) await reconcileInvoiceRefund(s.invoiceId, applied.changed);
-      return recordJoinMarketing(applied, s.subscriptionMemberId, s.joinMarketing);
+      return recordJoinMarketing(applied, s.subscriptionMemberId, s.joinMarketing, s.joinTickedAt);
     }
     case "cancel_membership":
       return applyCancelMembership(s);

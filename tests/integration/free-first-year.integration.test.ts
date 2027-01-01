@@ -464,6 +464,21 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
     await expect(freeYear.approveFreeYear(OFFICE, res.memberId)).rejects.toThrow(/already been approved/i);
   });
 
+  // Anybody can type an address: a link asked for signed in carries no box, and
+  // its owner is not known to be the person who ticked.
+  it("a join tick does not follow an application made again, signed in", async () => {
+    const input = { ...joinInput("retick@example.org", "student"), marketingOptIn: true };
+    const first = await membership.startJoin(null, input, OPTS);
+    if (!first.ok) throw new Error("the application was refused");
+    const again = await membership.startJoin({ id: first.memberId, role: "member" }, input, OPTS);
+    if (!again.ok) throw new Error("the second application was refused");
+
+    expect(await freeYear.verifyEmailToken(tokenOf(again.verifyPath!))).toMatchObject({ ok: true });
+
+    const [m] = await db.select().from(schema.members).where(eq(schema.members.id, first.memberId));
+    expect([m!.marketingOptIn, m!.marketingOptInSource]).toEqual([false, null]);
+  });
+
   it("declines with a reason, keeps the record findable, and refuses a decline with nothing said", async () => {
     const res = await apply("declined@example.org");
     await freeYear.verifyEmailToken(tokenOf(res.verifyPath!), new Date("2026-10-04T08:00:00Z"));
