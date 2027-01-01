@@ -12,5 +12,5 @@ export const PUT: APIRoute = jsonRoute(async ({ params, request, locals }) => {
   // Both keys, even to clear them: a body that says nothing changes nothing.
   if (body?.firstPage === undefined || body.lastPage === undefined || !body.expected) return Response.json({ error: "Couldn’t save the page numbers." }, { status: 400 });
   const done = await setArticlePages(locals.actor, params.id ?? "", { firstPage: body.firstPage, lastPage: body.lastPage }, { expected: body.expected });
-  return Response.json({ ...done.after, doiStatus: done.doiStatus });
+  return Response.json({ ...done.after, doiStatus: done.doiStatus, published: done.published });
 });

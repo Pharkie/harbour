@@ -438,10 +438,13 @@ export async function changeArticleForKey(actor: Actor, body: Record<string, unk
     for (const w of plan.authors.after) ids.push("id" in w ? w.id : (await journal.createAuthor(actor, { name: w.name, affiliation: w.affiliation ?? undefined })).id);
     input.authorIds = ids;
   }
+  // Said only of an article the public journal can already hold.
+  let pagesNote: { note?: string } = {};
   if (plan.pages) {
     const { setArticlePages } = await import("./article-corrections.js");
-    await setArticlePages(actor, id, plan.pages.after, { expected: plan.pages.before });
-    if (onlyPages(body)) return { id, title: plan.row!.title, created: false, changed: ["pages"], deposited: false, note: PAGES_NOTE };
+    const done = await setArticlePages(actor, id, plan.pages.after, { expected: plan.pages.before });
+    if (done.published) pagesNote = { note: PAGES_NOTE };
+    if (onlyPages(body)) return { id, title: plan.row!.title, created: false, changed: ["pages"], deposited: false, ...pagesNote };
   }
   const saved = await journal.updateArticle(actor, id, input);
   if (!saved) throw new ServiceError("not_found", NO_ARTICLE);
@@ -457,5 +460,5 @@ export async function changeArticleForKey(actor: Actor, body: Record<string, unk
     subjectLabel: saved.title,
     detail: { articleId: id, fields: changed, doiDeposited: plan.deposits },
   });
-  return { id, title: saved.title, created: !plan.row, changed, deposited: plan.deposits, ...(plan.pages ? { note: PAGES_NOTE } : {}) };
+  return { id, title: saved.title, created: !plan.row, changed, deposited: plan.deposits, ...pagesNote };
 }

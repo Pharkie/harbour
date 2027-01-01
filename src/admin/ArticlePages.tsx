@@ -37,10 +37,10 @@ export function ArticlePages({ articleId, firstPage, lastPage, onSaved }: { arti
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ firstPage: draft.first, lastPage: draft.last, expected: draft.shown }),
       });
-      const body = (await res.json().catch(() => ({}))) as Saved & { error?: string };
+      const body = (await res.json().catch(() => ({}))) as Saved & { published?: boolean; error?: string };
       if (!res.ok) throw new Error(body.error ?? "Couldn’t save the page numbers.");
       onSaved({ firstPage: body.firstPage, lastPage: body.lastPage, doiStatus: body.doiStatus });
-      setChanged(body.firstPage !== draft.shown.firstPage || body.lastPage !== draft.shown.lastPage);
+      setChanged(body.published === true && (body.firstPage !== draft.shown.firstPage || body.lastPage !== draft.shown.lastPage));
       setDraft(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn’t save the page numbers.");

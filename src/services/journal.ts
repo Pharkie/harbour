@@ -172,7 +172,7 @@ export async function listIssues(): Promise<IssueSummary[]> {
 /** Published issues only, unless the reader is journal staff, the rule
  *  `getIssueWithToc` applies to the issue page. */
 const issueVisibleTo = (actor: Actor) => (roleCan(actor, "journal", "read") ? undefined : lte(journalIssues.publishedAt, new Date()));
-const isPast = (d: Date | null): boolean => d != null && d <= new Date();
+export const isPast = (d: Date | null): boolean => d != null && d <= new Date();
 
 /** Cover image storage key + alt for a published issue (covers aren't gated). */
 export async function getIssueCover(issueId: string, actor: Actor): Promise<{ key: string; alt: string | null; published: boolean } | null> {

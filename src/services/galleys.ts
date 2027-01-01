@@ -6,7 +6,7 @@ import { assertSection, ServiceError, type Actor } from "./authz.js";
 import { UUID_RE } from "../lib/ids.js";
 import { roleCan } from "../lib/capabilities.js";
 import { sanitizeArticleHtml } from "../lib/html-sanitize.js";
-import { deleteObject, putObject } from "./storage.js";
+import { deleteObject, putObject, putObjectOnce, type PutResult } from "./storage.js";
 
 // Article galleys (PDF / JATS / HTML renditions). One galley per format per
 // article (re-upload replaces). Bytes go to object storage; the row holds the key.
@@ -64,13 +64,16 @@ export async function uploadGalley(
   bytes: Uint8Array,
   provenance: GalleyProvenance,
   mime?: string,
-): Promise<{ ok: boolean; reason?: string }> {
+  /** `once`: one try, and say whether a failure was a definite one. */
+  opts: { once?: boolean } = {},
+): Promise<{ ok: boolean; reason?: string; refused?: boolean }> {
   assertSection(actor, "journal", "write");
   const [art] = await db.select({ id: journalArticles.id }).from(journalArticles).where(eq(journalArticles.id, articleId)).limit(1);
   if (!art) return { ok: false, reason: "not_found" };
   const key = `journal/${articleId}/${format}.${EXT[format]}`;
   const ct = mime || MIME[format];
-  if (!(await putObject(key, bytes, ct))) return { ok: false, reason: "storage" };
+  const sent: PutResult = opts.once ? await putObjectOnce(key, bytes, ct) : (await putObject(key, bytes, ct)) ? "stored" : "unclear";
+  if (sent !== "stored") return { ok: false, reason: "storage", refused: sent === "refused" };
   const stamp = { provenance, provenanceAt: new Date() };
   const [existing] = await db
     .select({ id: articleGalleys.id })

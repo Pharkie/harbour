@@ -11,6 +11,7 @@ import { overArticlePdf, supersedeArticle } from "./article-revisions.js";
 import { recordAudit } from "./audit.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 import { uploadGalley, type GalleyProvenance } from "./galleys.js";
+import { isPast } from "./journal.js";
 import { extractPdfText, PdfTooLargeError, type PdfLimits } from "./pdf-text.js";
 import { getObject, readObject } from "./storage.js";
 
@@ -63,24 +64,24 @@ export async function setArticlePages(
   articleId: string,
   to: PageRange,
   opts: { expected?: PageRange } = {},
-): Promise<{ before: PageRange; after: PageRange; changed: boolean; doiStatus: (typeof journalArticles.$inferSelect)["doiStatus"] }> {
+): Promise<{ before: PageRange; after: PageRange; changed: boolean; published: boolean; doiStatus: (typeof journalArticles.$inferSelect)["doiStatus"] }> {
   assertSection(actor, "journal", "write");
   const after = readPageRange(to.firstPage, to.lastPage);
   if (!UUID_RE.test(articleId)) throw new ServiceError("not_found", NO_ARTICLE);
   const done = await db.transaction(async (tx) => {
     const [row] = await tx
-      .select({ title: journalArticles.title, firstPage: journalArticles.firstPage, lastPage: journalArticles.lastPage, doi: journalArticles.doi, doiStatus: journalArticles.doiStatus })
+      .select({ title: journalArticles.title, firstPage: journalArticles.firstPage, lastPage: journalArticles.lastPage, doi: journalArticles.doi, doiStatus: journalArticles.doiStatus, publishedAt: journalArticles.publishedAt })
       .from(journalArticles)
       .where(eq(journalArticles.id, articleId))
       .for("update");
     if (!row) throw new ServiceError("not_found", NO_ARTICLE);
     const before = { firstPage: row.firstPage, lastPage: row.lastPage };
     if (opts.expected && !sameRange(before, opts.expected)) throw new ServiceError("invalid", "The page numbers have changed since.");
-    if (sameRange(before, after)) return { title: row.title, before, changed: false, doiStatus: row.doiStatus };
+    if (sameRange(before, after)) return { title: row.title, before, changed: false, published: isPast(row.publishedAt), doiStatus: row.doiStatus };
     const deposited = row.doi !== null && (row.doiStatus === "registered" || row.doiStatus === "submitted");
     const doiStatus = deposited ? ("stale" as const) : row.doiStatus;
     await tx.update(journalArticles).set({ ...after, doiStatus }).where(eq(journalArticles.id, articleId));
-    return { title: row.title, before, changed: true, doiStatus };
+    return { title: row.title, before, changed: true, published: isPast(row.publishedAt), doiStatus };
   });
   if (done.changed) {
     await recordAudit({
@@ -90,7 +91,7 @@ export async function setArticlePages(
       detail: { articleId, from: rangeWords(done.before), to: rangeWords(after) },
     });
   }
-  return { before: done.before, after, changed: done.changed, doiStatus: done.doiStatus };
+  return { before: done.before, after, changed: done.changed, published: done.published, doiStatus: done.doiStatus };
 }
 
 const rangeWords = (r: PageRange): string => (r.firstPage === null ? "none" : `${r.firstPage}-${r.lastPage ?? "?"}`);
@@ -100,6 +101,8 @@ export type ArticlePdfPlan = {
   same: boolean;
   /** The PDF these checks were made beside, to hand back when replacing it. */
   current: string | null;
+  /** Dated up to today, so the public journal site can hold it. */
+  published: boolean;
   pageCount: number;
   sizes: { was: number | null; now: number };
   checks: PdfCheck[];
@@ -117,7 +120,7 @@ export async function articlePdfPlan(actor: Actor, articleId: string, bytes: Uin
   assertSection(actor, "journal", "write");
   if (!UUID_RE.test(articleId)) throw new ServiceError("not_found", NO_ARTICLE);
   const [article] = await db
-    .select({ title: journalArticles.title, firstPage: journalArticles.firstPage, lastPage: journalArticles.lastPage })
+    .select({ title: journalArticles.title, firstPage: journalArticles.firstPage, lastPage: journalArticles.lastPage, publishedAt: journalArticles.publishedAt })
     .from(journalArticles)
     .where(eq(journalArticles.id, articleId))
     .limit(1);
@@ -146,7 +149,7 @@ export async function articlePdfPlan(actor: Actor, articleId: string, bytes: Uin
 
   const expectedPages = article.firstPage !== null && article.lastPage !== null && article.lastPage >= article.firstPage ? article.lastPage - article.firstPage + 1 : null;
   const checks = opts.reviewed ? [] : checkReplacementPdf(pages, { title: article.title, expectedPages });
-  return { same, current: current ? sha256(current) : null, pageCount, sizes, checks, refusals: refusals(checks) };
+  return { same, current: current ? sha256(current) : null, published: isPast(article.publishedAt), pageCount, sizes, checks, refusals: refusals(checks) };
 }
 
 /**
@@ -183,25 +186,32 @@ export async function replaceArticlePdf(
 
 /**
  * Store the new PDF, and where that fails, say what the live file now is. 🛑 A
- * refused write is not an unwritten one: storage answers no for a timeout or a
- * lost reply too, after it may have taken the file. So the live file is read
- * again, and the old version is given up only while it is still the live one.
+ * write with no clear answer may still land, even after the live file has read
+ * as the old one: the old version is given up only where storage said no and
+ * the old file is still the live one.
  */
 async function storePdf(actor: Actor, articleId: string, bytes: Uint8Array, provenance: GalleyProvenance, hash: { old: string | null; now: string }): Promise<{ message: string; takeBack: boolean } | null> {
+  let refused = false;
   try {
-    if ((await uploadGalley(actor, articleId, "pdf", bytes, provenance)).ok) return null;
+    const res = await uploadGalley(actor, articleId, "pdf", bytes, provenance, undefined, { once: true });
+    if (res.ok) return null;
+    refused = res.refused === true;
   } catch (e) {
     console.error(`[article-corrections] storing the PDF of ${articleId} failed`, e);
   }
-  const pdf = and(eq(articleGalleys.articleId, articleId), eq(articleGalleys.format, "pdf"));
-  const [galley] = await db.select({ fileKey: articleGalleys.fileKey }).from(articleGalleys).where(pdf).limit(1);
-  const live = galley ? await readObject(galley.fileKey) : null;
-  const liveHash = live?.status === "ok" ? sha256(live.bytes) : null;
-  if (liveHash !== null && liveHash === hash.old) return { message: "The PDF could not be stored, so the article keeps the one it had.", takeBack: true };
-  if (liveHash === hash.now) {
-    // It is there: finish what the failed write did not, and carry on.
-    await db.update(articleGalleys).set({ sizeBytes: bytes.length, provenance, provenanceAt: new Date() }).where(pdf);
-    return null;
+  try {
+    const pdf = and(eq(articleGalleys.articleId, articleId), eq(articleGalleys.format, "pdf"));
+    const [galley] = await db.select({ fileKey: articleGalleys.fileKey }).from(articleGalleys).where(pdf).limit(1);
+    const live = galley ? await readObject(galley.fileKey) : null;
+    const liveHash = live?.status === "ok" ? sha256(live.bytes) : null;
+    if (refused && liveHash !== null && liveHash === hash.old) return { message: "The PDF could not be stored, so the article keeps the one it had.", takeBack: true };
+    if (liveHash === hash.now) {
+      // It is there: finish what the failed write did not, and carry on.
+      await db.update(articleGalleys).set({ sizeBytes: bytes.length, provenance, provenanceAt: new Date() }).where(pdf);
+      return null;
+    }
+  } catch (e) {
+    console.error(`[article-corrections] checking the PDF of ${articleId} failed`, e);
   }
   return { message: "The new PDF may not have been stored. Check the article’s PDF: the one it had is under Previous versions.", takeBack: false };
 }

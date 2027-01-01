@@ -10,19 +10,29 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
 // Every deposit queued is caught here: a correction must queue none.
 const deposits = vi.hoisted(() => [] as unknown[]);
-// How the next writes of a live PDF fail: refused outright, answered no or thrown
-// after the file was taken, or left half written.
-const storing = vi.hoisted(() => ({ fail: null as null | "refused" | "answered-no" | "threw" | "half" }));
+// How the next writes of a live PDF fail: refused outright; answered no or thrown
+// after the file was taken; no answer before it lands at all; left half written;
+// or answered no with the live file then unreadable.
+const storing = vi.hoisted(() => ({ fail: null as null | "refused" | "answered-no" | "threw" | "late" | "half" | "unreadable" }));
 vi.mock("../../src/services/storage.js", async (importActual) => {
   const actual = await importActual<typeof import("../../src/services/storage.js")>();
+  const livePdf = (key: string) => /^journal\/[^/]+\/pdf\.pdf$/.test(key);
+  const faked = <T>(real: (key: string, body: Uint8Array, type: string) => Promise<T>, no: (why: "refused" | "unclear") => T) =>
+    async (key: string, body: Uint8Array, type: string): Promise<T> => {
+      const fail = livePdf(key) ? storing.fail : null;
+      if (fail === "refused") return no("refused");
+      if (fail === "late") return no("unclear");
+      const done = await real(key, fail === "half" ? body.slice(0, 10) : body, type);
+      if (fail === "threw") throw new Error("reply lost");
+      return fail ? no("unclear") : done;
+    };
   return {
     ...actual,
-    putObject: async (key: string, body: Uint8Array, type: string) => {
-      const fail = /^journal\/[^/]+\/pdf\.pdf$/.test(key) ? storing.fail : null;
-      if (fail === "refused") return false;
-      const ok = await actual.putObject(key, fail === "half" ? body.slice(0, 10) : body, type);
-      if (fail === "threw") throw new Error("reply lost");
-      return fail ? false : ok;
+    putObject: faked(actual.putObject, () => false),
+    putObjectOnce: faked(actual.putObjectOnce, (why) => why),
+    readObject: async (key: string) => {
+      if (storing.fail === "unreadable" && livePdf(key)) throw new Error("no connection");
+      return actual.readObject(key);
     },
   };
 });
@@ -209,6 +219,31 @@ describe.skipIf(!hasDb)("article corrections (integration)", () => {
     expect(Buffer.from((await getRevisionGalley(jed, kept!.id, "pdf"))!.bytes).equals(Buffer.from(OLD))).toBe(true);
     expect(await audits("journal.article.pdf_unconfirmed")).toHaveLength(1);
     expect(await audits("journal.article.pdf_replaced")).toHaveLength(0);
+  });
+
+  it("🛑 keeps the old PDF where the new one lands after the live file was read again", async () => {
+    storing.fail = "late";
+    await expect(corrections.replaceArticlePdf(jed, id, NEW.slice(), { reason: "r", provenance: "uploaded" })).rejects.toThrow("may not have been stored");
+    storing.fail = null;
+    await storage.putObject(`journal/${id}/pdf.pdf`, NEW, "application/pdf");
+    const kept = await db.select().from(schema.articleRevisions);
+    expect(kept).toHaveLength(1);
+    const { getRevisionGalley } = await import("../../src/services/article-revisions.js");
+    expect(Buffer.from((await getRevisionGalley(jed, kept[0]!.id, "pdf"))!.bytes).equals(Buffer.from(OLD))).toBe(true);
+  });
+
+  it("🛑 still records the try where looking at the live file throws", async () => {
+    storing.fail = "unreadable";
+    await expect(corrections.replaceArticlePdf(jed, id, NEW.slice(), { reason: "r", provenance: "uploaded" })).rejects.toThrow("may not have been stored");
+    expect(await db.select().from(schema.articleRevisions)).toHaveLength(1);
+    expect(await audits("journal.article.pdf_unconfirmed")).toHaveLength(1);
+  });
+
+  it("says whether the article can be on the public journal site", async () => {
+    expect((await corrections.setArticlePages(jed, id, { firstPage: 51, lastPage: 55 })).published).toBe(true);
+    await db.update(schema.journalArticles).set({ publishedAt: null }).where(eq(schema.journalArticles.id, id));
+    expect((await corrections.setArticlePages(jed, id, { firstPage: 51, lastPage: 56 })).published).toBe(false);
+    expect((await corrections.replaceArticlePdf(jed, id, NEW.slice(), { reason: "r", provenance: "uploaded" })).published).toBe(false);
   });
 
   it("🛑 replaces twelve articles' PDFs at once without running out of connections", async () => {
