@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { checkCitationFields, crossrefParts, cutsANumber, markupFor, renderReference, sliceCodePoints, stripCheck } from "../../src/lib/journal-references.js";
 
-const RAW = "Kvale, S. (1994). Ten standard objections. London: Sage.";
+const RAW = "Kvist, S. (1994). Six common complaints. London: Sage.";
 const f = (field: string, value: string, extra: object = {}) => {
   const i = RAW.indexOf(value);
   return { field, spanStart: i, spanEnd: i + value.length, value, source: "parser", ...extra };
@@ -89,14 +89,14 @@ describe("renderReference", () => {
   });
 
   it("quotes an article's title and italicises its journal", () => {
-    const raw = "Kvale, S. (1994). Ten standard objections. Journal of Phenomenological Psychology, 25(2): 147-73.";
+    const raw = "Kvist, S. (1994). Six common complaints. Journal of Navigational Studies, 41(3): 208-31.";
     const r = renderReference(raw, {
       kind: "article",
       placed: true,
-      fields: [spanOf(raw, "title", "Ten standard objections"), spanOf(raw, "container", "Journal of Phenomenological Psychology")],
+      fields: [spanOf(raw, "title", "Six common complaints"), spanOf(raw, "container", "Journal of Navigational Studies")],
     });
-    expect(r.html).toBe("Kvale, S. (1994). ‘Ten standard objections’. <cite>Journal of Phenomenological Psychology</cite>, 25(2): 147-73.");
-    expect(r.plain).toBe("Kvale, S. (1994). ‘Ten standard objections’. Journal of Phenomenological Psychology, 25(2): 147-73.");
+    expect(r.html).toBe("Kvist, S. (1994). ‘Six common complaints’. <cite>Journal of Navigational Studies</cite>, 41(3): 208-31.");
+    expect(r.plain).toBe("Kvist, S. (1994). ‘Six common complaints’. Journal of Navigational Studies, 41(3): 208-31.");
     expect(r.addedQuotes).toHaveLength(2);
     expect(stripCheck(raw, r)).toBe(true);
   });
@@ -185,24 +185,24 @@ describe("renderReference", () => {
   });
 
   it("the strip check fails when a word was changed or a quote was not recorded", () => {
-    const raw = "Kvale, S. (1994). Ten standard objections. JPP.";
-    const r = renderReference(raw, { kind: "article", placed: true, fields: [spanOf(raw, "title", "Ten standard objections")] });
+    const raw = "Kvist, S. (1994). Six common complaints. JPP.";
+    const r = renderReference(raw, { kind: "article", placed: true, fields: [spanOf(raw, "title", "Six common complaints")] });
     expect(stripCheck(raw, r)).toBe(true);
     expect(stripCheck(raw, { ...r, addedQuotes: [] })).toBe(false);
     expect(stripCheck(raw + "!", r)).toBe(false);
-    expect(stripCheck(raw, { ...r, html: r.html.replace("standard", "standart"), plain: r.plain.replace("standard", "standart") })).toBe(false);
+    expect(stripCheck(raw, { ...r, html: r.html.replace("common", "comnon"), plain: r.plain.replace("common", "comnon") })).toBe(false);
   });
 });
 
 describe("crossrefParts", () => {
   const sp = (field: string, value: string) => ({ field, spanStart: 0, spanEnd: value.length, value });
   it("reads an article's parts, taking the surname and first page", () => {
-    expect(crossrefParts("article", [sp("author", "Kvale, S."), sp("year", "1994a"), sp("title", "T"), sp("container", "J"), sp("volume", "25"), sp("issue", "2"), sp("pages", "147-73")])).toEqual({
-      journalTitle: "J", articleTitle: "T", author: "Kvale", year: "1994", volume: "25", issue: "2", firstPage: "147",
+    expect(crossrefParts("article", [sp("author", "Kvist, S."), sp("year", "1994a"), sp("title", "T"), sp("container", "J"), sp("volume", "41"), sp("issue", "3"), sp("pages", "208-31")])).toEqual({
+      journalTitle: "J", articleTitle: "T", author: "Kvist", year: "1994", volume: "41", issue: "3", firstPage: "208",
     });
   });
   it("a whole work gives volume_title from its title; a chapter from its container", () => {
-    expect(crossrefParts("book", [sp("title", "B"), sp("author", "S. Kvale")])).toEqual({ volumeTitle: "B", author: "Kvale" });
+    expect(crossrefParts("book", [sp("title", "B"), sp("author", "S. Kvist")])).toEqual({ volumeTitle: "B", author: "Kvist" });
     expect(crossrefParts("chapter", [sp("title", "C"), sp("container", "Book")])).toEqual({ volumeTitle: "Book", articleTitle: "C" });
   });
   it("states nothing about an entry that is not one work, and never gives a conference as a volume", () => {

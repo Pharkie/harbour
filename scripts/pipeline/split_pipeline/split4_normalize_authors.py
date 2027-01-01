@@ -66,8 +66,8 @@ def extract_surname(name):
 
     Handles particles: van, de, du, von, di, etc.
     'Edda van Doorne' -> 'van doorne'
-    'Kim Loliya' -> 'loliya'
-    'Michael R. Montgomery' -> 'montgomery'
+    'Pim Lorova' -> 'lorova'
+    'Martin R. Fairweather' -> 'fairweather'
     """
     words = name.split()
     if len(words) <= 1:
@@ -159,7 +159,7 @@ class AuthorRegistry:
 
         # A separator here means the caller handed over an unsplit byline, not
         # a person. Matching it would collapse several authors into whichever
-        # single name it most resembles — which is exactly how Vicki Smith was
+        # single name it most resembles — which is exactly how one author was
         # dropped from 34.2 (see split_multiple_authors). Refuse rather than
         # guess: 'new' keeps the string intact and visible.
         if re.search(r'&|,|\s+and\s+', raw_name):

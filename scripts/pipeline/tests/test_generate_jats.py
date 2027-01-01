@@ -92,8 +92,8 @@ class TestParseDate:
 
 class TestSplitAuthorName:
     def test_simple_two_word(self):
-        result = split_author_name('Kim Loliya')
-        assert result == [('Kim', 'Loliya')]
+        result = split_author_name('Pim Lorova')
+        assert result == [('Pim', 'Lorova')]
 
     def test_particle_van(self):
         result = split_author_name('Edda van Doorne')
@@ -148,8 +148,8 @@ class TestJatsProduct:
             'title': 'Book Review: Anxiety',
             'authors': 'Andrew Mellor',
             'section': 'Book Reviews',
-            'book_title': 'Anxiety: A philosophical guide',
-            'book_author': 'Samir Chopra',
+            'book_title': 'Weather: A philosophical guide',
+            'book_author': 'Samir Dorn',
             'book_year': 2024,
             'publisher': 'Princeton: Princeton University Press',
             'journal_page_start': 201,
@@ -190,7 +190,7 @@ class TestJatsProduct:
         root = self._parse_jats(self._book_review_article())
         source = root.find('.//{*}product/{*}source')
         assert source is not None
-        assert source.text == 'Anxiety: A philosophical guide'
+        assert source.text == 'Weather: A philosophical guide'
 
     def test_product_year(self):
         root = self._parse_jats(self._book_review_article())
@@ -204,7 +204,7 @@ class TestJatsProduct:
         assert pg is not None
         assert pg.get('person-group-type') == 'author'
         surname = pg.find('.//{*}surname')
-        assert surname.text == 'Chopra'
+        assert surname.text == 'Dorn'
 
     def test_product_editor_annotation_any_case(self):
         for marker in ('(Eds.)', '(Ed.)', '(EDS)', '(ed)'):

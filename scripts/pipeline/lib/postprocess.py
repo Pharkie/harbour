@@ -392,8 +392,8 @@ def _strip_authors_soup(soup, authors, before_prose=False):
 
     before_prose: look only above the first running paragraph. An editorial has
     no byline in print, only the editors' names signed at its foot, and
-    searching the whole text removed those (36.1, 36.2 and 37.1 lost "Dr Martin
-    Adams"; the archive's editorials had them put back by hand).
+    searching the whole text removed those (36.1, 36.2 and 37.1 lost "Dr Marcus
+    Ashby"; the archive's editorials had them put back by hand).
     """
     if not authors:
         return
@@ -421,7 +421,7 @@ def _strip_authors_soup(soup, authors, before_prose=False):
                 return
 
     # Flexible pass: allow optional middle names/initials in HTML that
-    # aren't in toc.json (e.g. toc has "John Heaton", HTML has "John M. Heaton")
+    # aren't in toc.json (e.g. toc has "Jon Leach", HTML has "Jon M. Leach")
     parts = re.split(r',\s*|\s+and\s+', authors)
     flex_parts = []
     for part in parts:
@@ -516,8 +516,8 @@ def _squash(text):
     """Lowercase, drop punctuation, collapse spaces — for tolerant comparison.
 
     Titles in toc.json and in the printed header disagree on punctuation often
-    enough to matter: "Levinas: An Introduction" against "Levinas. An
-    Introduction", "Living & Relating: ..." against "Living & Relating; ...".
+    enough to matter: "Sailing: A Primer" against "Sailing. A
+    Primer", "Rowing & Sculling: ..." against "Rowing & Sculling; ...".
     """
     # Apostrophes are dropped rather than spaced, so this agrees with _clean:
     # "Nietzsche's" has to squash to "nietzsches", not "nietzsche s", or a title
@@ -543,7 +543,7 @@ def _starts_with_title(text, title):
     body = _squash_tight(_REVIEW_BULLET_RE.sub('', text))
     want = _squash_tight(title)
     # 10 characters of letters and digits is roughly three words — short enough
-    # to admit "R.D.Laing: A Biography", long enough not to match on a stray
+    # to admit "R.D.Leach: A Portrait", long enough not to match on a stray
     # phrase.
     if len(want) < 10 or len(body) < 10:
         return False
@@ -567,8 +567,8 @@ def _review_ordinal(title):
 
 def _same_book(a, b):
     """Two toc titles name the same book: equal once prefixes and the trailing
-    label are gone, or one is the other cut short ("When Death Enters the
-    Therapeutic Space (second review)" against the full title with its
+    label are gone, or one is the other cut short ("When Fog Enters the
+    Harbour Approach (second review)" against the full title with its
     subtitle)."""
     x, y = _squash(_strip_toc_prefixes(a)), _squash(_strip_toc_prefixes(b))
     if not x or not y:
@@ -582,7 +582,7 @@ def _strip_end_bleed_soup(soup, next_title, own_title=''):
         return
     # Adjacent articles sharing a title (a book reviewed twice, or a two-part
     # piece) give no usable signal — the match would land on this article's own
-    # opening. 18.2 "Zone of the Interior" is the case in point.
+    # opening. 18.2 has the case in point.
     if own_title and (_squash(own_title) == _squash(next_title)
                       or (_review_ordinal(next_title) > 1 and _same_book(next_title, own_title))):
         return
@@ -603,8 +603,8 @@ def _strip_end_bleed_soup(soup, next_title, own_title=''):
         # Search headings at or after the last backmatter heading, plus
         # non-heading blocks that follow a LATER heading (i.e. after the
         # references/notes section ends).  Don't match <p> tags that are
-        # part of the reference list itself — a citation like "Sigal
-        # (1976). Zone of the Interior. Pomona." would falsely trigger
+        # part of the reference list itself — a citation like "Sands
+        # (1976). Edge of the Harbour. Saltmarsh." would falsely trigger
         # end-bleed removal for a same-titled next article.
         search_els = []
         start_searching = False
@@ -819,7 +819,7 @@ def _split_fused_author_bios_soup(soup):
     pipe4 promotes a trailing paragraph to <bio> only when the WHOLE paragraph
     reads as a bio. For eleven articles Haiku never broke the line, so the bio
     sat inside the article's closing paragraph — "...as we traverse our dark
-    nights of the soul.<strong>Carla Willig</strong> is Professor Emerita at
+    nights of the soul.<strong>Clara Wendover</strong> is Professor Emerita at
     City..." — and the classifier, correctly, saw one body paragraph.
 
     Splitting it here (pipe2, before JATS exists) means pipe4's existing
@@ -832,7 +832,7 @@ def _split_fused_author_bios_soup(soup):
     """
     # A worklist, not a snapshot: a two-author run splits into body + bio, and
     # that new bio paragraph still holds the second author, so it goes back in
-    # the queue. 37.2/02 (Willig and Vincent) is the case that needs this.
+    # the queue. 37.2/02 (a two-author paper) is the case that needs this.
     queue = list(soup.find_all('p'))
     while queue:
         para = queue.pop(0)
@@ -1202,7 +1202,7 @@ def _find_book_publication_details(html, book_title, search_start=0,
         raw_block = _el_text(el)
         has_title = any(rx.search(block_text) for rx in rx_parts)
         # A heading that prints the title's opening words alone, the subtitle
-        # set below it ("Zollikon Seminars" over "Protocols - Conversations -
+        # set below it ("Harbour Seminars" over "Logbooks - Conversations -
         # Letters"), is the header too. 13.2's review ran on into the next one.
         if not has_title and el.name in HEADING_TAGS:
             head = _squash_tight(block_text)
@@ -1213,7 +1213,7 @@ def _find_book_publication_details(html, book_title, search_start=0,
         is_heading = el.name in HEADING_TAGS
         # A heading that opens with the book title is the review's own header,
         # whatever follows it. Back issues often print the imprint inside the
-        # heading ("... by Lawrence S. Wrightsman.") with no year or publisher
+        # heading ("... by Laurence T. Wrenfield.") with no year or publisher
         # marker, and the first body paragraph that names the book AND a year
         # was taken for the header instead: 3.1's review lost its first six
         # paragraphs that way.
@@ -1224,13 +1224,13 @@ def _find_book_publication_details(html, book_title, search_start=0,
                 return (search_start + pos, search_start + pos + len(el_str))
         # When require_heading is set, only match headings (or paragraphs
         # whose preceding heading contains the title).  This prevents
-        # reference citations like "Sigal (2005). Zone of the Interior.
-        # Pomona." from being mistaken for the next review's header.
+        # reference citations like "Sands (2005). Edge of the Harbour.
+        # Saltmarsh." from being mistaken for the next review's header.
         if require_heading and not is_heading:
             # A paragraph that *opens* with the title is the next review's
             # header; one that merely contains it is a citation, which is what
-            # this guard was protecting against ("Sigal (2005). Zone of the
-            # Interior. Pomona." begins with the author, not the title).
+            # this guard was protecting against ("Sands (2005). Edge of the
+            # Harbour. Saltmarsh." begins with the author, not the title).
             #
             # Requiring a heading outright is too strict: most reviews open in
             # a <p>, so no cut point is found and the review keeps the
@@ -1354,9 +1354,9 @@ def extract_book_review(html, book_title, next_book_title=None,
         # the "next review" start (e.g. multiple reviews of the same book).
         next_search = _end_of_pub_details(html, start, pub_end)
         # When the next entry carries the same title (a book reviewed more than
-        # once — 18.2 has three of "Zone of the Interior"), a paragraph opening
+        # once — 18.2 has three of one book), a paragraph opening
         # with that title is far more likely to be this review's own prose
-        # ("Zone of the Interior is as much about Sigal's own life...") than the
+        # ("Edge of the Harbour is as much about Sands's own life...") than the
         # next review's header. Fall back to headings only, which is what the
         # original guard did and what the same-title fixture expects.
         same_title = _same_book(next_book_title, book_title)
@@ -1453,7 +1453,7 @@ def postprocess_article(html, article, pdf_path=None):
         )
         # A combined review ends where the first entry NOT sharing its pages
         # begins. Without that title it ran to the end of its last page and kept
-        # the next review (34.1: One Beat More held the Mandić review).
+        # the next review (34.1: one review held the one after it).
         distinct = article.get('_next_distinct_title', '') if is_combined else ''
         html = extract_book_review(
             html,

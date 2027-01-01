@@ -275,7 +275,7 @@ describe.skipIf(!hasDb)("membership: one Stripe customer per member, and a lande
     n += 1;
     const [m] = await db
       .insert(schema.members)
-      .values({ email: `hans.cohn${n}@example.org`, firstName: "Hans", lastName: "Cohn", stripeCustomerId })
+      .values({ email: `hans.dorn${n}@example.org`, firstName: "Hans", lastName: "Dorn", stripeCustomerId })
       .returning({ id: schema.members.id });
     await db.insert(schema.memberships).values({
       memberId: m!.id,

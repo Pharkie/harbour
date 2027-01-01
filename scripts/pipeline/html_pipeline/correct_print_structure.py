@@ -40,7 +40,7 @@ item one more than the first list's items, are made one list.
 SIGNOFFS. After the web text's last words, print's next lines (past a
 reference list, up to the next article's title) are read for lines that are
 a credited author's name and nothing else, a title before it allowed ("Prof
-Simon du Plock"). Those the web text's ending lacks are added in the markup
+Sabine du Pont"). Those the web text's ending lacks are added in the markup
 the articles that kept theirs use: `<p><strong>Name</strong></p>` in the
 galley, `<p><bold>Name</bold></p>` in the JATS, after the last body
 paragraph, before the notes, biographies and references.
@@ -513,7 +513,7 @@ def main_end(src: str, kind: str) -> int:
 def sign_lines(lines: list[PLine], end_letters: str, names: list[str]) -> tuple[list[str], str]:
     """The printed sign-off lines after the text that ends with `end_letters`:
     each a line that is a credited author's name and nothing else (a title
-    before it allowed: "Prof Simon du Plock"), in print's order, as print
+    before it allowed: "Prof Sabine du Pont"), in print's order, as print
     sets it. They are looked for after the text's last words up to the next
     article's title, past a reference list (some issues sign after it).
     Returns the lines, and why there are none."""

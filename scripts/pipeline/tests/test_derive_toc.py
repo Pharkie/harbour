@@ -153,17 +153,17 @@ class TestNormaliseByline:
         assert normalise_byline("Del Marrable", registry) == "Del Marrable"
 
     def test_a_disagreement_is_reported_so_a_person_can_judge(self):
-        registry = {"Dida Mitchell": "Diana Mitchell", "Diana Mitchell": "Diana Mitchell"}
-        assert registry_disagreements("Dida Mitchell", registry) == [("Dida Mitchell", "Diana Mitchell")]
+        registry = {"Rosaiind Leach": "Rosalind Leach", "Rosalind Leach": "Rosalind Leach"}
+        assert registry_disagreements("Rosaiind Leach", registry) == [("Rosaiind Leach", "Rosalind Leach")]
 
     def test_a_name_the_registry_agrees_with_is_not_reported(self):
-        registry = {"Diana Mitchell": "Diana Mitchell"}
-        assert registry_disagreements("Diana Mitchell", registry) == []
+        registry = {"Rosalind Leach": "Rosalind Leach"}
+        assert registry_disagreements("Rosalind Leach", registry) == []
 
     def test_an_unknown_name_is_left_exactly_as_printed(self):
         # A debut author is not in the registry, and inventing a correction
         # would rename a real person.
-        assert normalise_byline("Min Jae Seo", {"Diana Mitchell": "Diana Mitchell"}) == "Min Jae Seo"
+        assert normalise_byline("Min Jae Seo", {"Rosalind Leach": "Rosalind Leach"}) == "Min Jae Seo"
 
     def test_a_byline_that_wraps_is_joined_rather_than_half_lost(self):
         # 27.1's contents page breaks a seven-author byline after a comma. The
@@ -310,7 +310,7 @@ class TestAgainstThePublishedIssue:
         Reviews" on a contents page is a section heading. The published corpus
         disagrees: 38 of the 69 issues record a `Book Review Editorial` — the
         reviews editor's own introduction — occupying exactly the page the
-        contents page names. 37.2's is Ondine Smulders on page 421. This test
+        contents page names. 37.2's is Odette Marlow on page 421. This test
         replaced one asserting the opposite, because the assertion was wrong,
         not the code.
         """

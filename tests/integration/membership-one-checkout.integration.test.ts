@@ -444,7 +444,7 @@ describe.skipIf(!hasDb)("membership: one membership, one payment (integration)",
   it("a new joiner's second page settling late, its invoice first, is still the one given back", async () => {
     // Signed out, two tabs. The first press makes the account; the second
     // resumes the unfinished join.
-    const fields = { firstName: "Irvin", lastName: "Yalom", email: "irvin.yalom@example.org" };
+    const fields = { firstName: "Ivor", lastName: "Marlow", email: "ivor.marlow@example.org" };
     await press(null, fields);
     const [joiner] = await db.select({ id: schema.members.id }).from(schema.members).where(eq(schema.members.email, fields.email));
     await twoOpenPagesAfterFirst(joiner!.id, { ...fields, firstName: "Losing" });

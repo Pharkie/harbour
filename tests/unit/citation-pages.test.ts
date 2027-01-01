@@ -18,8 +18,8 @@ import { buildCitations, type CitationMeta } from "../../src/lib/citation.js";
 // pinned as hard as the present one — that is the one that ships broken.
 
 const base: CitationMeta = {
-  title: "Eschatology and Existential Psychotherapy",
-  authors: ["Anna C. Rédei"],
+  title: "Estuaries and Existential Psychotherapy",
+  authors: ["Anna C. Rétvári"],
   journal: "Existential Analysis",
   year: 2026,
   volume: 37,
@@ -113,21 +113,21 @@ describe("no page range at all", () => {
 
 describe("author names", () => {
   // The family name is the last word of the stored name, not everything after
-  // the first: "Anna C. Rédei" is Rédei, never "C. Rédei".
-  const c = buildCitations({ ...base, authors: ["Anna C. Rédei", "Paul T.P. Wong"] });
+  // the first: "Anna C. Rétvári" is Rétvári, never "C. Rétvári".
+  const c = buildCitations({ ...base, authors: ["Anna C. Rétvári", "Piet R.S. Vang"] });
 
   it("APA and Harvard give the family name and every initial", () => {
-    expect(c.APA.startsWith("Rédei, A. C., & Wong, P. T. P. (2026).")).toBe(true);
-    expect(c.Harvard.startsWith("Rédei, A. C. and Wong, P. T. P. (2026)")).toBe(true);
+    expect(c.APA.startsWith("Rétvári, A. C., & Vang, P. R. S. (2026).")).toBe(true);
+    expect(c.Harvard.startsWith("Rétvári, A. C. and Vang, P. R. S. (2026)")).toBe(true);
   });
 
   it("Chicago and MLA put the first author's family name first", () => {
-    expect(c.Chicago.startsWith("Rédei, Anna C., and Paul T.P. Wong. 2026.")).toBe(true);
-    expect(c.MLA.startsWith("Rédei, Anna C., and Paul T.P. Wong.")).toBe(true);
+    expect(c.Chicago.startsWith("Rétvári, Anna C., and Piet R.S. Vang. 2026.")).toBe(true);
+    expect(c.MLA.startsWith("Rétvári, Anna C., and Piet R.S. Vang.")).toBe(true);
   });
 
   it("BibTeX and RIS carry the family name, and key on it", () => {
-    expect(c.BibTeX).toContain("author = {Rédei, Anna C. and Wong, Paul T.P.}");
-    expect(c.RIS).toContain("AU  - Wong, Paul T.P.");
+    expect(c.BibTeX).toContain("author = {Rétvári, Anna C. and Vang, Piet R.S.}");
+    expect(c.RIS).toContain("AU  - Vang, Piet R.S.");
   });
 });

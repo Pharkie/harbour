@@ -11,8 +11,8 @@ describe("trimRunOn", () => {
   const NEXT = "<p>The next review's opening paragraph, which the pipeline carried into the review before it.</p>";
 
   it("cuts at the next review's header line and keeps the signature", () => {
-    const body = `${PARA}<p><strong>Jane Reviewer</strong></p><p>* The Meanings of Death by John Bowker (1993).</p>${NEXT}`;
-    const out = trimRunOn(body, { title: "Book Review: The Meanings of Death", bodyHtml: NEXT });
+    const body = `${PARA}<p><strong>Jane Reviewer</strong></p><p>* The Meanings of Tides by Jonah Quill (1993).</p>${NEXT}`;
+    const out = trimRunOn(body, { title: "Book Review: The Meanings of Tides", bodyHtml: NEXT });
     expect(out.body).toBe(`${PARA}<p><strong>Jane Reviewer</strong></p>`);
     expect(bodyRefusals(out.body, { doi: "x", bodyHtml: NEXT })).toEqual([]);
   });

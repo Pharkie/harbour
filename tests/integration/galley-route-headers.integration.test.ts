@@ -40,7 +40,7 @@ describe.skipIf(!hasDb)("the galley route's response headers", () => {
     const [issue] = await db.insert(schema.journalIssues).values({ volume: 37, number: 2, title: "Existential Analysis", slug: `ea-37-2-${format}`, publishedAt: new Date("2026-07-01") }).returning();
     const [article] = await db
       .insert(schema.journalArticles)
-      .values({ title: "Psychophobia in practice", slug: `psychophobia-${format}`, access, issueId: issue!.id, publishedAt: new Date("2026-07-01") })
+      .values({ title: "Lamplighting in practice", slug: `lamplighting-${format}`, access, issueId: issue!.id, publishedAt: new Date("2026-07-01") })
       .returning();
     const key = `journal/${article!.id}/${format}.${format}`;
     await storage.putObject(key, bytes, mime);
@@ -90,12 +90,12 @@ describe.skipIf(!hasDb)("the galley route's response headers", () => {
     // A Range gets the whole file, as it always has.
     for (const headers of [{}, { range: "bytes=10-20" }] as Record<string, string>[]) {
       const res = await get(id, { id: member!.id, role: "member" }, headers);
-      expect([res.status, res.headers.get("content-type"), res.headers.get("content-length"), res.headers.get("cache-control"), res.headers.get("content-disposition")]).toEqual([200, "application/pdf", String(file.byteLength), "private, max-age=300", 'inline; filename="psychophobia-pdf.pdf"']);
+      expect([res.status, res.headers.get("content-type"), res.headers.get("content-length"), res.headers.get("cache-control"), res.headers.get("content-disposition")]).toEqual([200, "application/pdf", String(file.byteLength), "private, max-age=300", 'inline; filename="lamplighting-pdf.pdf"']);
       expect(Buffer.compare(await res.bytes(), file)).toBe(0);
     }
     for (const who of [null, { id: other!.id, role: "member" }]) {
       const res = await get(id, who);
-      expect([res.status, res.headers.get("location"), res.body]).toEqual([303, "/journal/psychophobia-pdf", null]);
+      expect([res.status, res.headers.get("location"), res.body]).toEqual([303, "/journal/lamplighting-pdf", null]);
     }
   });
 });

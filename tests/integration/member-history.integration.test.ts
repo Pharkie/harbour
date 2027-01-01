@@ -223,7 +223,7 @@ describe.skipIf(!hasDb)("member event activity (integration)", () => {
   };
 
   it("gathers what one person did, across the three tables, newest first", async () => {
-    const [m] = await db.insert(schema.members).values({ email: "act@example.com", firstName: "Rezgar", lastName: "Mohammadi" }).returning();
+    const [m] = await db.insert(schema.members).values({ email: "act@example.com", firstName: "Rowena", lastName: "Marchbank" }).returning();
 
     const talk = await anEvent("talk-19", "Wonder, dread, attunement", "2019-03-04T18:00:00Z");
     const conf = await anEvent("conf-26", "Society Annual Conference 2026", "2026-11-14T09:00:00Z");

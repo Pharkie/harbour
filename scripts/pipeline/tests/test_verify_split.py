@@ -10,9 +10,9 @@ from split_pipeline.split3_verify import extract_title_words, verify_title_in_pd
 
 class TestExtractTitleWords:
     def test_simple_title(self):
-        words = extract_title_words('Therapy for the Revolution')
-        assert 'therapy' in words
-        assert 'revolution' in words
+        words = extract_title_words('Lanterns for the Regatta')
+        assert 'lanterns' in words
+        assert 'regatta' in words
         assert 'the' not in words
         assert 'for' not in words
 
@@ -24,10 +24,10 @@ class TestExtractTitleWords:
         assert 'labour' in words
 
     def test_strips_obituary_prefix(self):
-        words = extract_title_words('Obituary: Andrea Sabbadini (1950-2025)')
+        words = extract_title_words('Obituary: Andrea Sandalwood (1950-2025)')
         assert 'obituary' not in words
         assert 'andrea' in words
-        assert 'sabbadini' in words
+        assert 'sandalwood' in words
 
     def test_editorial_has_no_words(self):
         words = extract_title_words('Editorial')
@@ -48,21 +48,21 @@ class TestExtractTitleWords:
 
     def test_subtitle_included(self):
         words = extract_title_words(
-            'The Psychosis of Existential Training: Towards an inclusive practice'
+            'The Geometry of Coastal Rowing: Towards an inclusive practice'
         )
-        assert 'psychosis' in words
-        assert 'existential' in words
-        assert 'training' in words
+        assert 'geometry' in words
+        assert 'coastal' in words
+        assert 'rowing' in words
         assert 'towards' in words
         assert 'inclusive' in words
         assert 'practice' in words
 
     def test_handles_special_characters(self):
-        words = extract_title_words("Simone de Beauvoir and the Ethics of Ambiguity")
-        assert 'simone' in words
-        assert 'beauvoir' in words
-        assert 'ethics' in words
-        assert 'ambiguity' in words
+        words = extract_title_words("Sabine du Pont and the Craft of Boatbuilding")
+        assert 'sabine' in words
+        assert 'pont' in words
+        assert 'craft' in words
+        assert 'boatbuilding' in words
 
     def test_empty_title(self):
         assert extract_title_words('') == []

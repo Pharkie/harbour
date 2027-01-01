@@ -90,7 +90,7 @@ describe.skipIf(!haveUnzip)("archives the real unzip can read", () => {
     // The case that actually matters: a member in Zürich, a surname like
     // Ó Súilleabháin, an abstract with typographic quotes. Byte-for-byte
     // through the real extractor, not through a re-read of my own buffer.
-    const body = "Name,Town\nRezgar Mohammadi,Zürich\nÓ Súilleabháin,Kraków\n“quoted” — dashed\n";
+    const body = "Name,Town\nRowena Marchbank,Zürich\nÓ Súilleabháin,Kraków\n“quoted” — dashed\n";
     const out = await roundTrip([{ path: "data/members.csv", data: body }]);
     expect(out["data/members.csv"]!.toString("utf8")).toBe(body);
   });

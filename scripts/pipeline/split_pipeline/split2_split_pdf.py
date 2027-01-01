@@ -11,11 +11,11 @@ Output structure:
     split-output/
         37.1/
             01-editorial.pdf
-            02-therapy-for-the-revolution.pdf
-            03-all-those-useless-passions.pdf
+            02-lanterns-for-the-harbour.pdf
+            03-all-those-restless-tides.pdf
             ...
             15-book-review-editorial.pdf
-            16-book-review-why-in-the-world-not.pdf
+            16-book-review-how-on-the-water-now.pdf
 """
 
 import sys
