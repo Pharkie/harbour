@@ -215,8 +215,8 @@ export const EQUALITY_CONSENT_FACTS: readonly { lead: string; rest: string }[] =
     rest: "Where your address places you, your membership type, your pronouns, whether you have told us about access needs, and how long you have been a member. Never your name.",
   },
   {
-    lead: "Results are only ever reported as totals.",
-    rest: "Any group of fewer than ten people is reported as “fewer than 10”, so that nobody can be worked out from a table.",
+    lead: "Results are reported as totals.",
+    rest: "Any group of fewer than ten people is reported as “fewer than 10”, so that nobody can be worked out from a table. If you describe yourself in your own words, those words are listed, without your name.",
   },
   {
     lead: "Because it is separated, it cannot be undone.",

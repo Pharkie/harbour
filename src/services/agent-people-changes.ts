@@ -28,6 +28,8 @@ import { liveMembership } from "./membership-check.js";
 // archiving one takes its roles (risk 4): a superadmin does either, signed in.
 // Erasing stays signed in too (P30): nothing here reaches it.
 
+type Executor = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 const personInHarbour = (id: string): string => `${baseUrl()}/admin/people/${id}`;
 const DUPLICATES = (): string => `${baseUrl()}/admin/duplicates`;
 
@@ -82,12 +84,12 @@ async function holdsLive(memberId: string, pending = false): Promise<boolean> {
 
 /** Whether a person has ever signed in: a password set, a session, a
  *  two-factor setup, or anything they did themselves in the audit log. */
-export async function hasSignedIn(memberId: string): Promise<boolean> {
+export async function hasSignedIn(memberId: string, ex: Executor = db): Promise<boolean> {
   const found = await Promise.all([
-    db.select({ id: authCredentials.id }).from(authCredentials).where(and(eq(authCredentials.memberId, memberId), isNotNull(authCredentials.hashedPassword))).limit(1),
-    db.select({ id: sessions.id }).from(sessions).where(eq(sessions.memberId, memberId)).limit(1),
-    db.select({ id: memberTwoFactor.memberId }).from(memberTwoFactor).where(eq(memberTwoFactor.memberId, memberId)).limit(1),
-    db.select({ id: auditLog.id }).from(auditLog).where(eq(auditLog.actorId, memberId)).limit(1),
+    ex.select({ id: authCredentials.id }).from(authCredentials).where(and(eq(authCredentials.memberId, memberId), isNotNull(authCredentials.hashedPassword))).limit(1),
+    ex.select({ id: sessions.id }).from(sessions).where(eq(sessions.memberId, memberId)).limit(1),
+    ex.select({ id: memberTwoFactor.memberId }).from(memberTwoFactor).where(eq(memberTwoFactor.memberId, memberId)).limit(1),
+    ex.select({ id: auditLog.id }).from(auditLog).where(eq(auditLog.actorId, memberId)).limit(1),
   ]);
   return found.some((rows) => rows.length > 0);
 }
@@ -169,16 +171,22 @@ export const MERGE_AWAY: Record<string, AwayRule> = {
 export const movedRefs = (links: Record<string, MemberLink>): string[] => Object.entries(links).filter(([, l]) => l.merge === "move" || Array.isArray(l.merge)).map(([ref]) => ref);
 
 /**
- * Why a record is in use, so a key may not merge it away, or null when nobody
- * uses it: never signed in, no customer at Stripe, and no row in any column the merge
- * moves, but a pending join, a payment at £0 or refunded, and the counted
- * statistics. 🛑 A moved column with no rule counts as use: fail closed.
+ * Why a record is in use, as the end of a sentence about it ("has signed in"),
+ * or null when nobody uses it: never signed in, no customer at Stripe, and no
+ * row in any column the merge moves, but a pending join, a payment at £0 or
+ * refunded, and the counted statistics. 🛑 A moved column with no rule counts
+ * as use: fail closed.
+ *
+ * `except` is for a speaker's address corrected from the event's editor
+ * (services/event-speaker-email.ts): their entry on that event is not use, nor
+ * is an address that correction itself left for the mailing list (recorded in
+ * the same transaction as its audit entry, so at the same instant).
  */
-async function inUse(memberId: string): Promise<string | null> {
-  if (await hasSignedIn(memberId)) return "The record to merge away has signed in.";
+export async function recordUse(memberId: string, ex: Executor = db, except?: { eventId: string; actorId: string }): Promise<string | null> {
+  if (await hasSignedIn(memberId, ex)) return "has signed in";
   // A customer at Stripe: the merge carries no card or subscription across.
-  const [customer] = await db.select({ id: members.id }).from(members).where(and(eq(members.id, memberId), isNotNull(members.stripeCustomerId))).limit(1);
-  if (customer) return "The record to merge away is a customer at Stripe.";
+  const [customer] = await ex.select({ id: members.id }).from(members).where(and(eq(members.id, memberId), isNotNull(members.stripeCustomerId))).limit(1);
+  if (customer) return "is a customer at Stripe";
   const { MEMBER_LINKS, splitRef } = await import("./member-links.js");
   const found = await Promise.all(
     movedRefs(MEMBER_LINKS).map(async (ref) => {
@@ -187,12 +195,15 @@ async function inUse(memberId: string): Promise<string | null> {
       const [table, column] = splitRef(ref);
       const unless = rule.unless === "pending" ? sql` and status <> 'pending'` : rule.unless === "unpaid" ? sql` and amount_pennies > 0 and status <> 'refunded'`
         : rule.unless === "current" ? sql` and email not in (select lower(trim(h.email)) from members h where h.id = ${memberId})` : sql``;
-      const rows = await db.execute(sql`select 1 from ${sql.raw(`"${table}"`)} where ${sql.raw(`"${column}"`)} = ${memberId}${unless} limit 1`);
+      const here = !except ? sql``
+        : ref === "event_people.member_id" ? sql` and event_id <> ${except.eventId}`
+        : ref === "mailchimp_former_addresses.member_id" ? sql` and created_at not in (select a.created_at from audit_log a where a.subject_id = ${memberId} and a.actor_id = ${except.actorId} and a.action = 'member.email_changed' and a.detail->>'eventId' = ${except.eventId})`
+        : sql``;
+      const rows = await ex.execute(sql`select 1 from ${sql.raw(`"${table}"`)} where ${sql.raw(`"${column}"`)} = ${memberId}${unless}${here} limit 1`);
       return rows.length > 0 ? rule.label : null;
     }),
   );
-  const label = found.find((f): f is string => f !== null);
-  return label ? `The record to merge away ${label}.` : null;
+  return found.find((f): f is string => f !== null) ?? null;
 }
 
 type MergePlan = { keep: Person; merge: Person };
@@ -221,8 +232,8 @@ export async function assertMerge(actor: Actor, mergeId: string, body: Record<st
   const { findDuplicateGroups } = await import("./member-merge.js");
   const paired = (await findDuplicateGroups(actor)).some((g) => g.members.some((m) => m.id === keepId) && g.members.some((m) => m.id === mergeId));
   if (!paired) throw new ServiceError("invalid", `Harbour doesn't list these two records as possible duplicates (duplicate_groups). Merge them on the Duplicates screen, signed in: ${DUPLICATES()}`);
-  const used = await inUse(mergeId);
-  if (used) throw new ServiceError("forbidden", `${used} A key merges away only a record nobody uses. ${onScreen}`);
+  const used = await recordUse(mergeId);
+  if (used) throw new ServiceError("forbidden", `The record to merge away ${used}. A key merges away only a record nobody uses. ${onScreen}`);
   return { keep, merge };
 }
 
