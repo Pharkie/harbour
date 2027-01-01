@@ -110,6 +110,14 @@ export const EXTENSIONS: ExtensionDef[] = [
   },
 ];
 
+/** A stopped bulk archive, as the Add-ons screen lists it. */
+export type HeldArchive = { at: string; contacts: { email: string; name: string | null }[] };
+
+/** What a stopped run records. The Add-ons screen hides a last error that says
+ *  only this, since it lists the same contacts underneath. */
+export const archiveRefusal = (count: number, limit: number): string =>
+  `Refused: would archive ${count} Mailchimp contacts (limit ${limit} without confirmation). Nobody was archived.`;
+
 export const extensionDef = (key: string): ExtensionDef | undefined => EXTENSIONS.find((e) => e.key === key);
 
 /**

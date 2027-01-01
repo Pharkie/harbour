@@ -165,13 +165,9 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
       .where(and(eq(passwordResetTokens.id, row.id), isNull(passwordResetTokens.usedAt)))
       .returning({ id: passwordResetTokens.id });
     if (won.length === 0) return false;
-    // The office's link leaves the column alone: nothing clears it at a later
-    // change, and it is read as proof of the address on file. The audit row
-    // below is what the mailing list needs.
-    if (row.purpose === "confirm-address") return true;
-    // Only if it is not already set: a member who confirms a second address years
-    // later has not un-confirmed the first, and the column records WHEN the
-    // address was first proved rather than when a link was last clicked.
+    // Only if it is not already set: the column records WHEN the address was
+    // first proved, not when a link was last clicked. The office changing the
+    // address clears it (members-update.ts).
     await tx
       .update(members)
       .set({ emailVerifiedAt: now, updatedAt: now })

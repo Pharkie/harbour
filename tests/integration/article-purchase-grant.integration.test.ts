@@ -250,6 +250,18 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
     expect(sent.filter((m) => [m.to].flat().includes(email) && /\/reset-password\//.test(`${m.text ?? ""}${m.html ?? ""}`))).toHaveLength(1);
   });
 
+  it("an archived buyer is sent no password link, and their browser still reads what they bought", async () => {
+    const email = "filed-away@example.org";
+    const owner = await existing(email);
+    await db.update(schema.members).set({ filingState: "archived" }).where(eq(schema.members.id, owner));
+
+    const { browser } = await buys(email);
+
+    expect(accessEmails()).toHaveLength(0);
+    expect(await linksOf(owner)).toHaveLength(0);
+    expect(await reads(browser, articleId, issueId)).toBe(true);
+  });
+
   const accessEmails = () => sent.filter((m) => /\/reset-password\//.test(`${m.text ?? ""}${m.html ?? ""}`));
   const linksOf = (memberId: string) => db.select().from(schema.passwordResetTokens).where(eq(schema.passwordResetTokens.memberId, memberId));
   const buys = async (email: string, what: "article" | "issue" = "article") => openSuccessPage((await paidGuest(email, what)).sessionId);

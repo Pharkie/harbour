@@ -28,6 +28,9 @@ export const extensionSettings = pgTable("extension_settings", {
    *  of errors only reaching the logs. */
   lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
   lastError: text("last_error"),
+  /** The bulk archive a sync stopped at, and whether a superadmin has confirmed
+   *  it (Mailchimp only). */
+  heldArchive: jsonb("held_archive").$type<{ at: string; emails: string[]; confirmed: boolean }>(),
   updatedBy: uuid("updated_by").references(() => members.id, { onDelete: "set null" }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

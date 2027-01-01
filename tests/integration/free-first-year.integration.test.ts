@@ -38,6 +38,8 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
    *  dormant `not_configured`, so nothing about the flow changes — this is only
    *  a window on WHO was told and about what. */
   const sent: { key: string; to: string | string[] }[] = [];
+  /** The tokens in the office's "confirm your address" links. */
+  const confirmLinks: string[] = [];
   /** The confirmation links emailed, by address. */
   const links: { to: string | string[]; url: string }[] = [];
 
@@ -68,6 +70,7 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
     vi.spyOn(systemEmails, "sendSystemEmail").mockImplementation(async (key, to, opts) => {
       sent.push({ key, to });
       if (key === "membership-verify-email") links.push({ to, url: opts?.ctaUrl ?? "" });
+      if (key === "address-confirm") confirmLinks.push(opts?.ctaUrl?.split("/verify-email/")[1] ?? "");
       return reallySend(key, to, opts);
     });
   });
@@ -77,6 +80,7 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
     await resetDb();
     sent.length = 0;
     links.length = 0;
+    confirmLinks.length = 0;
     const [student] = await db
       .insert(schema.membershipTiers)
       // 🛑 A REAL PRICE, and twelve free months beside it: a tier priced at 0 is
@@ -291,6 +295,32 @@ describe.skipIf(!hasDb)("a free first year (integration)", () => {
     expect((await freeYear.verifyEmailToken(tokenOf(res.verifyPath!))).ok).toBe(false);
     expect(await verifiedAt(res.memberId)).toBeNull();
     expect((await freeYear.verifyEmailToken(emailedTo("right@example.org"))).ok).toBe(true);
+  });
+
+  it("will not approve a confirmed applicant whose address the office then changes, until the new one is confirmed", async () => {
+    const res = await apply("was-typo@example.org");
+    expect((await freeYear.verifyEmailToken(tokenOf(res.verifyPath!), new Date("2026-10-04T08:00:00Z"))).ok).toBe(true);
+    const { updateMember } = await import("../../src/services/members-update.js");
+    await updateMember({ id: OFFICE.id, role: "superadmin" }, res.memberId, { email: "now-right@example.org" });
+
+    await expect(freeYear.approveFreeYear(OFFICE, res.memberId)).rejects.toThrow(/confirmed their email/i);
+    await freeYear.verifyEmailToken(emailedTo("now-right@example.org"));
+    await freeYear.approveFreeYear(OFFICE, res.memberId);
+  });
+
+  it("lets a declined applicant's corrected address be confirmed by the office's link, then approved", async () => {
+    const res = await apply("declined-typo@example.org");
+    expect((await freeYear.verifyEmailToken(tokenOf(res.verifyPath!), new Date("2026-10-04T08:00:00Z"))).ok).toBe(true);
+    await freeYear.declineFreeYear(OFFICE, res.memberId, "Not yet enrolled");
+    const { updateMember } = await import("../../src/services/members-update.js");
+    const emailChange = await import("../../src/services/email-change.js");
+    await updateMember({ id: OFFICE.id, role: "superadmin" }, res.memberId, { email: "declined-right@example.org" });
+
+    await expect(freeYear.approveFreeYear(OFFICE, res.memberId)).rejects.toThrow(/confirmed their email/i);
+    // The link the office's change sends, awaited here rather than raced.
+    await emailChange.sendAddressConfirm(res.memberId);
+    await freeYear.verifyEmailToken(confirmLinks.at(-1)!);
+    await freeYear.approveFreeYear(OFFICE, res.memberId);
   });
 
   it("does the same when the applicant changes their own address", async () => {

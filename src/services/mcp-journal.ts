@@ -351,7 +351,7 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
   server.registerTool(
     "change_article",
     {
-      description: `Change a journal article, by article_id, as its page in Harbour saves it, giving only what to change: title, subtitle, abstract (plain text, no links), access (open or paywall), published_date (YYYY-MM-DD; it is on the site from that day; null takes it off), issue (volume and number, or null), section (its name, or null), the reviewed book's details (reviewed_title, reviewed_authors, reviewed_publisher, reviewed_year, reviewed_isbn) and authors (the whole byline, in order: each an author_id from journal_authors, or new_name for an author not yet in Harbour). With no article_id, adds a new article with that title, off the site until it has a published date. Saving deposits the article's DOI with Crossref again, as every save in Harbour does; deposit_doi true does that alone, with nothing changed. A registered DOI can be corrected but never withdrawn. Harbour mints the DOI, so a key never sets one; the PDF, the full text and the article's address are changed in Harbour. Otherwise, off the site and depositing nothing, it runs at once. Titles and names come back as {"${UNTRUSTED}": ...}.`,
+      description: `Change a journal article, by article_id, as its page in Harbour saves it, giving only what to change: title, subtitle, abstract (plain text, no links), access (open or paywall), published_date (YYYY-MM-DD; it is on the site from that day; null takes it off), issue (volume and number, or null), section (its name, or null), the reviewed book's details (reviewed_title, reviewed_authors, reviewed_publisher, reviewed_year, reviewed_isbn) authors (the whole byline, in order: each an author_id from journal_authors, or new_name for an author not yet in Harbour), and first_page and last_page (the printed pages; null for both when it has none). Pages sent alone are never deposited, so they run at once on a published article too, with Undo: a deposited DOI then reads stale in Harbour until the article is next saved there. With no article_id, adds a new article with that title, off the site until it has a published date. Saving deposits the article's DOI with Crossref again, as every save in Harbour does; deposit_doi true does that alone, with nothing changed. A registered DOI can be corrected but never withdrawn. Harbour mints the DOI, so a key never sets one; the PDF is upload_journal_pdf, and the full text and the article's address are changed in Harbour. Otherwise, off the site and depositing nothing, it runs at once. Titles and names come back as {"${UNTRUSTED}": ...}.`,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         article_id: uuid.optional(),
@@ -371,6 +371,8 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
           .array(z.union([z.strictObject({ author_id: uuid }), z.strictObject({ new_name: z.string().min(2).max(200), affiliation: z.string().max(200).optional() })]))
           .max(30)
           .optional(),
+        first_page: z.number().int().min(1).nullable().optional(),
+        last_page: z.number().int().min(1).nullable().optional(),
         deposit_doi: z.literal(true).optional(),
         ...WRITE_ARGS,
       },
@@ -383,6 +385,14 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
       delete flagged[ARTICLE_LIVE_FLAG];
       const { articleChangeHeld } = await import("./agent-journal-changes.js");
       if (await articleChangeHeld(flagged)) flagged[ARTICLE_LIVE_FLAG] = true;
+      // A dry run of a page correction answers it before and after.
+      const { assertArticleChange, onlyPages } = await import("./agent-journal-changes.js");
+      const pagesPreview = onlyPages(flagged)
+        ? async () => {
+            const { row, pages } = await assertArticleChange(actor, flagged);
+            return { id: row!.id, changes: ([["first_page", "firstPage"], ["last_page", "lastPage"]] as const).filter(([, k]) => pages!.before[k] !== pages!.after[k]).map(([field, k]) => ({ field, from: pages!.before[k], to: pages!.after[k] })) };
+          }
+        : undefined;
       return screened(caller, "change_article", args, async () => {
         const { changeArticleForKey } = await import("./agent-journal-changes.js");
         const done = await changeArticleForKey(actor, flagged, flagged[ARTICLE_LIVE_FLAG] === true);
@@ -398,7 +408,7 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
           doi_deposit_queued: done.deposited,
           harbour_link: `${baseUrl()}/admin/journal/${done.id}`,
         };
-      });
+      }, pagesPreview);
     },
   );
 
@@ -567,13 +577,14 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
   server.registerTool(
     "upload_journal_pdf",
     {
-      description: `Start what a journal screen starts from a PDF. as new_article: an article added to an issue (issue_id from journal_issues, section_id if wanted). as article: a new PDF for an article (article_id). as issue: a whole issue to publish. Harbour reads the PDF; a person then checks what was read and publishes it in Harbour (harbour_link; publishing deposits DOIs at Crossref), so pass the link on. One build runs at a time. The PDF: upload_id, after upload_link with for new_article_pdf, article_pdf or issue_pdf, or content_base64 with content_type application/pdf; with file_name. ${INLINE_NOTE} It has no undo: a build is taken back only by discarding it, which deletes what was read, so that is done in Harbour.`,
+      description: `Start what a journal screen starts from a PDF. as new_article: an article added to an issue (issue_id from journal_issues, section_id if wanted). as article: a new PDF for an article (article_id). as issue: a whole issue to publish. as article_pdf_only: replaces an article's PDF (article_id, with reason) and leaves its web text, references and DOI alone; it runs at once, keeps the previous PDF, has Undo, and answers to_check, what to look at in the file. For the others Harbour reads the PDF; a person then checks what was read and publishes it in Harbour (harbour_link; publishing deposits DOIs at Crossref), so pass the link on. One build runs at a time. The PDF: upload_id, after upload_link with for new_article_pdf, article_pdf or issue_pdf, or content_base64 with content_type application/pdf; with file_name. ${INLINE_NOTE} A build has no undo: it is taken back only by discarding it, which deletes what was read, so that is done in Harbour.`,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         as: z.enum(PDF_UPLOADS),
         issue_id: uuid.optional(),
         article_id: uuid.optional(),
         section_id: uuid.optional(),
+        reason: z.string().min(1).max(500).optional(),
         upload_id: uuid.optional(),
         content_base64: z.string().min(1).max(INLINE_BASE64_MAX).optional(),
         content_type: z.string().max(100).optional(),

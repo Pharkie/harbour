@@ -171,6 +171,38 @@ describe.skipIf(!hasDb)("MCP photo, event, email and journal uploads, and the we
     return String(link.upload_id);
   }
 
+  it("🛑 replaces only an article's PDF, starts no build, and Undo puts the old one back", async () => {
+    const pdfOf = async (pages: number) => {
+      const doc = await PDFDocument.create();
+      for (let i = 0; i < pages; i++) {
+        const page = doc.addPage();
+        for (let l = 0; l < 30; l++) page.drawText("Being is time, and time is what the hour is made of.", { x: 40, y: 780 - l * 20, size: 10 });
+      }
+      return doc.save();
+    };
+    const [OLD, NEW] = [await pdfOf(2), await pdfOf(3)];
+    const [art] = await db.insert(schema.journalArticles).values({ title: "Being is time", slug: "being-is-time", issueId: issue, bodyHtml: "<p>Text.</p>", doi: "10.1/b", doiStatus: "registered", publishedAt: new Date("2025-01-01") }).returning();
+    await (await import("../../src/services/galleys.js")).uploadGalley(boss, art!.id, "pdf", OLD, "generated");
+    const key = `journal/${art!.id}/pdf.pdf`;
+    const { secret } = await keyFor(boss);
+    const upload_id = await sent(secret, { for: "article_pdf", record_id: art!.id }, NEW, "application/pdf");
+    const args = { as: "article_pdf_only", article_id: art!.id, upload_id, file_name: "being.pdf", reason: "A page was missing" };
+    expect((await call(secret, "upload_journal_pdf", { ...args, reason: undefined })).text).toContain("Give reason");
+    expect((await call(secret, "upload_journal_pdf", { ...args, dry_run: true })).json()).toMatchObject({ written: false, would_replace: { pages: 3 } });
+    expect(Buffer.from(stored.get(key)!).equals(Buffer.from(OLD))).toBe(true);
+
+    const done = await call(secret, "upload_journal_pdf", args);
+    expect(done.isError, done.text).toBe(false);
+    expect(Buffer.from(stored.get(key)!).equals(Buffer.from(NEW))).toBe(true);
+    expect(stages).toEqual([]);
+    const [now] = await db.select().from(schema.journalArticles).where(eq(schema.journalArticles.id, art!.id));
+    expect(now).toMatchObject({ bodyHtml: "<p>Text.</p>", doiStatus: "registered" });
+
+    const { undoAgentChange } = await import("../../src/services/agent-record.js");
+    await undoAgentChange(boss, (await made("upload_journal_pdf"))[0]!.id);
+    expect(Buffer.from(stored.get(key)!).equals(Buffer.from(OLD))).toBe(true);
+  });
+
   it("refuses a link to a key that may not make the upload", async () => {
     const { secret } = await keyFor(web);
     for (const [what, record] of [["person_photo", person], ["speaker_photo", person], ["event_picture", event], ["email_image", campaign], ["new_article_pdf", issue], ["issue_pdf", undefined]] as const) {

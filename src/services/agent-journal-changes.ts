@@ -9,6 +9,7 @@ import { joinAnd } from "../lib/format.js";
 import { UUID_RE } from "../lib/ids.js";
 import { issueName } from "../lib/issue-name.js";
 import { assertVisible, changedPart, keyWords, linksIn, lookalikesIn, QUOTED } from "./agent-changes.js";
+import { readPageRange, type PageRange } from "./article-corrections.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 
 // THE JOURNAL'S HELD WRITE THROUGH A KEY (phase 3a): `change_article`, the
@@ -100,8 +101,17 @@ export type ArticlePlan = {
   newTitle: string | null;
   changes: Change[];
   authors: { before: Named[]; after: WantAuthor[]; known: Map<string, Named> } | null;
+  /** Its printed pages, which the screen saves apart and never deposits. */
+  pages: { before: PageRange; after: PageRange } | null;
   /** Its DOI, once saved, is deposited again (the screen's save). */
   deposits: boolean;
+};
+
+/** Nothing asked but the article's printed pages (with what every write takes). */
+const PAGE_ARGS = new Set(["article_id", "first_page", "last_page", "request", "dry_run"]);
+export const onlyPages = (body: Record<string, unknown>): boolean => {
+  const asked = Object.keys(body).filter((k) => body[k] !== undefined);
+  return typeof body.article_id === "string" && asked.every((k) => PAGE_ARGS.has(k)) && asked.some((k) => k === "first_page" || k === "last_page");
 };
 
 const nameKey = (s: string): string => s.trim().replace(/\s+/g, " ").toLowerCase();
@@ -347,23 +357,30 @@ export async function assertArticleChange(actor: Actor, body: Record<string, unk
     if (!sameList(before.map((b) => b.id), wanted.map(wantKey))) authors = { before, after: wanted, known };
   }
 
+  let pages: ArticlePlan["pages"] = null;
+  if (body.first_page !== undefined || body.last_page !== undefined) {
+    const before = { firstPage: row?.firstPage ?? null, lastPage: row?.lastPage ?? null };
+    const after = readPageRange(body.first_page === undefined ? before.firstPage : body.first_page, body.last_page === undefined ? before.lastPage : body.last_page);
+    if (before.firstPage !== after.firstPage || before.lastPage !== after.lastPage) pages = { before, after };
+  }
+
   // The screen's save deposits the article's DOI again when it has one and an
   // issue (services/doi.ts `depositArticle`); a new article has none.
   const issueAfter = changes.find((c) => c.arg === "issue");
   const hasIssueAfter = issueAfter ? Boolean(issueAfter.after) : Boolean(row?.issueId);
   // Without a published date Crossref would be sent this year's: not deposited.
   const dateAfter = published ? published.after : day(row?.publishedAt ?? null);
-  const deposits = Boolean(row?.doi) && hasIssueAfter && dateAfter !== null;
+  const deposits = !onlyPages(body) && Boolean(row?.doi) && hasIssueAfter && dateAfter !== null;
   // Crossref refuses a record with no contributor.
   const bylineAfter = authors ? authors.after.length : row ? (await bylineOf(row.id)).length : 0;
   if (row?.doi && bylineAfter === 0 && (authors || deposits)) throw new ServiceError("invalid", "An article with a DOI keeps at least one author: Crossref refuses a record with none.");
   if (body.deposit_doi === true && !deposits) {
     throw new ServiceError("invalid", row?.doi ? (hasIssueAfter ? "An article with no published date is not deposited: date it first." : "An article with no issue is not deposited: put it in an issue first.") : "This article has no DOI to deposit: Harbour mints one when its PDF is added.");
   }
-  if (row && changes.length === 0 && !authors && body.deposit_doi !== true) {
+  if (row && changes.length === 0 && !authors && !pages && body.deposit_doi !== true) {
     throw new ServiceError("invalid", "Name at least one thing to change, different from what the article has now, or deposit_doi true to deposit its DOI again.");
   }
-  return { row, newTitle, changes, authors, deposits };
+  return { row, newTitle, changes, authors, pages, deposits };
 }
 
 /**
@@ -377,6 +394,8 @@ export async function assertArticleChange(actor: Actor, body: Record<string, unk
  * the agent (lib/mcp-tools/journal.ts `ARTICLE_LIVE_FLAG`).
  */
 export async function articleChangeHeld(body: Record<string, unknown>): Promise<boolean> {
+  // Pages alone are never deposited, and Undo puts them back.
+  if (onlyPages(body)) return false;
   if (body.deposit_doi === true) return true;
   if (typeof body.published_date === "string" && body.published_date) return true;
   const id = typeof body.article_id === "string" ? body.article_id : null;
@@ -417,13 +436,18 @@ export async function changeArticleForKey(actor: Actor, body: Record<string, unk
     for (const w of plan.authors.after) ids.push("id" in w ? w.id : (await journal.createAuthor(actor, { name: w.name, affiliation: w.affiliation ?? undefined })).id);
     input.authorIds = ids;
   }
+  if (plan.pages) {
+    const { setArticlePages } = await import("./article-corrections.js");
+    await setArticlePages(actor, id, plan.pages.after, { expected: plan.pages.before });
+    if (onlyPages(body)) return { id, title: plan.row!.title, created: false, changed: ["pages"], deposited: false };
+  }
   const saved = await journal.updateArticle(actor, id, input);
   if (!saved) throw new ServiceError("not_found", NO_ARTICLE);
   if (plan.deposits) {
     const { depositArticle } = await import("./doi.js");
     await depositArticle(actor, id);
   }
-  const changed = [...plan.changes.map((c) => c.arg as string), ...(plan.authors ? ["authors"] : [])];
+  const changed = [...plan.changes.map((c) => c.arg as string), ...(plan.authors ? ["authors"] : []), ...(plan.pages ? ["pages"] : [])];
   const { recordAudit } = await import("./audit.js");
   await recordAudit({
     actor,

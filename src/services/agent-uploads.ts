@@ -261,15 +261,16 @@ export async function addEventUpload(actor: Actor, keyId: string, a: EventUpload
 
 // ── A journal PDF ────────────────────────────────────────────────────────────
 
-export const PDF_UPLOADS = ["new_article", "article", "issue"] as const;
-export type PdfArgs = UploadBytesArgs & { as: (typeof PDF_UPLOADS)[number]; issue_id?: string; article_id?: string; section_id?: string; file_name: string };
+export const PDF_UPLOADS = ["new_article", "article", "article_pdf_only", "issue"] as const;
+export type PdfArgs = UploadBytesArgs & { as: (typeof PDF_UPLOADS)[number]; issue_id?: string; article_id?: string; section_id?: string; reason?: string; file_name: string };
 
 function pdfTarget(a: PdfArgs) {
-  const takes = { new_article: ["issue_id", "section_id"], article: ["article_id"], issue: [] as string[] }[a.as];
+  const takes = { new_article: ["issue_id", "section_id"], article: ["article_id"], article_pdf_only: ["article_id"], issue: [] as string[] }[a.as];
   const extra = (["issue_id", "article_id", "section_id"] as const).filter((k) => a[k] !== undefined && !takes.includes(k));
   if (extra.length) throw new ServiceError("invalid", `as: ${a.as} takes no ${extra.join(" or ")}.`);
+  if (a.reason !== undefined && a.as !== "article_pdf_only") throw new ServiceError("invalid", `as: ${a.as} takes no reason.`);
   if (a.as === "new_article") return { uploadFor: "new_article_pdf" as const, recordId: a.issue_id ?? null };
-  if (a.as === "article") return { uploadFor: "article_pdf" as const, recordId: a.article_id ?? null };
+  if (a.as === "article" || a.as === "article_pdf_only") return { uploadFor: "article_pdf" as const, recordId: a.article_id ?? null };
   return { uploadFor: "issue_pdf" as const, recordId: null };
 }
 
@@ -277,6 +278,10 @@ async function pdfPlan(actor: Actor, a: PdfArgs) {
   const target = pdfTarget(a);
   await assertUploadTarget(actor, target.uploadFor, target.recordId);
   if (!a.file_name.toLowerCase().endsWith(".pdf")) throw new ServiceError("invalid", "file_name must end .pdf.");
+  if (a.as === "article_pdf_only") {
+    if (!a.reason?.trim()) throw new ServiceError("invalid", "Give reason: why the PDF is being replaced, kept with the previous version.");
+    return target; // no build, so no pipeline
+  }
   const { isPipelineConfigured } = await import("./pipeline-client.js");
   if (!isPipelineConfigured()) throw new ServiceError("invalid", "The journal pipeline is not configured on this deployment, so a PDF cannot be read.");
   return target;
@@ -284,6 +289,13 @@ async function pdfPlan(actor: Actor, a: PdfArgs) {
 
 export async function journalPdfCheck(actor: Actor, keyId: string, a: PdfArgs): Promise<Record<string, unknown>> {
   const got = await bytesOf(keyId, a, await pdfPlan(actor, a));
+  if (a.as === "article_pdf_only") {
+    const { articlePdfPlan } = await import("./article-corrections.js");
+    const plan = await articlePdfPlan(actor, a.article_id!, got.bytes);
+    if (plan.same) throw new ServiceError("invalid", "That is the PDF the article has already.");
+    if (plan.refusals.length) throw new ServiceError("invalid", plan.refusals.map((r) => r.message).join(" "));
+    return { would_replace: { id: a.article_id, pages: plan.pageCount, bytes_before: plan.sizes.was, bytes_after: plan.sizes.now }, to_check: plan.checks.map((c) => c.message) };
+  }
   return { would_start: { as: a.as, bytes: got.bytes.byteLength } };
 }
 
@@ -291,6 +303,13 @@ export async function journalPdfCheck(actor: Actor, keyId: string, a: PdfArgs): 
  *  Harbour: publishing deposits DOIs at Crossref. */
 export async function uploadJournalPdf(actor: Actor, keyId: string, a: PdfArgs): Promise<Record<string, unknown>> {
   const got = await bytesOf(keyId, a, await pdfPlan(actor, a));
+  if (a.as === "article_pdf_only") {
+    return got.spend(async () => {
+      const { replaceArticlePdf } = await import("./article-corrections.js");
+      const done = await replaceArticlePdf(actor, a.article_id!, got.bytes, { reason: a.reason!, provenance: "uploaded" });
+      return { replaced: true, id: a.article_id, pages: done.pageCount, to_check: done.checks.map((c) => c.message), harbour_link: `${baseUrl()}/admin/journal/${a.article_id}` };
+    });
+  }
   const file = { name: a.file_name, bytes: got.bytes };
   const out = await got.spend(async (): Promise<Record<string, unknown>> => {
     const rebuild = await import("./article-rebuild.js");
