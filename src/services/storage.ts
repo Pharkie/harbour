@@ -114,7 +114,7 @@ async function put(once: boolean, key: string, body: Uint8Array, contentType: st
   if (isR2Configured()) {
     // Cast: TS 5.7's Uint8Array<ArrayBufferLike> isn't structurally BodyInit, but it is one at runtime.
     const init = { method: "PUT", body: body as unknown as BodyInit, headers: { "content-type": contentType }, signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) };
-    const res = await (once ? sendOnce(r2url(key), init) : r2().fetch(r2url(key), init)).catch((e: unknown) => {
+    const res = await (once ? fetchUnkept(r2url(key), init) : r2().fetch(r2url(key), init)).catch((e: unknown) => {
       console.error(`[storage] R2 did not take ${key}: ${e instanceof Error ? e.message : String(e)}`);
       return null;
     });
@@ -134,7 +134,7 @@ async function put(once: boolean, key: string, body: Uint8Array, contentType: st
  * sends a PUT again by itself when a reused connection closes before any reply,
  * so this signs first and asks for a connection that is not kept.
  */
-async function sendOnce(url: string, init: RequestInit): Promise<Response> {
+async function fetchUnkept(url: string, init: RequestInit): Promise<Response> {
   const signed = await r2().sign(url, init);
   return fetch(signed.url, { method: signed.method, headers: signed.headers, body: init.body, signal: init.signal, keepalive: false });
 }

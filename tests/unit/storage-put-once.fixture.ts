@@ -12,7 +12,7 @@ let puts = 0;
 const server = createServer((socket) => {
   let got = Buffer.alloc(0);
   socket.on("error", () => {});
-  socket.on("data", (chunk) => {
+  socket.on("data", (chunk: Buffer) => {
     got = Buffer.concat([got, chunk]);
     const end = got.indexOf("\r\n\r\n");
     if (end < 0) return;
