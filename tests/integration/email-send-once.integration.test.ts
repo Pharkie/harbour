@@ -535,7 +535,10 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
   for (const [status, how] of [[500, "stops answering"], [429, "throttles everything"]] as const) {
     it(`leaves a campaign's rest queued when SES ${how}, and pauses it after the last go`, async () => {
       const { drainCampaign } = await import("../../src/services/campaigns.js");
-      const emails = Array.from({ length: 12 }, (_, i) => `c${i}@example.org`);
+      // How many one go takes before it stops depends on how fast SES answers: up
+      // to 7 (three unanswered, and four others already on the wire). Two goes
+      // must leave some over whatever the order.
+      const emails = Array.from({ length: 20 }, (_, i) => `c${i}@example.org`);
       const [camp] = await db.insert(schema.emailCampaigns).values({ subject: "News", blocks: [{ type: "text", text: "Hello" }], status: "sending" }).returning({ id: schema.emailCampaigns.id });
       await db.insert(schema.emailRecipients).values(emails.map((email) => ({ campaignId: camp!.id, email })));
       const count = async (s: string) => (await db.select({ status: schema.emailRecipients.status }).from(schema.emailRecipients)).filter((r) => r.status === s).length;
@@ -544,10 +547,11 @@ describe.skipIf(!hasDb)("automatic emails: sent once, and never silently refused
       await drainCampaign(camp!.id, { clock });
       expect(queue.drains).toEqual([2]);
       // One SES may have accepted reads failed; one it never took stays queued.
-      expect(await count("queued")).toBe(status === 429 ? 12 : 12 - (await count("failed")));
+      expect(await count("queued")).toBe(status === 429 ? 20 : 20 - (await count("failed")));
       expect(await count("queued")).toBeGreaterThan(0);
       await drainCampaign(camp!.id, { clock, attempt: 4 });
 
+      expect(await count("queued")).toBeGreaterThan(0);
       expect((await db.select({ status: schema.emailCampaigns.status }).from(schema.emailCampaigns))[0]!.status).toBe("paused");
     });
   }

@@ -366,6 +366,8 @@ export async function bulkSend<T>(items: readonly T[], opts: BulkSendOptions<T>)
           return;
         }
       }
+      // The run may have given up on SES while this worker waited.
+      if (stop) return;
       const item = await takeClaimed();
       if (item === undefined) return;
 
