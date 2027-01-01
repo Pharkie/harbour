@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { and, eq, sql } from "drizzle-orm";
-import { EncryptedPDFError, PDFDocument } from "pdf-lib";
+import { PDFDocument } from "pdf-lib";
 
 import { db } from "../db/client.js";
 import { articleGalleys, journalArticles } from "../db/schema/index.js";
@@ -138,7 +138,8 @@ export async function articlePdfPlan(actor: Actor, articleId: string, bytes: Uin
     if (!opts.reviewed) pages = (await extractPdfText(bytes.slice(), PDF_LIMITS)).pages;
   } catch (e) {
     if (e instanceof PdfTooLargeError) throw new ServiceError("invalid", TOO_LARGE[e.message]!);
-    if (e instanceof EncryptedPDFError) throw new ServiceError("invalid", "That PDF is password-protected.");
+    // By its words: pdf-lib's error class does not answer to `instanceof`.
+    if (e instanceof Error && /is encrypted/i.test(e.message)) throw new ServiceError("invalid", "That PDF is password-protected.");
     throw new ServiceError("invalid", "That file could not be opened as a PDF.");
   }
   if (pageCount < 1) throw new ServiceError("invalid", "That PDF has no pages.");
