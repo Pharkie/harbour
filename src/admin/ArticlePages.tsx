@@ -17,7 +17,7 @@ const words = (first: number | null, last: number | null): string => (first === 
  */
 export function ArticlePages({ articleId, firstPage, lastPage, onSaved }: { articleId: string; firstPage: number | null; lastPage: number | null; onSaved: (saved: Saved) => void }) {
   const id = useId();
-  const [draft, setDraft] = useState<{ first: string; last: string } | null>(null);
+  const [draft, setDraft] = useState<{ first: string; last: string; shown: { firstPage: number | null; lastPage: number | null } } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const firstRef = useRef<HTMLInputElement>(null);
@@ -34,7 +34,7 @@ export function ArticlePages({ articleId, firstPage, lastPage, onSaved }: { arti
       const res = await fetch(`/api/journal/${articleId}/pages`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ firstPage: draft.first, lastPage: draft.last }),
+        body: JSON.stringify({ firstPage: draft.first, lastPage: draft.last, expected: draft.shown }),
       });
       const body = (await res.json().catch(() => ({}))) as Saved & { error?: string };
       if (!res.ok) throw new Error(body.error ?? "Couldn’t save the page numbers.");
@@ -85,7 +85,7 @@ export function ArticlePages({ articleId, firstPage, lastPage, onSaved }: { arti
             type="button"
             aria-label="Change the printed pages"
             className="inline-flex min-h-11 items-center text-ui-xs text-primary underline-offset-2 hover:underline pointer-fine:min-h-0"
-            onClick={() => setDraft({ first: firstPage?.toString() ?? "", last: lastPage?.toString() ?? "" })}
+            onClick={() => setDraft({ first: firstPage?.toString() ?? "", last: lastPage?.toString() ?? "", shown: { firstPage, lastPage } })}
           >
             Change
           </button>

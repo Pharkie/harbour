@@ -1,5 +1,7 @@
-import { eq } from "drizzle-orm";
-import { PDFDocument } from "pdf-lib";
+import { createHash } from "node:crypto";
+
+import { and, eq, sql } from "drizzle-orm";
+import { EncryptedPDFError, PDFDocument } from "pdf-lib";
 
 import { db } from "../db/client.js";
 import { articleGalleys, journalArticles } from "../db/schema/index.js";
@@ -9,7 +11,7 @@ import { supersedeArticle } from "./article-revisions.js";
 import { recordAudit } from "./audit.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 import { uploadGalley, type GalleyProvenance } from "./galleys.js";
-import { extractPdfText } from "./pdf-text.js";
+import { extractPdfText, PdfTooLargeError, type PdfLimits } from "./pdf-text.js";
 import { getObject } from "./storage.js";
 
 /**
@@ -29,6 +31,12 @@ export type PageRange = { firstPage: number | null; lastPage: number | null };
 
 const MAX_PAGE = 99_999;
 const NO_ARTICLE = "No such article.";
+const PDF_CHANGED = "The PDF has changed since.";
+/** Far past any article: the longest whole issue is 246 pages and 634,000
+ *  characters of text. */
+const PDF_LIMITS: PdfLimits = { maxPages: 400, maxChars: 1_500_000 };
+const TOO_LARGE: Record<string, string> = { pages: "That PDF is too long to be one article.", text: "That PDF holds too much text to be one article." };
+const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 const sameRange = (a: PageRange, b: PageRange): boolean => a.firstPage === b.firstPage && a.lastPage === b.lastPage;
 
 /** A page range as typed, or why not. Both empty is an article with no printed
@@ -90,6 +98,8 @@ const rangeWords = (r: PageRange): string => (r.firstPage === null ? "none" : `$
 export type ArticlePdfPlan = {
   /** The file is the one the article has already. */
   same: boolean;
+  /** The PDF these checks were made beside, to hand back when replacing it. */
+  current: string | null;
   pageCount: number;
   sizes: { was: number | null; now: number };
   checks: PdfCheck[];
@@ -125,34 +135,53 @@ export async function articlePdfPlan(actor: Actor, articleId: string, bytes: Uin
   try {
     pageCount = (await PDFDocument.load(bytes, { updateMetadata: false })).getPageCount();
     // A copy: pdf.js takes the buffer it is given.
-    if (!opts.reviewed) pages = (await extractPdfText(bytes.slice())).pages;
-  } catch {
+    if (!opts.reviewed) pages = (await extractPdfText(bytes.slice(), PDF_LIMITS)).pages;
+  } catch (e) {
+    if (e instanceof PdfTooLargeError) throw new ServiceError("invalid", TOO_LARGE[e.message]!);
+    if (e instanceof EncryptedPDFError) throw new ServiceError("invalid", "That PDF is password-protected.");
     throw new ServiceError("invalid", "That file could not be opened as a PDF.");
   }
   if (pageCount < 1) throw new ServiceError("invalid", "That PDF has no pages.");
 
   const expectedPages = article.firstPage !== null && article.lastPage !== null && article.lastPage >= article.firstPage ? article.lastPage - article.firstPage + 1 : null;
   const checks = opts.reviewed ? [] : checkReplacementPdf(pages, { title: article.title, expectedPages });
-  return { same, pageCount, sizes, checks, refusals: refusals(checks) };
+  return { same, current: current ? sha256(current) : null, pageCount, sizes, checks, refusals: refusals(checks) };
 }
 
 /**
  * Replace the article's PDF and nothing else. The one it had is kept first, as
  * an earlier version with the reason; if it can't be, nothing is written.
+ *
+ * One at a time for an article, and only over the PDF that was checked
+ * (`expected`, or the one there when this call read it): two at once would each
+ * keep the same earlier file, and the first one's new PDF would be lost.
  */
 export async function replaceArticlePdf(
   actor: Actor,
   articleId: string,
   bytes: Uint8Array,
-  opts: { reason: string; provenance: GalleyProvenance; reviewed?: boolean },
-): Promise<ArticlePdfPlan & { revisionId: string }> {
+  opts: { reason: string; provenance: GalleyProvenance; reviewed?: boolean; expected?: string },
+): Promise<ArticlePdfPlan & { revisionId: string; now: string }> {
   const plan = await articlePdfPlan(actor, articleId, bytes, opts);
   if (plan.same) throw new ServiceError("invalid", "That is the PDF the article has already.");
   if (plan.refusals.length) throw new ServiceError("invalid", plan.refusals.map((r) => r.message).join(" "));
   const reason = opts.reason.trim();
   if (!reason) throw new ServiceError("invalid", "Say why the PDF is being replaced.");
-  const revisionId = await supersedeArticle(actor, articleId, { reason, changing: ["pdf"], action: "journal.article.pdf_replaced" });
-  const res = await uploadGalley(actor, articleId, "pdf", bytes, opts.provenance);
-  if (!res.ok) throw new ServiceError("invalid", "The PDF could not be stored, so the article keeps the one it had.");
-  return { ...plan, revisionId };
+  // Before anything takes the buffer.
+  const now = sha256(bytes);
+  return db.transaction(async (tx) => {
+    // Tried, never waited for: a queue of waiters would each hold a connection.
+    const [lock] = (await tx.execute(sql`select pg_try_advisory_xact_lock(hashtext(${`article-pdf:${articleId}`})) as ok`)) as unknown as [{ ok: boolean }];
+    if (!lock.ok) throw new ServiceError("invalid", PDF_CHANGED);
+    const [pdf] = await db.select({ fileKey: articleGalleys.fileKey }).from(articleGalleys).where(and(eq(articleGalleys.articleId, articleId), eq(articleGalleys.format, "pdf"))).limit(1);
+    const live = pdf ? await getObject(pdf.fileKey) : null;
+    if ((live ? sha256(live) : null) !== (opts.expected ?? plan.current)) throw new ServiceError("invalid", PDF_CHANGED);
+    const revisionId = await supersedeArticle(actor, articleId, {
+      reason,
+      changing: ["pdf"],
+      action: "journal.article.pdf_replaced",
+      write: async () => ((await uploadGalley(actor, articleId, "pdf", bytes, opts.provenance)).ok ? null : "The PDF could not be stored, so the article keeps the one it had."),
+    });
+    return { ...plan, revisionId, now };
+  });
 }

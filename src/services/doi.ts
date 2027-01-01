@@ -274,7 +274,8 @@ async function crossrefPoll(batchId: string): Promise<{ status: "registered" | "
   return { status: "submitted", detail: "still processing" };
 }
 
-async function articleBundle(id: string) {
+async function articleBundle(id: string, from: Pick<typeof db, "select"> = db) {
+  const db = from;
   const [art] = await db.select().from(journalArticles).where(eq(journalArticles.id, id)).limit(1);
   if (!art) return null;
   const issue = art.issueId ? (await db.select().from(journalIssues).where(eq(journalIssues.id, art.issueId)).limit(1))[0] : undefined;
@@ -365,35 +366,41 @@ export async function submitDoi(actor: Actor, articleId: string): Promise<Submit
   if (!data) return { ok: false, reason: "error", detail: "article vanished" };
   const stamp = crossrefTimestamp();
   const batchId = `sea-${articleId}-${stamp}`;
-  const deposit = buildCrossrefDeposit({
+  const depositOf = (d: NonNullable<typeof data>) => buildCrossrefDeposit({
     doi,
-    title: data.art.title,
-    subtitle: data.art.subtitle,
-    abstract: data.art.abstract,
-    authors: data.authors,
-    year: data.art.publishedAt!.getUTCFullYear(),
-    volume: data.issue?.volume ?? null,
-    number: data.issue?.number ?? null,
+    title: d.art.title,
+    subtitle: d.art.subtitle,
+    abstract: d.art.abstract,
+    authors: d.authors,
+    year: d.art.publishedAt!.getUTCFullYear(),
+    volume: d.issue?.volume ?? null,
+    number: d.issue?.number ?? null,
     // The stored range is already the vetted one — usablePages() refused the ten
     // impossible ranges at backfill/import time — so it goes out as it stands.
-    firstPage: data.art.firstPage,
-    lastPage: data.art.lastPage,
-    slug: data.art.slug,
-    license: data.art.license,
-    references: data.refs,
-    reviewedWork: data.art.reviewedWorkTitle ? { title: data.art.reviewedWorkTitle, isbn: data.art.reviewedWorkIsbn } : null,
+    firstPage: d.art.firstPage,
+    lastPage: d.art.lastPage,
+    slug: d.art.slug,
+    license: d.art.license,
+    references: d.refs,
+    reviewedWork: d.art.reviewedWorkTitle ? { title: d.art.reviewedWorkTitle, isbn: d.art.reviewedWorkIsbn } : null,
     batchId,
     timestamp: stamp,
   });
+  const deposit = depositOf(data);
   const dep = await crossrefDeposit(deposit, `${articleId}.xml`).catch((e) => ({ ok: false as const, detail: e instanceof Error ? e.message : "deposit failed" }));
   if (!dep.ok) {
     await db.update(journalArticles).set({ doiStatus: "error", doiError: dep.detail }).where(eq(journalArticles.id, articleId));
     return { ok: false, reason: "error", detail: dep.detail };
   }
-  await db
-    .update(journalArticles)
-    .set({ doiStatus: "submitted", doiBatchId: batchId, doiSubmittedAt: new Date(), doiError: null })
-    .where(eq(journalArticles.id, articleId));
+  // The send can take a minute, and a change made during it is not in what went.
+  // Read again under the row's lock: if the record would now read otherwise, it
+  // is `stale`, never `submitted`, so it is not later confirmed as registered.
+  await db.transaction(async (tx) => {
+    await tx.select({ id: journalArticles.id }).from(journalArticles).where(eq(journalArticles.id, articleId)).for("update");
+    const now = await articleBundle(articleId, tx);
+    const doiStatus = now?.art.publishedAt && depositOf(now) === deposit ? ("submitted" as const) : ("stale" as const);
+    await tx.update(journalArticles).set({ doiStatus, doiBatchId: batchId, doiSubmittedAt: new Date(), doiError: null }).where(eq(journalArticles.id, articleId));
+  });
   return { ok: true, doi, batchId };
 }
 

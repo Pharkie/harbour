@@ -65,4 +65,24 @@ describe.skipIf(!hasDb)("Crossref deposit: the printed name (integration)", () =
     expect(sent[0]).toContain("du Preez");
     expect(sent[0]).not.toMatch(/<surname>Penna<\/surname>/);
   });
+
+  it("🛑 marks the DOI stale, not submitted, when the article changed while it was being sent", async () => {
+    const [issue] = await db.insert(schema.journalIssues).values({ volume: 20, number: 1, slug: "ea-20-1", publishedAt: new Date("2009-01-01T00:00:00Z") }).returning();
+    const [art] = await db
+      .insert(schema.journalArticles)
+      .values({ title: "On shame", slug: "on-shame", access: "open", issueId: issue!.id, publishedAt: new Date("2009-01-01T00:00:00Z"), firstPage: 5, lastPage: 9 })
+      .returning();
+    const status = async () => (await db.select({ s: schema.journalArticles.doiStatus }).from(schema.journalArticles))[0]!.s;
+
+    await doi.submitDoi(admin, art!.id);
+    expect(await status()).toBe("submitted");
+
+    const { setArticlePages } = await import("../../src/services/article-corrections.js");
+    vi.stubGlobal("fetch", async () => {
+      await setArticlePages(admin, art!.id, { firstPage: 5, lastPage: 10 });
+      return new Response("ok", { status: 200 });
+    });
+    expect((await doi.submitDoi(admin, art!.id)).ok).toBe(true);
+    expect(await status()).toBe("stale");
+  });
 });

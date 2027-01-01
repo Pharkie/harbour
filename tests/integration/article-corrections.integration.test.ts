@@ -10,6 +10,12 @@ import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
 
 // Every deposit queued is caught here: a correction must queue none.
 const deposits = vi.hoisted(() => [] as unknown[]);
+// The next write of a live PDF is refused, as storage refusing it.
+const storing = vi.hoisted(() => ({ refuse: false }));
+vi.mock("../../src/services/storage.js", async (importActual) => {
+  const actual = await importActual<typeof import("../../src/services/storage.js")>();
+  return { ...actual, putObject: async (key: string, body: Uint8Array, type: string) => (storing.refuse && /^journal\/[^/]+\/pdf\.pdf$/.test(key) ? false : actual.putObject(key, body, type)) };
+});
 vi.mock("../../src/services/jobs.js", async (importActual) => ({
   ...(await importActual<typeof import("../../src/services/jobs.js")>()),
   enqueueDoiDeposit: async (target: unknown) => void deposits.push(target),
@@ -73,6 +79,7 @@ describe.skipIf(!hasDb)("article corrections (integration)", () => {
   beforeEach(async () => {
     await resetDb();
     deposits.length = 0;
+    storing.refuse = false;
     await db.insert(schema.members).values([jed, ed].map((s) => ({ id: s.id, email: `${s.role}@example.org`, firstName: "Staff", lastName: s.role })));
     const [issue] = await db.insert(schema.journalIssues).values({ volume: 36, number: 1, slug: "ea-36-1" }).returning();
     const base = { issueId: issue!.id, publishedAt: new Date("2025-01-01T00:00:00Z"), bodyHtml: "<p>Body.</p>", doiStatus: "registered" as const };
@@ -149,12 +156,54 @@ describe.skipIf(!hasDb)("article corrections (integration)", () => {
     expect(await db.select().from(schema.articleRevisions)).toHaveLength(0);
   });
 
+  it("🛑 keeps one of two replacements made at once, and refuses the other", async () => {
+    const third = await pdfOf(6);
+    const both = await Promise.allSettled([NEW, third].map((bytes) => corrections.replaceArticlePdf(jed, id, bytes, { reason: "r", provenance: "uploaded" })));
+    expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect((both.find((r) => r.status === "rejected") as PromiseRejectedResult).reason.message).toBe("The PDF has changed since.");
+    expect(await db.select().from(schema.articleRevisions)).toHaveLength(1);
+    expect((await stored("pdf")).equals(Buffer.from(both[0]!.status === "fulfilled" ? NEW : third))).toBe(true);
+
+    const { current } = await corrections.articlePdfPlan(jed, id, OLD);
+    await corrections.replaceArticlePdf(jed, id, await pdfOf(7), { reason: "r", provenance: "uploaded" });
+    await expect(corrections.replaceArticlePdf(jed, id, OLD, { reason: "r", provenance: "uploaded", expected: current! })).rejects.toThrow("changed since");
+  });
+
+  it("🛑 records nothing when the new PDF can't be stored", async () => {
+    storing.refuse = true;
+    await expect(corrections.replaceArticlePdf(jed, id, NEW, { reason: "r", provenance: "uploaded" })).rejects.toThrow("could not be stored");
+    expect(await db.select().from(schema.articleRevisions)).toHaveLength(0);
+    expect(await audits("journal.article.pdf_replaced")).toHaveLength(0);
+    expect((await stored("pdf")).equals(Buffer.from(OLD))).toBe(true);
+  });
+
+  it("refuses a PDF too long, too wordy or password-protected, saying which", async () => {
+    const check = (bytes: Uint8Array) => corrections.articlePdfPlan(jed, id, bytes);
+    await expect(check(await pdfOf(401, TITLE, 0))).rejects.toThrow("too long to be one article");
+    const wordy = await PDFDocument.create();
+    const page = wordy.addPage();
+    // Short lines on the page: text drawn off it is not read out at all.
+    for (let l = 0; l < 2_000; l++) page.drawText("a".repeat(900), { x: 40, y: 750 - (l % 700), size: 1 });
+    await expect(check(await wordy.save())).rejects.toThrow("too much text");
+    const plain = Buffer.from(await (await PDFDocument.load(NEW)).save({ useObjectStreams: false })).toString("latin1");
+    const locked = Buffer.from(plain.replace("trailer\n<<", "trailer\n<<\n/Encrypt 1 0 R"), "latin1");
+    await expect(check(locked)).rejects.toThrow("password-protected");
+  });
+
+  it("🛑 changes no pages on an empty or unreadable body, or from a screen showing older ones", async () => {
+    const put = (body?: string) => PAGES.PUT({ params: { id }, locals: { actor: jed }, request: new Request("http://localhost/x", { method: "PUT", body }) } as never);
+    for (const body of [undefined, "", "not json", "{}", '{"firstPage":"1","lastPage":"2"}']) expect((await put(body)).status, String(body)).toBe(400);
+    const stale = await put(JSON.stringify({ firstPage: "1", lastPage: "2", expected: { firstPage: 40, lastPage: 44 } }));
+    expect(await stale.json()).toMatchObject({ error: "The page numbers have changed since." });
+    expect(await row()).toMatchObject({ firstPage: 51, lastPage: 54 });
+  });
+
   it("refuses both to staff without the Journal, at the route", async () => {
     const form = new FormData();
     form.append("pdf", new File([NEW as Uint8Array<ArrayBuffer>], "a.pdf"));
     form.append("reason", "r");
     const ctx = (actor: unknown, init: RequestInit) => ({ params: { id }, locals: { actor }, request: new Request("http://localhost/x", init) }) as never;
-    const pages = (actor: unknown) => PAGES.PUT(ctx(actor, { method: "PUT", body: JSON.stringify({ firstPage: "51", lastPage: "56" }) }));
+    const pages = (actor: unknown) => PAGES.PUT(ctx(actor, { method: "PUT", body: JSON.stringify({ firstPage: "51", lastPage: "56", expected: { firstPage: 51, lastPage: 54 } }) }));
     const pdf = (actor: unknown) => PDF_ROUTE.POST(ctx(actor, { method: "POST", body: form }));
     for (const call of [pages, pdf]) {
       expect((await call(ed)).status).toBe(403);

@@ -92,7 +92,7 @@ export const JOURNAL_KEY_ROUTES: Record<string, KeyRouteEntry> = {
   // is looking at (risk 3); an issue's change once live shows on the site in
   // words a key may have read anywhere (risk 1); a call for contributions is
   // an email on its way to a saved view (risk 2).
-  "/api/mcp/tools/bulk_update_articles": { POST: { hold: "alone", what: "change journal articles on the website, which deposits their DOIs with Crossref", risk: 2, where: "Journal, Articles", when: (body) => body[ARTICLES_LIVE_FLAG] === true } },
+  "/api/mcp/tools/bulk_update_articles": { POST: { hold: "alone", what: "change journal articles on the website", risk: 2, where: "Journal, Articles", when: (body) => body[ARTICLES_LIVE_FLAG] === true } },
   "/api/mcp/tools/delete_articles": { POST: aloneOf("delete journal articles", 3, "Journal, Articles") },
   "/api/mcp/tools/change_issue/[id]": { POST: ISSUE_CHANGE },
   "/api/mcp/tools/issue_calls/[id]": { POST: aloneOf("change an issue's calls for contributions, which email", 2, "Journal, on the issue, Calls") },

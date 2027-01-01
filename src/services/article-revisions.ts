@@ -4,7 +4,7 @@ import { db } from "../db/client.js";
 import { articleGalleys, articleRevisions, journalArticles, members } from "../db/schema/index.js";
 import { recordAudit } from "./audit.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
-import { getObject, putObject, readObject } from "./storage.js";
+import { deleteObject, getObject, putObject, readObject } from "./storage.js";
 import { nameOf } from "../lib/member-name.js";
 
 /**
@@ -66,9 +66,10 @@ const EXT: Record<string, string> = { pdf: "pdf", jats: "xml", html: "html" };
  * copy; leaving out one that does would lose the old bytes, so a caller names a
  * format unchanged only after comparing the bytes.
  *
- * Returns the revision id. The caller writes the NEW content afterwards — this
- * function deliberately does not, so that a failure to preserve the old version
- * stops the rebuild before anything is overwritten.
+ * Returns the revision id. The caller writes the NEW content afterwards, so that
+ * a failure to preserve the old version stops the rebuild before anything is
+ * overwritten. A caller whose write can be refused passes it as `write`, which
+ * answers why not: the version is then taken back and nothing is recorded.
  *
  * 🛑 A COPY THAT FAILS MUST STOP THE REBUILD. `putObject` returns false rather
  * than throwing when the backend refuses, so its result is checked. Losing the
@@ -78,7 +79,12 @@ const EXT: Record<string, string> = { pdf: "pdf", jats: "xml", html: "html" };
 export async function supersedeArticle(
   actor: Actor,
   articleId: string,
-  opts: { reason: string | null; changing?: readonly GalleyFormat[]; action?: "journal.article.superseded" | "journal.article.pdf_replaced" },
+  opts: {
+    reason: string | null;
+    changing?: readonly GalleyFormat[];
+    action?: "journal.article.superseded" | "journal.article.pdf_replaced";
+    write?: () => Promise<string | null>;
+  },
 ): Promise<string> {
   assertSection(actor, "journal", "write");
 
@@ -129,6 +135,13 @@ export async function supersedeArticle(
       supersededByLabel: await actorLabel(actor),
     })
     .returning();
+
+  const refused = await opts.write?.();
+  if (refused) {
+    await db.delete(articleRevisions).where(eq(articleRevisions.id, revisionId));
+    for (const g of archived) if (g.storage_key) await deleteObject(g.storage_key);
+    throw new ServiceError("invalid", refused);
+  }
 
   await recordAudit({
     actor,

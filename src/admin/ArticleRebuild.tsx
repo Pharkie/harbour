@@ -98,7 +98,7 @@ const formFrom = (d: Derived): MetaForm => ({
 });
 
 /** What a PDF chosen for "Replace only the PDF" looks like, before it is used. */
-type PdfPlan = { pageCount: number; checks: Check[]; refusals: Check[] };
+type PdfPlan = { current: string | null; pageCount: number; checks: Check[]; refusals: Check[] };
 
 type Revision = {
   id: string;
@@ -330,7 +330,7 @@ export function ArticleRebuild({
   const replacePdfOnly = () =>
     void guard(async () => {
       if (!pdfOnly) return;
-      await sendPdf(pdfOnly.file, { reason: pdfReason });
+      await sendPdf(pdfOnly.file, { reason: pdfReason, expected: pdfOnly.plan?.current ?? "" });
       setPdfOnly(null);
       setPdfReason("");
       setDone("pdf");
