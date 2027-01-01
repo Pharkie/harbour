@@ -1,12 +1,14 @@
 """Give every title in a reference bundle its one capitals style (docs/journal-references.md §9).
 
     python references_capitals.py --bundle <refs-bundle.json.gz> [--bundle <later.json.gz>]... \\
-        [--decisions <decisions.json>] [--dictionary <word list>] --out <bundle.json.gz> [--report <dir>]
+        --dictionary <words.txt.gz> [--decisions <decisions.json>] --out <bundle.json.gz> [--report <dir>]
 
 Each later bundle replaces the articles it holds (by submission id). The corpus
 (`HARBOUR_PIPELINE_CORPUS`, see lib/corpus.py) is read for how its own prose capitalises words.
 Raw text, spans and values are copied as they are; only `styled` is added, and only where it
-differs from `value`. Nothing here writes to a database.
+differs from `value`. The dictionary is a list of lower-case English words, one a line, kept with
+the decisions: a computer's own word list differs from one to the next, and so would the result.
+Nothing here writes to a database.
 """
 
 from __future__ import annotations
@@ -38,7 +40,8 @@ def read_bundles(paths: list[str]) -> list[dict]:
 
 
 def build_lexicon(corpus_dir: Path, articles: list[dict], dictionary: Path) -> C.Lexicon:
-    words = frozenset(line.strip() for line in dictionary.read_text().splitlines() if line[:1].islower())
+    text = gzip.decompress(dictionary.read_bytes()).decode() if dictionary.suffix == ".gz" else dictionary.read_text(encoding="utf-8")
+    words = frozenset(line.strip() for line in text.splitlines() if line[:1].islower())
     lex = C.Lexicon(dictionary=words)
     for path in sorted(corpus_dir.glob("*/*.jats.xml")):
         body = ET.parse(path).getroot().find("body")
@@ -86,13 +89,12 @@ def main(argv: list[str]) -> int:
     def opts(name: str) -> list[str]:
         return [argv[i + 1] for i, a in enumerate(argv) if a == name]
 
-    bundles, out = opts("--bundle"), opts("--out")
-    if not bundles or not out:
+    bundles, out, dictionary = opts("--bundle"), opts("--out"), opts("--dictionary")
+    if not bundles or not out or not dictionary:
         print(__doc__)
         return 2
     articles = read_bundles(bundles)
-    dictionary = Path((opts("--dictionary") or ["/usr/share/dict/words"])[0])
-    lex = build_lexicon(corpus.output_dir(), articles, dictionary)
+    lex = build_lexicon(corpus.output_dir(), articles, Path(dictionary[0]))
     changed, doubtful = apply(articles, lex, load_decisions((opts("--decisions") or [None])[0]))
     with gzip.open(out[0], "wt", encoding="utf-8") as f:
         json.dump({"source": "reference capitals", "articles": articles}, f, ensure_ascii=False)
