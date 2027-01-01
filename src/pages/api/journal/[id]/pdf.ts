@@ -24,6 +24,6 @@ export const POST: APIRoute = jsonRoute(async ({ params, request, locals }) => {
     if (plan.same) return Response.json({ error: "That is the PDF the article has already." }, { status: 400 });
     return Response.json({ plan });
   }
-  const done = await replaceArticlePdf(locals.actor, id, bytes, { reason: String(form.get("reason") ?? ""), provenance: "uploaded" });
+  const done = await replaceArticlePdf(locals.actor, id, bytes, { reason: String(form.get("reason") ?? ""), provenance: "uploaded", expected: String(form.get("expected") ?? "") || undefined });
   return Response.json({ revisionId: done.revisionId });
 });

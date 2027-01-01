@@ -65,4 +65,50 @@ describe.skipIf(!hasDb)("Crossref deposit: the printed name (integration)", () =
     expect(sent[0]).toContain("du Preez");
     expect(sent[0]).not.toMatch(/<surname>Penna<\/surname>/);
   });
+
+  it("🛑 marks the DOI stale, not submitted, when the article changed while it was being sent", async () => {
+    const [issue] = await db.insert(schema.journalIssues).values({ volume: 20, number: 1, slug: "ea-20-1", publishedAt: new Date("2009-01-01T00:00:00Z") }).returning();
+    const [art] = await db
+      .insert(schema.journalArticles)
+      .values({ title: "On shame", slug: "on-shame", access: "open", issueId: issue!.id, publishedAt: new Date("2009-01-01T00:00:00Z"), firstPage: 5, lastPage: 9 })
+      .returning();
+    const status = async () => (await db.select({ s: schema.journalArticles.doiStatus }).from(schema.journalArticles))[0]!.s;
+
+    await doi.submitDoi(admin, art!.id);
+    expect(await status()).toBe("submitted");
+
+    const { setArticlePages } = await import("../../src/services/article-corrections.js");
+    vi.stubGlobal("fetch", async () => {
+      await setArticlePages(admin, art!.id, { firstPage: 5, lastPage: 10 });
+      return new Response("ok", { status: 200 });
+    });
+    expect((await doi.submitDoi(admin, art!.id)).ok).toBe(true);
+    expect(await status()).toBe("stale");
+  });
+
+  const dated = new Date("2009-01-01T00:00:00Z");
+
+  it("🛑 marks an issue's own DOI stale when the issue changed while it was being sent", async () => {
+    const [issue] = await db.insert(schema.journalIssues).values({ volume: 40, number: 1, slug: "ea-40-1", publishedAt: dated }).returning();
+    vi.stubGlobal("fetch", async () => {
+      await db.update(schema.journalIssues).set({ title: "Retitled" });
+      return new Response("ok", { status: 200 });
+    });
+    expect((await doi.submitIssueOwnDoi(admin, issue!.id)).ok).toBe(true);
+    expect((await db.select().from(schema.journalIssues))[0]!.doiStatus).toBe("stale");
+  });
+
+  it("🛑 never marks registered a batch that has been replaced while it was polled", async () => {
+    const [issue] = await db.insert(schema.journalIssues).values({ volume: 40, number: 1, slug: "ea-40-1", publishedAt: dated, doi: "10.1/i", doiStatus: "submitted", doiBatchId: "first-issue" }).returning();
+    const [art] = await db.insert(schema.journalArticles).values({ title: "T", slug: "t", publishedAt: dated, doi: "10.1/t", doiStatus: "submitted", doiBatchId: "first-article" }).returning();
+    vi.stubGlobal("fetch", async (url: string) => {
+      const polled = url.includes("first-issue") ? schema.journalIssues : schema.journalArticles;
+      await db.update(polled).set({ doiBatchId: "second" });
+      return new Response('<doi_batch_diagnostic status="completed"><record_diagnostic status="Success"/></doi_batch_diagnostic>', { status: 200 });
+    });
+    await doi.checkDoiStatus(admin, art!.id);
+    await doi.checkIssueOwnDoi(admin, issue!.id);
+    expect((await db.select().from(schema.journalArticles))[0]!.doiStatus).toBe("submitted");
+    expect((await db.select().from(schema.journalIssues))[0]!.doiStatus).toBe("submitted");
+  });
 });

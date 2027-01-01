@@ -24,6 +24,7 @@ export const JOURNAL_AUDIT_ACTIONS = [
   "journal.article.superseded",
   // One thing corrected, the web text left alone (services/article-corrections.ts).
   "journal.article.pdf_replaced",
+  "journal.article.pdf_unconfirmed",
   "journal.article.pages_changed",
   // The journal's call timeline, and the calls it drafts. Filed under journal
   // rather than settings because a journal admin may change the first and the
@@ -59,6 +60,7 @@ export const JOURNAL_AUDIT_LABELS: Record<JournalAuditAction, string> = {
   "journal.issue.build.discard": "Discarded an issue in progress",
   "journal.article.superseded": "Replaced an article from a corrected PDF",
   "journal.article.pdf_replaced": "Replaced an article's PDF",
+  "journal.article.pdf_unconfirmed": "Tried to replace an article's PDF",
   "journal.article.pages_changed": "Changed an article's page numbers",
   "journal.call_defaults_changed": "Changed what a new issue's calls start as",
   "journal.call_scheduled": "Scheduled a call for contributions",
@@ -85,6 +87,7 @@ export const JOURNAL_AUDIT_KIND: Record<JournalAuditAction, AuditKind> = {
   "journal.issue.build.discard": "journal",
   "journal.article.superseded": "journal",
   "journal.article.pdf_replaced": "journal",
+  "journal.article.pdf_unconfirmed": "journal",
   "journal.article.pages_changed": "journal",
   "journal.call_defaults_changed": "journal",
   "journal.call_scheduled": "journal",
