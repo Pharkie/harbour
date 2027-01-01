@@ -1,0 +1,169 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { eq } from "drizzle-orm";
+import { PDFDocument, StandardFonts } from "pdf-lib";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { getTestDb, resetDb, testDbAvailable } from "./helpers.js";
+
+// Every deposit queued is caught here: a correction must queue none.
+const deposits = vi.hoisted(() => [] as unknown[]);
+vi.mock("../../src/services/jobs.js", async (importActual) => ({
+  ...(await importActual<typeof import("../../src/services/jobs.js")>()),
+  enqueueDoiDeposit: async (target: unknown) => void deposits.push(target),
+}));
+
+const hasDb = await testDbAvailable();
+// Before the services are imported: storage.js binds STORAGE_DIR at import.
+const storageDir = mkdtempSync(join(tmpdir(), "harbour-corrections-"));
+process.env.STORAGE_DIR = storageDir;
+if (hasDb) await getTestDb();
+
+/** Page numbers and the PDF, each corrected with everything else left alone. */
+describe.skipIf(!hasDb)("article corrections (integration)", () => {
+  let db: Awaited<ReturnType<typeof getTestDb>>;
+  let schema: typeof import("../../src/db/schema/index.js");
+  let corrections: typeof import("../../src/services/article-corrections.js");
+  let galleys: typeof import("../../src/services/galleys.js");
+  let storage: typeof import("../../src/services/storage.js");
+  let PAGES: typeof import("../../src/pages/api/journal/[id]/pages.js");
+  let PDF_ROUTE: typeof import("../../src/pages/api/journal/[id]/pdf.js");
+  let id: string;
+  let other: string;
+  let OLD: Uint8Array;
+  let NEW: Uint8Array;
+
+  const jed = { id: "00000000-0000-0000-0000-0000000000d1", role: "journal_admin" as const, roles: ["journal_admin"] as const };
+  const ed = { id: "00000000-0000-0000-0000-0000000000e1", role: "events_admin" as const, roles: ["events_admin"] as const };
+  const TITLE = "Waiting as a clinical act";
+
+  async function pdfOf(pages: number, title = TITLE, lines = 30): Promise<Uint8Array> {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.TimesRoman);
+    for (let i = 0; i < pages; i++) {
+      const page = doc.addPage();
+      if (i === 0) page.drawText(title, { x: 40, y: 780, size: 16, font });
+      if (i === pages - 1) page.drawText("References", { x: 40, y: 780, size: 12, font });
+      for (let l = 0; l < lines; l++) page.drawText("The hour asks for patience, and patience is a way of attending.", { x: 40, y: 750 - l * 20, size: 10, font });
+    }
+    return doc.save();
+  }
+
+  beforeAll(async () => {
+    db = await getTestDb();
+    schema = await import("../../src/db/schema/index.js");
+    corrections = await import("../../src/services/article-corrections.js");
+    galleys = await import("../../src/services/galleys.js");
+    storage = await import("../../src/services/storage.js");
+    PAGES = await import("../../src/pages/api/journal/[id]/pages.js");
+    PDF_ROUTE = await import("../../src/pages/api/journal/[id]/pdf.js");
+    [OLD, NEW] = [await pdfOf(4), await pdfOf(5)];
+  });
+  afterAll(() => rmSync(storageDir, { recursive: true, force: true }));
+
+  const row = async (articleId = id) => (await db.select().from(schema.journalArticles).where(eq(schema.journalArticles.id, articleId)))[0]!;
+  const audits = async (action: string) => db.select().from(schema.auditLog).where(eq(schema.auditLog.action, action));
+  const stored = async (format: string) => {
+    const all = await db.select().from(schema.articleGalleys).where(eq(schema.articleGalleys.articleId, id));
+    return Buffer.from((await storage.getObject(all.find((g) => g.format === format)!.fileKey))!);
+  };
+
+  beforeEach(async () => {
+    await resetDb();
+    deposits.length = 0;
+    await db.insert(schema.members).values([jed, ed].map((s) => ({ id: s.id, email: `${s.role}@example.org`, firstName: "Staff", lastName: s.role })));
+    const [issue] = await db.insert(schema.journalIssues).values({ volume: 36, number: 1, slug: "ea-36-1" }).returning();
+    const base = { issueId: issue!.id, publishedAt: new Date("2025-01-01T00:00:00Z"), bodyHtml: "<p>Body.</p>", doiStatus: "registered" as const };
+    const made = await db
+      .insert(schema.journalArticles)
+      .values([
+        { ...base, title: TITLE, slug: "waiting", doi: "10.1/w", firstPage: 51, lastPage: 54, tocPosition: 2 },
+        { ...base, title: "Another", slug: "another", doi: "10.1/a", firstPage: 55, lastPage: 60, tocPosition: 1 },
+      ])
+      .returning();
+    [id, other] = [made[0]!.id, made[1]!.id];
+    await galleys.uploadGalley(jed, id, "html", new TextEncoder().encode("<p>Body.</p>"), "generated");
+    await galleys.uploadGalley(jed, id, "jats", new TextEncoder().encode("<article/>"), "generated");
+    await galleys.uploadGalley(jed, id, "pdf", OLD, "generated");
+  });
+
+  it("🛑 changes the pages alone, marks the DOI stale and deposits nothing", async () => {
+    const [was, wasOther] = [await row(), await row(other)];
+    const done = await corrections.setArticlePages(jed, id, { firstPage: 51, lastPage: 55 });
+    expect(done).toMatchObject({ changed: true, before: { firstPage: 51, lastPage: 54 }, doiStatus: "stale" });
+    const { updatedAt: _a, ...now } = (await row()) as Record<string, unknown>;
+    const { updatedAt: _b, ...before } = was as Record<string, unknown>;
+    expect(now).toEqual({ ...before, lastPage: 55, doiStatus: "stale" });
+    expect(await row(other)).toEqual(wasOther);
+    expect((await stored("pdf")).equals(Buffer.from(OLD))).toBe(true);
+    expect(deposits).toEqual([]);
+    expect((await audits("journal.article.pages_changed"))[0]).toMatchObject({ subjectLabel: TITLE, detail: { from: "51-54", to: "51-55" } });
+  });
+
+  it("leaves the status of a DOI Crossref never had, and a save of the same pages writes nothing", async () => {
+    await db.update(schema.journalArticles).set({ doiStatus: "assigned" }).where(eq(schema.journalArticles.id, id));
+    expect((await corrections.setArticlePages(jed, id, { firstPage: 51, lastPage: 54 })).changed).toBe(false);
+    expect(await audits("journal.article.pages_changed")).toHaveLength(0);
+    await corrections.setArticlePages(jed, id, { firstPage: null, lastPage: null });
+    expect(await row()).toMatchObject({ firstPage: null, lastPage: null, doiStatus: "assigned" });
+  });
+
+  it("refuses a bad range, and one the article no longer holds", async () => {
+    for (const [first, last] of [[54, 51], [0, 5], [-1, 5], [1.5, 5], ["51a", 54], [51, null], [null, 54], [51, 100_000]] as const) {
+      await expect(corrections.setArticlePages(jed, id, { firstPage: first as number, lastPage: last as number }), `${first}-${last}`).rejects.toMatchObject({ code: "invalid" });
+    }
+    await expect(corrections.setArticlePages(jed, id, { firstPage: 1, lastPage: 2 }, { expected: { firstPage: 9, lastPage: 10 } })).rejects.toThrow("changed since");
+    expect(await row()).toMatchObject({ firstPage: 51, lastPage: 54, doiStatus: "registered" });
+  });
+
+  it("🛑 replaces the PDF alone, keeps the previous one, and leaves the DOI as it is", async () => {
+    const was = await row();
+    const plan = await corrections.articlePdfPlan(jed, id, NEW);
+    expect(plan).toMatchObject({ same: false, pageCount: 5, checks: [], refusals: [] });
+    expect(await db.select().from(schema.articleRevisions)).toHaveLength(0);
+
+    const { revisionId } = await corrections.replaceArticlePdf(jed, id, NEW, { reason: "The last page was missing", provenance: "uploaded" });
+    expect((await stored("pdf")).equals(Buffer.from(NEW))).toBe(true);
+    expect((await stored("html")).toString()).toBe("<p>Body.</p>");
+    expect((await stored("jats")).toString()).toBe("<article/>");
+    expect(await row()).toMatchObject({ bodyHtml: was.bodyHtml, firstPage: 51, lastPage: 54, doiStatus: "registered" });
+    expect(deposits).toEqual([]);
+    const { getRevisionGalley } = await import("../../src/services/article-revisions.js");
+    expect(Buffer.from((await getRevisionGalley(jed, revisionId, "pdf"))!.bytes).equals(Buffer.from(OLD))).toBe(true);
+    expect((await audits("journal.article.pdf_replaced"))[0]!.detail).toMatchObject({ reason: "The last page was missing" });
+    expect(await audits("journal.article.superseded")).toHaveLength(0);
+  });
+
+  it("refuses a file that is no PDF, holds no text, or is the one already there, and warns of another article's", async () => {
+    const replace = (bytes: Uint8Array, reason = "r") => corrections.replaceArticlePdf(jed, id, bytes, { reason, provenance: "uploaded" });
+    await expect(replace(new TextEncoder().encode("not a pdf"))).rejects.toThrow("could not be opened");
+    await expect(replace(await pdfOf(4, TITLE, 0))).rejects.toThrow("too little for an article");
+    await expect(replace(OLD)).rejects.toThrow("already");
+    await expect(replace(NEW, "  ")).rejects.toThrow("Say why");
+    const wrong = await corrections.articlePdfPlan(jed, id, await pdfOf(9, "Something else"));
+    expect(wrong.checks.map((c) => c.message).join(" ")).toMatch(/not on this PDF's first two pages.*9 pages/);
+    await expect(corrections.articlePdfPlan(jed, other, NEW)).rejects.toThrow("no PDF to replace");
+    expect((await stored("pdf")).equals(Buffer.from(OLD))).toBe(true);
+    expect(await db.select().from(schema.articleRevisions)).toHaveLength(0);
+  });
+
+  it("refuses both to staff without the Journal, at the route", async () => {
+    const form = new FormData();
+    form.append("pdf", new File([NEW as Uint8Array<ArrayBuffer>], "a.pdf"));
+    form.append("reason", "r");
+    const ctx = (actor: unknown, init: RequestInit) => ({ params: { id }, locals: { actor }, request: new Request("http://localhost/x", init) }) as never;
+    const pages = (actor: unknown) => PAGES.PUT(ctx(actor, { method: "PUT", body: JSON.stringify({ firstPage: "51", lastPage: "56" }) }));
+    const pdf = (actor: unknown) => PDF_ROUTE.POST(ctx(actor, { method: "POST", body: form }));
+    for (const call of [pages, pdf]) {
+      expect((await call(ed)).status).toBe(403);
+      expect((await call(null)).status).toBe(401);
+    }
+    expect(await row()).toMatchObject({ lastPage: 54 });
+    expect((await pages(jed)).status).toBe(200);
+    expect((await pdf(jed)).status).toBe(200);
+    expect(await row()).toMatchObject({ lastPage: 56 });
+    expect(deposits).toEqual([]);
+  });
+});
