@@ -198,13 +198,13 @@ type Applied = { applied: Settlement["kind"]; changed: number; refused?: "amount
  *  Checkout carried it, else the tick held on the record (a joiner who left the
  *  payment page and paid signed in). A record merged since it was opened hands
  *  it to the one kept. It never overturns a recorded answer (`setJoinMarketing`). */
-async function recordJoinMarketing(applied: Applied, memberId: string | null | undefined, optIn: boolean | undefined): Promise<Applied> {
+async function recordJoinMarketing(applied: Applied, memberId: string | null | undefined, optIn: boolean | undefined, tickedAt?: Date): Promise<Applied> {
   if (applied.refused || !memberId || !UUID_RE.test(memberId)) return applied;
   const kept = await liveMemberOrMergedInto(eq(members.id, memberId), true);
   if (!kept) return applied;
   const { setJoinMarketing, setWaitingJoinMarketing } = await import("./email-prefs.js");
   if (optIn === undefined) await setWaitingJoinMarketing(kept, new Date());
-  else await setJoinMarketing(kept, optIn, new Date());
+  else await setJoinMarketing(kept, optIn, new Date(), tickedAt);
   return applied;
 }
 
@@ -219,13 +219,13 @@ export async function applySettlement(s: Settlement): Promise<Applied> {
       return applied;
     }
     case "activate_membership":
-      return recordJoinMarketing(await applyActivateMembership(s), s.memberId, s.joinMarketing);
+      return recordJoinMarketing(await applyActivateMembership(s), s.memberId, s.joinMarketing, s.joinTickedAt);
     case "start_autorenewal":
       return applyStartAutorenewal(s);
     case "renew_membership": {
       const applied = await applyRenewMembership(s);
       if (s.invoiceId) await reconcileInvoiceRefund(s.invoiceId, applied.changed);
-      return recordJoinMarketing(applied, s.subscriptionMemberId, s.joinMarketing);
+      return recordJoinMarketing(applied, s.subscriptionMemberId, s.joinMarketing, s.joinTickedAt);
     }
     case "cancel_membership":
       return applyCancelMembership(s);

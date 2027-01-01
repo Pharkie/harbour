@@ -50,16 +50,17 @@ const tokenId = (token: string): string => createHash("sha256").update(token).di
  * /join/check-your-email.
  */
 export async function issueVerifyLink(
-  args: { memberId: string; email: string; firstName: string; tierName: string; joinMarketing?: boolean },
+  args: { memberId: string; email: string; firstName: string; tierName: string; joinMarketing?: boolean; joinTickedAt?: Date },
   opts: { baseUrl: string },
   // 🛑 The caller's clock, not `Date.now()`: the join that mints this token
   // already has an instant, and the seven days are measured from it.
   now: Date = new Date(),
 ): Promise<{ path: string; emailed: boolean }> {
   await db.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, args.memberId), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify"])));
-  // A signed-out applicant's marketing box rides in the token, recorded when the
-  // link is confirmed. The stored hash covers it, so it cannot be altered.
-  const suffix = args.joinMarketing === undefined ? "" : args.joinMarketing ? ".y" : ".n";
+  // A signed-out applicant's marketing box rides in the token, with when it was
+  // ticked, recorded when the link is confirmed. The stored hash covers it, so
+  // it cannot be altered.
+  const suffix = args.joinMarketing === undefined ? "" : args.joinMarketing ? `.y${args.joinTickedAt?.getTime().toString(36) ?? ""}` : ".n";
   const token = randomBytes(32).toString("base64url") + suffix;
   await db.insert(passwordResetTokens).values({
     id: tokenId(token),
@@ -76,7 +77,11 @@ export async function issueVerifyLink(
   return { path, emailed: result.ok };
 }
 
-const joinMarketingIn = (token: string): boolean | undefined => (token.endsWith(".y") ? true : token.endsWith(".n") ? false : undefined);
+function joinMarketingIn(token: string): { joinMarketing?: boolean; joinTickedAt?: Date } {
+  const found = /\.(y|n)([0-9a-z]*)$/.exec(token);
+  if (!found) return {};
+  return { joinMarketing: found[1] === "y", ...(found[2] ? { joinTickedAt: new Date(parseInt(found[2], 36)) } : {}) };
+}
 
 /**
  * Send a fresh confirmation link to the address a spent or expired token names.
@@ -95,8 +100,7 @@ export async function resendVerify(memberId: string, opts: { baseUrl: string; sp
     .where(and(eq(members.id, memberId), isNull(members.deletedAt), isNotNull(memberships.introductoryAppliedAt), isNull(memberships.introductoryApprovedAt), isNull(memberships.introductoryDeclinedAt)))
     .limit(1);
   if (!m) return null;
-  const joinMarketing = joinMarketingIn(opts.spentToken ?? "");
-  const { path } = await issueVerifyLink({ memberId: m.id, email: m.email, firstName: m.firstName, tierName: m.tierName, ...(joinMarketing !== undefined ? { joinMarketing } : {}) }, opts);
+  const { path } = await issueVerifyLink({ memberId: m.id, email: m.email, firstName: m.firstName, tierName: m.tierName, ...joinMarketingIn(opts.spentToken ?? "") }, opts);
   return path;
 }
 
@@ -198,10 +202,10 @@ export async function verifyEmailToken(token: string, now: Date = new Date()): P
   // After the audit row, which is the mailing list's proof of the address.
   // A link asked for signed in (applying again) carries no box: the tick held on
   // the record since the join is the one this proves.
-  const joinMarketing = joinMarketingIn(token);
+  const { joinMarketing, joinTickedAt } = joinMarketingIn(token);
   const { setJoinMarketing, setWaitingJoinMarketing } = await import("./email-prefs.js");
   if (joinMarketing === undefined) await setWaitingJoinMarketing(row.memberId, now);
-  else await setJoinMarketing(row.memberId, joinMarketing, now);
+  else await setJoinMarketing(row.memberId, joinMarketing, now, joinTickedAt);
 
   const application = await readApplication(row.memberId);
   await notifyIfQueued(application);

@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { members, memberEmailPrefs } from "../db/schema/index.js";
@@ -10,6 +10,7 @@ import { SOURCE_JOIN, SOURCE_UNPROVEN_JOIN, allSubscribed, EMAIL_CATEGORIES, fol
 // "unticked", so looping over every key would write a Direct messages opt-out
 // row for every member who saved their preferences.
 const MEMBER_EMAIL_CATEGORY_KEYS: EmailCategory[] = MEMBER_EMAIL_CATEGORIES.map((c) => c.key);
+import { recordAudit } from "./audit.js";
 import { assertCan, assertSection, type Actor } from "./authz.js";
 import { marketingOnSql, newsletterSql } from "./people-facets.js";
 
@@ -171,24 +172,55 @@ export async function setRejoinMarketing(memberId: string, optIn: boolean): Prom
 
 /**
  * A signed-out joiner's marketing box, recorded only once the payment or the
- * emailed link has proved it: a tick as consent, an empty box as a no. It
- * overturns no recorded answer; an unproven tick on an older row
- * (`SOURCE_UNPROVEN_JOIN`) is not one.
+ * emailed link has proved it: a tick as consent, an empty box as a no. A tick
+ * (`tickedAt`, when the box was pressed) beats a no given before it, the old
+ * one kept in the audit trail; nothing else overturns a recorded answer. An
+ * unproven tick on an older row (`SOURCE_UNPROVEN_JOIN`) is not one.
  */
-export async function setJoinMarketing(memberId: string, optIn: boolean, now: Date): Promise<void> {
+export async function setJoinMarketing(memberId: string, optIn: boolean, now: Date, tickedAt?: Date): Promise<void> {
+  const later = optIn ? tickedAt : undefined;
+  const earlierNo = later ? await noBefore(memberId, later) : null;
+  const had = earlierNo ? await getsNewsletter(memberId) : false;
   const written = await db
     .update(members)
     .set(
       optIn
-        ? { marketingOptIn: true, marketingOptInAt: now, marketingOptInSource: SOURCE_JOIN }
+        ? { marketingOptIn: true, marketingOptInAt: now, marketingOptInSource: SOURCE_JOIN, unsubscribedAt: null }
         : { marketingOptIn: false, unsubscribedAt: now, marketingOptInSource: sql`nullif(${members.marketingOptInSource}, ${SOURCE_UNPROVEN_JOIN})` },
     )
-    .where(and(eq(members.id, memberId), isNull(members.deletedAt), ne(members.filingState, "archived"), or(eq(members.marketingOptIn, false), eq(members.marketingOptInSource, SOURCE_UNPROVEN_JOIN)), isNull(members.unsubscribedAt)))
+    .where(and(eq(members.id, memberId), isNull(members.deletedAt), ne(members.filingState, "archived"), or(eq(members.marketingOptIn, false), eq(members.marketingOptInSource, SOURCE_UNPROVEN_JOIN)), later ? or(isNull(members.unsubscribedAt), lt(members.unsubscribedAt, later)) : isNull(members.unsubscribedAt)))
     .returning({ id: members.id });
-  if (written.length > 0) {
-    if (optIn) await dateOwnYes(memberId, false);
+  // A newsletter unsubscribe alone leaves the master switch on.
+  const restored = Boolean(earlierNo?.newsletterOff);
+  if (restored) await restoreNewsletter(memberId);
+  if (earlierNo && (restored || (written.length > 0 && earlierNo.unsubscribedAt))) {
+    await recordAudit({
+      actor: { id: memberId, role: "member" } as Actor,
+      action: "member.marketing_resubscribed",
+      subjectId: memberId,
+      subjectLabel: "ticked the box when joining, after unsubscribing",
+      detail: {
+        ...(earlierNo.unsubscribedAt ? { unsubscribedOn: earlierNo.unsubscribedAt.toISOString() } : {}),
+        ...(earlierNo.newsletterOff ? { newsletterOffOn: earlierNo.newsletterOff.toISOString() } : {}),
+        tickedOn: later!.toISOString(),
+      },
+    });
+  }
+  if (written.length > 0 || restored) {
+    if (optIn) await dateOwnYes(memberId, restored ? had : false);
     await mirrorConsent(memberId);
   }
+}
+
+/** The noes this record gave before `at`: the master unsubscribe and the
+ *  Newsletter opt-out. Null when there is none, when a later one stands, or for
+ *  a record a join writes nothing to. */
+async function noBefore(memberId: string, at: Date): Promise<{ unsubscribedAt: Date | null; newsletterOff: Date | null } | null> {
+  const [m] = await db.select({ no: members.unsubscribedAt }).from(members).where(and(eq(members.id, memberId), isNull(members.deletedAt), ne(members.filingState, "archived"))).limit(1);
+  if (!m || (m.no && m.no >= at)) return null;
+  const [off] = await db.select({ at: memberEmailPrefs.createdAt }).from(memberEmailPrefs).where(and(eq(memberEmailPrefs.memberId, memberId), eq(memberEmailPrefs.category, "newsletter"))).limit(1);
+  const newsletterOff = off && off.at < at ? off.at : null;
+  return m.no || newsletterOff ? { unsubscribedAt: m.no, newsletterOff } : null;
 }
 
 /**

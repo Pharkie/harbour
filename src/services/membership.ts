@@ -610,6 +610,7 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
       // Any other signed-out join carries the box to the payment: nothing is
       // recorded against an address nobody has proved.
       ...(joinMarketing !== undefined ? { joinMarketing } : {}),
+      ...(joinMarketing ? { joinTickedAt: now } : {}),
     });
     // 🛑 EVERY REFUSAL, NOT ONLY THE STRIPE ONE. The others (the tier row
     // vanishing between two reads, a Session with no URL) are races, and each
@@ -697,7 +698,7 @@ export async function startJoin(actor: Actor, input: JoinInput, opts: { baseUrl:
   if (freeJoin) {
     const { issueVerifyLink, notifyStaffIfQueued } = await import("./free-year.js");
     const firstName = createNew?.firstName ?? (await firstNameOf(memberId));
-    const { path } = await issueVerifyLink({ memberId, email, firstName, tierName: tier.name, ...(joinMarketing !== undefined ? { joinMarketing } : {}) }, { baseUrl: opts.baseUrl }, now);
+    const { path } = await issueVerifyLink({ memberId, email, firstName, tierName: tier.name, ...(joinMarketing !== undefined ? { joinMarketing } : {}), ...(joinMarketing ? { joinTickedAt: now } : {}) }, { baseUrl: opts.baseUrl }, now);
     // 🛑 An applicant whose address is ALREADY confirmed (a declined applicant
     // re-applying) is in the queue the moment this row is written, with no link
     // left to click, so the office is notified here. A no-op for everybody

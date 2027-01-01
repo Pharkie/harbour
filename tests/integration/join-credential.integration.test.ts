@@ -158,6 +158,26 @@ describe.skipIf(!hasDb)("signing in after a signed-out join (integration)", () =
     expect([after!.marketingOptIn, after!.marketingOptInSource]).toEqual([true, "join"]);
   });
 
+  // The newer answer wins, once paid; a no given after the tick still stands.
+  it.each([
+    ["before", "2026-01-01T00:00:00Z", true],
+    ["after", "2999-01-01T00:00:00Z", false],
+  ])("a proved tick against an unsubscribe given %s it", async (_when, unsubscribed, wins) => {
+    const no = new Date(unsubscribed);
+    // A contact who once unsubscribed, from the footer and from the Newsletter.
+    const [m] = await db.insert(schema.members).values({ email: ADDRESS, firstName: "Imogen", lastName: "Ashworth", filingState: "contact", marketingOptIn: false, unsubscribedAt: no }).returning();
+    await db.insert(schema.memberEmailPrefs).values({ memberId: m!.id, category: "newsletter", createdAt: no });
+    await ticked(true);
+
+    await stripe.applySettlement(stripe.planSettlement({ type: "checkout.session.completed", data: { object: { id: "cs_1", mode: "subscription", payment_status: "paid", subscription: "sub_join", customer: "cus_join", amount_total: 5000, currency: "gbp", created: Math.floor(Date.now() / 1000), metadata: created.at(-1)!.metadata } } } as never));
+
+    const after = await memberOf();
+    expect([after.marketingOptIn, after.unsubscribedAt === null]).toEqual([wins, wins]);
+    expect(await db.select().from(schema.memberEmailPrefs).where(eq(schema.memberEmailPrefs.memberId, m!.id))).toHaveLength(wins ? 0 : 1);
+    const kept = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.marketing_resubscribed"));
+    expect(kept.map((k) => (k.detail as { unsubscribedOn?: string }).unsubscribedOn)).toEqual(wins ? [no.toISOString()] : []);
+  });
+
   it("🛑 a join nobody pays for leaves no way to sign in", async () => {
     const res = await join(FIRST_PASSWORD);
     expect(res).toMatchObject({ ok: true, isNew: true });
