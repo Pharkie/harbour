@@ -571,8 +571,8 @@ export async function membershipBreakdown(now: Date): Promise<ReportTable> {
 async function equalityMonitoringReport(filter: EqualityFilter): Promise<ReportTable> {
   const agg = await equalityAggregate(undefined, filter);
 
-  // The filter panel, whatever else this returns — it is the only way out of a
-  // view that has been narrowed past the floor.
+  // The filter panel: the only way out of a view that has been narrowed past
+  // the floor. Empty until the whole cycle reaches it.
   const facets: ReportFacetGroup[] = agg.facets.map((g) => ({
     key: g.key,
     label: g.label,
@@ -585,15 +585,22 @@ async function equalityMonitoringReport(filter: EqualityFilter): Promise<ReportT
     facets,
   };
 
-  // 🛑 NOTHING AT ALL, NOT SUPPRESSED CELLS AND NOT A COUNT.
+  // What people typed beside a question's "another …" option, under the box's
+  // own label and with no count. Not a chart: free text is a list.
+  const typedRows = (question?: string): ReportRow[] =>
+    agg.typed.filter((t) => !question || t.question === question).flatMap((t) => t.answers.map((text) => ({ cells: [t.label, text, null] })));
+
+  // 🛑 NO FIGURES AT ALL, NOT SUPPRESSED CELLS AND NOT A COUNT.
   // A response count beside a table of blanks is the same disclosure as the
   // table, one level up: the filter names the slice, so the count names how many
   // people are in it.
   if (!agg.reportable) {
+    const typed = typedRows();
     return {
       ...base,
-      columns: [],
-      rows: [],
+      groupFirstColumn: true,
+      columns: typed.length ? [{ key: "question", label: "Question", kind: "text" }, { key: "answer", label: "Answer", kind: "text" }] : [],
+      rows: typed.map((r) => ({ cells: r.cells.slice(0, 2) })),
       withheld: `Not showing fewer than ${EQUALITY_MIN_PEOPLE} people.`,
     };
   }
@@ -608,6 +615,7 @@ async function equalityMonitoringReport(filter: EqualityFilter): Promise<ReportT
         ...(i === 0 ? { anchor } : {}),
       });
     });
+    rows.push(...typedRows(b.key));
 
     // 🛑 THE CHART IS THE PUBLISHED CELLS AND NOTHING ELSE. A suppressed cell is
     // not a segment, and the bar is scaled to the segments it has rather than to

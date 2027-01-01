@@ -531,7 +531,7 @@ export const EDITABLE_EMAILS: Record<SystemEmailKey, EditableEmailBody> = {
   },
   "purchase-access": {
     name: "Journal purchase access link",
-    when: "To a guest who buys a journal article or issue and has no password or live password link.",
+    when: "To a guest who buys a journal article or issue and has no password or live password link, and to a buyer whose archived record it can restore.",
     kind: "action",
     category: "journal",
     // 🛑 ONE OF THE TWO EMAILS WITH NO "Dear {first_name},", and not an

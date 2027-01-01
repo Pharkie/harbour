@@ -278,6 +278,14 @@ export type EqualityFilter = Partial<Record<EqualityFacetKey, string[]>>;
 export type EqualityFacetOption = { value: string; count: number | null; live: boolean; selected: boolean };
 export type EqualityFacetGroup = { key: EqualityFacetKey; label: string; options: EqualityFacetOption[] };
 
+/** What people typed in one describe box, each different answer once. */
+export type EqualityTyped = {
+  /** The question whose "another …" option the box belongs to. */
+  question: EqualityQuestionKey;
+  label: string;
+  answers: string[];
+};
+
 export type EqualityAggregate = {
   cycle: string;
   /** Whether this view may be drawn at all — see the floor. */
@@ -296,6 +304,8 @@ export type EqualityAggregate = {
   responseRate: number | null;
   suppressedCells: number;
   breakdowns: EqualityBreakdown[];
+  /** Empty under a filter. Not subject to the floor (`typedAnswers`). */
+  typed: EqualityTyped[];
   facets: EqualityFacetGroup[];
   filtered: boolean;
   /** Responses this cycle carrying no stamps — recorded before they existed, so
@@ -383,8 +393,9 @@ async function facetsFor(cycle: string, filter: EqualityFilter, ticked: Equality
  * alone leaks the moment the report can be sliced: two filters one facet apart
  * differ by one person, and the difference hands back the suppressed cell. So if
  * fewer than `EQUALITY_MIN_PEOPLE` responses match the filter, this returns
- * `reportable: false` and NOTHING ELSE: no breakdowns, no suppressed cells, not
- * even the response count.
+ * `reportable: false` and no figures: no breakdowns, no suppressed cells, not
+ * even the response count. The typed answers are not figures: the unfiltered
+ * view lists them at any size, a filtered one never (`typedAnswers`).
  *
  * The facet counts are masked at `EQUALITY_FACET_MASK`: still computed, because
  * the panel has to stay usable and a ticked option must stay untickable, but
@@ -424,9 +435,11 @@ export async function equalityAggregate(cycle: string = equalityCycle(), filter:
     // it would publish what the refusal withholds: an option is listed only when a
     // row holds it, so at this size listing IS disclosure (one respondent's whole
     // stamped row). The rail's job is the way back out, and the unfiltered rail
-    // does it.
-    const escape = await facetsFor(cycle, {}, filter);
-    return { cycle, cycleResponses: roundFigure(cycleTotal), reportable: false, responses: null, asked: roundFigure(askedCount), responseRate: null, suppressedCells: 0, breakdowns: [], facets: escape, filtered, unstamped: null };
+    // does it. With fewer than the floor in the whole cycle there is no rail at
+    // all: every filter would be refused, and each option says what the few who
+    // answered hold.
+    const escape = cycleTotal < EQUALITY_MIN_PEOPLE ? [] : await facetsFor(cycle, {}, filter);
+    return { cycle, cycleResponses: roundFigure(cycleTotal), reportable: false, responses: null, asked: roundFigure(askedCount), responseRate: null, suppressedCells: 0, breakdowns: [], typed: filtered ? [] : await typedAnswers(cycle), facets: escape, filtered, unstamped: null };
   }
 
   const breakdowns: EqualityBreakdown[] = [];
@@ -471,10 +484,44 @@ export async function equalityAggregate(cycle: string = equalityCycle(), filter:
     responseRate: !filtered && askedCount > 0 ? Math.round((roundFigure(responses) / roundFigure(askedCount)) * 100) : null,
     suppressedCells,
     breakdowns,
+    // 🛑 NEVER UNDER A FILTER. Exact words cannot be rounded: two large views
+    // one person apart would differ by what that person typed, and would tie it
+    // to the stamped facts the filter names.
+    typed: filtered ? [] : await typedAnswers(cycle),
     facets,
     filtered,
     unstamped: unstamped == null ? null : roundFigure(unstamped),
   };
+}
+
+/**
+ * The describe boxes, one list each, every answer listed as soon as it is
+ * given and without a count.
+ *
+ * 🛑 NOTHING THAT LINES ONE LIST UP WITH ANOTHER, or with a person: each box is
+ * read on its own, as text alone, with no id or month, and put in alphabetical
+ * order, so the order says nothing about when an answer came in. Identical
+ * answers (ignoring case and spacing) are one line.
+ */
+async function typedAnswers(cycle: string): Promise<EqualityTyped[]> {
+  const order = new Intl.Collator("en-GB");
+  const out: EqualityTyped[] = [];
+  for (const q of EQUALITY_QUESTIONS) {
+    if (!q.describe) continue;
+    const column = sql.identifier(columnName(q.describe.key));
+    const rows = await db.execute<{ value: string }>(
+      sql`select distinct ${column} as value from equality_responses where cycle = ${cycle} and ${column} is not null`,
+    );
+    const merged = new Map<string, string>();
+    // Sorted first, so the spelling a line shows does not depend on row order.
+    for (const value of rows.map((r) => r.value).sort()) {
+      const text = value.normalize("NFC").replace(/\s+/g, " ").trim();
+      const key = text.toLocaleLowerCase("en-GB");
+      if (!merged.has(key)) merged.set(key, text);
+    }
+    out.push({ question: q.key, label: q.describe.label, answers: [...merged.values()].sort((a, b) => order.compare(a, b)) });
+  }
+  return out;
 }
 
 /**
@@ -511,6 +558,6 @@ function suppress(cells: { value: string; label: string; raw: number }[]): Equal
 
 export { SUPPRESSED_LABEL };
 
-function columnName(key: EqualityQuestionKey): string {
+function columnName(key: EqualityQuestionKey | EqualityDescribeKey): string {
   return key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 }

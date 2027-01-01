@@ -88,6 +88,8 @@ export const EVENTS_PARITY: AreaParity = {
     "DELETE /api/events/[id]/recording-sale": "Not planned: a recording's ticket and prices stay in Harbour with the other ticket types (E11; 19 Nov)",
     "PATCH /api/venues/[id]": "Risk 3: live events share a venue (E36; 28 Oct)",
     "DELETE /api/venues/[id]": "Risk 3: live events share a venue (E36; 28 Oct)",
+    "GET /api/events/speakers": "The screen's own: whether a speaker's card offers to correct their address",
+    "PATCH /api/events/speakers": "Sign-in and staff access: a mistyped new speaker's sign-in email, corrected on screen only, as update_contact_details refuses one",
     "GET /api/events/images": "The screen's own: the picture picker (website_files lists the library)",
     "PATCH /api/events/images": "Not planned: a picture already in the library is described with organise_files (E12)",
     "GET /api/events/[id]/attachment/[file]": "Public: an event's file, served to the event page",

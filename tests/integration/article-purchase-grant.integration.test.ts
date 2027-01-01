@@ -57,6 +57,13 @@ vi.mock("../../src/services/email.js", async (importActual) => {
   };
 });
 
+/** The payment-email retries the queue was given (a no-op under vitest). */
+const queued: unknown[] = [];
+vi.mock("../../src/services/jobs.js", async (importActual) => {
+  const actual = await importActual<typeof import("../../src/services/jobs.js")>();
+  return { ...actual, enqueuePaymentEmailRetry: async (retry: unknown) => void queued.push(retry) };
+});
+
 const hasDb = await testDbAvailable();
 
 /** A browser's cookie jar, as the route handlers see it. */
@@ -122,6 +129,7 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
     sessionsById.clear();
     sent.length = 0;
     refusal = null;
+    queued.length = 0;
     const published = new Date(Date.now() - 86_400_000);
     const [issue] = await db.insert(schema.journalIssues).values({ volume: 37, number: 2, title: "Existential Analysis", slug: "ea-37-2", publishedAt: published }).returning();
     const [other] = await db.insert(schema.journalIssues).values({ volume: 36, number: 1, title: "Existential Analysis", slug: "ea-36-1", publishedAt: published }).returning();
@@ -552,5 +560,248 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
       const { res } = await openSuccessPage("not-a-session", jar(), back);
       expect(res.headers.get("location"), back).toBe("/journal");
     }
+  });
+
+  describe("a buyer whose record the monthly job archived", () => {
+    const EMAIL = "long-lapsed@example.org";
+    const PASSWORD = "a long enough passphrase 7";
+    const body = (m: { text?: string; html?: string }) => `${m.text ?? ""}${m.html ?? ""}`;
+    const to = (address: string) => sent.filter((m) => [m.to].flat().includes(address));
+    const tokenIn = (m: { text?: string; html?: string }) => body(m).match(/\/reset-password\/([A-Za-z0-9_-]+)/)![1]!;
+    const record = async (id: string) => (await db.select().from(schema.members).where(eq(schema.members.id, id)))[0]!;
+    const notices = () => to("chair@example.org").filter((m) => /archived/.test(body(m)));
+
+    async function archived(over: Partial<typeof import("../../src/db/schema/index.js").members.$inferInsert> = {}) {
+      const id = await existing(EMAIL);
+      await db
+        .update(schema.members)
+        .set({ filingState: "archived", archivedAt: new Date(), archivedReason: "Lapsed more than 24 months", marketingOptIn: false, directoryOptIn: false, ...over })
+        .where(eq(schema.members.id, id));
+      return id;
+    }
+
+    /** The webhook alone: the buyer's success page never loads. */
+    async function settle(paid: { contributionId: string }, email = EMAIL) {
+      await stripe.applySettlement({ kind: "settle_contribution", contributionId: paid.contributionId, paymentIntentId: `pi_${paid.contributionId}`, invoiceId: null, customerEmail: email, customerName: "Typed On Stripe" });
+    }
+
+    async function submit(token: string) {
+      const form = new FormData();
+      form.set("token", token);
+      form.set("next", PASSWORD);
+      form.set("confirm", PASSWORD);
+      const res = await resetRoute.POST({
+        request: new Request("http://localhost/api/auth/reset-password", { method: "POST", body: form }),
+        url: new URL("http://localhost/api/auth/reset-password"),
+        redirect: (dest: string, status = 302) => new Response(null, { status, headers: { location: dest } }),
+        cookies: jar().cookies,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test double for APIContext
+      } as any);
+      return res.headers.get("location")!;
+    }
+
+    it("emails a link to the record's address, once, and restores nothing until it is used", async () => {
+      const owner = await archived();
+      const paid = await paidGuest(EMAIL);
+      await settle(paid);
+      await settle(paid);
+
+      const linkMails = accessEmails();
+      expect(linkMails).toHaveLength(1);
+      expect([linkMails[0]!.to].flat()).toEqual([EMAIL]);
+      expect(body(linkMails[0]!), "the buyer is not told how their record is filed").not.toMatch(/archiv/i);
+      expect(to(EMAIL).some((m) => body(m).includes("Set a password with the link we emailed you")), "the receipt points at it").toBe(true);
+      const kept = await db.select().from(schema.memberCommunications).where(eq(schema.memberCommunications.memberId, owner));
+      expect(kept.map((k) => k.body).join(), "the copy on the record holds no link").not.toMatch(/reset-password\/./);
+
+      const pwd = await import("../../src/services/password-reset.js");
+      expect((await pwd.lookupResetToken(tokenIn(linkMails[0]!), pwd.PASSWORD_PURPOSES)).state, "opening the page").toBe("live");
+      expect((await record(owner)).filingState).toBe("archived");
+    });
+
+    it("using the link restores the record, sets the password and nothing else, once", async () => {
+      const owner = await archived();
+      const [tier] = await db.insert(schema.membershipTiers).values({ name: "UK member", slug: "uk", pricePennies: 5000, billingInterval: "year" }).returning();
+      await db.insert(schema.memberships).values({ memberId: owner, tierId: tier!.id, status: "lapsed" });
+      await settle(await paidGuest(EMAIL));
+      const token = tokenIn(accessEmails()[0]!);
+
+      expect(await submit(token)).toBe("/sign-in?reset=set");
+
+      const after = await record(owner);
+      expect(after).toMatchObject({ filingState: "member", archivedAt: null, archivedReason: null, marketingOptIn: false, directoryOptIn: false });
+      const memberships = await db.select().from(schema.memberships).where(eq(schema.memberships.memberId, owner));
+      expect(memberships.map((m) => m.status)).toEqual(["lapsed"]);
+      const audit = await db.select().from(schema.auditLog).where(eq(schema.auditLog.subjectId, owner));
+      expect(audit.find((a) => a.action === "member.reinstated")?.detail).toEqual({ via: "purchase-link" });
+      expect(await journal.hasReadAccess({ id: owner, role: "member" }, articleId, issueId)).toBe(true);
+
+      await db.update(schema.members).set({ filingState: "archived" }).where(eq(schema.members.id, owner));
+      expect(await submit(token), "single use").toContain("error=invalid");
+      expect((await record(owner)).filingState).toBe("archived");
+    });
+
+    it("a send that did not leave is retried, and only one email results", async () => {
+      await archived();
+      const paid = await paidGuest(EMAIL);
+      refusal = { ok: false, reason: "error", cause: "rejected" };
+      await settle(paid);
+      expect(accessEmails()).toHaveLength(0);
+
+      refusal = null;
+      const emails = await import("../../src/services/payment-emails.js");
+      const retry = { fn: "restore-link" as const, contributionId: paid.contributionId };
+      await emails.runPaymentEmailRetry(retry);
+      await emails.runPaymentEmailRetry(retry);
+      expect(accessEmails()).toHaveLength(1);
+      expect(await submit(tokenIn(accessEmails()[0]!))).toBe("/sign-in?reset=set");
+    });
+
+    it.each(["by hand", "with an erasure request open", "holding a staff role"] as const)("filed %s: no link, and the office is told once", async (how) => {
+      const chair = await existing("chair@example.org", "superadmin");
+      const owner = await archived(how === "by hand" ? { archivedBy: chair, archivedReason: "Asked to leave" } : {});
+      if (how === "with an erasure request open") await openRequest(owner);
+      if (how === "holding a staff role") await grantRoles(owner, ["superadmin"]);
+      const paid = await paidGuest(EMAIL);
+
+      await settle(paid);
+      await settle(paid);
+
+      expect(accessEmails()).toHaveLength(0);
+      expect((await record(owner)).filingState).toBe("archived");
+      expect(notices().filter((m) => /journal/.test(body(m)))).toHaveLength(1);
+    });
+
+    it("an erased or merged record, or an unpaid purchase, gets nothing", async () => {
+      const owner = await archived({ deletedAt: new Date() });
+      const paid = await paidGuest(EMAIL);
+      await db.update(schema.contributions).set({ status: "succeeded", memberId: owner }).where(eq(schema.contributions.id, paid.contributionId));
+      const emails = await import("../../src/services/payment-emails.js");
+      expect(await emails.sendRestoreLink(paid.contributionId)).toBe("not_sent");
+
+      await db.update(schema.members).set({ deletedAt: null }).where(eq(schema.members.id, owner));
+      await db.update(schema.contributions).set({ status: "pending" }).where(eq(schema.contributions.id, paid.contributionId));
+      expect(await emails.sendRestoreLink(paid.contributionId)).toBe("not_sent");
+      expect(sent).toHaveLength(0);
+    });
+
+    it.each(["archived again by hand", "asked to be erased", "merged away", "given another address", "expired", "refunded"] as const)("a link %s since it was sent restores nothing", async (what) => {
+      const owner = await archived();
+      const paid = await paidGuest(EMAIL);
+      await settle(paid);
+      const token = tokenIn(accessEmails()[0]!);
+      const set = (values: Record<string, unknown>) => db.update(schema.members).set(values).where(eq(schema.members.id, owner));
+      if (what === "archived again by hand") await set({ archivedBy: await existing("office@example.org", "superadmin") });
+      if (what === "asked to be erased") await openRequest(owner);
+      if (what === "merged away") await set({ deletedAt: new Date() });
+      if (what === "given another address") await set({ email: "moved@example.org" });
+      if (what === "expired") await db.update(schema.passwordResetTokens).set({ expiresAt: new Date(Date.now() - 1000) });
+      if (what === "refunded") await db.update(schema.contributions).set({ status: "refunded" }).where(eq(schema.contributions.id, paid.contributionId));
+
+      const where = await submit(token);
+
+      expect((await record(owner)).filingState).toBe("archived");
+      expect(where).toContain("error=invalid");
+    });
+
+    it("a forgotten-password request is sent nothing, and the link still restores", async () => {
+      const owner = await archived();
+      await settle(await paidGuest(EMAIL));
+      const token = tokenIn(accessEmails()[0]!);
+      const before = sent.length;
+      const pwd = await import("../../src/services/password-reset.js");
+      await pwd.requestPasswordReset(EMAIL, { baseUrl: "http://localhost" });
+      expect(await pwd.resendWelcome(owner, { baseUrl: "http://localhost" })).toBe(false);
+      expect(sent).toHaveLength(before);
+      expect(await submit(token)).toBe("/sign-in?reset=set");
+    });
+
+    it.each(["send", "copy"] as const)("a staff link (%s), used or not, leaves the link alone", async (route) => {
+      const chair = await existing("chair@example.org", "superadmin");
+      const owner = await archived();
+      await settle(await paidGuest(EMAIL));
+      const restore = tokenIn(accessEmails()[0]!);
+      const pwd = await import("../../src/services/password-reset.js");
+      const issued = await pwd.issueAdminResetLink({ id: chair, role: "superadmin" }, owner, { baseUrl: "http://localhost", route });
+      const staffToken = route === "copy" ? issued.link!.split("/").pop()! : tokenIn(to(EMAIL).at(-1)!);
+      expect((await pwd.resetPassword(staffToken, PASSWORD)).result).toBe("ok");
+      expect((await record(owner)).filingState).toBe("archived");
+
+      expect(await submit(restore)).toBe("/sign-in?reset=set");
+      expect((await record(owner)).filingState).not.toBe("archived");
+    });
+
+    it("a link is for its own purchase: another paid one does not stand in for a refunded one", async () => {
+      const owner = await archived();
+      const paid = await paidGuest(EMAIL);
+      await settle(paid);
+      const token = tokenIn(accessEmails()[0]!);
+      await settle(await paidGuest(EMAIL, "issue"));
+      await db.update(schema.contributions).set({ status: "refunded" }).where(eq(schema.contributions.id, paid.contributionId));
+      expect(await submit(token)).toContain("error=invalid");
+      expect((await record(owner)).filingState).toBe("archived");
+    });
+
+    it("a link used after the record came back another way sets nothing", async () => {
+      const owner = await archived();
+      await settle(await paidGuest(EMAIL));
+      await db.update(schema.members).set({ filingState: "member", archivedAt: null, archivedReason: null }).where(eq(schema.members.id, owner));
+      expect(await submit(tokenIn(accessEmails()[0]!))).toContain("error=invalid");
+    });
+
+    it("the wording backfilled at migration is a lapse too", async () => {
+      await archived({ archivedReason: "Lapsed 24 months (backfilled at migration)" });
+      await settle(await paidGuest(EMAIL));
+      expect(accessEmails()).toHaveLength(1);
+    });
+
+    it("a link whose email did not leave is not left live", async () => {
+      await archived();
+      refusal = { ok: false, reason: "error", cause: "rejected" };
+      await settle(await paidGuest(EMAIL));
+      expect(await db.select().from(schema.passwordResetTokens)).toHaveLength(0);
+    });
+
+    it("the office's notice that did not leave is retried, and arrives once", async () => {
+      const chair = await existing("chair@example.org", "superadmin");
+      await archived({ archivedBy: chair, archivedReason: "Asked to leave" });
+      const paid = await paidGuest(EMAIL);
+      refusal = { ok: false, reason: "error", cause: "rejected" };
+      await settle(paid);
+      expect(notices()).toHaveLength(0);
+      const retry = { fn: "restore-link" as const, contributionId: paid.contributionId };
+      expect(queued).toContainEqual(retry);
+
+      refusal = null;
+      const emails = await import("../../src/services/payment-emails.js");
+      await emails.runPaymentEmailRetry(retry);
+      await emails.runPaymentEmailRetry(retry);
+      expect(notices().filter((m) => /journal/.test(body(m)))).toHaveLength(1);
+    });
+
+    it("buying again what they already hold still sends the link, for the purchase they hold", async () => {
+      const owner = await archived();
+      const first = await paidGuest(EMAIL);
+      await db.update(schema.contributions).set({ status: "succeeded", memberId: owner, stripePaymentIntentId: "pi_first" }).where(eq(schema.contributions.id, first.contributionId));
+
+      await settle(await paidGuest(EMAIL));
+
+      expect(accessEmails()).toHaveLength(1);
+      expect(await submit(tokenIn(accessEmails()[0]!))).toBe("/sign-in?reset=set");
+    });
+
+    it("the success page says the same for an archived address as for one nobody holds", async () => {
+      await archived();
+      const known = await buys(EMAIL);
+      const unknown = await buys("nobody-yet@example.org");
+      for (const r of [known, unknown]) {
+        expect(r.res.status).toBe(303);
+        expect(r.res.headers.get("location")).toBe("/journal/bought?purchased=1");
+        expect(r.browser.set).toEqual(["harbour_purchases"]);
+      }
+    });
+
+    const openRequest = (memberId: string) =>
+      db.insert(schema.erasureRequests).values({ memberId, personLabel: "Already Here", receivedAt: new Date(), dueAt: new Date(), arrivedVia: "email", loggedByLabel: "Office" });
   });
 });

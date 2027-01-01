@@ -33,6 +33,7 @@ export type Settlement =
       joinAttemptId?: string;
       /** A signed-out join form\'s marketing box, on a payment that has arrived. */
       joinMarketing?: boolean;
+      joinTickedAt?: Date;
       subscriptionId: string;
       customerId: string | null;
       memberId: string | null;
@@ -113,6 +114,7 @@ export type Settlement =
       joinAttemptId?: string;
       /** A signed-out join form\'s marketing box, on a payment that has arrived. */
       joinMarketing?: boolean;
+      joinTickedAt?: Date;
       /** The invoice's `created` — the staleness floor the adoption path hands to
        *  `activate_membership`, the same guard a Checkout Session gets. */
       occurredAt?: Date | null;
@@ -246,9 +248,12 @@ function invoiceSubscriptionId(inv: Stripe.Invoice): string | null {
   return idOf(parent?.subscription_details?.subscription) ?? idOf((inv as unknown as { subscription?: unknown }).subscription);
 }
 
-function joinMarketingOf(meta: unknown): { joinMarketing?: boolean } {
-  const v = (meta as Record<string, unknown> | null | undefined)?.joinMarketingOptIn;
-  return v === "1" || v === "0" ? { joinMarketing: v === "1" } : {};
+function joinMarketingOf(meta: unknown): { joinMarketing?: boolean; joinTickedAt?: Date } {
+  const m = meta as Record<string, unknown> | null | undefined;
+  const v = m?.joinMarketingOptIn;
+  if (v !== "1" && v !== "0") return {};
+  const at = v === "1" ? new Date(String(m?.joinTickedAt ?? "")) : null;
+  return { joinMarketing: v === "1", ...(at && !Number.isNaN(at.getTime()) ? { joinTickedAt: at } : {}) };
 }
 
 /**
