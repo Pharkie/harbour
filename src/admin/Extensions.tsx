@@ -2,7 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { api } from './apiFetch';
 import { inputCls, lbl } from './field-styles';
-import { extensionStateLabel, isExtensionLive, missingCredentialNames, type ExtensionStatus } from '../lib/extensions';
+import { useConfirm } from './useConfirm';
+import {
+  extensionStateLabel,
+  isExtensionLive,
+  missingCredentialNames,
+  type ExtensionStatus,
+  type HeldArchive,
+} from '../lib/extensions';
 
 // Add-ons (docs/extensions.md). Connections to outside services that can be
 // switched on and off without a deploy.
@@ -31,6 +38,7 @@ type ExtensionView = ExtensionStatus & {
   secretFields: { key: string; label: string; hint?: string; placeholder?: string }[];
   settingsSchema: { key: string; label: string; hint?: string; placeholder?: string }[];
   docs: string;
+  heldArchive?: HeldArchive | null;
 };
 
 export function Extensions() {
@@ -44,6 +52,8 @@ export function Extensions() {
   // never sent to the browser, so there is nothing to pre-fill — the field shows
   // whether one is set, and typing replaces it.
   const [secretDraft, setSecretDraft] = useState<Record<string, Record<string, string>>>({});
+
+  const { confirm, confirmDialog } = useConfirm();
 
   const load = useCallback(async () => {
     try {
@@ -76,6 +86,14 @@ export function Extensions() {
     }
   };
 
+  const archiveHeld = async (key: string, held: HeldArchive) => {
+    const n = held.contacts.length;
+    const label = `Archive ${n} ${n === 1 ? 'contact' : 'contacts'}`;
+    if (await confirm({ title: `${label} in Mailchimp?`, confirmLabel: label, cancelLabel: 'Cancel' })) {
+      await patch(key, { action: 'confirm-archive', at: held.at }, 'Archiving queued.');
+    }
+  };
+
   if (!loaded) return <div className="p-10 text-ui text-foreground-subtle">Loading add-ons…</div>;
 
   return (
@@ -93,6 +111,8 @@ export function Extensions() {
 
       {error && <p className="px-7 pt-4 text-ui-sm text-danger">{error}</p>}
       {msg && <p className="px-7 pt-4 text-ui-sm text-foreground-muted">{msg}</p>}
+
+      {confirmDialog}
 
       {items.map((e) => {
         const live = isExtensionLive(e);
@@ -146,10 +166,37 @@ export function Extensions() {
                 {e.canStoreSecrets ? '.' : ' on the server.'}
               </p>
             )}
-            {e.lastError && (
+            {e.lastError && !(e.heldArchive && e.lastError.startsWith('Refused: would archive') && e.lastError.endsWith('Nobody was archived.')) && (
               <p className="mt-3 rounded border border-border bg-recessed px-3 py-2 text-ui-xs text-danger">
                 Last sync failed: {e.lastError}
               </p>
+            )}
+
+            {e.heldArchive && (
+              <div className="mt-4 max-w-[640px]">
+                <h3 className="text-ui font-semibold">
+                  {e.heldArchive.contacts.length} contacts waiting to be archived
+                </h3>
+                <ul className="m-0 mt-2 max-h-[280px] list-none overflow-y-auto rounded border border-border p-0">
+                  {e.heldArchive.contacts.map((c) => (
+                    <li
+                      key={c.email}
+                      className="flex flex-wrap justify-between gap-x-4 border-b border-border px-3 py-1.5 text-ui-sm last:border-0"
+                    >
+                      <span>{c.name}</span>
+                      <span className="break-all text-foreground-muted">{c.email}</span>
+                    </li>
+                  ))}
+                </ul>
+                <button
+                  type="button"
+                  className="btn btn-primary mt-3 px-3 py-1.5 text-ui-xs"
+                  disabled={busy === e.key}
+                  onClick={() => void archiveHeld(e.key, e.heldArchive!)}
+                >
+                  Archive {e.heldArchive.contacts.length} contacts
+                </button>
+              </div>
             )}
 
             {/* CREDENTIALS. Write-only: a stored value never comes back from the

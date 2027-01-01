@@ -522,6 +522,40 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       expect((await sync.syncMailchimpAudience()).archived).toBe(count);
     });
 
+    it("archives the confirmed contacts only, and stops again when there are more", async () => {
+      const refusers = (from: number, n: number) => Array.from({ length: n }, (_, i) => `refuser-${from + i}@example.com`);
+      const join = (emails: string[]) => db.insert(schema.members).values(emails.map((email) => ({ email, firstName: "Said", lastName: "No", marketingOptIn: false, unsubscribedAt: new Date() })));
+      const count = sync.MAX_UNCONFIRMED_ARCHIVES + 1;
+      held = refusers(0, count);
+      await join(held);
+      await sync.syncMailchimpAudience();
+      const first = (await sync.heldArchive())!;
+      expect(first.contacts).toHaveLength(count);
+      expect(first.contacts[0]!.name).toBe("Said No");
+
+      for (const actor of [{ ...admin, role: "staff" as const, roles: [] }, { ...admin, viaKey: { id: "k", name: "Agent", grants: {} } }]) {
+        await expect(sync.confirmHeldArchive(actor as never, first.at)).rejects.toMatchObject({ code: "forbidden" });
+      }
+      await sync.confirmHeldArchive(admin as never, first.at);
+      expect(await sync.heldArchive()).toBeNull();
+
+      // One more said no before the sync ran.
+      const late = refusers(count, 1);
+      held = [...held, ...late];
+      await join(late);
+      expect((await sync.syncMailchimpAudience()).archived).toBe(0);
+      expect(archived()).toBe(0);
+      const second = (await sync.heldArchive())!;
+      expect(second.contacts).toHaveLength(count + 1);
+      await expect(sync.confirmHeldArchive(admin as never, first.at)).rejects.toMatchObject({ code: "invalid" });
+
+      await sync.confirmHeldArchive(admin as never, second.at);
+      expect((await sync.syncMailchimpAudience()).archived).toBe(count + 1);
+      expect(await sync.heldArchive()).toBeNull();
+      const [entry] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "extension.bulk_archive_confirmed"));
+      expect(entry).toBeDefined();
+    });
+
     it("leaves the monthly job's archives to the sweep", async () => {
       const [m] = await db.insert(schema.members).values({ email: EMAIL, firstName: "Test", lastName: "Person", marketingOptIn: true }).returning();
       const { archiveMemberSystem } = await import("../../src/services/member-archive.js");
