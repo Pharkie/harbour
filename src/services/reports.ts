@@ -571,8 +571,8 @@ export async function membershipBreakdown(now: Date): Promise<ReportTable> {
 async function equalityMonitoringReport(filter: EqualityFilter): Promise<ReportTable> {
   const agg = await equalityAggregate(undefined, filter);
 
-  // The filter panel, whatever else this returns — it is the only way out of a
-  // view that has been narrowed past the floor.
+  // The filter panel: the only way out of a view that has been narrowed past
+  // the floor. Empty until the whole cycle reaches it.
   const facets: ReportFacetGroup[] = agg.facets.map((g) => ({
     key: g.key,
     label: g.label,

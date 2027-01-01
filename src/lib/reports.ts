@@ -190,9 +190,10 @@ export type ReportInstrument = {
  * The report refuses to answer, in ONE line.
  *
  * Not an empty table and not an error: the numbers exist and the report has
- * decided they may not be shown at this size. Anything the view would normally
- * draw — stats, charts, rows, totals — is absent when this is set, because a
- * headline figure beside the refusal is the disclosure the refusal is for.
+ * decided they may not be shown at this size. Every figure (stats, charts,
+ * counted rows, totals) is absent when this is set, because a headline figure
+ * beside the refusal is the disclosure the refusal is for. Rows that carry no
+ * figure, Equality monitoring's typed answers, may still be listed under it.
  *
  * 🛑 ONE LINE, AND NOTHING UNDER IT: no sentence explaining the rule or telling
  * the reader to widen the filters, which are on the screen where the reader can
@@ -355,9 +356,10 @@ export type ReportDef = {
    *  on a report that drops its renewal columns for them. */
   summaryWithoutRenewals?: string;
   /**
-   * 🛑 SET ONLY ON A REPORT WHOSE ROWS HOLD NO PERSONAL DATA: counts and
-   * totals (lib/api-key-routes.ts `countsOnlyReport`): an API key reading any
-   * other has each person it names counted toward its cap.
+   * 🛑 SET ONLY ON A REPORT THAT NAMES NOBODY: counts and totals, and Equality
+   * monitoring's typed answers, which carry no name (lib/api-key-routes.ts
+   * `countsOnlyReport`): an API key reading any other has each person it names
+   * counted toward its cap.
    * tests/unit/api-key-routes.test.ts pins the set.
    */
   countsOnly?: true;

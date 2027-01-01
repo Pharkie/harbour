@@ -311,6 +311,16 @@ describe.skipIf(!hasDb)("equality monitoring (integration)", () => {
       expect(table.rows.map((r) => r.cells[0])).not.toContain("Describe your ethnic background");
     });
 
+    it("🛑 offers no filter options until the whole cycle reaches the floor, filtered views included", async () => {
+      await submitMany(1, gender("Genderfluid"));
+      const reports = await import("../../src/services/reports.js");
+      const actor = { id: "x", role: "superadmin" } as never;
+      for (const filter of [{}, { accessNeeds: ["None recorded"] }]) {
+        expect((await eq.equalityAggregate(undefined, filter)).facets).toEqual([]);
+        expect((await reports.runReport(actor, "equality-monitoring", { filter })).facets).toEqual([]);
+      }
+    });
+
     it("lists each box alphabetically, identical answers once, with no id or date", async () => {
       await submitMany(2, gender("Zed"));
       await submitMany(2, gender("agender"));

@@ -435,8 +435,10 @@ export async function equalityAggregate(cycle: string = equalityCycle(), filter:
     // it would publish what the refusal withholds: an option is listed only when a
     // row holds it, so at this size listing IS disclosure (one respondent's whole
     // stamped row). The rail's job is the way back out, and the unfiltered rail
-    // does it.
-    const escape = await facetsFor(cycle, {}, filter);
+    // does it. With fewer than the floor in the whole cycle there is no rail at
+    // all: every filter would be refused, and each option says what the few who
+    // answered hold.
+    const escape = cycleTotal < EQUALITY_MIN_PEOPLE ? [] : await facetsFor(cycle, {}, filter);
     return { cycle, cycleResponses: roundFigure(cycleTotal), reportable: false, responses: null, asked: roundFigure(askedCount), responseRate: null, suppressedCells: 0, breakdowns: [], typed: filtered ? [] : await typedAnswers(cycle), facets: escape, filtered, unstamped: null };
   }
 

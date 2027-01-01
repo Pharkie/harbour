@@ -721,10 +721,9 @@ export function ReportView() {
                   {busy === "table" ? (table.action.busyLabel ?? table.action.label) : table.action.label}
                 </button>
               )}
-              {/* 🛑 NEITHER CONTROL WHILE THE REPORT IS WITHHOLDING. Print would
-                  put the refusal on paper, and the CSV would be the one route
-                  round a screen that has decided it may not show these figures
-                  — a download of the numbers behind a blank page. */}
+              {/* 🛑 NEITHER CONTROL WHILE THE REPORT HAS ONLY ITS REFUSAL: print
+                  and CSV would carry nothing else. Rows listed under a refusal
+                  (the typed answers) print and download with it. */}
               {table.map && !table.withheld && table.rows.length > 0 && <ViewSwitch view={view} onChange={setView} />}
               {(!table.withheld || table.rows.length > 0) && (
                 <>
