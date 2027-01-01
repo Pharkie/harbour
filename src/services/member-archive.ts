@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, notExists, or } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, notExists, or, sql } from "drizzle-orm";
 
 import { db, type DbOrTx } from "../db/client.js";
 import { contributions, erasureRequests, memberRoles, members, membershipPeriods, memberships } from "../db/schema/index.js";
@@ -235,7 +235,17 @@ export async function reinstateMemberForRejoin(memberId: string, detail: Record<
 }
 
 /**
- * May THIS journal purchase bring this record back (`reinstateMemberForPurchase`)?
+ * What an archived record can be brought back by: something bought to read or
+ * watch signed in. A journal article or issue, or a paid event recording. Never
+ * a booked place, which needs no account to attend.
+ */
+export const restorablePurchase = or(
+  inArray(contributions.type, ["article_purchase", "issue_purchase"]),
+  and(eq(contributions.type, "event_ticket"), sql`${contributions.metadata}->>'recording' = 'true'`, gt(contributions.amountPennies, 0)),
+)!;
+
+/**
+ * May THIS purchase (`restorablePurchase`) bring this record back (`reinstateMemberForPurchase`)?
  *
  * `restore`: the monthly job filed it for a long lapse, and nothing else says
  * otherwise. `office`: archived, but somebody filed it (by hand, which includes
@@ -254,7 +264,7 @@ export async function purchaseRestoreVerdict(memberId: string, contributionId: s
   const [bought] = await db
     .select({ id: contributions.id })
     .from(contributions)
-    .where(and(eq(contributions.id, contributionId), eq(contributions.memberId, memberId), eq(contributions.status, "succeeded"), inArray(contributions.type, ["article_purchase", "issue_purchase"])))
+    .where(and(eq(contributions.id, contributionId), eq(contributions.memberId, memberId), eq(contributions.status, "succeeded"), restorablePurchase))
     .limit(1);
   if (!bought) return "none";
   const [role] = await db.select({ id: memberRoles.memberId }).from(memberRoles).where(eq(memberRoles.memberId, memberId)).limit(1);
@@ -262,7 +272,7 @@ export async function purchaseRestoreVerdict(memberId: string, contributionId: s
   return !m.by && LAPSE_ARCHIVE_REASON.test(m.reason ?? "") && !role && !erasure ? "restore" : "office";
 }
 
-/** Reinstate because the person bought from the journal and then used the link
+/** Reinstate because the person bought something and then used the link
  *  emailed to the address on the record (services/password-reset.ts). The one
  *  caller has already asked `purchaseRestoreVerdict`. */
 export async function reinstateMemberForPurchase(memberId: string): Promise<ArchiveResult> {

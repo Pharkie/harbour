@@ -887,6 +887,100 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
       expect(await submit(tokenIn(accessEmails()[0]!))).toBe("/sign-in?reset=set");
     });
 
+    describe("and who bought an event's recording", () => {
+      let eventId: string;
+
+      beforeEach(async () => {
+        const ended = new Date(Date.now() - 86_400_000);
+        const [ev] = await db.insert(schema.events).values({ slug: "anxiety", title: "Anxiety", startsAt: ended, endsAt: ended, published: true }).returning({ id: schema.events.id });
+        eventId = ev!.id;
+        await db.insert(schema.eventRecordings).values({ eventId, label: "Keynote", url: "https://vimeo.com/keynote", visibility: "booked" });
+      });
+
+      /** The checkout `bookRecording` leaves waiting for Stripe. */
+      async function recording(memberId: string, over: Partial<typeof import("../../src/db/schema/index.js").contributions.$inferInsert> = {}) {
+        const [c] = await db
+          .insert(schema.contributions)
+          .values({ memberId, type: "event_ticket", amountPennies: 1000, status: "pending", metadata: { eventId, ticket: "Recording", recording: true }, ...over })
+          .returning({ id: schema.contributions.id });
+        await db.insert(schema.eventRecordingTickets).values({ eventId, memberId, contributionId: c!.id, pricePennies: 1000 });
+        return { contributionId: c!.id };
+      }
+      const watches = async (id: string) => (await (await import("../../src/services/event-recordings.js")).listRecordingsForViewer({ id, role: "member" }, eventId)).some((r) => !r.locked);
+
+      it("is emailed a link about the recording, and using it restores the record and opens it", async () => {
+        const owner = await archived();
+        const paid = await recording(owner);
+        await settle(paid);
+        await settle(paid);
+
+        expect(accessEmails()).toHaveLength(1);
+        expect([accessEmails()[0]!.to].flat()).toEqual([EMAIL]);
+        expect(body(accessEmails()[0]!)).toContain("Anxiety");
+        expect(body(accessEmails()[0]!), "not the journal's email").not.toMatch(/keep reading/i);
+        expect((await record(owner)).filingState).toBe("archived");
+
+        expect(await submit(tokenIn(accessEmails()[0]!))).toBe("/sign-in?reset=set");
+        expect(await record(owner)).toMatchObject({ filingState: "contact", marketingOptIn: false, directoryOptIn: false });
+        expect(await watches(owner)).toBe(true);
+      });
+
+      it("is sent no link while the record is not archived", async () => {
+        const owner = await existing(EMAIL);
+        await settle(await recording(owner));
+        expect(accessEmails()).toHaveLength(0);
+      });
+
+      it.each(["by hand", "with an erasure request open", "holding a staff role"] as const)("filed %s: no link, and the office is told once", async (how) => {
+        const chair = await existing("chair@example.org", "superadmin");
+        const owner = await archived(how === "by hand" ? { archivedBy: chair, archivedReason: "Asked to leave" } : {});
+        if (how === "with an erasure request open") await openRequest(owner);
+        if (how === "holding a staff role") await grantRoles(owner, ["superadmin"]);
+        const paid = await recording(owner);
+
+        await settle(paid);
+        await settle(paid);
+
+        expect(accessEmails()).toHaveLength(0);
+        expect(notices()).toHaveLength(1);
+        expect(body(notices()[0]!)).toMatch(/recording/i);
+        expect(body(notices()[0]!)).not.toMatch(/journal/i);
+      });
+
+      it("a forgotten-password request sends a fresh link for it, and none once refunded", async () => {
+        const owner = await archived();
+        const paid = await recording(owner, { status: "succeeded" });
+        await forgot();
+        expect(accessEmails()).toHaveLength(1);
+        const token = tokenIn(accessEmails()[0]!);
+
+        await db.update(schema.contributions).set({ status: "refunded" }).where(eq(schema.contributions.id, paid.contributionId));
+        expect(await submit(token)).toContain("error=invalid");
+        await forgot();
+        expect(sent).toHaveLength(0);
+      });
+
+      it("buying it again still sends the link, for the purchase they hold", async () => {
+        const owner = await archived();
+        const first = await recording(owner, { status: "succeeded", stripePaymentIntentId: "pi_first" });
+        await settle(await recording(owner));
+        expect(accessEmails()).toHaveLength(1);
+        expect(tokenIn(accessEmails()[0]!).startsWith(first.contributionId.replaceAll("-", ""))).toBe(true);
+      });
+
+      it("a booked place is not a purchase to restore by", async () => {
+        const owner = await archived();
+        const [c] = await db
+          .insert(schema.contributions)
+          .values({ memberId: owner, type: "event_ticket", amountPennies: 4500, status: "succeeded", metadata: { eventId, ticket: "Standard" } })
+          .returning({ id: schema.contributions.id });
+        const emails = await import("../../src/services/payment-emails.js");
+        expect(await emails.sendRestoreLink(c!.id)).toBe("not_sent");
+        await forgot();
+        expect(sent).toHaveLength(0);
+      });
+    });
+
     it("the success page says the same for an archived address as for one nobody holds", async () => {
       await archived();
       const known = await buys(EMAIL);

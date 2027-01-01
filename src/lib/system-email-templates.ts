@@ -35,6 +35,9 @@ export const SYSTEM_EMAIL_KEYS = [
   // Staff changed the address on a record: the new one is asked to confirm it.
   "address-confirm",
   "purchase-access",
+  // The same link for a bought event recording, to a buyer whose archived
+  // record it restores (services/payment-emails.ts `sendRestoreLink`).
+  "recording-access",
   // 🛑 THE TWO CALLS FOR CONTRIBUTIONS ARE IN THIS CATALOGUE BUT DO NOT SEND
   // THROUGH `sendSystemEmail`. They are the copy for a marketing CAMPAIGN:
   // services/journal-calls.ts pours the resolved subject, heading, body and CTA
@@ -544,6 +547,20 @@ export const EDITABLE_EMAILS: Record<SystemEmailKey, EditableEmailBody> = {
       subject: `Access your purchase from ${JOURNAL_TITLE}`,
       heading: `Your purchase from ${JOURNAL_TITLE}`,
       body: "Thank you for your purchase. You can keep reading in the browser you paid in right away.\n\nTo read your purchase any time, on any device, set a password for your account. It takes a few seconds and uses the email address you paid with.",
+      ctaLabel: "Set a password",
+    },
+  },
+  "recording-access": {
+    name: "Event recording access link",
+    when: "To a buyer of an event recording whose archived record it can restore.",
+    kind: "action",
+    category: "events",
+    placeholders: [{ token: "event_title", label: "Event title" }],
+    sample: { event_title: "Existential Perspectives on Anxiety" },
+    defaults: {
+      subject: "Access your recording of {event_title}",
+      heading: "Your recording of {event_title}",
+      body: "Thank you for your purchase.\n\nTo watch your recording any time, on any device, set a password for your account. It takes a few seconds and uses the email address you paid with.",
       ctaLabel: "Set a password",
     },
   },

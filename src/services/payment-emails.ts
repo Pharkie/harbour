@@ -20,7 +20,7 @@ import { stripeCanRefund } from "./events-cancel.js";
 import { bookingTerms, editableEmailDef, type SystemEmailKey } from "../lib/system-email-templates.js";
 import { loadEventForEmail } from "./event-reminders.js";
 import { canSignIn, purchaseRestoreVerdict } from "./member-archive.js";
-import { discardPasswordLink, issueRestoreToken } from "./password-reset.js";
+import { discardPasswordLink, issueRestoreToken, restoreEmail } from "./password-reset.js";
 import { clearLimit, consume } from "./rate-limit.js";
 import { resolveSystemEmail, sendSystemEmail } from "./system-emails.js";
 import { type SendResult, surelyNotSent } from "./email.js";
@@ -458,7 +458,8 @@ export async function sendDonationReceipt(contributionId: string): Promise<Outco
 const SET_WITH_OUR_LINK = "Set a password with the link we emailed you, then sign in.";
 
 /**
- * A journal buyer whose record is archived cannot sign in. Where the monthly
+ * A buyer of a journal article, issue or event recording whose record is
+ * archived cannot sign in. Where the monthly
  * job filed it, the address on the record is emailed a link that brings it back
  * when used; otherwise the office is told. Once per payment, and only for a
  * paid purchase. Nothing here shows on the page the buyer sees.
@@ -473,10 +474,11 @@ export async function sendRestoreLink(contributionId: string, paidById: string =
     .from(contributions)
     .where(eq(contributions.id, contributionId))
     .limit(1);
-  if (!c?.memberId || (c.type !== "article_purchase" && c.type !== "issue_purchase")) return "not_sent";
+  const recording = c?.type === "event_ticket" && c.metadata?.recording === true;
+  if (!c?.memberId || (c.type !== "article_purchase" && c.type !== "issue_purchase" && !recording)) return "not_sent";
   if (c.status !== "succeeded") return noLongerTrue(c.memberId, restoreKind(paidById));
   const verdict = await purchaseRestoreVerdict(c.memberId, c.id);
-  if (verdict === "office") await tellStaffArchivedBuyer(c.memberId, c.id, await describeContribution(c));
+  if (verdict === "office") await tellStaffArchivedBuyer(c.memberId, c.id, await describeContribution(c), recording);
   const to = verdict === "restore" ? await recipient(c.memberId) : null;
   if (!to) return noLongerTrue(c.memberId, restoreKind(paidById));
   const path = await issueRestoreToken(c.memberId, to.email, c.id);
@@ -487,9 +489,8 @@ export async function sendRestoreLink(contributionId: string, paidById: string =
     return await sendOnce({
       memberId: c.memberId,
       to: to.email,
-      key: "purchase-access",
+      ...(await restoreEmail(c)),
       kind: restoreKind(paidById),
-      vars: {},
       ctaUrl: url,
       // Staff read the copy kept on the record, and the link opens the account.
       kept: (text) => text.replaceAll(url, ""),
@@ -504,7 +505,7 @@ export async function sendRestoreLink(contributionId: string, paidById: string =
 /** Once per purchase: the success page and Stripe's redelivery both ask. A
  *  notice that did not leave gives its turn back and is tried again by the job,
  *  as the payment emails are. */
-async function tellStaffArchivedBuyer(memberId: string, contributionId: string, item: string): Promise<void> {
+async function tellStaffArchivedBuyer(memberId: string, contributionId: string, item: string, recording: boolean): Promise<void> {
   const key = `archived-buyer:${contributionId}`;
   let told = false;
   try {
@@ -512,8 +513,8 @@ async function tellStaffArchivedBuyer(memberId: string, contributionId: string, 
     const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, memberId)).limit(1);
     const { noticeText, sendStaffNotice } = await import("./staff-change-notice.js");
     told = await sendStaffNotice({
-      headline: "An archived record bought from the journal",
-      what: `${noticeText(m ? nameOf(m) : "")} paid for “${noticeText(item)}”. Their record is archived and has not been restored, so they can’t sign in to read it. Reinstate the record if they should.`,
+      headline: recording ? "An archived record bought a recording" : "An archived record bought from the journal",
+      what: `${noticeText(m ? nameOf(m) : "")} paid for “${noticeText(item)}”. Their record is archived and has not been restored, so they can’t sign in to ${recording ? "watch" : "read"} it. Reinstate the record if they should.`,
       at: new Date(),
     });
     if (!told) await clearLimit(key);
@@ -614,12 +615,15 @@ export async function sendSettlementEmails(contributionIds: string[]): Promise<v
   try {
     const ids = contributionIds.filter((id) => UUID_RE.test(id));
     if (!ids.length) return;
-    const rows = await db.select({ id: contributions.id, type: contributions.type, status: contributions.status }).from(contributions).where(inArray(contributions.id, ids));
+    const rows = await db.select({ id: contributions.id, type: contributions.type, status: contributions.status, metadata: contributions.metadata }).from(contributions).where(inArray(contributions.id, ids));
     // Keep the caller's order: the primary decides, companions follow.
     const settled = ids.map((id) => rows.find((r) => r.id === id)).filter((r): r is NonNullable<typeof r> => !!r && r.status === "succeeded");
     const ticket = settled.find((r) => r.type === "event_ticket");
     const gift = settled.find((r) => r.type === "donation");
     if (ticket) {
+      // A bought recording is watched signed in, so an archived buyer's link
+      // goes first, as for the journal below.
+      if (ticket.metadata?.recording === true) await sendRestoreLink(ticket.id).catch((e) => console.error(`[payment-emails] no restoring link (${e instanceof Error ? e.message : String(e)})`));
       await sendBookingConfirmation(ticket.id, gift?.id ?? null);
       return;
     }

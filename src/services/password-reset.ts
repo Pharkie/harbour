@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, desc, eq, gt, inArray, isNull, ne, not, notInArray, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { auditLog, authCredentials, contributions, members, passwordResetTokens, sessions } from "../db/schema/index.js";
+import { auditLog, authCredentials, contributions, events, members, passwordResetTokens, sessions } from "../db/schema/index.js";
 import { nameOf } from "../lib/member-name.js";
 import { passwordProblem } from "../lib/password-rules.js";
 import { isBreachedPassword } from "./breached-passwords.js";
@@ -13,7 +13,7 @@ import { recordAudit } from "./audit.js";
 import { hashPassword } from "./auth.js";
 import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
 import { claimEmail, settleClaim } from "./email-claim.js";
-import { canSignIn, purchaseRestoreVerdict, reinstateMemberForPurchase } from "./member-archive.js";
+import { canSignIn, purchaseRestoreVerdict, reinstateMemberForPurchase, restorablePurchase } from "./member-archive.js";
 import { hasCurrentMembership } from "./membership-check.js";
 import { clearAccountLimits, clearLimit, consume, isLimited } from "./rate-limit.js";
 import { serviceBlockFor } from "./email-suppression.js";
@@ -101,8 +101,8 @@ export type ResetOutcome = { result: ResetResult; memberId?: string; purpose?: T
  * every other reset does.
  *
  * 🛑 AN ARCHIVED RECORD IS SENT NOTHING it could not use: sign-in would refuse
- * what a reset link set. The one exception is a journal buyer the record's
- * purchase may restore (`sendFreshRestoreLink`). The page answers the same for
+ * what a reset link set. The one exception is somebody whose journal or
+ * recording purchase may restore the record (`sendFreshRestoreLink`). The page answers the same for
  * every address.
  */
 export async function requestPasswordReset(email: string, opts: { baseUrl: string }): Promise<void> {
@@ -126,7 +126,7 @@ export async function requestPasswordReset(email: string, opts: { baseUrl: strin
 }
 
 /**
- * A paid, unrefunded journal purchase that may still restore this record
+ * A paid, unrefunded purchase that may still restore this record
  * (`purchaseRestoreVerdict`, the rule the first link was sent under) sends a
  * fresh restoring link for the newest one: the first lasts seven days, and an
  * expired one sends its holder here. A repeat of something already held
@@ -137,15 +137,15 @@ export async function requestPasswordReset(email: string, opts: { baseUrl: strin
  */
 async function sendFreshRestoreLink(memberId: string, email: string, opts: { baseUrl: string }): Promise<void> {
   const [bought] = await db
-    .select({ id: contributions.id })
+    .select({ id: contributions.id, type: contributions.type, metadata: contributions.metadata })
     .from(contributions)
-    .where(and(eq(contributions.memberId, memberId), eq(contributions.status, "succeeded"), inArray(contributions.type, ["article_purchase", "issue_purchase"]), sql`${contributions.metadata}->>'secondPaymentOf' is null`))
+    .where(and(eq(contributions.memberId, memberId), eq(contributions.status, "succeeded"), restorablePurchase, sql`${contributions.metadata}->>'secondPaymentOf' is null`))
     .orderBy(desc(contributions.createdAt), desc(contributions.id))
     .limit(1);
   if (!bought || (await purchaseRestoreVerdict(memberId, bought.id)) !== "restore") return;
   if (!(await consume(`reset-to:${memberId}`, LINKS_PER_DAY, DAY_SECONDS))) return;
   const token = await addPublicLinkToken(memberId, "restore", { restores: { sentTo: email, contributionId: bought.id } });
-  if (token) await sendPurchaseAccessEmail(email, `/reset-password/${token}`, opts, { memberId, ref: `restore-link:${bought.id}:${randomUUID()}` });
+  if (token) await sendPurchaseAccessEmail(email, `/reset-password/${token}`, opts, await restoreEmail(bought), { memberId, ref: `restore-link:${bought.id}:${randomUUID()}` });
 }
 
 /**
@@ -278,7 +278,7 @@ async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome"
 }
 
 /**
- * The link a journal buyer whose record is archived is emailed: setting a
+ * The link a buyer whose record is archived is emailed: setting a
  * password with it brings the record back (`resetPassword`). It is for the
  * address it was sent to only, and for the purchase it was sent for: the token
  * opens with that contribution's id, which the stored hash of the whole token
@@ -304,6 +304,20 @@ export async function discardPasswordLink(path: string, tx: Pick<typeof db, "del
 }
 
 /**
+ * Which email carries a restoring link for this purchase: the journal's, or for
+ * an event recording its own.
+ */
+export async function restoreEmail(c: { type: string; metadata: Record<string, unknown> | null }): Promise<AccessEmail> {
+  if (c.type !== "event_ticket") return JOURNAL_ACCESS;
+  const eventId = typeof c.metadata?.eventId === "string" && UUID_RE.test(c.metadata.eventId) ? c.metadata.eventId : null;
+  const [ev] = eventId ? await db.select({ title: events.title }).from(events).where(eq(events.id, eventId)).limit(1) : [];
+  return { key: "recording-access", vars: { event_title: ev?.title ?? "the event" } };
+}
+
+type AccessEmail = { key: "purchase-access" | "recording-access"; vars: Record<string, string> };
+const JOURNAL_ACCESS: AccessEmail = { key: "purchase-access", vars: {} };
+
+/**
  * A journal purchase emails a password link to a buyer who can sign in, has no
  * password and holds no link already sent to them. A link whose email did not leave is
  * dropped, so their next purchase sends one.
@@ -317,15 +331,15 @@ export async function sendPurchaseAccessLink(memberId: string, email: string, op
   if (token) await sendPurchaseAccessEmail(email, `/reset-password/${token}`, opts);
 }
 
-/** Send the purchase-access email carrying `path`; a link that did not leave is
+/** Send the access email carrying `path`; a link that did not leave is
  *  dropped. With `log`, the send goes on that member's record, without the
  *  link, which opens the account (services/email-claim.ts). */
-async function sendPurchaseAccessEmail(email: string, path: string, opts: { baseUrl: string }, log?: { memberId: string; ref: string }): Promise<void> {
+async function sendPurchaseAccessEmail(email: string, path: string, opts: { baseUrl: string }, mail: AccessEmail = JOURNAL_ACCESS, log?: { memberId: string; ref: string }): Promise<void> {
   const url = `${opts.baseUrl}${path}`;
   let left = false;
   try {
-    const claim = log && (await claimEmail({ memberId: log.memberId, kind: log.ref, subject: (await resolveSystemEmail("purchase-access", { ctaUrl: url })).subject, externalRef: log.ref }));
-    const { result, text } = await sendSystemEmail("purchase-access", email, { ctaUrl: url });
+    const claim = log && (await claimEmail({ memberId: log.memberId, kind: log.ref, subject: (await resolveSystemEmail(mail.key, { vars: mail.vars, ctaUrl: url })).subject, externalRef: log.ref }));
+    const { result, text } = await sendSystemEmail(mail.key, email, { vars: mail.vars, ctaUrl: url });
     left = !surelyNotSent(result) && !(result.ok && result.withheld === true);
     if (claim) await settleClaim(claim, result, text.replaceAll(url, ""));
   } finally {
