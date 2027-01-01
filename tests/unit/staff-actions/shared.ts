@@ -24,6 +24,7 @@ export const SHARED_ACTIONS: Record<string, Record<string, Entry>> = {
   "audit": { resolveActor: "none", recordAudit: "none", recordAuditIn: "none", auditPage: "settings edit", assertActivityLogAccess: "settings edit" },
   "authz": { assertNotViaKey: "none", assertStaff: "none", assertSignedIn: "none", assertSuperadmin: "none", assertSection: "none", assertCan: "none" },
   "extensions": { listExtensions: "settings edit", setExtensionEnabled: "settings edit", setExtensionSecrets: "settings edit", setExtensionSettings: "settings edit" },
+  "mailchimp-sync": { confirmHeldArchive: "settings edit" },
   "password-reset": { issueAdminResetLink: "person.signin edit", emailSignInLink: "none" },
   "portable-export": { exportPortableDatabase: "superadmin" },
   "required-actions": { requiredActionFor: "self" },

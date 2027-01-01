@@ -631,8 +631,9 @@ export async function articleRebuildPlan(
     // Offered on an addition only. A correction does not re-import metadata
     // (see the commit's header), so the office is not asked to approve it.
     derived: isAddition ? (read?.derived ?? null) : null,
+    // Never the PDF: a rebuild starts from a new one, so it always replaces it.
     overrides: (await listGalleys(articleId))
-      .filter((g) => g.provenance === "uploaded")
+      .filter((g) => g.provenance === "uploaded" && g.format !== "pdf")
       .map((g) => ({ format: g.format, provenanceAt: g.provenanceAt })),
   };
 }

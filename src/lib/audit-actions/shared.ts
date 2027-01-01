@@ -66,6 +66,7 @@ export const SHARED_AUDIT_ACTIONS = [
   "extension.credentials_changed",
   "extension.turned_on",
   "extension.turned_off",
+  "extension.bulk_archive_confirmed",
   // STAFF sign-ins only, successful and failed. Members' sign-ins would bury
   // every other entry; a staff session reaches the whole membership, so who
   // opened one and when is a privileged fact.
@@ -119,6 +120,7 @@ export const SHARED_AUDIT_LABELS: Record<SharedAuditAction, string> = {
   "extension.credentials_changed": "Add-on credentials changed",
   "extension.turned_on": "Add-on turned on",
   "extension.turned_off": "Add-on turned off",
+  "extension.bulk_archive_confirmed": "Mailchimp archiving confirmed",
   "auth.staff_signed_in": "Staff signed in",
   "auth.staff_sign_in_failed": "Staff sign-in failed",
   "auth.staff_2fa_pending": "Staff password accepted, awaiting 2FA",
@@ -166,5 +168,6 @@ export const SHARED_AUDIT_KIND: Record<SharedAuditAction, AuditKind> = {
   "export.website": "exports",
   "extension.turned_on": "add_ons",
   "extension.turned_off": "add_ons",
+  "extension.bulk_archive_confirmed": "add_ons",
   "extension.credentials_changed": "add_ons",
 };

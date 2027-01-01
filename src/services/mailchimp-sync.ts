@@ -1,10 +1,13 @@
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 
 import { db, withDatabaseSessionLock } from "../db/client.js";
-import { emailSuppressions, mailchimpCampaigns, mailchimpFormerAddresses, memberCommunications, memberNotes, members } from "../db/schema/index.js";
+import { emailSuppressions, extensionSettings, mailchimpCampaigns, mailchimpFormerAddresses, memberCommunications, memberNotes, members } from "../db/schema/index.js";
+import { recordAudit } from "./audit.js";
+import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
 import { consentingPeople, mailableSharedViews } from "./campaigns.js";
 import { audienceForMembers } from "./campaigns-audience.js";
 import { newsletterSql } from "./people-facets.js";
+import { archiveRefusal, extensionDef, type HeldArchive } from "../lib/extensions.js";
 import { SOURCE_JOIN } from "../lib/email-prefs.js";
 import { MAILCHIMP_CLEANED } from "../lib/suppression.js";
 import { extensionConfig, extensionLive, recordExtensionSync } from "./extensions.js";
@@ -518,7 +521,7 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
     const unsent = [sweep.refused, writes.refused ? "" : sweep.movesRefused, sweep.failed ? `${sweep.failed} opt-out${sweep.failed === 1 ? "" : "s"} did not reach Mailchimp and will be retried.` : ""].filter(Boolean).join(" ");
     if (sweep.refused) {
       const { sendStaffNotice } = await import("./staff-change-notice.js");
-      await sendStaffNotice({ headline: "Mailchimp archiving stopped", what: `${sweep.refused} Check the preview, then run the sync with confirmation.`, at: new Date() });
+      await sendStaffNotice({ headline: "Mailchimp archiving stopped", what: `${sweep.refused} To go ahead, a superadmin confirms it in Harbour under Settings, then Add-ons.`, at: new Date() });
     }
     if (writes.refused) {
       await recordExtensionSync(KEY, { ok: false, error: [writes.refused, unsent].filter(Boolean).join(" ") });
@@ -609,9 +612,14 @@ async function archiveRefusals(audienceId: string, confirmed: boolean | undefine
   const present = listed.ok ? unarchived(listed.contacts) : null;
   const former = await formerAddressesDue(audienceId);
   const all = [...due, ...former.map((row) => row.email)];
-  const held = present ? all.filter((email) => present.has(email)).length : all.length;
-  if (!confirmed && held > MAX_UNCONFIRMED_ARCHIVES) {
-    return { archived: 0, failed: 0, refused: `Refused: would archive ${held} Mailchimp contacts (limit ${MAX_UNCONFIRMED_ARCHIVES} without confirmation). Nobody was archived.` };
+  const held = [...new Set(present ? all.filter((email) => present.has(email)) : all)];
+  // A superadmin's confirmation covers the contacts they were shown and no
+  // others: one more stops the run and asks again.
+  const stored = await storedHeldArchive();
+  const covered = new Set(stored?.confirmed ? stored.emails : []);
+  if (!confirmed && held.length > MAX_UNCONFIRMED_ARCHIVES && !held.every((email) => covered.has(email))) {
+    await storeHeldArchive({ at: new Date().toISOString(), emails: held, confirmed: false });
+    return { archived: 0, failed: 0, refused: archiveRefusal(held.length, MAX_UNCONFIRMED_ARCHIVES) };
   }
   let archived = 0;
   let failed = 0;
@@ -633,7 +641,69 @@ async function archiveRefusals(audienceId: string, confirmed: boolean | undefine
     else if (done) archived += 1;
     else failed += 1;
   }
+  if (stored) await storeHeldArchive(null);
   return { archived, failed, movesRefused, movesPaused };
+}
+
+// ── A stopped bulk archive ───────────────────────────────────────────────────
+
+async function storedHeldArchive() {
+  const [row] = await db.select({ held: extensionSettings.heldArchive }).from(extensionSettings).where(eq(extensionSettings.key, KEY));
+  return row?.held ?? null;
+}
+
+async function storeHeldArchive(held: Awaited<ReturnType<typeof storedHeldArchive>>): Promise<void> {
+  await db.update(extensionSettings).set({ heldArchive: held }).where(eq(extensionSettings.key, KEY));
+}
+
+/** How many contacts wait, for an agent: no names, no addresses. */
+export async function heldArchiveCount(): Promise<number> {
+  const stored = await storedHeldArchive();
+  return stored && !stored.confirmed ? stored.emails.length : 0;
+}
+
+/** The stopped archive still waiting for a superadmin, with who each address
+ *  belongs to where Harbour knows. Null when none waits. */
+export async function heldArchive(): Promise<HeldArchive | null> {
+  const stored = await storedHeldArchive();
+  if (!stored || stored.confirmed) return null;
+  const who = { email: members.email, first: members.firstName, last: members.lastName };
+  const former = await db
+    .select({ email: mailchimpFormerAddresses.email, first: members.firstName, last: members.lastName })
+    .from(mailchimpFormerAddresses)
+    .innerJoin(members, eq(members.id, mailchimpFormerAddresses.memberId))
+    .where(inArray(mailchimpFormerAddresses.email, stored.emails));
+  const current = await db
+    .select(who)
+    .from(members)
+    .where(and(isNull(members.deletedAt), inArray(sql`lower(trim(${members.email}))`, stored.emails)));
+  // A current holder's name wins over whoever had the address before.
+  const names = new Map([...former, ...current].map((p) => [normalEmail(p.email), `${p.first} ${p.last}`.trim()]));
+  const contacts = stored.emails.map((email) => ({ email, name: names.get(email) || null }));
+  contacts.sort((a, b) => (a.name ?? a.email).localeCompare(b.name ?? b.email, "en-GB"));
+  return { at: stored.at, contacts };
+}
+
+/** A superadmin says yes to the list they were shown (`at` names it). The next
+ *  sync does it; the caller queues one. Never with an API key. */
+export async function confirmHeldArchive(actor: Actor, at: string): Promise<void> {
+  assertSuperadmin(actor);
+  const stored = await storedHeldArchive();
+  const [row] =
+    stored && stored.at === at && !stored.confirmed
+      ? await db
+          .update(extensionSettings)
+          .set({ heldArchive: { ...stored, confirmed: true } })
+          .where(and(eq(extensionSettings.key, KEY), sql`${extensionSettings.heldArchive}->>'at' = ${at}`))
+          .returning({ key: extensionSettings.key })
+      : [];
+  if (!row) throw new ServiceError("invalid", "The list has changed. Reload the page and check it again.");
+  await recordAudit({
+    actor,
+    action: "extension.bulk_archive_confirmed",
+    subjectLabel: extensionDef(KEY)!.name,
+    detail: { extension: KEY, count: stored!.emails.length },
+  });
 }
 
 // ── Former addresses ─────────────────────────────────────────────────────────
