@@ -489,6 +489,8 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
   let emailAuditId: string | undefined;
   const mailingList = emailChanged && previousEmail ? await import("./mailchimp-sync.js") : null;
   const audience = mailingList ? await mailingList.formerAddressAudience(previousEmail!, patch.email as string) : null;
+  // A change of case alone is the same inbox: its confirmation and links stand.
+  const addressMoved = emailChanged && previousEmail?.trim().toLowerCase() !== patch.email;
   await db.transaction(async (tx) => {
     if (input.trainedInstitutionIds != null || input.currentInstitutionIds != null) {
       await replaceMemberAffiliations(id, input.trainedInstitutionIds ?? [], input.currentInstitutionIds ?? [], tx);
@@ -499,10 +501,10 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
       if (audience) await mailingList!.rememberFormerAddress(tx, audience, id, previousEmail);
     }
     // The old address's confirmation says nothing about a new one.
-    const unproved = emailChanged && previousEmail?.toLowerCase() !== patch.email ? { emailVerifiedAt: null } : {};
+    const unproved = addressMoved ? { emailVerifiedAt: null } : {};
     if (changedFields.length > 0) await tx.update(members).set({ ...patch, ...unproved, updatedAt: new Date() }).where(eq(members.id, id));
     // A link sent to the old address must not outlive it.
-    if (emailChanged) await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, id), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify", "confirm-address"])));
+    if (addressMoved) await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, id), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify", "confirm-address"])));
     if (ms && membershipChanged.length > 0) await tx.update(memberships).set({ ...mp, updatedAt: new Date() }).where(eq(memberships.id, ms.id));
     const { recordAuditIn } = await import("./audit.js");
     // An email change gets its own verb: "who changed this member's sign-in
@@ -536,9 +538,10 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
     // And the new one is asked to confirm it: a free-year applicant by their own
     // email, never both. Not for a change of case alone. Sent after the save has
     // answered, so a stalled mail service adds no second wait to it.
-    const { resendVerifyAfterAddressChange } = await import("./free-year.js");
-    const applicant = await resendVerifyAfterAddressChange(id);
-    if (!applicant && previousEmail?.trim().toLowerCase() !== patch.email) void sendAddressConfirm(id);
+    if (addressMoved) {
+      const { resendVerifyAfterAddressChange } = await import("./free-year.js");
+      if (!(await resendVerifyAfterAddressChange(id))) void sendAddressConfirm(id);
+    }
   }
   // A corrected round moves the renewals the member can still edit with it,
   // and a corrected date or round makes each the kind its year now is.
