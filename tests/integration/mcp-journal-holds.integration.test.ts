@@ -171,6 +171,42 @@ describe.skipIf(!hasDb)("MCP Journal holds (integration)", () => {
     expect(deposits).toEqual([]);
   });
 
+  it("🛑 corrects a reference's kind at once, depositing nothing, and Undo puts it back with its capitals", async () => {
+    const raw = "Rowe, H. (1993). The Tides of Care. London: Quay.";
+    const [cited] = await db.insert(schema.citations).values({ articleId, position: 0, rawText: raw, kind: "article", placed: true, source: "parser" }).returning();
+    await db.insert(schema.citationFields).values({ citationId: cited!.id, field: "title", spanStart: 17, spanEnd: 34, value: "The Tides of Care", styled: "The tides of care", source: "parser" });
+    const { secret } = await keyFor(jed);
+    const read = async () => {
+      const [c] = await db.select().from(schema.citations).where(eq(schema.citations.id, cited!.id));
+      const [f] = await db.select().from(schema.citationFields).where(eq(schema.citationFields.citationId, cited!.id));
+      return { kind: c!.kind, source: c!.source, styled: f!.styled };
+    };
+    const was = await read();
+    expect((await call(secret, "journal_articles", { id: articleId })).json()).toMatchObject({ reference_count: 1 });
+    const listed = (await call(secret, "journal_articles", { id: articleId, references: true })).json() as { references: { id: string; kind: string }[] };
+    expect(listed.references).toMatchObject([{ id: cited!.id, kind: "article" }]);
+
+    const ask = { article_id: articleId, reference_id: cited!.id, reference_kind: "book" };
+    expect((await call(secret, "change_article", { ...ask, dry_run: true })).json()).toMatchObject({ written: false, changes: [{ field: "reference_kind", from: { untrusted_member_text: "article" }, to: { untrusted_member_text: "book" } }] });
+    expect(await read()).toEqual(was);
+    await refused(secret, { ...ask, title: "Being" }, "call of its own");
+    await refused(secret, { ...ask, reference_id: articleId }, "No such reference");
+    expect((await call(secret, "change_article", { ...ask, reference_kind: "novel", request: "x" })).isError).toBe(true);
+
+    const done = await call(secret, "change_article", { ...ask, request: "It is a book" });
+    expect(done.isError, done.text).toBe(false);
+    expect(done.json()).toMatchObject({ updated: true, fields: ["reference_kind"], doi_deposit_queued: false });
+    expect(done.text).toContain("still has the old reference");
+    expect(await read()).toEqual({ kind: "book", source: "person", styled: null });
+    expect(await article()).toMatchObject({ doiStatus: "stale" });
+
+    const { undoAgentChange } = await import("../../src/services/agent-record.js");
+    const [change] = await db.select().from(schema.agentChanges).where(eq(schema.agentChanges.kind, "change"));
+    await undoAgentChange(jed, change!.id);
+    expect(await read()).toEqual(was);
+    expect(deposits).toEqual([]);
+  });
+
   it("never sends Crossref an article with no published date, from the screen's save or an issue's publish", async () => {
     const doi = await import("../../src/services/doi.js");
     await db.update(schema.journalArticles).set({ publishedAt: null, doiStatus: "assigned" }).where(eq(schema.journalArticles.id, articleId));

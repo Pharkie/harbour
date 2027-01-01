@@ -37,6 +37,7 @@ export const JOURNAL_PARITY: AreaParity = {
     // article, and the new author its byline picker adds.
     "PATCH /api/journal/[id]": ["change_article"],
     "PUT /api/journal/[id]/pages": ["change_article"],
+    "PUT /api/journal/[id]/reference-kind": ["change_article"],
     "POST /api/journal/[id]/pdf": ["upload_journal_pdf"],
     "POST /api/journal": ["change_article"],
     "POST /api/journal/authors": ["change_article"],

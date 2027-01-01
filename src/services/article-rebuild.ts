@@ -14,7 +14,7 @@ import { sanitizeArticleHtml, sanitizeArticleHtmlBytes } from "../lib/html-sanit
 import { parseJats, usablePages, type JatsArticle } from "../lib/jats.js";
 import { orcidError } from "../lib/orcid.js";
 import { slugify } from "../lib/slug.js";
-import { supersedeArticle } from "./article-revisions.js";
+import { livePdfHash, overArticlePdf, supersedeArticle } from "./article-revisions.js";
 import { withUniqueRetry } from "./db-retry.js";
 import { authorKey, upsertJatsAuthors } from "./journal-import.js";
 import { createArticle, deleteArticle, journalSlugTaken, uniqueSlug } from "./journal.js";
@@ -394,6 +394,8 @@ export type RebuildPlan = {
    * "empty" means: the panel asks for a reason and the commit enforces it.
    */
   isAddition: boolean;
+  /** The article's PDF as this plan was made beside, to hand back on publish. */
+  currentPdf: string | null;
   /**
    * What the PDF says about itself — for CHECKING, not for trusting.
    *
@@ -628,6 +630,7 @@ export async function articleRebuildPlan(
     extractedTitle,
     preview: text.slice(0, 600),
     isAddition,
+    currentPdf: await livePdfHash(articleId),
     // Offered on an addition only. A correction does not re-import metadata
     // (see the commit's header), so the office is not asked to approve it.
     derived: isAddition ? (read?.derived ?? null) : null,
@@ -664,7 +667,7 @@ export async function commitArticleRebuild(
   actor: Actor,
   articleId: string,
   /** `buildId` is the plan's: the build the person checked. */
-  opts: { buildId: string; reason: string; metadata?: ApprovedMetadata; keepUploaded?: ("pdf" | "jats" | "html")[] },
+  opts: { buildId: string; reason: string; metadata?: ApprovedMetadata; keepUploaded?: ("pdf" | "jats" | "html")[]; currentPdf?: string },
 ): Promise<{ revisionId: string | null }> {
   assertSection(actor, "journal", "write");
   // 🛑 ONLY THE BUILD THE PERSON WAS SHOWN. Asked first, so a later upload is
@@ -691,8 +694,6 @@ export async function commitArticleRebuild(
   const target = await rebuildTarget(actor, articleId);
   const paths = await artefactPaths(build, target);
 
-  const revisionId = plan.isAddition ? null : await supersedeArticle(actor, articleId, { reason: opts.reason.trim() });
-
   // 🛑 INTERSECTED WITH WHAT IS ACTUALLY UPLOADED, not taken on trust. The tick
   // is a claim about the article's current state made on a screen that may be
   // minutes old, and the plan it was ticked against is re-read above. A format
@@ -708,35 +709,41 @@ export async function commitArticleRebuild(
     { format: "jats", path: paths.jats, mime: "application/xml" },
     { format: "html", path: paths.galley, mime: "text/html" },
   ];
-  for (const f of files) {
-    if (keep.has(f.format)) continue;
-    const bytes = await readFile(f.path).catch(() => null);
-    if (!bytes) continue;
-    // uploadGalley writes to the LIVE key, which is why supersede runs first.
-    // On an addition the key is unoccupied.
-    //
-    // provenance "generated": this file came out of the pipeline just now.
-    // Regenerating over an override clears the mark, correctly: the bytes
-    // really are derived again.
-    //
-    // 🛑 THE HTML RENDITION IS SANITISED ON THE WAY IN; THE PDF AND JATS ARE
-    // NOT AND MUST NOT BE. `api/journal/galley/[id]` serves an html galley
-    // INLINE as `text/html` from Harbour's own origin, with only the route's
-    // sandboxed CSP in front of a `<script>`. Pipeline output is untrusted:
-    // the pipeline is a PDF parser with a real CVE history
-    // (services/pipeline-client.ts) reading a file somebody sent the Society.
-    // `overrideHtmlGalley` stores clean bytes the same way.
-    const raw = new Uint8Array(bytes);
-    const res = await uploadGalley(actor, articleId, f.format, f.format === "html" ? sanitizeArticleHtmlBytes(raw) : raw, "generated", f.mime);
-    if (!res.ok) {
-      throw new ServiceError(
-        "invalid",
-        `The rebuilt ${f.format.toUpperCase()} could not be stored (${res.reason ?? "unknown"}).${
-          plan.isAddition ? " The article has not been changed." : " The previous version is kept as a revision."
-        }`,
-      );
+  // Held as "Replace only the PDF" holds it, and only over the PDF the plan
+  // showed: one replaced since is not written over unseen.
+  const revisionId = await overArticlePdf(articleId, opts.currentPdf ?? plan.currentPdf, replaced().message, async () => {
+    const revisionId = plan.isAddition ? null : await supersedeArticle(actor, articleId, { reason: opts.reason.trim() });
+    for (const f of files) {
+      if (keep.has(f.format)) continue;
+      const bytes = await readFile(f.path).catch(() => null);
+      if (!bytes) continue;
+      // uploadGalley writes to the LIVE key, which is why supersede runs first.
+      // On an addition the key is unoccupied.
+      //
+      // provenance "generated": this file came out of the pipeline just now.
+      // Regenerating over an override clears the mark, correctly: the bytes
+      // really are derived again.
+      //
+      // 🛑 THE HTML RENDITION IS SANITISED ON THE WAY IN; THE PDF AND JATS ARE
+      // NOT AND MUST NOT BE. `api/journal/galley/[id]` serves an html galley
+      // INLINE as `text/html` from Harbour's own origin, with only the route's
+      // sandboxed CSP in front of a `<script>`. Pipeline output is untrusted:
+      // the pipeline is a PDF parser with a real CVE history
+      // (services/pipeline-client.ts) reading a file somebody sent the Society.
+      // `overrideHtmlGalley` stores clean bytes the same way.
+      const raw = new Uint8Array(bytes);
+      const res = await uploadGalley(actor, articleId, f.format, f.format === "html" ? sanitizeArticleHtmlBytes(raw) : raw, "generated", f.mime);
+      if (!res.ok) {
+        throw new ServiceError(
+          "invalid",
+          `The rebuilt ${f.format.toUpperCase()} could not be stored (${res.reason ?? "unknown"}).${
+            plan.isAddition ? " The article has not been changed." : " The previous version is kept as a revision."
+          }`,
+        );
+      }
     }
-  }
+    return revisionId;
+  });
 
   // 🛑 KEEPING THE HTML MEANS KEEPING THE BODY TOO. The reader reads
   // `body_html`; the HTML galley is a download. `overrideHtmlGalley` writes

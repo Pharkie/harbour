@@ -9,7 +9,7 @@ import { joinAnd } from "../lib/format.js";
 import { UUID_RE } from "../lib/ids.js";
 import { issueName } from "../lib/issue-name.js";
 import { assertVisible, changedPart, keyWords, linksIn, lookalikesIn, QUOTED } from "./agent-changes.js";
-import { readPageRange, type PageRange } from "./article-corrections.js";
+import { readPageRange, readReferenceKind, referenceKindNow, type PageRange, type ReferenceKindWas } from "./article-corrections.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 
 // THE JOURNAL'S HELD WRITE THROUGH A KEY (phase 3a): `change_article`, the
@@ -103,9 +103,14 @@ export type ArticlePlan = {
   authors: { before: Named[]; after: WantAuthor[]; known: Map<string, Named> } | null;
   /** Its printed pages, which the screen saves apart and never deposits. */
   pages: { before: PageRange; after: PageRange } | null;
+  /** One of its references' kind, a call of its own, never deposited either. */
+  reference: { id: string; before: ReferenceKindWas; after: string } | null;
   /** Its DOI, once saved, is deposited again (the screen's save). */
   deposits: boolean;
 };
+
+const REFERENCE_NOTE = "The public journal site still has the old reference.";
+const PAGES_NOTE = "The public journal site still has the old page numbers.";
 
 /** Nothing asked but the article's printed pages (with what every write takes). */
 const PAGE_ARGS = new Set(["article_id", "first_page", "last_page", "request", "dry_run"]);
@@ -113,6 +118,12 @@ export const onlyPages = (body: Record<string, unknown>): boolean => {
   const asked = Object.keys(body).filter((k) => body[k] !== undefined);
   return typeof body.article_id === "string" && asked.every((k) => PAGE_ARGS.has(k)) && asked.some((k) => k === "first_page" || k === "last_page");
 };
+
+/** Nothing asked but one reference's kind. */
+const REFERENCE_ARGS = new Set(["article_id", "reference_id", "reference_kind", "request", "dry_run"]);
+const asksReference = (body: Record<string, unknown>): boolean => body.reference_id !== undefined || body.reference_kind !== undefined;
+export const onlyReference = (body: Record<string, unknown>): boolean =>
+  typeof body.article_id === "string" && asksReference(body) && Object.keys(body).every((k) => body[k] === undefined || REFERENCE_ARGS.has(k));
 
 const nameKey = (s: string): string => s.trim().replace(/\s+/g, " ").toLowerCase();
 /** The first year a published date may name. */
@@ -300,6 +311,16 @@ export async function assertArticleChange(actor: Actor, body: Record<string, unk
   if (id && !row) throw new ServiceError("not_found", NO_ARTICLE);
   const inHarbour = row ? `change it on the article's page in Harbour: ${articleInHarbour(row.id)}` : `add it in Harbour: ${JOURNAL_IN_HARBOUR()}`;
 
+  if (asksReference(body)) {
+    if (!row || !onlyReference(body)) throw new ServiceError("invalid", "A reference's kind is changed in a call of its own: article_id, reference_id and reference_kind.");
+    const after = readReferenceKind(body.reference_kind);
+    const referenceId = typeof body.reference_id === "string" ? body.reference_id : "";
+    const before = await referenceKindNow(actor, row.id, referenceId);
+    if (!before) throw new ServiceError("not_found", "No such reference on this article: journal_articles with references true lists them.");
+    if (before.kind === after) throw new ServiceError("invalid", "The reference has that kind already.");
+    return { row, newTitle: null, changes: [], authors: null, pages: null, reference: { id: referenceId, before, after }, deposits: false };
+  }
+
   let newTitle: string | null = null;
   if (!row) {
     newTitle = textOf(body.title);
@@ -380,7 +401,7 @@ export async function assertArticleChange(actor: Actor, body: Record<string, unk
   if (row && changes.length === 0 && !authors && !pages && body.deposit_doi !== true) {
     throw new ServiceError("invalid", "Name at least one thing to change, different from what the article has now, or deposit_doi true to deposit its DOI again.");
   }
-  return { row, newTitle, changes, authors, pages, deposits };
+  return { row, newTitle, changes, authors, pages, reference: null, deposits };
 }
 
 /**
@@ -394,8 +415,9 @@ export async function assertArticleChange(actor: Actor, body: Record<string, unk
  * the agent (lib/mcp-tools/journal.ts `ARTICLE_LIVE_FLAG`).
  */
 export async function articleChangeHeld(body: Record<string, unknown>): Promise<boolean> {
-  // Pages alone are never deposited, and Undo puts them back.
-  if (onlyPages(body)) return false;
+  // Neither is ever deposited, and Undo puts either back. A reference asked for
+  // with anything else is refused by `assertArticleChange`, which says so.
+  if (onlyPages(body) || asksReference(body)) return false;
   if (body.deposit_doi === true) return true;
   if (typeof body.published_date === "string" && body.published_date) return true;
   const id = typeof body.article_id === "string" ? body.article_id : null;
@@ -406,10 +428,15 @@ export async function articleChangeHeld(body: Record<string, unknown>): Promise<
 /** Make the change, as the owner allowed: the article screen's own services,
  *  then its DOI queued for deposit as the screen's save queues it. Filed "via
  *  key". */
-export async function changeArticleForKey(actor: Actor, body: Record<string, unknown>, held = true): Promise<{ id: string; title: string; created: boolean; changed: string[]; deposited: boolean }> {
+export async function changeArticleForKey(actor: Actor, body: Record<string, unknown>, held = true): Promise<{ id: string; title: string; created: boolean; changed: string[]; deposited: boolean; note?: string }> {
   const plan = await assertArticleChange(actor, body);
   // Run unheld, it must still be off the site: dated in between, it waits.
   if (!held && (plan.deposits || (await articleChangeHeld(body)))) throw new ServiceError("invalid", "The article is on the site now, or would be. Send the call again.");
+  if (plan.reference) {
+    const { setReferenceKind } = await import("./article-corrections.js");
+    const done = await setReferenceKind(actor, plan.row!.id, plan.reference.id, plan.reference.after, { expected: plan.reference.before.kind });
+    return { id: plan.row!.id, title: done.title, created: false, changed: ["reference_kind"], deposited: false, ...(done.published && done.reshown ? { note: REFERENCE_NOTE } : {}) };
+  }
   const journal = await import("./journal.js");
   const issue = plan.changes.find((c) => c.arg === "issue");
   const section = plan.changes.find((c) => c.arg === "section");
@@ -436,10 +463,13 @@ export async function changeArticleForKey(actor: Actor, body: Record<string, unk
     for (const w of plan.authors.after) ids.push("id" in w ? w.id : (await journal.createAuthor(actor, { name: w.name, affiliation: w.affiliation ?? undefined })).id);
     input.authorIds = ids;
   }
+  // Said only of an article the public journal can already hold.
+  let pagesNote: { note?: string } = {};
   if (plan.pages) {
     const { setArticlePages } = await import("./article-corrections.js");
-    await setArticlePages(actor, id, plan.pages.after, { expected: plan.pages.before });
-    if (onlyPages(body)) return { id, title: plan.row!.title, created: false, changed: ["pages"], deposited: false };
+    const done = await setArticlePages(actor, id, plan.pages.after, { expected: plan.pages.before });
+    if (done.published) pagesNote = { note: PAGES_NOTE };
+    if (onlyPages(body)) return { id, title: plan.row!.title, created: false, changed: ["pages"], deposited: false, ...pagesNote };
   }
   const saved = await journal.updateArticle(actor, id, input);
   if (!saved) throw new ServiceError("not_found", NO_ARTICLE);
@@ -455,5 +485,5 @@ export async function changeArticleForKey(actor: Actor, body: Record<string, unk
     subjectLabel: saved.title,
     detail: { articleId: id, fields: changed, doiDeposited: plan.deposits },
   });
-  return { id, title: saved.title, created: !plan.row, changed, deposited: plan.deposits };
+  return { id, title: saved.title, created: !plan.row, changed, deposited: plan.deposits, ...pagesNote };
 }

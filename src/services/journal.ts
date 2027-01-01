@@ -26,7 +26,7 @@ import { isCurrentMember } from "./membership-check.js";
 import { withUniqueRetry } from "./db-retry.js";
 import { bylineName, replaceByline } from "./article-byline.js";
 import { listedInDirectory } from "./directory.js";
-import { readReferences } from "./journal-citation-fields.js";
+import { adminReference, readReferences } from "./journal-citation-fields.js";
 
 // Public journal service — issues, articles, authors and citations for the
 // folded-in journal (D4), called in-process during SSR. Access is open or
@@ -172,7 +172,7 @@ export async function listIssues(): Promise<IssueSummary[]> {
 /** Published issues only, unless the reader is journal staff, the rule
  *  `getIssueWithToc` applies to the issue page. */
 const issueVisibleTo = (actor: Actor) => (roleCan(actor, "journal", "read") ? undefined : lte(journalIssues.publishedAt, new Date()));
-const isPast = (d: Date | null): boolean => d != null && d <= new Date();
+export const isPast = (d: Date | null): boolean => d != null && d <= new Date();
 
 /** Cover image storage key + alt for a published issue (covers aren't gated). */
 export async function getIssueCover(issueId: string, actor: Actor): Promise<{ key: string; alt: string | null; published: boolean } | null> {
@@ -655,6 +655,7 @@ export type AdminArticleFull = {
   /** The printed pages, from the galley; null for an article never typeset. */
   firstPage: number | null;
   lastPage: number | null;
+  references: ReturnType<typeof adminReference>[];
 };
 
 /** A single article with all editable fields, for the admin editor. */
@@ -697,6 +698,7 @@ export async function getArticleForAdmin(actor: Actor, id: string): Promise<Admi
     authors: authorRows.map((a) => ({ id: a.id, name: a.name, printedName: a.printedName })),
     firstPage: art.firstPage,
     lastPage: art.lastPage,
+    references: (await readReferences(db, art.id)).map(adminReference),
   };
 }
 

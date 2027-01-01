@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
 
-import { db } from "../db/client.js";
+import { db, type DbOrTx } from "../db/client.js";
 import { baseUrl, env } from "../lib/env.js";
 import { splitAuthorName } from "../lib/author-name.js";
 import { UUID_RE } from "../lib/ids.js";
@@ -12,7 +12,7 @@ import { articleAuthors, journalArticles, journalAuthors, journalIssues } from "
 import { bylineName } from "./article-byline.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 import { withUniqueRetry } from "./db-retry.js";
-import { readReferences } from "./journal-citation-fields.js";
+import { readReferences, type ReadReference } from "./journal-citation-fields.js";
 import { actorById } from "./staff-roles.js";
 
 // DOI provisioning for journal articles (D4). Lifecycle: assigned → submitted →
@@ -80,11 +80,16 @@ function structuredCitation(r: DepositReference): string {
   return el("journal_title", p.journalTitle) + el("author", p.author) + el("volume", p.volume) + el("issue", p.issue) + el("first_page", p.firstPage) + el("cYear", p.year) + el("article_title", p.articleTitle) + el("volume_title", p.volumeTitle);
 }
 
+export const depositReference = (r: ReadReference): DepositReference => ({ raw: r.text, doi: r.doi, placed: r.placed, plain: r.plain, kind: r.kind, fields: r.fields });
+
+/** What Crossref is sent about one reference. */
+export function depositedCitation(r: DepositReference): string {
+  return `${structuredCitation(r)}${r.doi ? `<doi>${xmlEsc(r.doi)}</doi>` : ""}<unstructured_citation>${xmlEsc(r.placed && r.plain ? r.plain : r.raw)}</unstructured_citation>`;
+}
+
 function citationList(refs: DepositReference[]): string {
   if (!refs.length) return "";
-  const items = refs
-    .map((r, i) => `<citation key="ref${i + 1}">${structuredCitation(r)}${r.doi ? `<doi>${xmlEsc(r.doi)}</doi>` : ""}<unstructured_citation>${xmlEsc(r.placed && r.plain ? r.plain : r.raw)}</unstructured_citation></citation>`)
-    .join("");
+  const items = refs.map((r, i) => `<citation key="ref${i + 1}">${depositedCitation(r)}</citation>`).join("");
   return `<citation_list>${items}</citation_list>`;
 }
 
@@ -274,11 +279,11 @@ async function crossrefPoll(batchId: string): Promise<{ status: "registered" | "
   return { status: "submitted", detail: "still processing" };
 }
 
-async function articleBundle(id: string) {
-  const [art] = await db.select().from(journalArticles).where(eq(journalArticles.id, id)).limit(1);
+async function articleBundle(id: string, from: DbOrTx = db) {
+  const [art] = await from.select().from(journalArticles).where(eq(journalArticles.id, id)).limit(1);
   if (!art) return null;
-  const issue = art.issueId ? (await db.select().from(journalIssues).where(eq(journalIssues.id, art.issueId)).limit(1))[0] : undefined;
-  const authors = await db
+  const issue = art.issueId ? (await from.select().from(journalIssues).where(eq(journalIssues.id, art.issueId)).limit(1))[0] : undefined;
+  const authors = await from
     // Crossref takes the name as published, so a byline printed under an
     // earlier name deposits that name.
     .select({ name: bylineName, orcid: journalAuthors.orcid, orcidAuthenticated: journalAuthors.orcidAuthenticated })
@@ -286,7 +291,7 @@ async function articleBundle(id: string) {
     .innerJoin(journalAuthors, eq(journalAuthors.id, articleAuthors.authorId))
     .where(eq(articleAuthors.articleId, id))
     .orderBy(asc(articleAuthors.position));
-  const refs: DepositReference[] = (await readReferences(db, id)).map((r) => ({ raw: r.text, doi: r.doi, placed: r.placed, plain: r.plain, kind: r.kind, fields: r.fields }));
+  const refs: DepositReference[] = (await readReferences(from, id)).map(depositReference);
   return { art, issue, authors, refs };
 }
 
@@ -365,35 +370,41 @@ export async function submitDoi(actor: Actor, articleId: string): Promise<Submit
   if (!data) return { ok: false, reason: "error", detail: "article vanished" };
   const stamp = crossrefTimestamp();
   const batchId = `sea-${articleId}-${stamp}`;
-  const deposit = buildCrossrefDeposit({
+  const depositOf = (d: NonNullable<typeof data>) => buildCrossrefDeposit({
     doi,
-    title: data.art.title,
-    subtitle: data.art.subtitle,
-    abstract: data.art.abstract,
-    authors: data.authors,
-    year: data.art.publishedAt!.getUTCFullYear(),
-    volume: data.issue?.volume ?? null,
-    number: data.issue?.number ?? null,
+    title: d.art.title,
+    subtitle: d.art.subtitle,
+    abstract: d.art.abstract,
+    authors: d.authors,
+    year: d.art.publishedAt!.getUTCFullYear(),
+    volume: d.issue?.volume ?? null,
+    number: d.issue?.number ?? null,
     // The stored range is already the vetted one — usablePages() refused the ten
     // impossible ranges at backfill/import time — so it goes out as it stands.
-    firstPage: data.art.firstPage,
-    lastPage: data.art.lastPage,
-    slug: data.art.slug,
-    license: data.art.license,
-    references: data.refs,
-    reviewedWork: data.art.reviewedWorkTitle ? { title: data.art.reviewedWorkTitle, isbn: data.art.reviewedWorkIsbn } : null,
+    firstPage: d.art.firstPage,
+    lastPage: d.art.lastPage,
+    slug: d.art.slug,
+    license: d.art.license,
+    references: d.refs,
+    reviewedWork: d.art.reviewedWorkTitle ? { title: d.art.reviewedWorkTitle, isbn: d.art.reviewedWorkIsbn } : null,
     batchId,
     timestamp: stamp,
   });
+  const deposit = depositOf(data);
   const dep = await crossrefDeposit(deposit, `${articleId}.xml`).catch((e) => ({ ok: false as const, detail: e instanceof Error ? e.message : "deposit failed" }));
   if (!dep.ok) {
     await db.update(journalArticles).set({ doiStatus: "error", doiError: dep.detail }).where(eq(journalArticles.id, articleId));
     return { ok: false, reason: "error", detail: dep.detail };
   }
-  await db
-    .update(journalArticles)
-    .set({ doiStatus: "submitted", doiBatchId: batchId, doiSubmittedAt: new Date(), doiError: null })
-    .where(eq(journalArticles.id, articleId));
+  // The send can take a minute, and a change made during it is not in what went.
+  // Read again under the row's lock: if the record would now read otherwise, it
+  // is `stale`, never `submitted`, so it is not later confirmed as registered.
+  await db.transaction(async (tx) => {
+    await tx.select({ id: journalArticles.id }).from(journalArticles).where(eq(journalArticles.id, articleId)).for("update");
+    const now = await articleBundle(articleId, tx);
+    const doiStatus = now?.art.publishedAt && depositOf(now) === deposit ? ("submitted" as const) : ("stale" as const);
+    await tx.update(journalArticles).set({ doiStatus, doiBatchId: batchId, doiSubmittedAt: new Date(), doiError: null }).where(eq(journalArticles.id, articleId));
+  });
   return { ok: true, doi, batchId };
 }
 
@@ -407,15 +418,17 @@ export async function checkDoiStatus(actor: Actor, articleId: string): Promise<C
   // The article changed after this deposit was sent: what Crossref registered
   // is the older record, so the DOI still needs depositing again.
   const notStale = or(isNull(journalArticles.doiStatus), ne(journalArticles.doiStatus, "stale"));
+  // And only the batch that was asked about: one sent since has its own answer.
+  const polled = and(eq(journalArticles.id, articleId), eq(journalArticles.doiBatchId, art.doiBatchId));
   if (!isCrossrefConfigured()) return { status: "submitted", detail: "Crossref not configured" };
   try {
     const out = await crossrefPoll(art.doiBatchId);
     if (out.status === "registered") {
-      await db.update(journalArticles).set({ doiStatus: "registered", doiRegisteredAt: new Date(), doiError: null }).where(and(eq(journalArticles.id, articleId), notStale));
+      await db.update(journalArticles).set({ doiStatus: "registered", doiRegisteredAt: new Date(), doiError: null }).where(and(polled, notStale));
       return { status: "registered" };
     }
     if (out.status === "error") {
-      await db.update(journalArticles).set({ doiStatus: "error", doiError: out.detail ?? null }).where(eq(journalArticles.id, articleId));
+      await db.update(journalArticles).set({ doiStatus: "error", doiError: out.detail ?? null }).where(polled);
       return { status: "error", detail: out.detail };
     }
     return { status: "submitted", detail: out.detail };
@@ -667,22 +680,29 @@ export async function submitIssueOwnDoi(actor: Actor, issueId: string): Promise<
   if (!iss.publishedAt) return { ok: false, reason: "undated" };
   const stamp = crossrefTimestamp();
   const batchId = `sea-issue-${issueId}-${stamp}`;
-  const deposit = buildIssueCrossrefDeposit({
-    doi,
-    title: iss.title,
-    year: iss.publishedAt.getUTCFullYear(),
-    volume: iss.volume,
-    number: iss.number,
-    slug: iss.slug,
-    batchId,
-    timestamp: stamp,
-  });
+  const depositOf = (i: typeof iss) =>
+    buildIssueCrossrefDeposit({
+      doi,
+      title: i.title,
+      year: i.publishedAt!.getUTCFullYear(),
+      volume: i.volume,
+      number: i.number,
+      slug: i.slug,
+      batchId,
+      timestamp: stamp,
+    });
+  const deposit = depositOf(iss);
   const dep = await crossrefDeposit(deposit, `issue-${issueId}.xml`).catch((e) => ({ ok: false as const, detail: e instanceof Error ? e.message : "deposit failed" }));
   if (!dep.ok) {
     await db.update(journalIssues).set({ doiStatus: "error", doiError: dep.detail }).where(eq(journalIssues.id, issueId));
     return { ok: false, reason: "error", detail: dep.detail };
   }
-  await db.update(journalIssues).set({ doiStatus: "submitted", doiBatchId: batchId, doiSubmittedAt: new Date(), doiError: null }).where(eq(journalIssues.id, issueId));
+  // As the article's: an issue changed during the send is `stale`.
+  await db.transaction(async (tx) => {
+    const [now] = await tx.select().from(journalIssues).where(eq(journalIssues.id, issueId)).for("update");
+    const doiStatus = now?.publishedAt && depositOf(now) === deposit ? ("submitted" as const) : ("stale" as const);
+    await tx.update(journalIssues).set({ doiStatus, doiBatchId: batchId, doiSubmittedAt: new Date(), doiError: null }).where(eq(journalIssues.id, issueId));
+  });
   return { ok: true, doi, batchId };
 }
 
@@ -693,13 +713,14 @@ export async function checkIssueOwnDoi(actor: Actor, issueId: string): Promise<C
   if (!iss || !iss.doiBatchId) return { status: "unknown", detail: "nothing submitted" };
   if (!isCrossrefConfigured()) return { status: "submitted", detail: "Crossref not configured" };
   try {
+    const polled = and(eq(journalIssues.id, issueId), eq(journalIssues.doiBatchId, iss.doiBatchId));
     const out = await crossrefPoll(iss.doiBatchId);
     if (out.status === "registered") {
-      await db.update(journalIssues).set({ doiStatus: "registered", doiRegisteredAt: new Date(), doiError: null }).where(eq(journalIssues.id, issueId));
+      await db.update(journalIssues).set({ doiStatus: "registered", doiRegisteredAt: new Date(), doiError: null }).where(and(polled, or(isNull(journalIssues.doiStatus), ne(journalIssues.doiStatus, "stale"))));
       return { status: "registered" };
     }
     if (out.status === "error") {
-      await db.update(journalIssues).set({ doiStatus: "error", doiError: out.detail ?? null }).where(eq(journalIssues.id, issueId));
+      await db.update(journalIssues).set({ doiStatus: "error", doiError: out.detail ?? null }).where(polled);
       return { status: "error", detail: out.detail };
     }
     return { status: "submitted", detail: out.detail };
