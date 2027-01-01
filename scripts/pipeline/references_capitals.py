@@ -54,7 +54,7 @@ def load_decisions(path: str | None) -> C.Decisions:
     if not path:
         return C.Decisions()
     j = json.loads(Path(path).read_text(encoding="utf-8"))
-    return C.Decisions(frozenset(j.get("common", [])), frozenset(j.get("proper", [])), tuple(j.get("phrases", [])), j.get("titles", {}), tuple(j.get("english", [])))
+    return C.Decisions(frozenset(j.get("common", [])), frozenset(j.get("proper", [])), tuple(j.get("phrases", [])), frozenset(j.get("pairs", [])), j.get("titles", {}), tuple(j.get("english", [])))
 
 
 def apply(articles: list[dict], lex: C.Lexicon, decisions: C.Decisions) -> tuple[list[dict], list[dict]]:

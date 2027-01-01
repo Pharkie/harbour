@@ -37,6 +37,18 @@ FOREIGN = {
 # Words of the foreign lists that are also everyday English: they prove nothing alone.
 _ENGLISH_TOO = frozenset("die das des den a as bei am an in on or so ist e per me to mit wie son pour sur dans ou ne pas que qui comme en un med om er av til sans est war".split())
 
+# Everyday words that are never half of a name, beside the minor words.
+FUNCTION_WORDS = MINOR | frozenset("is are was were can could do does did will would how why what when where who which both about our my your his her its their we i you it he she they not no if so often else ever".split())
+# A name may begin with one of these in lower case ("de Beauvoir"): a first word is then left as typed.
+PARTICLES = frozenset("von van de der den del della da di du la le ter ten".split())
+# Shortened words that end in a full stop inside a title: what follows is not a new sentence.
+ABBREVIATIONS = frozenset(
+    "phil assoc proc psychol psychiat psychother dept univ prof soc inst intl natl amer brit trans supp ser "
+    "no vol pt ed eds st dr mr mrs ms bull arch rev ann jour jnl hosp cent comm clin psych educ".split()
+)
+# Words that alone show a title is not English: English has no such word.
+DECISIVE = frozenset("und och für über nicht zur sich ist het een et".split())
+
 # A capital on one of these after other words is often part of a body's or a test's name.
 NAMED_THINGS = frozenset(
     "association society institute college university council federation foundation trust department ministry "
@@ -146,6 +158,7 @@ class Decisions:
     common: frozenset[str] = frozenset()  # lower-case in a part's title wherever the evidence is mixed
     proper: frozenset[str] = frozenset()  # always keeps its capital
     phrases: tuple[str, ...] = ()  # names of several words, written as they must stand
+    pairs: frozenset[str] = frozenset()  # "west coast": beside a name, the second (or first) word is still lower-case
     titles: dict = field(default_factory=dict)  # title as typed -> title as styled ("" = as typed)
     english: tuple[str, ...] = ()  # beginnings of titles that are English although they look foreign
 
@@ -160,7 +173,7 @@ def language(title: str, lex: Lexicon) -> str | None:
     unknown = [w for w in words if not lex.english(w) and base_form(w) not in lex.surnames and w not in MARKS]
     for name, marks in FOREIGN.items():
         strong = [w for w in words if w in marks and w not in _ENGLISH_TOO]
-        if strong and (unknown or len(strong) >= 2):
+        if strong and (unknown or len(strong) >= 2 or any(w in DECISIVE for w in strong)):
             return name
     if any(w[:2] in ("l'", "l’", "d'", "d’") and len(w) > 4 and not lex.english(w[2:]) for w in words):
         return "French"
@@ -188,27 +201,81 @@ class Result:
     reason: str | None = None  # why it was left as typed although it may not be in the style
 
 
-def _tokens(title: str):
-    """Each word, with whether it starts the title or a subtitle and whether it is a later part of a hyphened word."""
+@dataclass
+class Token:
+    """A word of a title and how it stands there."""
+
+    at: int
+    end: int
+    text: str
+    first: bool
+    last: bool
+    # What it follows: "colon", "question" (? or !), "stop", "abbreviation", "dash", "bracket", or None.
+    opens: str | None
+    part: int  # 0 for a whole word or the first part of a joined one, 1 for the second part, and so on
+    parts: int  # how many parts the joined word has (1 for a word on its own)
+    attached: bool = False  # the rest of a word whose start is bracketed: "(im)possible"
+
+    @property
+    def fold(self) -> str:
+        return fold(self.text)
+
+
+def _joined(title: str, a: re.Match, b: re.Match) -> bool:
+    """"Person-Centred", "Service–Learning": one word of two parts."""
+    return title[a.end() : b.start()] in ("-", "–", "‐", "‑")
+
+
+def _opens(title: str, before: str, previous: str, word: str, lex: Lexicon) -> str | None:
+    bare = re.sub(r"(?<=\s)[\"'‘“(\[]+$", "", before).rstrip()
+    gap = title[len(before) :][:1].isspace() or before != bare
+    if bare.endswith(":"):
+        return "colon"
+    if re.search(r"[?!]['’\"”)\]]*$", bare):
+        # "'Who am I?' asks the patient": the sentence goes on after the closing mark.
+        return "question" if gap and bare[-1] in "?!" else None
+    if bare.endswith("."):
+        short = len(previous) == 1 and previous.isalpha() or len(previous) <= 3 and not previous.isdigit() and not lex.english(previous) and not (previous.isupper() and len(previous) == 3)
+        if (short or fold(previous) in ABBREVIATIONS) and not bare.endswith(".."):
+            return "abbreviation"
+        return "stop" if gap else "abbreviation"
+    if re.search(r"(\s[-–—]{1,2}|[–—]|\s/)$", bare):
+        return "dash"
+    if bare.endswith("-") and gap:
+        # "18- to 24-year-olds" is one range, "Dreaming- a study" a subtitle.
+        return None if fold(word) in ("to", "and", "or") else "dash"
+    if before.endswith(("(", "[", "‘", "“", '"')) or before.endswith(" '"):
+        return "bracket"
+    return None
+
+
+def _tokens(title: str, lex: Lexicon) -> list[Token]:
     found = list(TOKEN.finditer(title))
+    out: list[Token] = []
     for i, m in enumerate(found):
+        part = out[-1].part + 1 if i and _joined(title, found[i - 1], m) else 0
         before = title[: m.start()].rstrip()
-        first = i == 0
-        opens = None
-        if not first:
-            bare = before.rstrip("\"'‘“([")
-            bare = bare.rstrip()
-            if bare.endswith((":", "?", "!")):
-                opens = "colon" if bare.endswith(":") else "stop"
-            elif bare.endswith("."):
-                prev = found[i - 1].group()
-                opens = "stop" if len(prev) > 3 and title[m.start() - 1] == " " else "abbreviation"
-            elif re.search(r"(\s[-–—]{1,2}|[–—]|\s/)$", bare) or re.search(r"[-–—]\s+$", title[: m.start()]):
-                opens = "dash"
-            elif before.endswith(("(", "[", "‘", "“", '"')) or before.endswith(" '"):
-                opens = "bracket"
-        hyphened = m.start() > 0 and title[m.start() - 1] == "-" and m.start() > 1 and title[m.start() - 2].isalnum()
-        yield i, m, first, opens, hyphened, i == len(found) - 1
+        opens = _opens(title, before, found[i - 1].group(), m.group(), lex) if i and not part else None
+        attached = bool(i) and re.search(r"[(\[][^\W_]+[)\]]$", title[: m.start()]) is not None
+        out.append(Token(m.start(), m.end(), m.group(), i == 0, i == len(found) - 1, opens, part, 1, attached))
+    for i in range(len(out) - 1, -1, -1):
+        size = out[i + 1].parts if i + 1 < len(out) and out[i + 1].part else out[i].part + 1
+        out[i].parts = size
+    return out
+
+
+def broken_word(title: str, lex: Lexicon) -> str | None:
+    """"P hilosophical", "Sa rtre": a word typed with a space inside it. Its capitals cannot be trusted."""
+    found = list(TOKEN.finditer(title))
+    for a, b in zip(found, found[1:]):
+        if title[a.end() : b.start()] != " " or not b.group()[0].islower() or not b.group().isalpha() or not a.group().isalpha():
+            continue
+        whole = a.group() + b.group()
+        if len(whole) < 6 or len(b.group()) < 3 or lex.english(b.group()) or a.group() == "a":
+            continue
+        if len(a.group()) == 1 and a.group() not in "AIO" or base_form(whole) in lex.surnames or base_form(whole) in lex.dictionary or lex.lower[base_form(whole)] >= 3:
+            return f"{a.group()} {b.group()}"
+    return None
 
 
 def _odd(w: str) -> bool:
@@ -225,53 +292,64 @@ def _phrase_spans(title: str, phrases) -> list[tuple[int, str]]:
     return out
 
 
-def _names_a_thing(found, i: int, title: str) -> bool:
+def _names_a_thing(found: list[Token], i: int) -> bool:
     """"Philadelphia Association", "Royal College of": a capitalised word beside the word for a body or a test."""
 
     def capital(j: int) -> bool:
-        return 0 < j < len(found) and found[j][1].group()[0].isupper() and fold(found[j][1].group()) not in MINOR
+        return 0 < j < len(found) and found[j].text[0].isupper() and found[j].fold not in MINOR
 
     def thing(j: int) -> bool:
-        return 0 <= j < len(found) and fold(found[j][1].group()) in NAMED_THINGS
+        return 0 <= j < len(found) and found[j].fold in NAMED_THINGS
 
     return (thing(i) and capital(i - 1)) or (thing(i + 1) and capital(i + 1))
 
 
-def _spelt_out(found, i: int, title: str) -> bool:
+def _spelt_out(found: list[Token], i: int, title: str) -> bool:
     """The words an acronym in brackets stands for are a name: "Trent Attribution Profile (TAP)"."""
     for j in range(i + 1, len(found)):
-        acronym = found[j][1]
-        if title[acronym.start() - 1 : acronym.start()] == "(" and acronym.group().isupper() and len(acronym.group()) > 1:
-            before = [m.group() for _, m, *_ in found[:j] if fold(m.group()) not in MINOR]
-            span = before[-len(acronym.group()) :]
-            return "".join(w[0] for w in span).upper() == acronym.group() and found[i][1].group() in span
+        acronym = found[j]
+        if title[acronym.at - 1 : acronym.at] == "(" and acronym.text.isupper() and len(acronym.text) > 1:
+            before = [t.text for t in found[:j] if t.fold not in MINOR]
+            span = before[-len(acronym.text) :]
+            return "".join(w[0] for w in span).upper() == acronym.text and found[i].text in span
     return False
 
 
 def headline(title: str, lex: Lexicon, decisions: Decisions) -> Result:
     out = list(title)
-    for i, m, first, opens, hyphened, last in _tokens(title):
-        w = m.group()
-        low = fold(w)
-        if hyphened or _odd(w) or re.fullmatch(r"[ivxlc]{2,}", w) or title[m.start() - 1 : m.start()] in (".", "@", "/") or title[m.end() : m.end() + 1] == "@":
+    for t in _tokens(title, lex):
+        w, low = t.text, t.fold
+        before, after = title[t.at - 1 : t.at] if t.at else "", title[t.end : t.end + 1]
+        if _odd(w) or t.attached or re.fullmatch(r"[ivxlc]{2,}", w) or before in (".", "@", "/") or after == "@":
             continue
-        starts = first or opens in ("colon", "stop", "dash")
-        if starts:
-            if low not in AS_TYPED or first:
-                out[m.start()] = upper_char(title[m.start()])
+        if t.part:
+            # Both halves of a joined word take a capital; a minor word inside does not ("Face-to-Face").
+            if low in MINOR and t.part < t.parts - 1:
+                out[t.at] = lower_char(title[t.at])
+            elif len(w) > 1 and low not in PARTICLES and lex.english(w):
+                out[t.at] = upper_char(title[t.at])
+            continue
+        if t.first:
+            if low not in PARTICLES:
+                out[t.at] = upper_char(title[t.at])
+        elif t.opens in ("colon", "question") or (t.opens == "stop" and low not in ("and", "or", "of")) or (t.opens == "dash" and (low not in MINOR or low in ("a", "an", "the"))):
+            if low not in AS_TYPED:
+                out[t.at] = upper_char(title[t.at])
+        elif t.parts > 1 and low in MINOR:
+            out[t.at] = upper_char(title[t.at])
         elif low in MINOR:
             # After a comma a capital article opens a subtitle ("Philosophy, A Chronicle"): as typed.
-            if low in ("a", "an", "the") and title[: m.start()].rstrip().endswith(","):
+            if low in ("a", "an", "the") and title[: t.at].rstrip().endswith(","):
                 continue
             # Before a stop or at the end it is not a preposition ("What We Live By").
-            if low == "a" and title[m.end() : m.end() + 1] in (".", ")", ""):
+            if low == "a" and after in (".", ")", ""):
                 continue
-            if not last and not re.match(r"\s*[:?!.,;)\]–—-]", title[m.end() :]) and not opens:
-                out[m.start()] = lower_char(title[m.start()])
+            if not t.last and not re.match(r"\s*[:?!.,;)\]–—-]", title[t.end :]) and t.opens in (None, "abbreviation", "stop", "dash"):
+                out[t.at] = lower_char(title[t.at])
         elif low in AS_TYPED or len(w) == 1:
             continue
         else:
-            out[m.start()] = upper_char(title[m.start()])
+            out[t.at] = upper_char(title[t.at])
     return Result("".join(out))
 
 
@@ -282,50 +360,82 @@ def sentence(title: str, lex: Lexicon, decisions: Decisions, keep: tuple[tuple[i
     held = list(keep) + quoted_ranges(title)
     for at, p in _phrase_spans(title, decisions.phrases):
         held.append((at, at + len(p)))
-    found = list(_tokens(title))
-    for i, m, first, opens, hyphened, _last in found:
-        w = m.group()
-        if any(s <= m.start() < e for s, e in held):
+    found = _tokens(title, lex)
+    verdicts: dict[int, str] = {}
+    for i, t in enumerate(found):
+        w = t.text
+        if any(s <= t.at < e for s, e in held):
             continue
-        if first:
-            if w[0].islower() and w.isalpha() and lex.english(w) and title[m.end() : m.end() + 1] != ".":
-                out[m.start()] = upper_char(title[m.start()])
+        if t.first or t.opens == "question":
+            if w[0].islower() and w.isalpha() and t.fold not in PARTICLES and lex.english(w) and title[t.end : t.end + 1] != ".":
+                out[t.at] = upper_char(title[t.at])
             continue
-        if not w[0].isupper() or opens in ("stop", "abbreviation", "dash", "bracket") or _odd(w):
+        if not w[0].isupper() or t.opens == "stop" or (t.opens == "abbreviation" and t.fold not in MINOR) or _odd(w):
             continue
         if len(w) == 1:
             # The article "A", not a letter ("Part A", "Type A behaviour").
-            before = found[i - 1][1].group().lower()
-            if w == "A" and title[m.end() : m.end() + 1] == " " and before not in ("part", "group", "type", "appendix", "cluster", "section", "plan", "vitamin", "category"):
-                out[m.start()] = "a"
+            before = found[i - 1].fold
+            if w == "A" and title[t.end : t.end + 1] == " " and before not in ("part", "group", "type", "appendix", "cluster", "section", "plan", "vitamin", "category"):
+                out[t.at] = "a"
             continue
-        key = base_form(w)
-        if key in decisions.proper:
-            continue
-        verdict = "common" if key in decisions.common else lex.evidence(w)
-        if key not in decisions.common:
-            if w != w.rstrip("s") and re.search(r"['’]s?$", w) and key in lex.surnames:
-                verdict = "proper"
-            elif key in lex.surnames and verdict == "common":
-                verdict = "unsure"
-        if verdict == "common" and (_names_a_thing(found, i, title) or _spelt_out(found, i, title)):
-            verdict = "unsure"
-        if verdict == "common" and key not in decisions.common:
-            # Two capitalised words that prose writes as a name ("World War").
-            for j in (i - 1, i + 1):
-                if 0 <= j < len(found):
-                    a, b = (found[j][1], m) if j < i else (m, found[j][1])
-                    if title[a.end() : b.start()] == " " and a.group()[0].isupper() and b.group()[0].isupper():
-                        pair = (base_form(a.group()), base_form(b.group()))
-                        if lex.pair_upper[pair] >= 3 and lex.pair_upper[pair] * 2 >= lex.pair_any[pair]:
-                            verdict = "unsure"
-        if verdict == "common":
-            out[m.start()] = lower_char(title[m.start()])
-        elif verdict == "unsure":
-            unsure.append(w)
+        verdicts[i] = _verdict(found, i, title, lex, decisions)
+    for i, verdict in verdicts.items():
+        t = found[i]
+        if verdict == "common" and not _beside_a_name(found, i, title, verdicts, lex, decisions):
+            out[t.at] = lower_char(title[t.at])
+        elif verdict != "proper":
+            unsure.append(t.text)
     if unsure:
         return Result(title, "may be a name or a term: " + ", ".join(dict.fromkeys(unsure)))
     return Result("".join(out))
+
+
+def _verdict(found: list[Token], i: int, title: str, lex: Lexicon, decisions: Decisions) -> str:
+    """Is the capitalised word at `i` "common" (lower it), "proper" (keep it) or "unsure"?"""
+    w, key = found[i].text, base_form(found[i].text)
+    if key in decisions.proper:
+        return "proper"
+    settled = key in decisions.common
+    verdict = "common" if settled else lex.evidence(w)
+    if verdict != "common":
+        return verdict
+    if not settled and key in lex.surnames:
+        return "proper" if w != w.rstrip("s") and re.search(r"['’]s?$", w) else "unsure"
+    if _names_a_thing(found, i) or _spelt_out(found, i, title):
+        return "unsure"
+    if i + 1 < len(found) and found[i + 1].part and _odd(found[i + 1].text):
+        return "unsure"  # "Co-SPACE"
+    if not settled:
+        # Two capitalised words that prose writes as a name ("World War").
+        for a, b in ((i - 1, i), (i, i + 1)):
+            if 0 <= a and b < len(found) and title[found[a].end : found[b].at] == " " and found[a].text[0].isupper() and found[b].text[0].isupper():
+                pair = (base_form(found[a].text), base_form(found[b].text))
+                if lex.pair_upper[pair] >= 3 and lex.pair_upper[pair] * 2 >= lex.pair_any[pair]:
+                    return "unsure"
+    return "common"
+
+
+def _beside_a_name(found: list[Token], i: int, title: str, verdicts: dict[int, str], lex: Lexicon, decisions: Decisions) -> bool:
+    """"Otto Rank", "West Point", "Waitangi Tribunal": an everyday word next to one that keeps its capital may be
+    part of the name, whatever the word list says, until a person has settled the pair."""
+    if found[i].fold in FUNCTION_WORDS:
+        return False
+    for j in (i - 1, i + 1):
+        if not 0 <= j < len(found) or (j > i and found[i].opens):
+            continue
+        a, b = (found[j], found[i]) if j < i else (found[i], found[j])
+        other = found[j]
+        if title[a.end : b.at] != " " or not other.text[0].isupper() or verdicts.get(j) == "common" or len(other.text) == 1:
+            continue
+        if other.first and (other.fold in MINOR or lex.english(other.text)):
+            continue
+        if other.opens in ("stop", "question") and lex.english(other.text):
+            continue
+        if j < i and re.search(r"['’]s?$", other.text):
+            continue  # "Freud's Theory"
+        if f"{fold(a.text)} {fold(b.text)}" not in decisions.pairs:
+            return True
+    return False
 
 
 def style_title(title: str, case: str, lex: Lexicon, decisions: Decisions, keep=()) -> Result:
@@ -341,6 +451,8 @@ def style_title(title: str, case: str, lex: Lexicon, decisions: Decisions, keep=
     lang = None if title.startswith(decisions.english) else language(title, lex)
     if lang in FOREIGN:
         return Result(title)
+    if not lang and (broken := broken_word(title, lex)):
+        return Result(title, f"a word is broken: {broken}")
     letters = [c for c in title if c.isalpha()]
     if letters and all(c.isupper() for c in letters) and len(WORD.findall(title)) > 1:
         return Result(title, "typed in capitals")
