@@ -23,7 +23,7 @@ let allUrl: string | undefined; // "unsubscribe from all marketing" (from a cate
 
 if (m && t) {
   if (c && isEmailCategory(c) && verifyUnsubscribe(m, t, c)) {
-    const r = await optOutCategory(m, c);
+    const r = await optOutCategory(m, c, { pressed: true });
     ok = r.ok;
     name = r.name;
     category = ok ? c : null;
