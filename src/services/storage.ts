@@ -94,21 +94,49 @@ async function keepRevisionBytes(key: string, incoming: Uint8Array | null): Prom
 }
 
 export async function putObject(key: string, body: Uint8Array, contentType: string): Promise<boolean> {
-  if (!(await keepRevisionBytes(key, body))) return false;
+  return (await put(false, key, body, contentType)) === "stored";
+}
+
+/** `refused`: nothing was stored. `unclear`: it may have been, or may yet be. */
+export type PutResult = "stored" | "refused" | "unclear";
+
+/**
+ * `putObject` for a caller about to act on a failure, which has to know whether
+ * the bytes can still land. Sent once: after a retry, a refusal would say
+ * nothing about the try before it.
+ */
+export async function putObjectOnce(key: string, body: Uint8Array, contentType: string): Promise<PutResult> {
+  return put(true, key, body, contentType);
+}
+
+async function put(once: boolean, key: string, body: Uint8Array, contentType: string): Promise<PutResult> {
+  if (!(await keepRevisionBytes(key, body))) return "refused";
   if (isR2Configured()) {
     // Cast: TS 5.7's Uint8Array<ArrayBufferLike> isn't structurally BodyInit, but it is one at runtime.
-    const res = await r2()
-      .fetch(r2url(key), { method: "PUT", body: body as unknown as BodyInit, headers: { "content-type": contentType }, signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) })
-      .catch((e: unknown) => {
-        console.error(`[storage] R2 did not take ${key}: ${e instanceof Error ? e.message : String(e)}`);
-        return null;
-      });
-    return res?.ok ?? false;
+    const init = { method: "PUT", body: body as unknown as BodyInit, headers: { "content-type": contentType }, signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) };
+    const res = await (once ? fetchUnkept(r2url(key), init) : r2().fetch(r2url(key), init)).catch((e: unknown) => {
+      console.error(`[storage] R2 did not take ${key}: ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    });
+    if (res?.ok) return "stored";
+    // 408 is storage giving up waiting; 409 and 429 can answer a second send
+    // while the first is still being saved. None of them says no.
+    return res && res.status >= 400 && res.status < 500 && ![408, 409, 429].includes(res.status) ? "refused" : "unclear";
   }
   const p = localPath(key);
   await mkdir(dirname(p), { recursive: true });
   await writeFile(p, body);
-  return true;
+  return "stored";
+}
+
+/**
+ * One request, no more. The client's own `fetch` retries, and Bun's `fetch`
+ * sends a PUT again by itself when a reused connection closes before any reply,
+ * so this signs first and asks for a connection that is not kept.
+ */
+async function fetchUnkept(url: string, init: RequestInit): Promise<Response> {
+  const signed = await r2().sign(url, init);
+  return fetch(signed.url, { method: signed.method, headers: signed.headers, body: init.body, signal: init.signal, keepalive: false });
 }
 
 /**
