@@ -158,7 +158,7 @@ describe.skipIf(!hasDb)("article corrections (integration)", () => {
     const pdf = (actor: unknown) => PDF_ROUTE.POST(ctx(actor, { method: "POST", body: form }));
     for (const call of [pages, pdf]) {
       expect((await call(ed)).status).toBe(403);
-      expect((await call(null)).status).toBe(401);
+      expect((await call(null)).status).toBe(403);
     }
     expect(await row()).toMatchObject({ lastPage: 54 });
     expect((await pages(jed)).status).toBe(200);

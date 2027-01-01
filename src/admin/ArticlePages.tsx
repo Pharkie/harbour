@@ -56,20 +56,22 @@ export function ArticlePages({ articleId, firstPage, lastPage, onSaved }: { arti
           <input autoFocus aria-label="First page" inputMode="numeric" className={`${inputCls} w-20`} value={draft.first} onChange={(e) => setDraft({ ...draft, first: e.target.value })} />
           <span className="text-ui-sm text-foreground-muted">to</span>
           <input aria-label="Last page" inputMode="numeric" className={`${inputCls} w-20`} value={draft.last} onChange={(e) => setDraft({ ...draft, last: e.target.value })} />
-          <button type="submit" className="btn btn-primary px-3 py-1.5 text-ui-xs" disabled={busy}>
-            {busy ? "Saving…" : "Save pages"}
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost px-3 py-1.5 text-ui-xs"
-            disabled={busy}
-            onClick={() => {
-              setDraft(null);
-              setError(null);
-            }}
-          >
-            Cancel
-          </button>
+          <div className="flex gap-2">
+            <button type="submit" className="btn btn-primary px-3 py-1.5 text-ui-xs" disabled={busy}>
+              {busy ? "Saving…" : "Save pages"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost px-3 py-1.5 text-ui-xs"
+              disabled={busy}
+              onClick={() => {
+                setDraft(null);
+                setError(null);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
         </form>
       ) : (
         <div className="flex items-center gap-3 text-ui-sm">
