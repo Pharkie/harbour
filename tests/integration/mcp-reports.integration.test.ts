@@ -182,24 +182,13 @@ describe.skipIf(!hasDb)("MCP report tools (integration)", () => {
       expect(wrong.text).toContain("Equality monitoring");
     });
 
-    it("gives an agent what people typed as untrusted text, and none of it below ten people", async () => {
+    it("gives an agent what people typed as untrusted text, from the first answer", async () => {
       const eq = await import("../../src/services/equality-monitoring.js");
-      const submit = async (i: number) => {
-        const [m] = await db.insert(schema.members).values({ firstName: `T${i}`, lastName: "Test", email: `typed${i}@example.org` }).returning({ id: schema.members.id });
-        await eq.submitEqualityResponse(m!.id, { gender: "another-way", genderDescribe: TYPED });
-      };
-      const { secret } = await keyFor(boss);
-      for (let i = 0; i < 9; i += 1) await submit(i);
-      // The floor on the whole view needs ten responses.
-      const [extra] = await db.insert(schema.members).values({ firstName: "T", lastName: "Extra", email: "typed-extra@example.org" }).returning({ id: schema.members.id });
-      await eq.submitEqualityResponse(extra!.id, { ageBand: "25-34" });
-      const held = await call(secret, "run_report", { report: "equality-monitoring" });
-      expect(held.isError, held.text).toBe(false);
-      expect(held.text).not.toContain(TYPED);
-
-      await submit(9);
-      const shown = await call(secret, "run_report", { report: "equality-monitoring" });
-      const rows = (shown.json() as { rows: { cells: unknown[] }[] }).rows;
+      const [m] = await db.insert(schema.members).values({ firstName: "T", lastName: "Test", email: "typed@example.org" }).returning({ id: schema.members.id });
+      await eq.submitEqualityResponse(m!.id, { gender: "another-way", genderDescribe: TYPED });
+      const out = await call((await keyFor(boss)).secret, "run_report", { report: "equality-monitoring" });
+      expect(out.isError, out.text).toBe(false);
+      const rows = (out.json() as { rows: { cells: unknown[] }[] }).rows;
       expect(rows.map((r) => r.cells[1])).toContainEqual({ untrusted_member_text: TYPED });
     });
 

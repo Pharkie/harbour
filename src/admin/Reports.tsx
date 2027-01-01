@@ -726,7 +726,7 @@ export function ReportView() {
                   round a screen that has decided it may not show these figures
                   — a download of the numbers behind a blank page. */}
               {table.map && !table.withheld && table.rows.length > 0 && <ViewSwitch view={view} onChange={setView} />}
-              {!table.withheld && (
+              {(!table.withheld || table.rows.length > 0) && (
                 <>
                   <button type="button" className="btn btn-ghost px-3 py-1.5 text-ui-xs" onClick={() => window.print()}>
                     Print / PDF
@@ -765,12 +765,14 @@ export function ReportView() {
             </div>
           )}
 
-          {table.withheld ? (
+          {table.withheld && (
             <div className="rounded border border-border bg-recessed px-4 py-6">
               <p className="text-ui-sm text-foreground">{table.withheld}</p>
             </div>
-          ) : table.rows.length === 0 ? (
-            <p className="rounded border border-border bg-recessed px-4 py-6 text-ui-sm text-foreground-subtle">Nothing in this period.</p>
+          )}
+
+          {table.rows.length === 0 ? (
+            !table.withheld && <p className="rounded border border-border bg-recessed px-4 py-6 text-ui-sm text-foreground-subtle">Nothing in this period.</p>
           ) : (
             <>
             {/* The map is the screen's; a printout carries the table. */}

@@ -292,28 +292,32 @@ describe.skipIf(!hasDb)("equality monitoring (integration)", () => {
     const belief = (text: string) => ({ religion: "another-belief", religionDescribe: text });
     const typedOf = async (question: string) => (await eq.equalityAggregate()).typed.find((t) => t.question === question)!;
 
-    it("🛑 shows none of it until ten people have typed in that box: screen data and CSV", async () => {
-      await submitMany(9, gender("Genderfluid"));
-      await submitMany(10, belief("Pagan"));
+    it("lists every answer at once, with no count, even while the figures are withheld: screen data and CSV", async () => {
+      await submitMany(1, gender("Genderfluid"));
       const reports = await import("../../src/services/reports.js");
       const lib = await import("../../src/lib/reports.js");
-      const table = await reports.runReport({ id: "x", role: "superadmin" } as never, "equality-monitoring");
-      expect((await typedOf("gender")).answers).toBeNull();
-      expect(JSON.stringify(table) + lib.reportToCsv(table)).not.toContain("Genderfluid");
-      expect(table.rows).toContainEqual({ cells: ["Describe your gender", null, "fewer than 10"] });
-      expect(table.rows).toContainEqual({ cells: ["Describe your religion or belief", "Pagan", 10] });
+      const actor = { id: "x", role: "superadmin" } as never;
+      const few = await reports.runReport(actor, "equality-monitoring");
+      expect(few.withheld).toBeDefined();
+      expect(few.stats).toBeUndefined();
+      expect(few.rows).toEqual([{ cells: ["Describe your gender", "Genderfluid"] }]);
+      expect(lib.reportToCsv(few)).toContain("Describe your gender,Genderfluid");
+
+      await submitMany(10, belief("Pagan"));
+      const table = await reports.runReport(actor, "equality-monitoring");
+      expect(table.rows).toContainEqual({ cells: ["Describe your gender", "Genderfluid", null] });
+      expect(table.rows).toContainEqual({ cells: ["Describe your religion or belief", "Pagan", null] });
+      // An empty box has no line at all.
+      expect(table.rows.map((r) => r.cells[0])).not.toContain("Describe your ethnic background");
     });
 
-    it("lists each box alphabetically, identical answers together, with no id or date", async () => {
-      await submitMany(10, gender("Zed"));
+    it("lists each box alphabetically, identical answers once, with no id or date", async () => {
+      await submitMany(2, gender("Zed"));
       await submitMany(2, gender("agender"));
       await submitMany(1, gender("  Agender "));
-      expect((await typedOf("gender")).answers).toEqual([
-        { text: "Agender", count: null },
-        { text: "Zed", count: 10 },
-      ]);
+      expect((await typedOf("gender")).answers).toEqual(["Agender", "Zed"]);
       // The other lists are their own, and say nothing about these people.
-      expect((await typedOf("religion")).answers).toBeNull();
+      expect((await typedOf("religion")).answers).toEqual([]);
     });
 
     it("🛑 has no lists under a filter, which could be subtracted from another", async () => {

@@ -416,7 +416,7 @@ export const REPORTS: Record<ReportKey, ReportDef> = {
     // 🛑 The suppression belongs in the summary rather than a footnote, because
     // somebody reading a column of "fewer than 10" needs to know it is the rule
     // working and not the data missing.
-    summary: "Who the Society's members are, as totals only. Any group of fewer than ten is shown as “fewer than 10”.",
+    summary: "Who the Society's members are, as totals. Any group of fewer than ten is shown as “fewer than 10”.",
     needs: ["reports.equality"],
     period: false,
     countsOnly: true,
@@ -850,14 +850,17 @@ export function reportToCsv(table: ReportTable): string {
   // generated from the same table the screen renders precisely so the two cannot
   // disagree, and a file of numbers behind a screen that shows none would be the
   // one way round the denominator floor.
-  if (table.withheld) return esc(table.withheld);
+  // Rows beside a refusal are the equality report's typed answers, which carry
+  // no figure; the file holds both, as the screen does.
+  if (table.withheld && table.rows.length === 0) return esc(table.withheld);
 
   // 🛑 THE CAPTION LEADS THE FILE. A CSV of rounded figures that does not say
   // so is a file somebody will quote as exact six months from now, which is the
   // "£25 said twice" family of defect this catalogue exists to stop. Only the
   // report that HAS a caption gets the extra line, so every other file starts
   // with its header row.
-  const out = [...(table.caption ? [esc(table.caption)] : []), table.columns.map((c) => esc(c.label)).join(","), ...table.rows.map((r) => line(r.cells))];
+  const lead = table.withheld ?? table.caption;
+  const out = [...(lead ? [esc(lead)] : []), table.columns.map((c) => esc(c.label)).join(","), ...table.rows.map((r) => line(r.cells))];
   if (table.totals) out.push(line(table.totals));
   return out.join("\n");
 }

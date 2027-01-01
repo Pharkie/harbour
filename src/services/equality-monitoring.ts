@@ -278,14 +278,12 @@ export type EqualityFilter = Partial<Record<EqualityFacetKey, string[]>>;
 export type EqualityFacetOption = { value: string; count: number | null; live: boolean; selected: boolean };
 export type EqualityFacetGroup = { key: EqualityFacetKey; label: string; options: EqualityFacetOption[] };
 
-/** What people typed in one describe box. `answers` is null while fewer than
- *  `SUPPRESSION_THRESHOLD` people have typed in it; a `count` is null below the
- *  same figure. */
+/** What people typed in one describe box, each different answer once. */
 export type EqualityTyped = {
   /** The question whose "another …" option the box belongs to. */
   question: EqualityQuestionKey;
   label: string;
-  answers: { text: string; count: number | null }[] | null;
+  answers: string[];
 };
 
 export type EqualityAggregate = {
@@ -306,7 +304,7 @@ export type EqualityAggregate = {
   responseRate: number | null;
   suppressedCells: number;
   breakdowns: EqualityBreakdown[];
-  /** Empty under a filter and on a withheld view (`typedAnswers`). */
+  /** Empty under a filter. Not subject to the floor (`typedAnswers`). */
   typed: EqualityTyped[];
   facets: EqualityFacetGroup[];
   filtered: boolean;
@@ -395,8 +393,9 @@ async function facetsFor(cycle: string, filter: EqualityFilter, ticked: Equality
  * alone leaks the moment the report can be sliced: two filters one facet apart
  * differ by one person, and the difference hands back the suppressed cell. So if
  * fewer than `EQUALITY_MIN_PEOPLE` responses match the filter, this returns
- * `reportable: false` and NOTHING ELSE: no breakdowns, no suppressed cells, not
- * even the response count.
+ * `reportable: false` and no figures: no breakdowns, no suppressed cells, not
+ * even the response count. The typed answers are not figures: the unfiltered
+ * view lists them at any size, a filtered one never (`typedAnswers`).
  *
  * The facet counts are masked at `EQUALITY_FACET_MASK`: still computed, because
  * the panel has to stay usable and a ticked option must stay untickable, but
@@ -438,7 +437,7 @@ export async function equalityAggregate(cycle: string = equalityCycle(), filter:
     // stamped row). The rail's job is the way back out, and the unfiltered rail
     // does it.
     const escape = await facetsFor(cycle, {}, filter);
-    return { cycle, cycleResponses: roundFigure(cycleTotal), reportable: false, responses: null, asked: roundFigure(askedCount), responseRate: null, suppressedCells: 0, breakdowns: [], typed: [], facets: escape, filtered, unstamped: null };
+    return { cycle, cycleResponses: roundFigure(cycleTotal), reportable: false, responses: null, asked: roundFigure(askedCount), responseRate: null, suppressedCells: 0, breakdowns: [], typed: filtered ? [] : await typedAnswers(cycle), facets: escape, filtered, unstamped: null };
   }
 
   const breakdowns: EqualityBreakdown[] = [];
@@ -494,12 +493,13 @@ export async function equalityAggregate(cycle: string = equalityCycle(), filter:
 }
 
 /**
- * The describe boxes, one list each.
+ * The describe boxes, one list each, every answer listed as soon as it is
+ * given and without a count.
  *
  * 🛑 NOTHING THAT LINES ONE LIST UP WITH ANOTHER, or with a person: each box is
- * read on its own, as text and a count, with no id or month, and put in
- * alphabetical order, so the order says nothing about when an answer came in.
- * Identical answers (ignoring case and spacing) are one line.
+ * read on its own, as text alone, with no id or month, and put in alphabetical
+ * order, so the order says nothing about when an answer came in. Identical
+ * answers (ignoring case and spacing) are one line.
  */
 async function typedAnswers(cycle: string): Promise<EqualityTyped[]> {
   const order = new Intl.Collator("en-GB");
@@ -507,29 +507,17 @@ async function typedAnswers(cycle: string): Promise<EqualityTyped[]> {
   for (const q of EQUALITY_QUESTIONS) {
     if (!q.describe) continue;
     const column = sql.identifier(columnName(q.describe.key));
-    const rows = await db.execute<{ value: string; n: number }>(
-      sql`select ${column} as value, count(*)::int as n from equality_responses where cycle = ${cycle} and ${column} is not null group by 1`,
+    const rows = await db.execute<{ value: string }>(
+      sql`select distinct ${column} as value from equality_responses where cycle = ${cycle} and ${column} is not null`,
     );
-    const merged = new Map<string, { text: string; n: number }>();
+    const merged = new Map<string, string>();
     // Sorted first, so the spelling a line shows does not depend on row order.
-    for (const r of [...rows].sort((a, b) => (a.value < b.value ? -1 : 1))) {
-      const text = r.value.normalize("NFC").replace(/\s+/g, " ").trim();
+    for (const value of rows.map((r) => r.value).sort()) {
+      const text = value.normalize("NFC").replace(/\s+/g, " ").trim();
       const key = text.toLocaleLowerCase("en-GB");
-      const held = merged.get(key);
-      if (held) held.n += Number(r.n);
-      else merged.set(key, { text, n: Number(r.n) });
+      if (!merged.has(key)) merged.set(key, text);
     }
-    const people = [...merged.values()].reduce((sum, a) => sum + a.n, 0);
-    out.push({
-      question: q.key,
-      label: q.describe.label,
-      answers:
-        people < SUPPRESSION_THRESHOLD
-          ? null
-          : [...merged.values()]
-              .sort((a, b) => order.compare(a.text, b.text))
-              .map((a) => ({ text: a.text, count: a.n < SUPPRESSION_THRESHOLD ? null : roundFigure(a.n) })),
-    });
+    out.push({ question: q.key, label: q.describe.label, answers: [...merged.values()].sort((a, b) => order.compare(a, b)) });
   }
   return out;
 }
