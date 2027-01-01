@@ -142,7 +142,6 @@ export function DetailsTab({
           }
           footerError={saveError}
           savedSpeakers={e.speakers}
-          savedPeople={[...e.people.map((p) => p.memberId), ...e.organisers.map((o) => o.id)]}
           speakerErrors={speakerErrors}
           categoryFixed={categoryFixed}
         />
@@ -465,7 +464,6 @@ export function DetailsFields({
   footer,
   footerError,
   savedSpeakers = [],
-  savedPeople = [],
   speakerErrors,
   creating = false,
   categoryFixed = false,
@@ -493,8 +491,6 @@ export function DetailsFields({
    *  the start: an error on an upcoming event, a "No email" flag on a past one
    *  (lib/event-speakers.ts). */
   savedSpeakers?: EventSpeaker[];
-  /** Whom the saved event holds, as speaker or host. */
-  savedPeople?: string[];
   /** A guest speaker's email problem, by row, after a refused Save. */
   speakerErrors?: Map<number, string>;
   /**
@@ -767,7 +763,6 @@ export function DetailsFields({
             <PersonCard
               eventId={draft.id}
               key={p.memberId}
-              onRecord={savedPeople.includes(p.memberId)}
               card={cardFor(p.memberId, p.name)}
               onChange={setCard}
               removeLabel={`Remove ${p.name || "this member"}`}
@@ -904,7 +899,7 @@ export function DetailsFields({
                 />
               );
             }
-            return <PersonCard key={o.id} eventId={draft.id} onRecord={savedPeople.includes(o.id)} card={cardFor(o.id, o.name)} onChange={setCard} removeLabel={label} onRemove={remove} />;
+            return <PersonCard key={o.id} eventId={draft.id} card={cardFor(o.id, o.name)} onChange={setCard} removeLabel={label} onRemove={remove} />;
           })}
           <div className={adderBoxCls}>
             <PersonPicker

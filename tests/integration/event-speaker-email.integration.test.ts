@@ -196,11 +196,6 @@ describe.skipIf(!hasDb)("correcting a new speaker's address (integration)", () =
     await refused(() => correct(organiser, { email: "other@example.com" }), correction.SPEAKER_ADDRESS_HELD);
   });
 
-  it("🛑 refuses once they are off the event", async () => {
-    await db.delete(schema.eventPeople);
-    await inUse();
-  });
-
   it("🛑 refuses a record another was merged into", async () => {
     await db.insert(schema.members).values({ email: "merged+1@deleted.invalid", firstName: "A", lastName: "N", deletedAt: new Date(), mergedIntoId: personId });
     await inUse();
@@ -249,6 +244,15 @@ describe.skipIf(!hasDb)("correcting a new speaker's address (integration)", () =
     await publishedOnline();
     await correct();
     expect(zoom.cancelled).toEqual([wrong]);
+    expect(sentTo).toEqual([right]);
+  });
+
+  it("corrects somebody just added, and the save then briefs the corrected address once", async () => {
+    await db.delete(schema.eventPeople);
+    await publishedOnline();
+    await correct();
+    expect(sentTo).toEqual([]);
+    await events.updateEvent({ id: adminId, role: "superadmin" }, eventId, { people: [{ memberId: personId, role: "speaker", name: "Ada Nkemelu" }] });
     expect(sentTo).toEqual([right]);
   });
 

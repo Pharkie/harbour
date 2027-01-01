@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { auditLog, emailChangeRequests, erasedPeople, eventPeople, eventSpeakerEmails, events, memberRoles, members, memberships, passwordResetTokens } from "../db/schema/index.js";
+import { auditLog, emailChangeRequests, erasedPeople, eventSpeakerEmails, events, memberRoles, members, memberships, passwordResetTokens } from "../db/schema/index.js";
 import { isEmailAddress } from "../lib/email-address.js";
 import { UUID_RE } from "../lib/ids.js";
 import { recordUse } from "./agent-people-changes.js";
@@ -15,9 +15,9 @@ import { countLookup } from "./people-lookup.js";
 // person who added it (1 Jan 2027). The address only: no removal and no
 // other field. Never a key's: a sign-in email changes on screen.
 //
-// 🛑 ONLY THEIR OWN, ONLY FROM THAT EVENT, ONLY WHILE THEY ARE ON IT AND
-// NOTHING ELSE USES THE RECORD. All of it is asked inside the change's
-// transaction, with the record's row locked. The lock holds off a change to
+// 🛑 ONLY THEIR OWN, ONLY FROM THAT EVENT, ONLY WHILE NOTHING ELSE USES THE
+// RECORD. They need not be on the saved event yet. All of it is asked inside
+// the change's transaction, with the record's row locked. The lock holds off a change to
 // that row and a new row pointing at it by foreign key until the commit; it
 // does not hold off a change to a row that already points at it.
 
@@ -47,8 +47,6 @@ async function correctable(actor: Actor, eventId: string, memberId: string, ex: 
   const query = ex.select({ email: members.email, name: members.fullName, deletedAt: members.deletedAt, filingState: members.filingState }).from(members).where(eq(members.id, memberId));
   const [person] = await (lock ? query.for("update") : query);
   if (!person || person.deletedAt || person.filingState !== "contact") return null;
-  const [onEvent] = await ex.select({ id: eventPeople.id }).from(eventPeople).where(and(eq(eventPeople.eventId, eventId), eq(eventPeople.memberId, memberId))).limit(1);
-  if (!onEvent) return null;
   // A staff role, a join not yet paid or a record merged into this one is no
   // use to a merge, and is here. So is an address somebody else has since set.
   const [mergedIn] = await ex.select({ id: members.id }).from(members).where(eq(members.mergedIntoId, memberId)).limit(1);

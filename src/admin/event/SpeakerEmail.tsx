@@ -8,8 +8,7 @@ import { inputCls, lbl } from "../field-styles";
  * still be corrected (services/event-speaker-email.ts); otherwise nothing.
  * Saved at once: the address is the person's, not a field of the event.
  */
-/** `onRecord`: the saved event holds them, so ask again once a save adds them. */
-export function SpeakerEmail({ eventId, memberId, onRecord }: { eventId: string; memberId: string; onRecord: boolean }) {
+export function SpeakerEmail({ eventId, memberId }: { eventId: string; memberId: string }) {
   const [email, setEmail] = useState<string | null>(null);
   const [typed, setTyped] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -24,7 +23,7 @@ export function SpeakerEmail({ eventId, memberId, onRecord }: { eventId: string;
     return () => {
       live = false;
     };
-  }, [eventId, memberId, onRecord]);
+  }, [eventId, memberId]);
 
   if (email === null) return null;
 
