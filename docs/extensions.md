@@ -210,16 +210,21 @@ before the import it leaves out everyone whose unsubscribe is still to come in.
 ### A new yes after a Mailchimp unsubscribe
 
 The nightly pull keeps a Newsletter yes that the person gave after unsubscribing:
-the newsletter box on a join that has since been paid or confirmed, a box they
-turned on, or the confirmed public form. It compares the date of that act with
-the contact's last change in Mailchimp, which is never earlier than the
-unsubscribe. A yes with no date of its own (the WordPress import), a contact with
-no date, or a contact changed after the yes, means the no wins.
+the newsletter box on a join that has since been paid or confirmed (dated when it
+was ticked), a box they turned on, or the confirmed public form. It compares the
+date of that act with the contact's last change in Mailchimp, which is never
+earlier than the unsubscribe. The no wins when the yes has no date of its own
+(the WordPress import), the contact has no date or changed after the yes, the
+yes was given before the record's address last changed, or a merge carried it
+from the other record, whose address differed.
 
-Harbour cannot resubscribe them in Mailchimp. The contact stays unsubscribed
-there and Harbour writes nothing to it, so Mailchimp campaigns do not reach them
-and Harbour's own newsletters do. Only they can resubscribe, through a Mailchimp
-signup form.
+Harbour writes nothing to a contact that is unsubscribed, or whose status it
+cannot read, so Mailchimp campaigns do not reach them and Harbour's own
+newsletters do. The one write that could resubscribe such a person is bringing
+back an archived contact (below), which sends `status: "subscribed"`: whether
+Mailchimp then resubscribes one who had unsubscribed before being archived has
+not been tried on the demo audience. Otherwise only they can resubscribe, through
+a Mailchimp signup form.
 
 ## ⚠️ The trap: `status_if_new`
 
@@ -246,7 +251,8 @@ for somebody who may be sent the newsletter now, and either:
   than Harbour's own last archive of it, and the address is proved theirs or was
   on their record when they said it. A form saved with its boxes as drawn is no
   yes. The box on a signed-out join counts only once the address is proved theirs
-  (the emailed link): a payment proves a card, not the address.
+  (the emailed link): a payment proves a card, not the address. A yes a merge
+  carried from the other record never counts.
 
 Never while a spam complaint stands; after one, only the second way. Otherwise, and where Mailchimp refuses to take the
 contact back, it stays archived and the office gets one note on the person's

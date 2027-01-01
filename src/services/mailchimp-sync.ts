@@ -81,15 +81,27 @@ async function withAdditionLock<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Their yes is another record's, carried here by a merge (member-merge.ts): it
+ *  was given at that record's address. */
+const carriedYesSql = () => sql<boolean>`exists (select 1 from members g where g.merged_into_id = ${members.id} and g.newsletter_opt_in_at = ${members.newsletterOptInAt})`;
+
 /** Whether their own yes is dated after the contact's last change in Mailchimp.
  *  Mailchimp dates no unsubscribe, and that change is never earlier than it, so
  *  a later yes is certainly later. Without either date the no wins. An imported
- *  yes has no date of its own (`newsletterOptInAt`). */
+ *  yes has no date of its own (`newsletterOptInAt`). A yes given before the
+ *  record had this address, or at another record's, says nothing about it. */
 async function yesAfterUnsubscribe(contacts: { email: string; status: string; lastChanged?: string }[], people: { id: string; email: string }[]): Promise<Set<string>> {
   const unsubscribed = new Map(contacts.filter((c) => c.status === "unsubscribed").map((c) => [normalEmail(c.email), Date.parse(c.lastChanged ?? "")]));
   const candidates = people.filter((p) => unsubscribed.has(normalEmail(p.email)));
   if (!candidates.length) return new Set();
-  const dated = await db.select({ id: members.id, yes: members.newsletterOptInAt }).from(members).where(inArray(members.id, candidates.map((p) => p.id)));
+  const dated = await db
+    .select({ id: members.id, yes: members.newsletterOptInAt })
+    .from(members)
+    .where(and(
+      inArray(members.id, candidates.map((p) => p.id)),
+      sql`${members.newsletterOptInAt} >= coalesce((select max(a.created_at) from audit_log a where a.subject_id = ${members.id} and a.action = 'member.email_changed'), '-infinity')`,
+      sql`not ${carriedYesSql()}`,
+    ));
   const yesAt = new Map(dated.map((d) => [d.id, d.yes?.getTime()]));
   return new Set(candidates.filter((p) => (yesAt.get(p.id) ?? 0) > unsubscribed.get(normalEmail(p.email))!).map((p) => normalEmail(p.email)));
 }
@@ -258,6 +270,7 @@ async function mayReviveArchivedContact(audienceId: string, memberId: string, em
       yes: members.newsletterOptInAt,
       source: members.marketingOptInSource,
       proved: provedSql(memberId),
+      carried: carriedYesSql(),
       // Whole milliseconds, as `yes` is read.
       addressSetAt: sql<number>`floor(extract(epoch from coalesce((select max(a.created_at) from audit_log a where a.subject_id = ${memberId} and a.action = 'member.email_changed'), ${members.createdAt})) * 1000)::float8`,
     })
@@ -266,7 +279,7 @@ async function mayReviveArchivedContact(audienceId: string, memberId: string, em
   const yes = m?.yes?.getTime();
   if (!m || yes === undefined || Number.isNaN(changed)) return false;
   if (yes <= changed || (row?.harbourArchivedAt && yes <= row.harbourArchivedAt.getTime())) return false;
-  return m.proved || (m.source !== SOURCE_JOIN && yes >= m.addressSetAt);
+  return !m.carried && (m.proved || (m.source !== SOURCE_JOIN && yes >= m.addressSetAt));
 }
 
 /** Harbour has just archived this current address. `before` is what it was then;
@@ -405,11 +418,16 @@ async function addContact(audienceId: string, memberId: string, member: McMember
 }
 
 /** Refresh a contact that exists. An archived one is never written: where the
- *  listing does not show it, ask first. */
-async function updateContact(audienceId: string, member: McMemberInput, listed: boolean): Promise<McOk & { status?: string }> {
+ *  listing does not show it, ask first. A write moves the contact's last change,
+ *  so none goes to one whose status can't be read, or whose owner has said yes
+ *  since unsubscribing ("untouched"). */
+async function updateContact(audienceId: string, memberId: string, member: McMemberInput, listed: boolean): Promise<McOk & { status?: string }> {
   if (!listed) {
     const contact = await contactStatus(audienceId, member.email);
-    if (contact.ok && contact.status === "archived") return { ok: true, status: "archived" };
+    if (!contact.ok) return contact;
+    if (contact.status === "archived") return { ok: true, status: "archived" };
+    const held = { email: member.email, status: contact.status ?? "", lastChanged: contact.lastChanged };
+    if ((await yesAfterUnsubscribe([held], [{ id: memberId, email: member.email }])).size) return { ok: true, status: "untouched" };
   }
   return upsertMember(audienceId, member, true);
 }
@@ -494,7 +512,7 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
         }
         if (plan.leftUnsubscribed.has(normalEmail(p.email))) continue;
         const adding = !present && !plan.warning;
-        const res = adding ? await addContact(audienceId, p.id, member) : await updateContact(audienceId, member, present);
+        const res = adding ? await addContact(audienceId, p.id, member) : await updateContact(audienceId, p.id, member, present);
         // An opt-out can arrive while the PUT is in flight. Undo a new addition
         // if Harbour now says the address must go, even when
         // the PUT reports failure: Mailchimp may have applied it.
@@ -506,6 +524,7 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
           failed += 1;
           continue;
         }
+        if (res.status === "untouched") continue;
         // Archived, so not on the list (a PATCH answers this too).
         if (res.status === "archived") {
           leftArchived += 1;
@@ -1211,7 +1230,7 @@ export async function syncMailchimpMember(memberId: string, opts: { confirmedLiv
           await addContact(state.audienceId, m.id, member);
           // Whatever the PUT reports: Mailchimp may have applied it.
           if (await shouldArchiveAddress(normalEmail(m.email))) await archiveOrRetry(state.audienceId, m.email);
-        } else if (!plan.present || plan.present.has(normalEmail(m.email))) await updateContact(state.audienceId, member, Boolean(plan.present));
+        } else if (!plan.present || plan.present.has(normalEmail(m.email))) await updateContact(state.audienceId, m.id, member, Boolean(plan.present));
         return plan.warning;
       });
       if (warning) await reportAdditionPause(warning);

@@ -102,7 +102,7 @@ export const mailingListConfirmPath = (token: string): string => `/subscribe/${t
  * the moment they unsubscribe.
  *
  * Someone who unsubscribed and confirms is asking again, so their old
- * opt-out is cleared. Someone already on the list changes nothing.
+ * opt-out is cleared. Someone already on the list has only the fresh yes dated.
  */
 export async function confirmMailingListSignup(token: string, now: Date = new Date()): Promise<ConfirmResult> {
   const opened = openSignup(token, now);
@@ -120,7 +120,7 @@ export async function confirmMailingListSignup(token: string, now: Date = new Da
       // Their consent stands as recorded and the fresh yes is dated. A join's
       // tick takes this form as its source: the link just proved the address.
       const proof = existing.source === SOURCE_JOIN ? { marketingOptInAt: now, marketingOptInSource: source } : {};
-      if (await (await import("./mailchimp-sync.js")).isLeftArchived(email)) await db.update(members).set({ newsletterOptInAt: now, ...proof }).where(eq(members.id, existing.id));
+      await db.update(members).set({ newsletterOptInAt: now, ...proof }).where(eq(members.id, existing.id));
       return { ok: true };
     }
     // Fill a missing name, never replace one we hold. The record may be a member

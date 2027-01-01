@@ -424,6 +424,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     let heldAs = "subscribed";
     let lastChanged: string | undefined;
     let unreadable = false;
+    let contactUnreadable = false;
     let refusing = false;
     const provider = vi.fn(async (url: string, init: RequestInit): Promise<Response> => {
       // As the real one: archived contacts are left out of the listing, and a PUT
@@ -440,7 +441,8 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       if (!init.method && url.includes("/lists?")) return Response.json({ lists: [{ stats: { member_count: 0, unsubscribe_count: 0 } }], total_items: 1 });
       if (!init.method && url.includes("/members/")) {
         const { subscriberHash } = await import("../../src/services/mailchimp.js");
-        return held.some((email) => url.includes(subscriberHash(email))) ? Response.json({ status: heldAs }) : new Response(null, { status: 404 });
+        if (contactUnreadable) return new Response(null, { status: 503 });
+        return held.some((email) => url.includes(subscriberHash(email))) ? Response.json({ status: heldAs, last_changed: lastChanged }) : new Response(null, { status: 404 });
       }
       if (!init.method) return Response.json({ name: "Test", stats: { member_count: held.length, unsubscribe_count: 0, cleaned_count: 0 } });
       return new Response(null, { status: 204 });
@@ -452,6 +454,7 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       heldAs = "subscribed";
       lastChanged = undefined;
       unreadable = false;
+      contactUnreadable = false;
       refusing = false;
       provider.mockClear();
       vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
@@ -673,6 +676,43 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       expect(await db.select().from(schema.memberEmailPrefs)).toHaveLength(0);
     });
 
+    const pulled = async () => {
+      heldAs = "unsubscribed";
+      lastChanged = "2026-12-01T12:00:00+00:00";
+      await sync.reconcileMailchimpOptOuts(AUDIENCE, { commit: true });
+      return db.select().from(schema.memberEmailPrefs);
+    };
+
+    it("a yes given at another address does not beat an unsubscribe: the address was changed", async () => {
+      const m = await record({ email: "old@example.com", marketingOptIn: true, newsletterOptInAt: new Date("2026-12-02T00:00:00Z") });
+      const { updateMember } = await import("../../src/services/members-update.js");
+      await updateMember(admin, m.id, { email: EMAIL });
+      expect(await pulled()).toHaveLength(1);
+    });
+
+    it("a yes given at another address does not beat an unsubscribe: a merge carried it", async () => {
+      const kept = await record({ marketingOptIn: true });
+      const other = await record({ email: "other@example.com", marketingOptIn: true, newsletterOptInAt: new Date("2026-12-02T00:00:00Z") });
+      const { mergeMembers } = await import("../../src/services/member-merge.js");
+      await mergeMembers(admin, kept.id, other.id);
+      expect(await pulled()).toHaveLength(1);
+    });
+
+    it.each([
+      ["whose own status says the yes stands", false],
+      ["whose status cannot be read either", true],
+    ])("writes nothing, when the list can't be read, to a contact %s", async (_name, alsoContact) => {
+      const m = await record({ marketingOptIn: true, newsletterOptInAt: new Date("2026-12-02T00:00:00Z") });
+      heldAs = "unsubscribed";
+      lastChanged = "2026-12-01T12:00:00+00:00";
+      unreadable = true;
+      contactUnreadable = alsoContact;
+      await sync.syncMailchimpAudience();
+      await sync.syncMailchimpMember(m.id);
+      const { subscriberHash } = await import("../../src/services/mailchimp.js");
+      expect(provider.mock.calls.filter(([url, init]) => init.method && url.includes(subscriberHash(EMAIL)))).toEqual([]);
+    });
+
     it("leaves the monthly job's archives to the sweep", async () => {
       const [m] = await db.insert(schema.members).values({ email: EMAIL, firstName: "Test", lastName: "Person", marketingOptIn: true }).returning();
       const { archiveMemberSystem } = await import("../../src/services/member-archive.js");
@@ -720,6 +760,15 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       const token = sealSignup({ email: m.email, firstName: "Test", lastName: "Person", source: "mailing-list:home" });
       expect(await list.confirmMailingListSignup(token)).toEqual({ ok: true });
       expect((await prefs.getMemberMarketing(admin, m.id))?.categories.newsletter).toBe(true);
+    });
+
+    it("dates the yes of somebody already on the list who confirms the form", async () => {
+      const m = await aMember("already@example.com");
+      const list = await import("../../src/services/mailing-list.js");
+      const { sealSignup } = await import("../../src/services/unsubscribe.js");
+      expect(await list.confirmMailingListSignup(sealSignup({ email: m.email, firstName: "Test", lastName: "Person", source: "mailing-list:home" }))).toEqual({ ok: true });
+      const [after] = await db.select().from(schema.members).where(eq(schema.members.id, m.id));
+      expect(after!.newsletterOptInAt).not.toBeNull();
     });
 
     it("takes the newsletter form as the answer of somebody whose join was never paid", async () => {

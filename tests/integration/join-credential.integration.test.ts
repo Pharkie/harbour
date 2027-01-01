@@ -134,6 +134,7 @@ describe.skipIf(!hasDb)("signing in after a signed-out join (integration)", () =
   const completed = (payment_status = "paid") =>
     stripe.applySettlement(stripe.planSettlement({ type: "checkout.session.completed", data: { object: { id: "cs_1", mode: "subscription", payment_status, subscription: "sub_join", customer: "cus_join", amount_total: 5000, currency: "gbp", created: Math.floor(Date.now() / 1000), metadata: created.at(-1)!.metadata } } } as never));
 
+  const tickedAt = () => new Date((created.at(-1)!.metadata as { joinTickedAt: string }).joinTickedAt);
   const yes = async (id: string) => (await db.select().from(schema.members).where(eq(schema.members.id, id)))[0]!.marketingOptIn;
 
   // Anybody can type an address: its owner, paying from the account later, is
@@ -211,11 +212,23 @@ describe.skipIf(!hasDb)("signing in after a signed-out join (integration)", () =
     await completed();
 
     const after = await memberOf();
+    // Their yes is dated when the box was ticked, not when it was proved.
+    expect(after.newsletterOptInAt).toEqual(wins ? tickedAt() : null);
     expect([after.marketingOptIn, after.unsubscribedAt === null]).toEqual([wins, wins]);
     expect(await db.select().from(schema.memberEmailPrefs).where(eq(schema.memberEmailPrefs.memberId, m!.id))).toHaveLength(wins ? 0 : 1);
     const kept = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.marketing_resubscribed"));
     expect(kept.map((k) => (k.detail as { unsubscribedOn?: string }).unsubscribedOn)).toEqual(wins ? [no.toISOString()] : []);
     expect(kept.map((k) => (k.detail as { optInSource?: string }).optInSource)).toEqual(wins ? ["account:email-preferences"] : []);
+  });
+
+  it("a tick on a record already on the newsletter is a fresh yes", async () => {
+    await db.insert(schema.members).values({ email: ADDRESS, firstName: "Imogen", lastName: "Ashworth", filingState: "contact", marketingOptIn: true, marketingOptInSource: "import:wordpress:mailchimp-opt-in" });
+    await ticked(true);
+
+    await completed();
+
+    const after = await memberOf();
+    expect([after.newsletterOptInAt, after.marketingOptInSource]).toEqual([tickedAt(), "import:wordpress:mailchimp-opt-in"]);
   });
 
   it("🛑 a join nobody pays for leaves no way to sign in", async () => {

@@ -178,13 +178,13 @@ export async function setRejoinMarketing(memberId: string, optIn: boolean): Prom
  * a no. A tick (`tickedAt`, when the box was pressed) beats a no given before
  * it, the old one kept in the audit trail; nothing else overturns a recorded
  * answer. A tick made before the record's address changed was for another
- * address, and records nothing. An unproven tick on an older row
+ * address, and records nothing. A tick on a record already on is a fresh yes
+ * (`dateTick`). An unproven tick on an older row
  * (`SOURCE_UNPROVEN_JOIN`) is not a recorded answer.
  */
 export async function setJoinMarketing(memberId: string, optIn: boolean, now: Date, tickedAt?: Date): Promise<void> {
   const later = optIn ? tickedAt : undefined;
   if (later && (await addressChangedSince(memberId, later))) return;
-  const had = await getsNewsletter(memberId);
   // One transaction: the old dates survive only in the audit entry.
   const { written, restored } = await db.transaction(async (tx) => {
     const earlierNo = later ? await noBefore(tx, memberId, later) : null;
@@ -217,10 +217,20 @@ export async function setJoinMarketing(memberId: string, optIn: boolean, now: Da
     }
     return { written, restored };
   });
-  if (written || restored) {
-    if (optIn) await dateOwnYes(memberId, restored ? had : false);
-    await mirrorConsent(memberId);
-  }
+  const dated = later ? await dateTick(memberId, later) : false;
+  if (written || restored || dated) await mirrorConsent(memberId);
+}
+
+/** Date a join's yes when the box was ticked, not when it was proved: a no given
+ *  in between stands. Somebody already on has said it again. */
+async function dateTick(memberId: string, tickedAt: Date): Promise<boolean> {
+  if (!(await getsNewsletter(memberId))) return false;
+  const rows = await db
+    .update(members)
+    .set({ newsletterOptInAt: sql`greatest(${members.newsletterOptInAt}, ${tickedAt.toISOString()}::timestamptz)` })
+    .where(and(eq(members.id, memberId), isNull(members.deletedAt), ne(members.filingState, "archived")))
+    .returning({ id: members.id });
+  return rows.length > 0;
 }
 
 async function addressChangedSince(memberId: string, at: Date): Promise<boolean> {
