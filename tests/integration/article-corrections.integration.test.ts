@@ -277,6 +277,91 @@ describe.skipIf(!hasDb)("article corrections (integration)", () => {
     expect(await row()).toMatchObject({ firstPage: 51, lastPage: 54 });
   });
 
+  describe("a reference's kind", () => {
+    const RAW = "Rowe, H. (1993). The Tides of Care. In Smith, J. Harbour Papers. London: Quay.";
+    const BARE = "An entry nobody could read";
+    let ref: string;
+    let bare: string;
+    const field = (name: string, value: string, styled: string | null) => ({ field: name, ordinal: 0, spanStart: RAW.indexOf(value), spanEnd: RAW.indexOf(value) + value.length, value, styled, source: "parser", confidence: 1 });
+    const html = async (rid = ref) => (await (await import("../../src/services/journal-citation-fields.js")).readReferences(db, id)).find((r) => r.id === rid)!.html;
+    const held = async (rid = ref) => (await db.select().from(schema.citations).where(eq(schema.citations.id, rid)))[0]!;
+    const styledTitle = async () => (await db.select().from(schema.citationFields).where(eq(schema.citationFields.citationId, ref))).find((f) => f.field === "title")!.styled;
+    const AS_CHAPTER = "Rowe, H. (1993). ‘The tides of care’. In Smith, J. <cite>Harbour Papers</cite>. London: Quay.";
+
+    beforeEach(async () => {
+      const made = await db
+        .insert(schema.citations)
+        .values([
+          { articleId: id, position: 0, rawText: RAW, kind: "chapter", placed: true, source: "parser", confidence: 1 },
+          { articleId: id, position: 1, rawText: BARE },
+        ])
+        .returning();
+      [ref, bare] = [made[0]!.id, made[1]!.id];
+      await db.insert(schema.citationFields).values([field("title", "The Tides of Care", "The tides of care"), field("container", "Harbour Papers", null)].map((f) => ({ ...f, citationId: ref })));
+      expect(await html()).toBe(AS_CHAPTER);
+    });
+
+    it("🛑 moves the italics and quotes, drops the other kind's capitals, marks the DOI stale and deposits nothing", async () => {
+      const done = await corrections.setReferenceKind(jed, id, ref, "book", { expected: "chapter" });
+      expect(done).toMatchObject({ before: "chapter", after: "book", changed: true, reshown: true, doiStatus: "stale" });
+      expect(await html()).toBe("Rowe, H. (1993). <cite>The Tides of Care</cite>. In Smith, J. Harbour Papers. London: Quay.");
+      expect(await held()).toMatchObject({ rawText: RAW, kind: "book", source: "person", placed: true });
+      expect(await styledTitle()).toBeNull();
+      expect((await row()).doiStatus).toBe("stale");
+      expect(deposits).toEqual([]);
+      expect((await audits("journal.article.reference_kind_changed"))[0]).toMatchObject({ subjectLabel: TITLE, detail: { reference: 1, from: "Chapter", to: "Book" } });
+    });
+
+    it("keeps the capitals between two kinds shown alike, and the DOI's status where Crossref would be told the same", async () => {
+      await corrections.setReferenceKind(jed, id, ref, "article");
+      expect(await html()).toBe(AS_CHAPTER);
+      expect((await row()).doiStatus).toBe("stale"); // a journal's title, no longer a volume's
+      await db.update(schema.journalArticles).set({ doiStatus: "registered" }).where(eq(schema.journalArticles.id, id));
+      expect((await corrections.setReferenceKind(jed, id, ref, "magazine_article")).doiStatus).toBe("registered");
+    });
+
+    it("gives a reference with no fields its kind, and shows and deposits it as typed", async () => {
+      const done = await corrections.setReferenceKind(jed, id, bare, "book", { expected: null });
+      expect(done).toMatchObject({ changed: true, reshown: false, doiStatus: "registered" });
+      expect(await html(bare)).toBe(BARE);
+    });
+
+    it("🛑 refuses an unknown kind, another article's reference, and a screen showing an older kind", async () => {
+      for (const kind of ["novel", "", null, undefined]) await expect(corrections.setReferenceKind(jed, id, ref, kind)).rejects.toThrow(/one of book/);
+      await expect(corrections.setReferenceKind(jed, other, ref, "book")).rejects.toThrow(/changed since/);
+      await expect(corrections.setReferenceKind(jed, id, ref, "book", { expected: "thesis" })).rejects.toThrow(/changed since/);
+      await expect(corrections.setReferenceKind(ed, id, ref, "book")).rejects.toThrow();
+      expect(await held()).toMatchObject({ kind: "chapter", source: "parser" });
+      expect((await corrections.setReferenceKind(jed, id, ref, "chapter")).changed).toBe(false);
+      expect(await audits("journal.article.reference_kind_changed")).toHaveLength(0);
+    });
+
+    it("🛑 keeps one of two changes made at once, and a kind set while the references are being replaced", async () => {
+      const both = await Promise.allSettled([corrections.setReferenceKind(jed, id, ref, "book", { expected: "chapter" }), corrections.setReferenceKind(jed, id, ref, "thesis", { expected: "chapter" })]);
+      expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      const { replaceArticleCitations } = await import("../../src/services/journal-citation-fields.js");
+      const [set] = await Promise.allSettled([
+        corrections.setReferenceKind(jed, id, ref, "film"),
+        replaceArticleCitations(db, id, [{ position: 0, raw: RAW, doi: null }]),
+      ]);
+      const [kept] = await db.select().from(schema.citations).where(eq(schema.citations.articleId, id));
+      expect(kept!.kind === "film").toBe(set.status === "fulfilled");
+    });
+
+    it("saves at the route, which reads back with the article", async () => {
+      const ROUTE = await import("../../src/pages/api/journal/[id]/reference-kind.js");
+      const put = (body: unknown, actor: unknown = jed) =>
+        ROUTE.PUT({ params: { id }, locals: { actor }, request: new Request("http://localhost/x", { method: "PUT", body: JSON.stringify(body) }) } as never) as Promise<Response>;
+      expect((await put({})).status).toBe(400);
+      expect((await put({ referenceId: ref, kind: "book" })).status).toBe(400);
+      expect((await put({ referenceId: ref, kind: "book", expected: "chapter" }, ed)).status).toBe(403);
+      const res = await put({ referenceId: ref, kind: "book", expected: "chapter" });
+      expect(await res.json()).toMatchObject({ reference: { id: ref, kind: "book" }, doiStatus: "stale", oldOnJournalSite: true });
+      const { getArticleForAdmin } = await import("../../src/services/journal.js");
+      expect((await getArticleForAdmin(jed, id))!.references.map((r) => r.kind)).toEqual(["book", null]);
+    });
+  });
+
   it("refuses both to staff without the Journal, at the route", async () => {
     const form = new FormData();
     form.append("pdf", new File([NEW as Uint8Array<ArrayBuffer>], "a.pdf"));

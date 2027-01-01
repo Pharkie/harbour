@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
 
 import { type DbOrTx } from "../db/client.js";
-import { citationFields, citations } from "../db/schema/index.js";
+import { citationFields, citations, journalArticles } from "../db/schema/index.js";
 import { checkCitationFields, renderReference, type CitationFieldInput, type RenderFieldSpan } from "../lib/journal-references.js";
 
 export type CitationMeta = {
@@ -70,6 +70,9 @@ export async function replaceArticleCitations(exec: DbOrTx, articleId: string, r
 }
 
 async function replaceIn(tx: DbOrTx, articleId: string, refs: { position: number; raw: string; doi: string | null }[]): Promise<void> {
+  // A change of one reference's kind (services/article-corrections.ts) holds the
+  // same lock: read before it, its kind would be lost here.
+  await tx.select({ id: journalArticles.id }).from(journalArticles).where(eq(journalArticles.id, articleId)).for("update");
   const old = await tx.select().from(citations).where(eq(citations.articleId, articleId)).orderBy(asc(citations.position));
   const oldFields = old.length
     ? await tx.select().from(citationFields).where(inArray(citationFields.citationId, old.map((o) => o.id)))
@@ -124,6 +127,7 @@ async function replaceIn(tx: DbOrTx, articleId: string, refs: { position: number
 }
 
 export type ReadReference = {
+  id: string;
   articleId: string;
   position: number;
   text: string;
@@ -136,6 +140,9 @@ export type ReadReference = {
   plain: string;
   fields: RenderFieldSpan[];
 };
+
+/** A reference as the article screen reads it. */
+export const adminReference = (r: ReadReference) => ({ id: r.id, html: r.html, text: r.text, doi: r.doi, kind: r.kind });
 
 /**
  * References with their fields and rendered form, in order. One article, or
@@ -158,6 +165,6 @@ export async function readReferences(exec: DbOrTx, articleId?: string): Promise<
   return rows.map((r) => {
     const fields = byCitation.get(r.id) ?? [];
     const rendered = renderReference(r.rawText, { kind: r.kind, placed: r.placed, fields });
-    return { articleId: r.articleId, position: r.position, text: r.rawText, doi: r.doi, kind: r.kind, placed: Boolean(r.placed), html: rendered.html, plain: rendered.plain, fields };
+    return { id: r.id, articleId: r.articleId, position: r.position, text: r.rawText, doi: r.doi, kind: r.kind, placed: Boolean(r.placed), html: rendered.html, plain: rendered.plain, fields };
   });
 }

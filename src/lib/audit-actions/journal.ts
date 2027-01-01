@@ -26,6 +26,7 @@ export const JOURNAL_AUDIT_ACTIONS = [
   "journal.article.pdf_replaced",
   "journal.article.pdf_unconfirmed",
   "journal.article.pages_changed",
+  "journal.article.reference_kind_changed",
   // The journal's call timeline, and the calls it drafts. Filed under journal
   // rather than settings because a journal admin may change the first and the
   // daily job writes the second — the kind follows who acts, not which screen.
@@ -62,6 +63,7 @@ export const JOURNAL_AUDIT_LABELS: Record<JournalAuditAction, string> = {
   "journal.article.pdf_replaced": "Replaced an article's PDF",
   "journal.article.pdf_unconfirmed": "Tried to replace an article's PDF",
   "journal.article.pages_changed": "Changed an article's page numbers",
+  "journal.article.reference_kind_changed": "Changed a reference's kind",
   "journal.call_defaults_changed": "Changed what a new issue's calls start as",
   "journal.call_scheduled": "Scheduled a call for contributions",
   "journal.call_removed": "Removed a call for contributions",
@@ -89,6 +91,7 @@ export const JOURNAL_AUDIT_KIND: Record<JournalAuditAction, AuditKind> = {
   "journal.article.pdf_replaced": "journal",
   "journal.article.pdf_unconfirmed": "journal",
   "journal.article.pages_changed": "journal",
+  "journal.article.reference_kind_changed": "journal",
   "journal.call_defaults_changed": "journal",
   "journal.call_scheduled": "journal",
   "journal.call_removed": "journal",

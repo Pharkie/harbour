@@ -831,6 +831,15 @@ export interface AdminSection {
   position: number;
 }
 
+export interface AdminReference {
+  id: string;
+  /** As the public page shows it, escaped (lib/journal-references.ts). */
+  html: string;
+  text: string;
+  doi: string | null;
+  kind: string | null;
+}
+
 export interface AdminArticleFull {
   id: string;
   slug: string;
@@ -853,6 +862,7 @@ export interface AdminArticleFull {
   reviewedWorkIsbn: string | null;
   firstPage: number | null;
   lastPage: number | null;
+  references: AdminReference[];
   hasPdf: boolean;
   galleys: {
     id: string;

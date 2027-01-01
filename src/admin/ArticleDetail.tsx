@@ -2,6 +2,7 @@ import { cloneElement, isValidElement, useCallback, useEffect, useId, useState }
 import { useNavigate, useParams } from "react-router-dom";
 
 import { ArticlePages } from "./ArticlePages";
+import { ArticleReferences } from "./ArticleReferences";
 import { ArticleRebuild } from "./ArticleRebuild.js";
 import { Chip } from "./Chip";
 import { baseUrl } from "../lib/env";
@@ -543,6 +544,16 @@ export function ArticleDetail() {
             onBodyOverridden={reloadBody}
           />
         </div>
+
+        {a.references.length > 0 && (
+          <div className="lg:col-span-2">
+            <ArticleReferences
+              articleId={a.id}
+              references={a.references}
+              onSaved={(reference, doiStatus) => set((d) => ({ doiStatus, references: d.references.map((r) => (r.id === reference.id ? reference : r)) }))}
+            />
+          </div>
+        )}
 
         <div className="flex items-center gap-3 lg:col-span-2">
           <SaveButton saving={saving} saved={saved} onClick={save}>Save article</SaveButton>

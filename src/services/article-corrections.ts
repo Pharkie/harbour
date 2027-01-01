@@ -4,27 +4,31 @@ import { and, eq } from "drizzle-orm";
 import { PDFDocument } from "pdf-lib";
 
 import { db } from "../db/client.js";
-import { articleGalleys, journalArticles } from "../db/schema/index.js";
+import { articleGalleys, citationFields, citations, journalArticles } from "../db/schema/index.js";
 import { checkReplacementPdf, refusals, type PdfCheck } from "../lib/article-pdf-checks.js";
 import { UUID_RE } from "../lib/ids.js";
+import { CITATION_KIND_LABEL, CITATION_KINDS, stylingHolds, type CitationKind } from "../lib/journal-references.js";
 import { overArticlePdf, supersedeArticle } from "./article-revisions.js";
 import { recordAudit } from "./audit.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
+import { depositedCitation, depositReference } from "./doi.js";
 import { uploadGalley, type GalleyProvenance } from "./galleys.js";
+import { adminReference, readReferences } from "./journal-citation-fields.js";
 import { isPast } from "./journal.js";
 import { extractPdfText, PdfTooLargeError, type PdfLimits } from "./pdf-text.js";
 import { getObject, readObject } from "./storage.js";
 
 /**
- * Two corrections to a published article that change one thing and nothing
- * else: its printed page numbers, and its PDF. The article screen, the agent
- * tools and the operator scripts all make them here.
+ * Corrections to a published article that change one thing and nothing else:
+ * its printed page numbers, its PDF, and the kind of one of its references. The
+ * article screen, the agent tools and the operator scripts all make them here.
  *
- * 🛑 NEITHER SENDS ANYTHING TO CROSSREF. The record registered there carries
- * the page range, so changing it marks a deposited DOI `stale`, which the screen
- * and the re-deposit both read. The PDF is not in that record.
+ * 🛑 NONE SENDS ANYTHING TO CROSSREF. The record registered there carries the
+ * page range and the references, so changing what it says marks a deposited DOI
+ * `stale`, which the screen and the re-deposit both read. The PDF is not in
+ * that record.
  *
- * 🛑 NEITHER TOUCHES THE WEB TEXT, the references, the JATS or the running
+ * 🛑 NONE TOUCHES THE WEB TEXT, a reference's words, the JATS or the running
  * order (`toc_position`, set by hand).
  */
 
@@ -78,8 +82,7 @@ export async function setArticlePages(
     const before = { firstPage: row.firstPage, lastPage: row.lastPage };
     if (opts.expected && !sameRange(before, opts.expected)) throw new ServiceError("invalid", "The page numbers have changed since.");
     if (sameRange(before, after)) return { title: row.title, before, changed: false, published: isPast(row.publishedAt), doiStatus: row.doiStatus };
-    const deposited = row.doi !== null && (row.doiStatus === "registered" || row.doiStatus === "submitted");
-    const doiStatus = deposited ? ("stale" as const) : row.doiStatus;
+    const doiStatus = staleIfDeposited(row);
     await tx.update(journalArticles).set({ ...after, doiStatus }).where(eq(journalArticles.id, articleId));
     return { title: row.title, before, changed: true, published: isPast(row.publishedAt), doiStatus };
   });
@@ -94,7 +97,110 @@ export async function setArticlePages(
   return { before: done.before, after, changed: done.changed, published: done.published, doiStatus: done.doiStatus };
 }
 
+/** The DOI's status once what Crossref holds of the article has changed here. */
+const staleIfDeposited = (a: Pick<typeof journalArticles.$inferSelect, "doi" | "doiStatus">) =>
+  a.doi !== null && (a.doiStatus === "registered" || a.doiStatus === "submitted") ? ("stale" as const) : a.doiStatus;
+
 const rangeWords = (r: PageRange): string => (r.firstPage === null ? "none" : `${r.firstPage}-${r.lastPage ?? "?"}`);
+
+const NO_REFERENCE = "The references have changed since.";
+
+/** A reference's kind and what goes with it, as Undo puts it back. */
+export type ReferenceKindWas = { kind: string | null; source: string | null; styled: { field: string; ordinal: number; value: string; styled: string }[] };
+
+/** What a reference holds that a change of its kind can alter, or null when the article has no such reference. */
+export async function referenceKindNow(actor: Actor, articleId: string, referenceId: string): Promise<ReferenceKindWas | null> {
+  assertSection(actor, "journal", "read");
+  if (!UUID_RE.test(articleId) || !UUID_RE.test(referenceId)) return null;
+  const [row] = await db
+    .select({ kind: citations.kind, source: citations.source })
+    .from(citations)
+    .where(and(eq(citations.id, referenceId), eq(citations.articleId, articleId)))
+    .limit(1);
+  if (!row) return null;
+  const fields = await db
+    .select({ field: citationFields.field, ordinal: citationFields.ordinal, value: citationFields.value, styled: citationFields.styled })
+    .from(citationFields)
+    .where(eq(citationFields.citationId, referenceId));
+  return { ...row, styled: fields.flatMap((f) => (f.styled === null ? [] : [{ ...f, styled: f.styled }])) };
+}
+
+/** A kind as given, or a refusal naming the ones there are. */
+export function readReferenceKind(kind: unknown): CitationKind {
+  if (!(CITATION_KINDS as readonly unknown[]).includes(kind)) throw new ServiceError("invalid", `A reference's kind is one of ${CITATION_KINDS.join(", ")}.`);
+  return kind as CitationKind;
+}
+
+/**
+ * Set the kind of one of an article's references, which decides what is italic
+ * and what is quoted (docs/journal-references.md §1). `expected` is the kind the
+ * caller read. Its words and fields stay; a title whose styled capitals belong
+ * to the old kind goes back to as typed. The reference is then a person's, which
+ * no later load of parsed references overwrites.
+ *
+ * `restore` is Undo's: the kind, its source and the capitals as they were.
+ */
+export async function setReferenceKind(
+  actor: Actor,
+  articleId: string,
+  referenceId: string,
+  to: unknown,
+  opts: { expected?: string | null; restore?: ReferenceKindWas } = {},
+): Promise<{ title: string; before: string | null; after: string | null; changed: boolean; reshown: boolean; published: boolean; doiStatus: (typeof journalArticles.$inferSelect)["doiStatus"]; reference: ReturnType<typeof adminReference> }> {
+  assertSection(actor, "journal", "write");
+  const { restore } = opts;
+  const after = restore ? restore.kind : readReferenceKind(to);
+  if (!UUID_RE.test(articleId)) throw new ServiceError("not_found", NO_ARTICLE);
+  const done = await db.transaction(async (tx) => {
+    // The article first: whatever replaces its references takes the same lock.
+    const [article] = await tx
+      .select({ title: journalArticles.title, doi: journalArticles.doi, doiStatus: journalArticles.doiStatus, publishedAt: journalArticles.publishedAt })
+      .from(journalArticles)
+      .where(eq(journalArticles.id, articleId))
+      .for("update");
+    if (!article) throw new ServiceError("not_found", NO_ARTICLE);
+    const read = async () => {
+      const all = await readReferences(tx, articleId);
+      const at = all.findIndex((r) => r.id === referenceId);
+      return at < 0 ? null : { ref: all[at]!, number: at + 1 };
+    };
+    const was = await read();
+    if (!was) throw new ServiceError("not_found", NO_REFERENCE);
+    const before = was.ref.kind;
+    if (opts.expected !== undefined && before !== opts.expected) throw new ServiceError("invalid", "The reference’s kind has changed since.");
+    const same = { title: article.title, number: was.number, before, published: isPast(article.publishedAt) };
+    if (before === after) return { ...same, changed: false, reshown: false, doiStatus: article.doiStatus, reference: adminReference(was.ref) };
+
+    await tx.update(citations).set({ kind: after, source: restore ? restore.source : "person" }).where(eq(citations.id, referenceId));
+    for (const f of was.ref.fields) {
+      const ordinal = f.ordinal ?? 0;
+      const styled = restore
+        ? (restore.styled.find((s) => s.field === f.field && s.ordinal === ordinal && s.value === f.value)?.styled ?? null)
+        : stylingHolds(f.field, before, after) ? (f.styled ?? null) : null;
+      if (styled === (f.styled ?? null)) continue;
+      await tx.update(citationFields).set({ styled }).where(and(eq(citationFields.citationId, referenceId), eq(citationFields.field, f.field), eq(citationFields.ordinal, ordinal)));
+    }
+    const { ref } = (await read())!;
+    // Only when the record would say something else: a reference that is not
+    // placed is deposited as its text, whatever its kind.
+    const redeposit = depositedCitation(depositReference(was.ref)) !== depositedCitation(depositReference(ref));
+    const doiStatus = redeposit ? staleIfDeposited(article) : article.doiStatus;
+    if (doiStatus !== article.doiStatus) await tx.update(journalArticles).set({ doiStatus }).where(eq(journalArticles.id, articleId));
+    return { ...same, changed: true, reshown: was.ref.html !== ref.html, doiStatus, reference: adminReference(ref) };
+  });
+  const { number, ...out } = done;
+  if (done.changed) {
+    await recordAudit({
+      actor,
+      action: "journal.article.reference_kind_changed",
+      subjectLabel: done.title,
+      detail: { articleId, reference: number, from: kindWords(done.before), to: kindWords(after) },
+    });
+  }
+  return { ...out, after };
+}
+
+export const kindWords = (kind: string | null): string => (kind === null ? "none" : (CITATION_KIND_LABEL[kind as CitationKind] ?? kind));
 
 export type ArticlePdfPlan = {
   /** The file is the one the article has already. */

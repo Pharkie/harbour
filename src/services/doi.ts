@@ -12,7 +12,7 @@ import { articleAuthors, journalArticles, journalAuthors, journalIssues } from "
 import { bylineName } from "./article-byline.js";
 import { assertSection, ServiceError, type Actor } from "./authz.js";
 import { withUniqueRetry } from "./db-retry.js";
-import { readReferences } from "./journal-citation-fields.js";
+import { readReferences, type ReadReference } from "./journal-citation-fields.js";
 import { actorById } from "./staff-roles.js";
 
 // DOI provisioning for journal articles (D4). Lifecycle: assigned → submitted →
@@ -80,11 +80,16 @@ function structuredCitation(r: DepositReference): string {
   return el("journal_title", p.journalTitle) + el("author", p.author) + el("volume", p.volume) + el("issue", p.issue) + el("first_page", p.firstPage) + el("cYear", p.year) + el("article_title", p.articleTitle) + el("volume_title", p.volumeTitle);
 }
 
+export const depositReference = (r: ReadReference): DepositReference => ({ raw: r.text, doi: r.doi, placed: r.placed, plain: r.plain, kind: r.kind, fields: r.fields });
+
+/** What Crossref is sent about one reference. */
+export function depositedCitation(r: DepositReference): string {
+  return `${structuredCitation(r)}${r.doi ? `<doi>${xmlEsc(r.doi)}</doi>` : ""}<unstructured_citation>${xmlEsc(r.placed && r.plain ? r.plain : r.raw)}</unstructured_citation>`;
+}
+
 function citationList(refs: DepositReference[]): string {
   if (!refs.length) return "";
-  const items = refs
-    .map((r, i) => `<citation key="ref${i + 1}">${structuredCitation(r)}${r.doi ? `<doi>${xmlEsc(r.doi)}</doi>` : ""}<unstructured_citation>${xmlEsc(r.placed && r.plain ? r.plain : r.raw)}</unstructured_citation></citation>`)
-    .join("");
+  const items = refs.map((r, i) => `<citation key="ref${i + 1}">${depositedCitation(r)}</citation>`).join("");
   return `<citation_list>${items}</citation_list>`;
 }
 
@@ -286,7 +291,7 @@ async function articleBundle(id: string, from: DbOrTx = db) {
     .innerJoin(journalAuthors, eq(journalAuthors.id, articleAuthors.authorId))
     .where(eq(articleAuthors.articleId, id))
     .orderBy(asc(articleAuthors.position));
-  const refs: DepositReference[] = (await readReferences(from, id)).map((r) => ({ raw: r.text, doi: r.doi, placed: r.placed, plain: r.plain, kind: r.kind, fields: r.fields }));
+  const refs: DepositReference[] = (await readReferences(from, id)).map(depositReference);
   return { art, issue, authors, refs };
 }
 

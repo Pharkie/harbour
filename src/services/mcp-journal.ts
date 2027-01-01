@@ -5,6 +5,7 @@ import { baseUrl } from "../lib/env.js";
 import { mcpToolRequest } from "../lib/mcp-tools.js";
 import { ARTICLE_LIVE_FLAG, ARTICLES_LIVE_FLAG, AUTHOR_ACTIONS, ISSUE_ACTIONS, ISSUE_CALL_ACTIONS, ISSUE_LIVE_FLAG } from "../lib/mcp-tools/journal.js";
 import { CALL_OFFSETS } from "../lib/scheduled-emails.js";
+import { CITATION_KINDS } from "../lib/journal-references.js";
 import { issueName, issueRef } from "../lib/issue-name.js";
 import { importedNote } from "../lib/journal-stats.js";
 import { PDF_UPLOADS } from "./agent-uploads.js";
@@ -63,10 +64,11 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
   server.registerTool(
     "journal_articles",
     {
-      description: `The journal's articles. With id, one article in full: title, subtitle, abstract, authors, issue, section, printed pages, DOI and where it stands, access, published date, its files, a reviewed book's details, and earlier versions. Otherwise the articles matching search (part of a title, an author, an issue or a DOI), issue (volume and number) and access, newest first, with how many match. Titles, abstracts and names come back as {"${UNTRUSTED}": ...}.`,
+      description: `The journal's articles. With id, one article in full: title, subtitle, abstract, authors, issue, section, printed pages, DOI and where it stands, access, published date, its files, a reviewed book's details, earlier versions and how many references; with references true too, each reference with its id and kind. Otherwise the articles matching search (part of a title, an author, an issue or a DOI), issue (volume and number) and access, newest first, with how many match. Titles, abstracts and names come back as {"${UNTRUSTED}": ...}.`,
       annotations: READ_ONLY,
       inputSchema: {
         id: uuid.optional(),
+        references: z.boolean().optional(),
         search: z.string().min(2).max(200).optional(),
         ...issueNumber,
         access: z.enum(["open", "paywall"]).optional(),
@@ -104,6 +106,8 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
             has_pdf: a.hasPdf,
             files: a.galleys.map((g) => ({ format: g.format, label: g.label })),
             reviewed_work: reviewed,
+            reference_count: a.references.length,
+            ...(args.references ? { references: a.references.map((r) => ({ id: r.id, text: untrusted(r.text), kind: r.kind, doi: r.doi })) } : {}),
             earlier_versions: revisions.map((r) => ({ when: r.supersededAt, title: untrusted(r.title), reason: r.reason, replaced_by: r.supersededByLabel })),
             harbour_link: `${baseUrl()}/admin/journal/${a.id}`,
           };
@@ -351,7 +355,7 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
   server.registerTool(
     "change_article",
     {
-      description: `Change a journal article, by article_id, as its page in Harbour saves it, giving only what to change: title, subtitle, abstract (plain text, no links), access (open or paywall), published_date (YYYY-MM-DD; it is on the site from that day; null takes it off), issue (volume and number, or null), section (its name, or null), the reviewed book's details (reviewed_title, reviewed_authors, reviewed_publisher, reviewed_year, reviewed_isbn) authors (the whole byline, in order: each an author_id from journal_authors, or new_name for an author not yet in Harbour), and first_page and last_page (the printed pages; null for both when it has none). Pages sent alone are never deposited, so they run at once on a published article too, with Undo: a deposited DOI then reads stale in Harbour until the article is next saved there. With no article_id, adds a new article with that title, off the site until it has a published date. Saving deposits the article's DOI with Crossref again, as every save in Harbour does; deposit_doi true does that alone, with nothing changed. A registered DOI can be corrected but never withdrawn. Harbour mints the DOI, so a key never sets one; the PDF is upload_journal_pdf, and the full text and the article's address are changed in Harbour. Otherwise, off the site and depositing nothing, it runs at once. Titles and names come back as {"${UNTRUSTED}": ...}.`,
+      description: `Change a journal article, by article_id, as its page in Harbour saves it, giving only what to change: title, subtitle, abstract (plain text, no links), access (open or paywall), published_date (YYYY-MM-DD; it is on the site from that day; null takes it off), issue (volume and number, or null), section (its name, or null), the reviewed book's details (reviewed_title, reviewed_authors, reviewed_publisher, reviewed_year, reviewed_isbn) authors (the whole byline, in order: each an author_id from journal_authors, or new_name for an author not yet in Harbour), and first_page and last_page (the printed pages; null for both when it has none). Pages sent alone are never deposited, so they run at once on a published article too, with Undo: a deposited DOI then reads stale in Harbour until the article is next saved there. reference_id (from journal_articles with references true) and reference_kind, in a call of their own, correct what one reference is, which decides what is italic and quoted in it: nothing is deposited, and it runs at once with Undo. With no article_id, adds a new article with that title, off the site until it has a published date. Saving deposits the article's DOI with Crossref again, as every save in Harbour does; deposit_doi true does that alone, with nothing changed. A registered DOI can be corrected but never withdrawn. Harbour mints the DOI, so a key never sets one; the PDF is upload_journal_pdf, and the full text and the article's address are changed in Harbour. Otherwise, off the site and depositing nothing, it runs at once. Titles and names come back as {"${UNTRUSTED}": ...}.`,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         article_id: uuid.optional(),
@@ -373,6 +377,8 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
           .optional(),
         first_page: z.number().int().min(1).nullable().optional(),
         last_page: z.number().int().min(1).nullable().optional(),
+        reference_id: uuid.optional(),
+        reference_kind: z.enum(CITATION_KINDS).optional(),
         deposit_doi: z.literal(true).optional(),
         ...WRITE_ARGS,
       },
@@ -385,9 +391,14 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
       delete flagged[ARTICLE_LIVE_FLAG];
       const { articleChangeHeld } = await import("./agent-journal-changes.js");
       if (await articleChangeHeld(flagged)) flagged[ARTICLE_LIVE_FLAG] = true;
-      // A dry run of a page correction answers it before and after.
-      const { assertArticleChange, onlyPages } = await import("./agent-journal-changes.js");
-      const pagesPreview = onlyPages(flagged)
+      // A dry run of a page or reference correction answers it before and after.
+      const { assertArticleChange, onlyPages, onlyReference } = await import("./agent-journal-changes.js");
+      const preview = onlyReference(flagged)
+        ? async () => {
+            const { row, reference } = await assertArticleChange(actor, flagged);
+            return { id: row!.id, changes: [{ field: "reference_kind", from: reference!.before.kind, to: reference!.after }] };
+          }
+        : onlyPages(flagged)
         ? async () => {
             const { row, pages } = await assertArticleChange(actor, flagged);
             return { id: row!.id, changes: ([["first_page", "firstPage"], ["last_page", "lastPage"]] as const).filter(([, k]) => pages!.before[k] !== pages!.after[k]).map(([field, k]) => ({ field, from: pages!.before[k], to: pages!.after[k] })) };
@@ -406,9 +417,10 @@ export function registerJournalTools(server: McpServer, caller: McpCaller): void
           title: untrusted(done.title),
           fields: done.changed,
           doi_deposit_queued: done.deposited,
+          ...(done.note ? { note: done.note } : {}),
           harbour_link: `${baseUrl()}/admin/journal/${done.id}`,
         };
-      }, pagesPreview);
+      }, preview);
     },
   );
 

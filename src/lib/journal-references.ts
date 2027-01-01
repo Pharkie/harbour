@@ -18,6 +18,22 @@ export const CITATION_KINDS = [
 ] as const;
 export type CitationKind = (typeof CITATION_KINDS)[number];
 
+/** Each kind as staff read it. */
+export const CITATION_KIND_LABEL: Record<CitationKind, string> = {
+  book: "Book",
+  edited_book: "Edited book",
+  chapter: "Chapter",
+  article: "Journal article",
+  magazine_article: "Magazine article",
+  thesis: "Thesis",
+  report: "Report",
+  web_page: "Web page",
+  film: "Film",
+  conference_paper: "Conference paper",
+  unpublished: "Unpublished work",
+  other: "Other",
+};
+
 export const CITATION_FIELDS = [
   "author",
   "year",
@@ -60,6 +76,21 @@ export function markupFor(kind: string | null | undefined): { italic: "title" | 
   if (kind && (PARTS as readonly string[]).includes(kind)) return { italic: "container", quoted: "title" };
   if (kind === "conference_paper") return { italic: null, quoted: "title" };
   return { italic: null, quoted: null };
+}
+
+/**
+ * True when a field's styled capitals still hold once the reference is `to`
+ * rather than `from`. A title takes headline case as a whole work and sentence
+ * case as a part (docs/journal-references.md §9), so one that changes sides is
+ * shown as typed until it is styled again. A container is styled one way only.
+ */
+export function stylingHolds(field: string, from: string | null, to: string | null): boolean {
+  if (field !== "title") return true;
+  const as = (kind: string | null) => {
+    const { italic, quoted } = markupFor(kind);
+    return italic === "title" ? "whole" : quoted === "title" ? "part" : null;
+  };
+  return as(from) === as(to);
 }
 
 /** A slice by Unicode code points (the unit of a span), never `String.slice` (UTF-16 units). */

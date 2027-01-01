@@ -620,11 +620,17 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
     },
   },
 
-  // Only what reaches a published article without Crossref: its printed pages,
-  // and its PDF (services/article-corrections.ts).
+  // Only what reaches a published article without Crossref: its printed pages, a
+  // reference's kind, and its PDF (services/article-corrections.ts).
   change_article: {
     before: async (actor, args) => {
-      const { assertArticleChange, onlyPages } = await import("./agent-journal-changes.js");
+      const { assertArticleChange, onlyPages, onlyReference } = await import("./agent-journal-changes.js");
+      if (onlyReference(args)) {
+        const { row, reference } = await assertArticleChange(actor, args);
+        const { kindWords } = await import("./article-corrections.js");
+        const { id, before: was, after: now } = reference!;
+        return { kind: "fields", id: row!.id, changes: [{ field: "reference_kind", from: kindWords(was.kind), to: kindWords(now) }], reference: { id, was, now } };
+      }
       if (!onlyPages(args)) return null;
       const { row, pages } = await assertArticleChange(actor, args);
       if (!row || !pages) return null;
@@ -632,7 +638,12 @@ export const UNDOABLE: Partial<Record<McpToolName, Undoable>> = {
       return { kind: "fields", id: row.id, changes: [{ field: "first_page", from: before.firstPage, to: after.firstPage }, { field: "last_page", from: before.lastPage, to: after.lastPage }] };
     },
     undo: async (actor, plan) => {
-      const { setArticlePages } = await import("./article-corrections.js");
+      const { setArticlePages, setReferenceKind } = await import("./article-corrections.js");
+      if (plan.reference) {
+        const { id, was, now } = plan.reference as { id: string; was: import("./article-corrections.js").ReferenceKindWas; now: string };
+        await setReferenceKind(actor, plan.id as string, id, was.kind, { expected: now, restore: was });
+        return;
+      }
       const side = (k: "from" | "to") => {
         const [first, last] = (plan.changes as FieldChange[]).map((c) => c[k] as number | null);
         return { firstPage: first ?? null, lastPage: last ?? null };
