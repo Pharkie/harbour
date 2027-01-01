@@ -35,7 +35,7 @@ const REPLY_TO = env("EMAIL_REPLY_TO");
  *  about the message they are holding in their hand. */
 export const isEmailConfigured = (): boolean => isSendingEnabled() && isSesConfigured();
 
-export type EmailMessage = { to: string | string[]; subject: string; text: string; html?: string; replyTo?: string; from?: string; attachments?: EmailAttachment[] };
+export type EmailMessage = { to: string | string[]; subject: string; text: string; html?: string; replyTo?: string; from?: string; attachments?: EmailAttachment[]; listUnsubscribe?: string };
 export type SendResult =
   /** `withheld`: EMAIL_ONLY_TO let none of its recipients through (staff, or
    *  a list of addresses), so nothing left (services/ses.ts). */
@@ -111,7 +111,7 @@ export async function sendEmail(msg: EmailMessage): Promise<SendResult> {
     const { configuredSenderHeader } = await import("./settings.js");
     from = (await configuredSenderHeader()) ?? undefined;
   }
-  const res = await sendSes({ to, subject: msg.subject, text: msg.text, ...(msg.html ? { html: msg.html } : {}), ...(reply ? { replyTo: reply } : {}), ...(from ? { from } : {}), ...(msg.attachments?.length ? { attachments: msg.attachments } : {}) });
+  const res = await sendSes({ to, subject: msg.subject, text: msg.text, ...(msg.html ? { html: msg.html } : {}), ...(reply ? { replyTo: reply } : {}), ...(from ? { from } : {}), ...(msg.attachments?.length ? { attachments: msg.attachments } : {}), ...(msg.listUnsubscribe ? { listUnsubscribe: msg.listUnsubscribe } : {}) });
   if (res.ok) return { ok: true, id: res.messageId, ...(res.withheld ? { withheld: true as const } : {}), ...(res.dropped ? { dropped: res.dropped } : {}) };
   if (res.reason === "not_configured") return { ok: false, reason: "not_configured" };
   return { ok: false, reason: "error", detail: res.detail, cause: res.reason, ...(res.neverLeft ? { neverLeft: true as const } : {}) };

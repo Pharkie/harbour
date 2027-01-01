@@ -425,7 +425,7 @@ export async function sendSystemEmail(
   } = {},
 ): Promise<{ result: SendResult; subject: string; text: string; html: string }> {
   const { subject, email } = await resolveSystemEmail(key, { vars: opts.vars, ctaUrl: opts.ctaUrl, answers: opts.answers, footerLinks: opts.footerLinks, needsTwoFactor: opts.needsTwoFactor });
-  const result = await sendEmail({ to, subject, html: email.html, text: email.text, ...(opts.replyTo ? { replyTo: opts.replyTo } : {}) });
+  const result = await sendEmail({ to, subject, html: email.html, text: email.text, ...(opts.replyTo ? { replyTo: opts.replyTo } : {}), ...(email.unsubscribeUrl ? { listUnsubscribe: email.unsubscribeUrl } : {}) });
   if (result.ok) void recordSystemEmailSend(key, sendWasHeld(result.withheld === true));
   return { result, subject, text: email.text, html: email.html };
 }
