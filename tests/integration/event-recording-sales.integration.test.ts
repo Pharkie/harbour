@@ -213,11 +213,77 @@ describe.skipIf(!hasDb)("selling an event's recording (integration)", () => {
       await expect(records.assertRecordingChange(staff, eventId, { action: "change", recording_id: rec!.id, visibility: "members" })).resolves.toMatchObject({ action: "change" });
     });
 
-    it("says on /account's list whether the event is on the site", async () => {
+    it("offers Watch on /account only for a recording this person can watch, on the site", async () => {
       await settle(await buy(other));
-      expect(await sales.ownRecordingTickets(other)).toMatchObject([{ onSite: true }]);
+      const watchable = async () => (await sales.ownRecordingTickets(other))[0]!.watchable;
+      expect(await watchable()).toBe(true);
+      // Members only, and this buyer is not one.
+      await db.update(schema.eventRecordings).set({ visibility: "members" });
+      expect(await watchable()).toBe(false);
+      await db.update(schema.eventRecordings).set({ visibility: "public" });
+      expect(await watchable()).toBe(true);
       await unpublish();
-      expect(await sales.ownRecordingTickets(other)).toMatchObject([{ onSite: false }]);
+      expect(await watchable()).toBe(false);
+      await db.update(schema.events).set({ published: true });
+      await db.delete(schema.eventRecordings);
+      expect(await watchable()).toBe(false);
+    });
+
+    /** A paid ticket written straight to the tables. */
+    const ticket = async (tx: Pick<typeof db, "insert">, memberId: string | null) => {
+      const [c] = await tx.insert(schema.contributions).values({ memberId, type: "event_ticket", amountPennies: 500, status: "succeeded" }).returning({ id: schema.contributions.id });
+      await tx.insert(schema.eventRecordingTickets).values({ eventId, memberId, contributionId: c!.id, pricePennies: 500 });
+    };
+
+    it("does not count an erased buyer", async () => {
+      await ticket(db, null);
+      expect(await sales.recordingBuyerCount(eventId)).toBe(0);
+    });
+
+    it("counts once somebody who bought on two records since merged", async () => {
+      await ticket(db, other.id);
+      await ticket(db, other.id);
+      expect(await sales.recordingBuyerCount(eventId)).toBe(1);
+    });
+
+    /** Runs `first` in its own transaction, starts `second` on another
+     *  connection while it is still open, then commits. */
+    const overlapping = async <T>(first: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<void>, second: () => Promise<T>): Promise<T> => {
+      let commit!: () => void;
+      const held = new Promise<void>((r) => (commit = r));
+      let written!: () => void;
+      const isWritten = new Promise<void>((r) => (written = r));
+      const holder = db.transaction(async (tx) => {
+        await first(tx);
+        written();
+        await held;
+      });
+      await isWritten;
+      const other = second();
+      other.catch(() => {});
+      await new Promise((r) => setTimeout(r, 500));
+      commit();
+      await holder;
+      return other;
+    };
+
+    it("refuses Delete for a purchase that was landing as it was pressed", async () => {
+      await unpublish();
+      const { deleteEvent } = await import("../../src/services/events-cancel.js");
+      expect(await overlapping((tx) => ticket(tx, other.id), () => deleteEvent(staff, eventId))).toEqual({ ok: false, reason: "has_buyers", buyers: 1 });
+      expect(await sales.recordingBuyerCount(eventId)).toBe(1);
+    });
+
+    it("turns away, before any payment, a purchase that waited for the delete", async () => {
+      const result = await overlapping(
+        async (tx) => {
+          await tx.select({ id: schema.events.id }).from(schema.events).where(eq(schema.events.id, eventId)).for("update");
+          await tx.delete(schema.events).where(eq(schema.events.id, eventId));
+        },
+        () => sales.bookRecording(other, eventId, ended),
+      );
+      expect(result).toEqual({ ok: false, reason: "not_found" });
+      expect(await db.select().from(schema.contributions)).toEqual([]);
     });
   });
 

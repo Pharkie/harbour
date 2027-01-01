@@ -219,52 +219,60 @@ export async function deleteEvent(
   if (!UUID_RE.test(eventId)) return { ok: false, reason: "not_found" };
   await assertEventAccess(actor, eventId, "write");
 
-  const [row] = await db
-    .select({ id: events.id, published: events.published, proposalsFormId: events.proposalsFormId })
-    .from(events)
-    .where(eq(events.id, eventId))
-    .limit(1);
-  if (!row) return { ok: false, reason: "not_found" };
-  if (row.published) return { ok: false, reason: "published" };
+  // 🛑 CHECKS AND DELETE UNDER ONE LOCK ON THE EVENT'S ROW. A booking or a
+  // recording purchase takes a key share on it (its foreign key), so one in
+  // flight is counted here, and a later one waits and finds no event.
+  const done = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ id: events.id, published: events.published, proposalsFormId: events.proposalsFormId })
+      .from(events)
+      .where(eq(events.id, eventId))
+      .limit(1)
+      .for("update");
+    if (!row) return { ok: false as const, reason: "not_found" };
+    if (row.published) return { ok: false as const, reason: "published" };
 
-  // Belt and braces: a draft shouldn't have bookings, but if one somehow does,
-  // deleting it would drop a record of money or an attendance without saying so.
-  const [booked] = await db
-    .select({ n: sql<number>`count(*)::int` })
-    .from(eventTickets)
-    .where(eq(eventTickets.eventId, eventId));
-  if (Number(booked?.n ?? 0) > 0) return { ok: false, reason: "has_bookings" };
+    // Belt and braces: a draft shouldn't have bookings, but if one somehow does,
+    // deleting it would drop a record of money or an attendance without saying so.
+    const [booked] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(eventTickets)
+      .where(eq(eventTickets.eventId, eventId));
+    if (Number(booked?.n ?? 0) > 0) return { ok: false as const, reason: "has_bookings" };
 
-  // A bought recording would go with it (its ticket rows cascade away).
-  const { recordingBuyerCount } = await import("./event-recording-sales.js");
-  const buyers = await recordingBuyerCount(eventId);
-  if (buyers > 0) return { ok: false, reason: "has_buyers", buyers };
+    // A bought recording would go with it (its ticket rows cascade away).
+    const { recordingBuyerCount } = await import("./event-recording-sales.js");
+    const buyers = await recordingBuyerCount(eventId, tx);
+    if (buyers > 0) return { ok: false as const, reason: "has_buyers", buyers };
 
-  // Nor one somebody has proposed a session for (an event unpublished after
-  // its call opened): the proposals are somebody's work, and the foreign key
-  // would refuse the delete anyway (event_proposals.event_id is RESTRICT).
-  const [proposed] = await db
-    .select({ n: sql<number>`count(*)::int` })
-    .from(eventProposals)
-    .where(eq(eventProposals.eventId, eventId));
-  if (Number(proposed?.n ?? 0) > 0) return { ok: false, reason: "has_proposals" };
+    // Nor one somebody has proposed a session for (an event unpublished after
+    // its call opened): the proposals are somebody's work, and the foreign key
+    // would refuse the delete anyway (event_proposals.event_id is RESTRICT).
+    const [proposed] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(eventProposals)
+      .where(eq(eventProposals.eventId, eventId));
+    if (Number(proposed?.n ?? 0) > 0) return { ok: false as const, reason: "has_proposals" };
 
-  // Each unsent call email is withdrawn as the Emails tab's remove does it:
-  // its campaign off the schedule and filed as a withdrawn call, so the draft
-  // left in Emails never reads as scheduled, nor sends as an ordinary draft.
-  const unsent = await db
-    .select({ id: eventProposalCalls.id })
-    .from(eventProposalCalls)
-    .where(and(eq(eventProposalCalls.eventId, eventId), isNull(eventProposalCalls.sentAt)));
-  if (unsent.length > 0) {
-    const { removeConferenceCall } = await import("./conference-calls.js");
-    for (const c of unsent) await removeConferenceCall(actor, c.id);
-  }
+    // Each unsent call email is withdrawn as the Emails tab's remove does it:
+    // its campaign off the schedule and filed as a withdrawn call, so the draft
+    // left in Emails never reads as scheduled, nor sends as an ordinary draft.
+    const unsent = await tx
+      .select({ id: eventProposalCalls.id })
+      .from(eventProposalCalls)
+      .where(and(eq(eventProposalCalls.eventId, eventId), isNull(eventProposalCalls.sentAt)));
+    if (unsent.length > 0) {
+      const { removeConferenceCall } = await import("./conference-calls.js");
+      for (const c of unsent) await removeConferenceCall(actor, c.id);
+    }
 
-  await db.delete(events).where(eq(events.id, eventId));
+    await tx.delete(events).where(eq(events.id, eventId));
+    return { ok: true as const, proposalsFormId: row.proposalsFormId };
+  });
+  if (!done.ok) return done;
   // Its call for proposals goes with it, unless somebody has answered it.
   const { dropProposalFormOf } = await import("./event-proposals.js");
-  await dropProposalFormOf(row.proposalsFormId);
+  await dropProposalFormOf(done.proposalsFormId);
   return { ok: true };
 }
 
