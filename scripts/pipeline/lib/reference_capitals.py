@@ -180,6 +180,8 @@ def language(title: str, lex: Lexicon) -> str | None:
     if unknown and any(w in MARKS for w in words):
         return "not English"
     english_glue = any(w in ("the", "of", "and", "to", "for", "with", "on", "its", "their") for w in words)
+    if not english_glue and any(w[0].islower() and not w.isascii() and fold(w) in unknown for w in WORD.findall(title)):
+        return "not English"
     if len(unknown) >= 2 and not english_glue:
         return "not English"
     if len(words) >= 2 and len(unknown) * 2 >= len(words):
@@ -338,13 +340,19 @@ def headline(title: str, lex: Lexicon, decisions: Decisions) -> Result:
         elif t.parts > 1 and low in MINOR:
             out[t.at] = upper_char(title[t.at])
         elif low in MINOR:
+            if low in ("a", "an", "the") and title[: t.at].rstrip().endswith(";"):
+                out[t.at] = upper_char(title[t.at])
+                continue
             # After a comma a capital article opens a subtitle ("Philosophy, A Chronicle"): as typed.
             if low in ("a", "an", "the") and title[: t.at].rstrip().endswith(","):
                 continue
             # Before a stop or at the end it is not a preposition ("What We Live By").
             if low == "a" and after in (".", ")", ""):
                 continue
-            if not t.last and not re.match(r"\s*[:?!.,;)\]–—-]", title[t.end :]) and t.opens in (None, "abbreviation", "stop", "dash"):
+            ends = t.last or re.match(r"\s*[:?!]", title[t.end :])
+            if ends and len(w) > 1:
+                out[t.at] = upper_char(title[t.at])
+            elif low in ("and", "or", "nor", "but") or not re.match(r"\s*[.,;)\]–—-]", title[t.end :]) and t.opens in (None, "abbreviation", "stop", "dash"):
                 out[t.at] = lower_char(title[t.at])
         elif low in AS_TYPED or len(w) == 1:
             continue
