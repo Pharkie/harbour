@@ -207,6 +207,20 @@ same scoping as the webhook (a dry run by default; `--commit` applies), and
 only then read the preview: its archive figure counts what Harbour records, so
 before the import it leaves out everyone whose unsubscribe is still to come in.
 
+### A new yes after a Mailchimp unsubscribe
+
+The nightly pull keeps a Newsletter yes that the person gave after unsubscribing:
+the newsletter box on a join that has since been paid or confirmed, a box they
+turned on, or the confirmed public form. It compares the date of that act with
+the contact's last change in Mailchimp, which is never earlier than the
+unsubscribe. A yes with no date of its own (the WordPress import), a contact with
+no date, or a contact changed after the yes, means the no wins.
+
+Harbour cannot resubscribe them in Mailchimp. The contact stays unsubscribed
+there and Harbour writes nothing to it, so Mailchimp campaigns do not reach them
+and Harbour's own newsletters do. Only they can resubscribe, through a Mailchimp
+signup form.
+
 ## ⚠️ The trap: `status_if_new`
 
 Mailchimp's member upsert takes a `status`. Sending `status: "subscribed"` on every
@@ -290,10 +304,15 @@ office.
 - A run that would archive more than 50 contacts archives nobody, emails staff,
   and does so every night until a superadmin confirms it: Settings, then
   Add-ons, lists the contacts under Mailchimp with an Archive button. The yes
-  covers the contacts shown and no others; if more are due by the time the sync
-  runs, it stops and asks again. An agent can read the count (`email_settings`)
-  and cannot confirm. A run by hand with `confirmedBulkArchive: true` archives
-  whatever is due, whatever the count.
+  covers the contacts shown, in that audience, and no others. If more are due by
+  the time the sync runs, the ones shown are archived and the rest are listed
+  for a new yes (50 or fewer of them go with the next night's run, as any
+  night's do). Anyone shown who could not be archived keeps the yes. Turning the
+  add-on off or changing the audience drops the list, and erasing somebody takes
+  their address out of it. If Mailchimp's contact list cannot be read, no list
+  is shown or stored. An agent can read the count (`email_settings`) and cannot
+  confirm. A run by hand with `confirmedBulkArchive: true` archives whatever is
+  due, whatever the count.
   Opt-outs the nightly import brings in are archived by that same run, so they
   count, and so are the monthly auto-archive's; somebody's own opt-out, or staff
   archiving one person, goes through at once and does not.

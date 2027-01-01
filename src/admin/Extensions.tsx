@@ -120,7 +120,7 @@ export function Extensions() {
           <section key={e.key} className="border-b border-border px-7 py-6">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h2 className="font-serif text-ui-section font-semibold">{e.name}</h2>
-              <span className={`tag ${live ? 'tag-good' : e.enabled ? 'tag-warn' : ''}`}>
+              <span className={`tag ${live && !e.lastError ? 'tag-good' : e.enabled ? 'tag-warn' : ''}`}>
                 {extensionStateLabel(e)}
               </span>
               {e.lastSyncAt && (
