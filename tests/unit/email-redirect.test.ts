@@ -56,6 +56,13 @@ describe("applyEmailRedirect", () => {
     expect(applyEmailRedirect(msg, [])).toBe(msg);
   });
 
+  // A tester's mail app would show the button, and its press is the real
+  // member's opt-out.
+  it("drops the unsubscribe headers' address, so a tester cannot opt the member out", () => {
+    const out = applyEmailRedirect(message({ listUnsubscribe: "https://example.org/unsubscribe?m=1&t=2" }), TESTERS);
+    expect(out).not.toHaveProperty("listUnsubscribe");
+  });
+
   it("replaces the recipients with the targets", () => {
     expect(applyEmailRedirect(message(), TESTERS).to).toEqual(TESTERS);
   });

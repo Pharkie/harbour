@@ -54,6 +54,7 @@ export type RedirectableMessage = {
   subject: string;
   text: string;
   html?: string;
+  listUnsubscribe?: string;
 };
 
 /**
@@ -150,6 +151,9 @@ export function applyEmailRedirect<T extends RedirectableMessage>(msg: T, target
   // to parse, and the point is that these carry nobody.
   delete rewritten.cc;
   delete rewritten.bcc;
+  // The mail app's Unsubscribe button would be the tester's tap and the real
+  // member's opt-out, so the headers go unsent.
+  delete rewritten.listUnsubscribe;
   return rewritten;
 }
 
