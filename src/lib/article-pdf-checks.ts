@@ -166,7 +166,7 @@ export function checkArticlePdf(facts: ArticlePdfFacts, expected: ExpectedArticl
     if (diff >= 3) {
       checks.push({
         level: "warn",
-        message: `This PDF is ${facts.pageCount} pages; the article runs to ${expected.expectedPages} in the issue. A correction that changes the length is normal — check it is the whole article.`,
+        message: `This PDF is ${facts.pageCount} pages; the article runs to ${expected.expectedPages} in the issue. Check it is the whole article.`,
       });
     }
   }
