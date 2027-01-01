@@ -91,7 +91,7 @@ describe.skipIf(!hasDb)("auto-archive (integration)", () => {
   });
 
   it("REFUSES an end date in the future, and counts it", async () => {
-    const id = await person("future@example.org", { endsAt: new Date("2027-01-01T00:00:00Z") });
+    const id = await person("future@example.org", { endsAt: new Date("2099-01-01T00:00:00Z") });
     const report = await svc.runAutoArchive(NOW);
     expect(report.archived).toBe(0);
     expect(report.skipped.notDueYet).toBe(1);
@@ -218,7 +218,7 @@ describe.skipIf(!hasDb)("auto-archive (integration)", () => {
     });
 
     it("leaves a live membership alone: cancelled, but paid to a date still ahead", async () => {
-      const id = await person("live@example.org", { endsAt: new Date("2027-01-01T00:00:00Z"), status: "cancelled" });
+      const id = await person("live@example.org", { endsAt: new Date("2099-01-01T00:00:00Z"), status: "cancelled" });
       await request(id);
       const report = await svc.runAutoArchive(NOW);
       expect(report.archived).toBe(0);
