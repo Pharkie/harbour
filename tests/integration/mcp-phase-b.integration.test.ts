@@ -282,20 +282,20 @@ describe.skipIf(!hasDb)("MCP phase B tools (integration)", () => {
       const [tier] = await db.insert(schema.membershipTiers).values({ slug: "uk", name: "UK", pricePennies: 5000, billingInterval: "year" }).returning();
       const [m] = await db.insert(schema.members).values({ email: "ada@example.org", firstName: "Ada", lastName: "A", marketingOptIn: true }).returning();
       await db.insert(schema.memberships).values({ memberId: m!.id, tierId: tier!.id, status: "active", renewalType: "auto" });
-      const [iss] = await db.insert(schema.journalIssues).values({ slug: "ea-37-2", volume: 37, number: 2, publishedAt: new Date("2027-07-01T00:00:00Z") }).returning();
+      const [iss] = await db.insert(schema.journalIssues).values({ slug: "ea-37-2", volume: 37, number: 2, publishedAt: new Date("2099-07-01T00:00:00Z") }).returning();
       issueId = iss!.id;
       const journal = await import("../../src/services/journal.js");
-      await journal.updateIssue(jed, issueId, { submissionsCloseDate: "2027-02-01" });
+      await journal.updateIssue(jed, issueId, { submissionsCloseDate: "2099-02-01" });
     });
     const issue = async () => (await db.select().from(schema.journalIssues).where(eq(schema.journalIssues.id, issueId)))[0]!;
-    const MOVE = { volume: 37, number: 2, close_date: "2027-03-01" };
+    const MOVE = { volume: 37, number: 2, close_date: "2099-03-01" };
     it("moves the deadline and its calls at once, audited via the key", async () => {
       const made = await keyFor(jed);
       const calls = await db.select().from(schema.journalIssueCalls).where(eq(schema.journalIssueCalls.issueId, issueId));
       expect(calls.length).toBeGreaterThan(0);
       const done = await call(made.secret, "set_submissions_close", MOVE);
       expect(done.isError, done.text).toBe(false);
-      expect((await issue()).submissionsCloseAt!.toISOString().slice(0, 10)).toBe("2027-03-01");
+      expect((await issue()).submissionsCloseAt!.toISOString().slice(0, 10)).toBe("2099-03-01");
       const moved = await db.select().from(schema.journalIssueCalls).where(eq(schema.journalIssueCalls.issueId, issueId));
       for (const c of moved) expect(calls.find((x) => x.id === c.id)!.sendAt.getTime()).toBeLessThan(c.sendAt.getTime());
       expect((await audits("journal.submissions_close_changed"))[0]!.actorLabel).toContain("via key Claude");

@@ -63,7 +63,7 @@ describe.skipIf(!hasDb)("MCP events reads (integration)", () => {
     ]);
     const [ev] = await db
       .insert(schema.events)
-      .values({ slug: "spring", title: "Spring Conference", startsAt: new Date("2027-03-13T10:00:00Z"), capacity: 1, joinUrl: JOIN, published: true })
+      .values({ slug: "spring", title: "Spring Conference", startsAt: new Date("2099-03-13T10:00:00Z"), capacity: 1, joinUrl: JOIN, published: true })
       .returning();
     eventId = ev!.id;
     await db.insert(schema.eventTicketTypes).values({ eventId, label: "Standard", pricePennies: 4500, audience: "public" });
