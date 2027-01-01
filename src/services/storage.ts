@@ -157,8 +157,13 @@ export async function getObject(key: string): Promise<Uint8Array | null> {
 
 /** How much of a file is read at a time. */
 export const PIECE_BYTES = 128 * 1024;
-/** A reader quicker than R2 gets up to this many ahead, while fewer than `ALL_AHEAD` wait to be sent in the whole app. */
+/**
+ * A reader quicker than R2 gets up to this many ahead, and one who slows down fewer
+ * again. Past `ALL_AHEAD` in the whole app each still gets `ALWAYS_AHEAD`: a few who
+ * ran ahead and stopped must not make everybody else slow.
+ */
 const MOST_AHEAD = 16;
+const ALWAYS_AHEAD = 4;
 const ALL_AHEAD = 128;
 let allAhead = 0;
 const PIECE_TIMEOUT_MS = 30_000;
@@ -206,9 +211,9 @@ export type FileStream = { size: number; body: ReadableStream<Uint8Array<ArrayBu
 
 /**
  * A file to send to a browser, a piece at a time as the reader takes it (the wait
- * is in astro.config.mjs), so a slow one keeps no connection
- * to R2 open, and a quick one never waits long. Everything that needs the
- * whole file uses `getObject`. `part` names the bytes to send, [from, to), once
+ * is in scripts/lib/wait-for-the-reader.mjs), so a slow one keeps no connection
+ * to R2 open, and a quick one never waits long. Everything that needs the whole
+ * file uses `getObject`. `part` names the bytes to send, [from, to), once
  * the size is known; `size` is always the whole file's.
  *
  * The first piece is read here, so null, a file that is missing or cannot be
@@ -254,7 +259,7 @@ export async function streamObject(key: string, part = (size: number): [number, 
       const next = coming.shift();
       if (next) {
         allAhead--;
-        if (!next.here) most = Math.min(most * 2, MOST_AHEAD);
+        most = next.here ? Math.max(1, most - 1) : Math.min(most * 2, MOST_AHEAD);
         bytes = await next.bytes;
         if (gone.signal.aborted) return;
       }
@@ -266,7 +271,7 @@ export async function streamObject(key: string, part = (size: number): [number, 
       if (bytes.byteLength) controller.enqueue(bytes);
       sent += bytes.byteLength;
       if (sent >= to) return controller.close();
-      while (asked < to && (coming.length === 0 || (coming.length < most && allAhead < ALL_AHEAD))) ask();
+      while (asked < to && (coming.length === 0 || (coming.length < most && (allAhead < ALL_AHEAD || coming.length < ALWAYS_AHEAD)))) ask();
     },
     cancel: stop,
   }, { highWaterMark: 0 });

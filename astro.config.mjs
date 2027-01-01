@@ -10,6 +10,7 @@ import tailwindcss from "@tailwindcss/vite";
 
 import { describeHolder, portHolders, unaskedLine } from "./scripts/lib/port-holder.mjs";
 import { composeSite } from "./scripts/lib/compose-site.mjs";
+import { waitForTheReader } from "./scripts/lib/wait-for-the-reader.mjs";
 import sitePublic from "./src/integrations/site-public.mjs";
 import { ORG_ADMIN_HOST, ORG_PUBLIC_HOSTS, UMAMI } from "./src/lib/org.ts";
 import { allowedDomains } from "./src/lib/allowed-domains.ts";
@@ -99,44 +100,6 @@ const nameThePortHolder = {
           `otherwise stop it by PID${holder ? ` (lsof -a -d cwd -p ${holder.pid} first)` : ""}, or ask whoever owns it.\n`,
       );
     });
-  },
-};
-
-// Astro sends an answer's pieces as fast as they can be read. These make it send the
-// next when the visitor's connection has room, and end an answer that fails part way
-// without adding words to it: in the last bytes of a file they could pass for the rest.
-//
-// An Astro that words this differently fails the build. Drop all this once Astro's
-// writeResponse waits for `drain` itself and ends a failed answer without a word:
-// take it out, build, and scripts/dev/bun-runtime-smoke.ts says whether it waits.
-// Nobody had reported it to Astro when this was written (January 2027).
-/** @type {[string, string][]} */
-const WAITS = [
-  [
-    "destination.write(result.value);",
-    `if (!destination.write(result.value)) await new Promise((resolve) => {
-				const go = () => { destination.off("drain", go); destination.off("close", go); resolve(); };
-				destination.on("drain", go);
-				destination.on("close", go);
-				if (destination.destroyed) go();
-			});`,
-  ],
-  [
-    `destination.write("Internal server error", () => {
-			err instanceof Error ? destination.destroy(err) : destination.destroy();
-		});`,
-    "err instanceof Error ? destination.destroy(err) : destination.destroy();",
-  ],
-];
-/** @type {import("vite").Plugin} */
-const waitForTheReader = {
-  name: "harbour:wait-for-the-reader",
-  transform(code, id) {
-    if (!/[/]astro[/]dist[/]core[/]app[/]node[.]js/.test(id)) return;
-    return WAITS.reduce((text, [from, to]) => {
-      if (text.split(from).length !== 2) throw new Error(`${id} no longer has: ${from}`);
-      return text.replace(from, () => to);
-    }, code);
   },
 };
 

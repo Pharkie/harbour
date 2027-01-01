@@ -13,7 +13,7 @@ const made = (size: number) => Uint8Array.from({ length: size }, (_, i) => (i * 
 const sum = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
 /** R2's side: one file, its version, what it is asked for, and how it misbehaves. */
-const r2 = { file: new Uint8Array(0) as Uint8Array<ArrayBuffer>, version: '"1"', asked: [] as number[], open: 0, answer: (_from: number): "well" | "500" | "404" | "stall" | "stall part way" | "short" => "well" };
+const r2 = { file: new Uint8Array(0) as Uint8Array<ArrayBuffer>, version: '"1"', asked: [] as number[], open: 0, away: 0, answer: (_from: number): "well" | "500" | "404" | "stall" | "stall part way" | "short" => "well" };
 
 const fakeR2 = (async (request: Request, init?: RequestInit) => {
   const signal = init?.signal ?? request.signal;
@@ -22,6 +22,7 @@ const fakeR2 = (async (request: Request, init?: RequestInit) => {
   const to = Math.min(Number(b) + 1, r2.file.byteLength);
   signal.throwIfAborted();
   r2.asked.push(from);
+  if (r2.away) await new Promise((r) => setTimeout(r, r2.away));
   const how = r2.answer(from);
   const aborted = () => new Promise<never>((_, no) => (signal.aborted ? no(signal.reason) : signal.addEventListener("abort", () => no(signal.reason))));
   if (how === "stall") {
@@ -55,7 +56,7 @@ const put = (bytes: Uint8Array<ArrayBuffer>) => (writeFileSync(join(dir, "f"), b
 const settle = () => new Promise((r) => setTimeout(r, 30));
 
 beforeEach(() => {
-  Object.assign(r2, { version: '"1"', asked: [], open: 0, answer: () => "well" });
+  Object.assign(r2, { version: '"1"', asked: [], open: 0, away: 0, answer: () => "well" });
   vi.stubGlobal("fetch", fakeR2);
 });
 afterEach(() => {
@@ -114,21 +115,39 @@ describe("a file sent a piece at a time from R2", () => {
     expect(r2.asked).toEqual([0, PIECE, 2 * PIECE]);
   });
 
-  it("reads further ahead for a reader who is waiting, up to a limit for everybody together", async () => {
-    const { streamObject } = await (put(made(40 * PIECE)), storage("r2"));
-    const readers = await Promise.all(Array.from({ length: 30 }, async () => (await streamObject("f"))!.body.getReader()));
-    for (let i = 0; i < 9; i++) await Promise.all(readers.map((r) => r.read()));
-    await settle();
-    const ahead = r2.asked.length - 30 * 9;
-    expect(ahead).toBeGreaterThan(100);
-    expect(ahead).toBeLessThanOrEqual(128 + 30); // each may always have one
-    // Given back when they leave, or the next reader would never be quick.
-    await Promise.all(readers.map((r) => r.cancel()));
+  /** Readers who took pieces faster than R2 gave them, then stopped. */
+  const ranAhead = async (streamObject: Awaited<ReturnType<typeof storage>>["streamObject"], readers: number) => {
+    r2.away = 20;
+    const all = await Promise.all(Array.from({ length: readers }, async () => (await streamObject("f"))!.body.getReader()));
+    await Promise.all(all.map(async (r) => { for (let i = 0; i < 6; i++) await r.read(); }));
+    await new Promise((r) => setTimeout(r, 60));
+    return all;
+  };
+
+  it("reads further ahead for a reader who is waiting, less again once they slow down", async () => {
+    const { streamObject } = await (put(made(60 * PIECE)), storage("r2"));
+    const [reader] = await ranAhead(streamObject, 1);
+    const ahead = () => r2.asked.length - read;
+    let read = 6;
+    expect(ahead()).toBe(16);
+    for (; read < 30; read++) { await reader!.read(); await new Promise((r) => setTimeout(r, 30)); }
+    expect(ahead()).toBe(1);
+  });
+
+  it("keeps a fast reader fast beside eight who ran ahead and stopped", async () => {
+    const { streamObject } = await (put(made(60 * PIECE)), storage("r2"));
+    const stopped = await ranAhead(streamObject, 8);
+    expect(r2.asked.length - 8 * 6).toBe(8 * 16);
     r2.asked = [];
-    const next = (await streamObject("f"))!.body.getReader();
-    for (let i = 0; i < 20; i++) await next.read();
+    const reader = (await streamObject("f"))!.body.getReader();
+    for (let i = 0; i < 10; i++) await reader.read();
     await settle();
-    expect(r2.asked.length).toBe(20 + 16);
+    expect(r2.asked.length).toBe(10 + 4);
+    // Given back when they leave.
+    await Promise.all(stopped.map((r) => r.cancel()));
+    for (let i = 0; i < 15; i++) await reader.read();
+    await settle();
+    expect(r2.asked.length).toBeGreaterThan(25 + 4);
   });
 
   it("stops asking, and lets its connection go, when the reader leaves", async () => {
