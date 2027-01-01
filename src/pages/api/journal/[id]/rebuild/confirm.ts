@@ -12,6 +12,7 @@ export const prerender = false;
 
 type Body = {
   buildId?: unknown;
+  currentPdf?: unknown;
   reason?: string;
   keepUploaded?: unknown;
   metadata?: {
@@ -72,6 +73,7 @@ export const POST: APIRoute = jsonRoute(async ({ params, request, locals }) => {
     reason: body.reason ?? "",
     metadata: readMetadata(body.metadata),
     keepUploaded: readKeepUploaded(body.keepUploaded),
+    currentPdf: str(body.currentPdf) ?? undefined,
   });
   // The new PDF is published: its DOI (minted now if it has none) goes to Crossref.
   await depositArticle(locals.actor, params.id!, { mint: true });

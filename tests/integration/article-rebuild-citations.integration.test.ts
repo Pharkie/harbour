@@ -247,6 +247,27 @@ describe.skipIf(!hasDb)("commitArticleRebuild (integration)", () => {
     expect(await bodyOf(article.id)).toBe("<p>The original text.</p>");
   });
 
+  it("🛑 never publishes over a PDF put there since the plan was read", async () => {
+    const article = await seedArticle();
+    await seedFinishedBuild(article.id);
+    const shown = (await rebuild.articleRebuildPlan(admin, article.id))!;
+    await storage.putObject(`journal/${article.id}/pdf.pdf`, new TextEncoder().encode("%PDF-1.4 a colleague's\n%%EOF\n"), "application/pdf");
+
+    await expect(commit(article.id, { reason: "Checked.", currentPdf: shown.currentPdf! })).rejects.toThrow("This article's PDF was replaced while you were checking it");
+    expect(await liveText(article.id, "pdf")).toContain("a colleague's");
+    expect(await db.select().from(schema.articleRevisions)).toHaveLength(0);
+  });
+
+  it("🛑 never publishes while another write of the PDF is in hand", async () => {
+    const article = await seedArticle();
+    await seedFinishedBuild(article.id);
+    const { tryDatabaseSessionLock } = await import("../../src/db/client.js");
+    await tryDatabaseSessionLock(`article-pdf:${article.id}`, async () => {
+      await expect(commit(article.id, { reason: "Checked." })).rejects.toThrow("check it again");
+    });
+    expect(await liveText(article.id, "pdf")).toContain("original");
+  });
+
   it("replaces the citations rows with what the new JATS galley says", async () => {
     const article = await seedArticle();
     const { jatsPath } = await seedFinishedBuild(article.id);

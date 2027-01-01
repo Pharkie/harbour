@@ -63,6 +63,7 @@ type Derived = {
 };
 
 type Plan = {
+  currentPdf: string | null;
   buildId: string;
   checks: Check[];
   refusals: Check[];
@@ -98,7 +99,7 @@ const formFrom = (d: Derived): MetaForm => ({
 });
 
 /** What a PDF chosen for "Replace only the PDF" looks like, before it is used. */
-type PdfPlan = { pageCount: number; checks: Check[]; refusals: Check[] };
+type PdfPlan = { current: string | null; published: boolean; pageCount: number; checks: Check[]; refusals: Check[] };
 
 type Revision = {
   id: string;
@@ -148,6 +149,8 @@ export function ArticleRebuild({
   const [reason, setReason] = useState("");
   const [revisions, setRevisions] = useState<Revision[]>([]);
   const [done, setDone] = useState<"added" | "replaced" | "overridden" | "pdf" | null>(null);
+  /** Whether the replaced PDF's article can be on the public journal site. */
+  const [onSite, setOnSite] = useState(false);
   const [fresh, setFresh] = useState<{ galleys: Galley[]; hasBody: boolean } | null>(null);
   const [meta, setMeta] = useState<MetaForm | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -330,7 +333,14 @@ export function ArticleRebuild({
   const replacePdfOnly = () =>
     void guard(async () => {
       if (!pdfOnly) return;
-      await sendPdf(pdfOnly.file, { reason: pdfReason });
+      try {
+        await sendPdf(pdfOnly.file, { reason: pdfReason, expected: pdfOnly.plan?.current ?? "" });
+      } catch (e) {
+        // The message may send them to Previous versions.
+        await loadRevisions();
+        throw e;
+      }
+      setOnSite(pdfOnly.plan?.published === true);
       setPdfOnly(null);
       setPdfReason("");
       setDone("pdf");
@@ -348,7 +358,7 @@ export function ArticleRebuild({
         // ignores it on a replacement in any case — a correction does not
         // re-import its front matter — but sending it would be a lie about what
         // the office was asked to approve.
-        body: JSON.stringify({ buildId: plan?.buildId, reason, metadata: adding && meta ? meta : undefined, keepUploaded }),
+        body: JSON.stringify({ buildId: plan?.buildId, currentPdf: plan?.currentPdf, reason, metadata: adding && meta ? meta : undefined, keepUploaded }),
         headers: { "Content-Type": "application/json" },
       });
       setDone(adding ? "added" : "replaced");
@@ -389,7 +399,7 @@ export function ArticleRebuild({
             : done === "overridden"
               ? "Full text replaced. It is marked as uploaded until the article is rebuilt."
               : done === "pdf"
-                ? "PDF replaced. The previous version is kept."
+                ? `PDF replaced. The previous version is kept.${onSite ? " The public journal site and the whole-issue PDF still have the old file." : ""}`
               : "Replaced. The previous version is kept."}{" "}
           <a href={`/journal/${slug}`} target="_blank" rel="noreferrer">
             View it ↗

@@ -45,8 +45,9 @@ import { extractText, getDocumentProxy } from "unpdf";
  */
 export type PdfText = { pages: string[] };
 
-export async function extractPdfText(bytes: Uint8Array): Promise<PdfText> {
+export async function extractPdfText(bytes: Uint8Array, limits?: PdfLimits): Promise<PdfText> {
   const pdf = await getDocumentProxy(bytes);
+  if (limits) return { pages: await pagesWithin(pdf, limits) };
   const { totalPages, text } = await extractText(pdf, { mergePages: false });
   const pages = (Array.isArray(text) ? text : [text]).map((p) => p ?? "");
   // 🛑 LENGTH IS TAKEN FROM `totalPages`, NOT FROM THE ARRAY. They should agree,
@@ -56,6 +57,40 @@ export async function extractPdfText(bytes: Uint8Array): Promise<PdfText> {
   // pages it stands for; a long one is impossible and would be truncated.
   while (pages.length < totalPages) pages.push("");
   return { pages: pages.slice(0, totalPages) };
+}
+
+/** For a file somebody has just sent: a few kilobytes can inflate into
+ *  gigabytes of text, so reading stops at the limit rather than after it. */
+export type PdfLimits = { maxPages: number; maxChars: number };
+
+export class PdfTooLargeError extends Error {}
+
+async function pagesWithin(pdf: Awaited<ReturnType<typeof getDocumentProxy>>, { maxPages, maxChars }: PdfLimits): Promise<string[]> {
+  if (pdf.numPages > maxPages) throw new PdfTooLargeError("pages");
+  const pages: string[] = [];
+  let chars = 0;
+  // One page at a time, and each page as a stream: `extractText` reads every
+  // page at once and holds all of it before anything can be counted.
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const reader = (await pdf.getPage(n)).streamTextContent().getReader();
+    let text = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      for (const item of value.items) {
+        if (!("str" in item)) continue;
+        const piece = item.str + (item.hasEOL ? "\n" : "");
+        text += piece;
+        chars += piece.length;
+      }
+      if (chars > maxChars) {
+        await reader.cancel(new Error("too much text")).catch(() => {});
+        throw new PdfTooLargeError("text");
+      }
+    }
+    pages.push(text);
+  }
+  return pages;
 }
 
 /** Every page run together, for callers that only want the words — the

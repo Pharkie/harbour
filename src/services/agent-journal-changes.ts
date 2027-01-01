@@ -107,6 +107,8 @@ export type ArticlePlan = {
   deposits: boolean;
 };
 
+const PAGES_NOTE = "The public journal site still has the old page numbers.";
+
 /** Nothing asked but the article's printed pages (with what every write takes). */
 const PAGE_ARGS = new Set(["article_id", "first_page", "last_page", "request", "dry_run"]);
 export const onlyPages = (body: Record<string, unknown>): boolean => {
@@ -406,7 +408,7 @@ export async function articleChangeHeld(body: Record<string, unknown>): Promise<
 /** Make the change, as the owner allowed: the article screen's own services,
  *  then its DOI queued for deposit as the screen's save queues it. Filed "via
  *  key". */
-export async function changeArticleForKey(actor: Actor, body: Record<string, unknown>, held = true): Promise<{ id: string; title: string; created: boolean; changed: string[]; deposited: boolean }> {
+export async function changeArticleForKey(actor: Actor, body: Record<string, unknown>, held = true): Promise<{ id: string; title: string; created: boolean; changed: string[]; deposited: boolean; note?: string }> {
   const plan = await assertArticleChange(actor, body);
   // Run unheld, it must still be off the site: dated in between, it waits.
   if (!held && (plan.deposits || (await articleChangeHeld(body)))) throw new ServiceError("invalid", "The article is on the site now, or would be. Send the call again.");
@@ -436,10 +438,13 @@ export async function changeArticleForKey(actor: Actor, body: Record<string, unk
     for (const w of plan.authors.after) ids.push("id" in w ? w.id : (await journal.createAuthor(actor, { name: w.name, affiliation: w.affiliation ?? undefined })).id);
     input.authorIds = ids;
   }
+  // Said only of an article the public journal can already hold.
+  let pagesNote: { note?: string } = {};
   if (plan.pages) {
     const { setArticlePages } = await import("./article-corrections.js");
-    await setArticlePages(actor, id, plan.pages.after, { expected: plan.pages.before });
-    if (onlyPages(body)) return { id, title: plan.row!.title, created: false, changed: ["pages"], deposited: false };
+    const done = await setArticlePages(actor, id, plan.pages.after, { expected: plan.pages.before });
+    if (done.published) pagesNote = { note: PAGES_NOTE };
+    if (onlyPages(body)) return { id, title: plan.row!.title, created: false, changed: ["pages"], deposited: false, ...pagesNote };
   }
   const saved = await journal.updateArticle(actor, id, input);
   if (!saved) throw new ServiceError("not_found", NO_ARTICLE);
@@ -455,5 +460,5 @@ export async function changeArticleForKey(actor: Actor, body: Record<string, unk
     subjectLabel: saved.title,
     detail: { articleId: id, fields: changed, doiDeposited: plan.deposits },
   });
-  return { id, title: saved.title, created: !plan.row, changed, deposited: plan.deposits };
+  return { id, title: saved.title, created: !plan.row, changed, deposited: plan.deposits, ...pagesNote };
 }
