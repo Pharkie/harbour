@@ -12,7 +12,7 @@ import { memberEventActivity } from "./member-activity.js";
 import { memberProposalHistory } from "./event-proposals.js";
 import { accreditationSubmissions, articleAuthors, auditLog, contributions, events, journalArticles, journalAuthors, journalIssueEditors, journalIssues, memberCommunications, members, memberships } from "../db/schema/index.js";
 import { ServiceError, type Actor } from "./authz.js";
-import { AUDIT_LABELS, type AuditAction } from "./audit.js";
+import { auditLabel } from "../lib/audit-actions.js";
 import { isStaffMember } from "./staff-roles.js";
 import { can, reaches, readsPersonEvent, type Capability } from "../lib/capabilities.js";
 import { CONFERENCE_CATEGORY } from "../lib/event-comp.js";
@@ -264,7 +264,7 @@ export async function getMemberHistory(actor: Actor, memberId: string): Promise<
 
   if (reads("changes")) {
     const changes = await db
-      .select({ id: auditLog.id, action: auditLog.action, actorLabel: auditLog.actorLabel, createdAt: auditLog.createdAt })
+      .select({ id: auditLog.id, action: auditLog.action, actorLabel: auditLog.actorLabel, detail: auditLog.detail, createdAt: auditLog.createdAt })
       .from(auditLog)
       .where(eq(auditLog.subjectId, memberId))
       .orderBy(desc(auditLog.createdAt))
@@ -275,7 +275,7 @@ export async function getMemberHistory(actor: Actor, memberId: string): Promise<
         at: c.createdAt,
         group: "changes",
         kind: "Record change",
-        detail: `${AUDIT_LABELS[c.action as AuditAction] ?? c.action} by ${c.actorLabel}`,
+        detail: `${auditLabel(c.action, c.detail)} by ${c.actorLabel}`,
       });
   }
 

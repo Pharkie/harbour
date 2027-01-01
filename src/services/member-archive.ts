@@ -3,7 +3,7 @@ import { and, eq, inArray, isNull, notExists, or } from "drizzle-orm";
 import { db, type DbOrTx } from "../db/client.js";
 import { contributions, erasureRequests, memberRoles, members, membershipPeriods, memberships } from "../db/schema/index.js";
 import { assertSection, type Actor } from "./authz.js";
-import { recordAudit } from "./audit.js";
+import { recordAudit, recordAuditIn } from "./audit.js";
 import { liveMembership } from "./membership-check.js";
 import { assertMayEndStaffLogin } from "./staff-logins.js";
 import { nameOf } from "../lib/member-name.js";
@@ -218,9 +218,10 @@ export async function reinstateMember(actor: Actor, memberId: string): Promise<A
  * Reinstate because the person REJOINED and paid — no staff actor, because
  * nobody in the office did this.
  *
- * 🛑 Called from exactly one place: the `activate_membership` settlement, and
- * only for a Checkout Session the join flow marked as a rejoin
- * (services/stripe.ts). It is NOT a general "un-archive on payment" — the
+ * 🛑 Called from the `activate_membership` settlement, only for a Checkout
+ * Session the join flow marked as a rejoin (services/stripe.ts), and by the
+ * one-off membership import, for a record archived as lapsed whose membership
+ * was renewed where it is coming from. It is NOT a general "un-archive on payment" — the
  * webhook guard that refuses a late payment on a stale mandate is untouched and
  * must stay that way. See the boundary note at `refuseIfArchived`.
  *
@@ -229,8 +230,8 @@ export async function reinstateMember(actor: Actor, memberId: string): Promise<A
  * write, and a second copy of the write is how a rule comes to be half-applied.
  * The only difference between the two callers is the verb in the audit trail.
  */
-export async function reinstateMemberForRejoin(memberId: string, detail: Record<string, unknown> = {}): Promise<ArchiveResult> {
-  return applyReinstate(memberId, null, "member.rejoined", detail);
+export async function reinstateMemberForRejoin(memberId: string, detail: Record<string, unknown> = {}, tx?: DbOrTx): Promise<ArchiveResult> {
+  return applyReinstate(memberId, null, "member.rejoined", detail, tx);
 }
 
 /**
@@ -274,16 +275,18 @@ async function applyReinstate(
   actor: Actor,
   action: "member.reinstated" | "member.rejoined",
   detail: Record<string, unknown>,
+  tx?: DbOrTx,
 ): Promise<ArchiveResult> {
-  const [existing] = await db.select({ id: members.id, filingState: members.filingState, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, memberId)).limit(1);
+  const exec = tx ?? db;
+  const [existing] = await exec.select({ id: members.id, filingState: members.filingState, fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, memberId)).limit(1);
   if (!existing) return { ok: false, reason: "not_found" };
   // `contact` when they hold no membership row, so an archived contact (a
   // booking contact whose erasure request was logged, say) comes back a
   // contact, not a member. A rejoiner has no row yet either: the settlement
   // that reinstates them writes one and files them `member` (`fileAsMember`).
-  const [held] = await db.select({ id: memberships.id }).from(memberships).where(eq(memberships.memberId, memberId)).limit(1);
+  const [held] = await exec.select({ id: memberships.id }).from(memberships).where(eq(memberships.memberId, memberId)).limit(1);
 
-  await db
+  await exec
     .update(members)
     .set({
       filingState: held ? "member" : "contact",
@@ -297,7 +300,7 @@ async function applyReinstate(
     })
     .where(eq(members.id, memberId));
 
-  await recordAudit({
+  const entry = {
     actor,
     action,
     subjectId: memberId,
@@ -306,6 +309,9 @@ async function applyReinstate(
     // It matters more for the rejoin, which has no actor to fall back on.
     subjectLabel: nameOf(existing),
     detail,
-  });
+  };
+  // Inside a caller's transaction the entry lands with the change or neither does.
+  if (tx) await recordAuditIn(tx, entry);
+  else await recordAudit(entry);
   return { ok: true };
 }
