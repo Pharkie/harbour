@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { extensionSettings } from "../db/schema/index.js";
 import { env } from "../lib/env.js";
-import { EXTENSIONS, extensionDef, isExtensionLive, missingCredentialNames, type ExtensionCredentialCheck, type ExtensionStatus } from "../lib/extensions.js";
+import { EXTENSIONS, extensionDef, isExtensionLive, missingCredentialNames, type ExtensionCredentialCheck, type ExtensionStatus, type HeldArchive } from "../lib/extensions.js";
 import { recordAudit } from "./audit.js";
 import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
 import { canStoreSecrets, decryptExtensionSecret, encryptExtensionSecret } from "./secret-box.js";
@@ -176,6 +176,8 @@ export type ExtensionView = ExtensionStatus & {
   secretFields: { key: string; label: string; hint?: string; placeholder?: string }[];
   settingsSchema: { key: string; label: string; hint?: string; placeholder?: string }[];
   docs: string;
+  /** Mailchimp: a bulk archive waiting for a superadmin. */
+  heldArchive?: HeldArchive | null;
 };
 
 /** Every extension with its live status, for the admin list. Superadmin. */
@@ -193,6 +195,8 @@ export async function listExtensions(actor: Actor): Promise<ExtensionView[]> {
       secretFields: def.secretFields,
       settingsSchema: def.settings,
       docs: def.docs,
+      // Imported here: mailchimp-sync imports this module.
+      ...(def.key === "mailchimp" && status.enabled ? { heldArchive: await (await import("./mailchimp-sync.js")).heldArchive() } : {}),
     });
   }
   return out;

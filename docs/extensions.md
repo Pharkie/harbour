@@ -287,9 +287,13 @@ office.
 - A merge gives the kept record the other's newsletter yes, with its date and
   source, when the kept record has no answer of its own. A no on either wins,
   and an unproved tick never carries.
-- A run that would archive more than 50 contacts archives nobody and says so,
-  every night, until a person confirms it:
-  `bun -e 'const m=await import("./src/services/mailchimp-sync.ts"); console.log(await m.syncMailchimpAudience({ confirmedBulkArchive: true }))'`.
+- A run that would archive more than 50 contacts archives nobody, emails staff,
+  and does so every night until a superadmin confirms it: Settings, then
+  Add-ons, lists the contacts under Mailchimp with an Archive button. The yes
+  covers the contacts shown and no others; if more are due by the time the sync
+  runs, it stops and asks again. An agent can read the count (`email_settings`)
+  and cannot confirm. A run by hand with `confirmedBulkArchive: true` archives
+  whatever is due, whatever the count.
   Opt-outs the nightly import brings in are archived by that same run, so they
   count, and so are the monthly auto-archive's; somebody's own opt-out, or staff
   archiving one person, goes through at once and does not.

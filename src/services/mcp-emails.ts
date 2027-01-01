@@ -669,7 +669,7 @@ export function registerEmailTools(server: McpServer, caller: McpCaller): void {
     "email_settings",
     {
       description:
-        "Email settings, read only: the From name and From address Harbour's emails go out with, and the delay in seconds before a live send starts (0 is none). Only a superadmin's key, with Emails at View. Changes are made in Harbour on the Email settings screen (Emails, then Email settings: harbour_link), signed in.",
+        "Email settings, read only: the From name and From address Harbour's emails go out with, and the delay in seconds before a live send starts (0 is none). Only a superadmin's key, with Emails at View. mailchimp_archive_waiting is how many contacts a Mailchimp sync has stopped short of archiving (0 when none): a superadmin confirms it in Harbour, signed in, on the Add-ons screen (Settings, then Add-ons: add_ons_link), and no key can. Changes are made in Harbour on the Email settings screen (Emails, then Email settings: harbour_link), signed in.",
       annotations: READ_ONLY,
       inputSchema: {},
     },
@@ -677,7 +677,10 @@ export function registerEmailTools(server: McpServer, caller: McpCaller): void {
       screened(caller, "email_settings", args, async () => {
         const { readPanelForKey } = await import("./settings.js");
         const email = await readPanelForKey(actor, "email");
+        const { heldArchive } = await import("./mailchimp-sync.js");
         return {
+          mailchimp_archive_waiting: (await heldArchive())?.contacts.length ?? 0,
+          add_ons_link: `${baseUrl()}/admin/settings/add-ons`,
           from_name: email.fromName,
           from_address: email.fromEmail,
           delay_before_live_send_seconds: email.bulkSendCountdownSeconds,
