@@ -422,11 +422,16 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     const EMAIL = "them@example.com";
     let held: string[];
     let heldAs = "subscribed";
+    let lastChanged: string | undefined;
+    let unreadable = false;
+    let refusing = false;
     const provider = vi.fn(async (url: string, init: RequestInit): Promise<Response> => {
       // As the real one: archived contacts are left out of the listing, and a PUT
       // or PATCH answers 200 with their status, unchanged.
       const listed = url.includes("status=archived") === (heldAs === "archived") ? held : [];
-      if (!init.method && url.includes("/members?")) return Response.json({ members: listed.map((email_address) => ({ email_address, status: heldAs })), total_items: listed.length });
+      if (!init.method && url.includes("/members?") && unreadable) return new Response(null, { status: 503 });
+      if (init.method === "DELETE" && refusing) return new Response(null, { status: 503 });
+      if (!init.method && url.includes("/members?")) return Response.json({ members: listed.map((email_address) => ({ email_address, status: heldAs, last_changed: lastChanged })), total_items: listed.length });
       if (init.method === "PUT" || init.method === "PATCH") {
         if ((JSON.parse(String(init.body)) as { status?: string }).status) return Response.json({ status: (heldAs = "subscribed") });
         const { subscriberHash } = await import("../../src/services/mailchimp.js");
@@ -445,6 +450,9 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     beforeEach(async () => {
       held = [EMAIL];
       heldAs = "subscribed";
+      lastChanged = undefined;
+      unreadable = false;
+      refusing = false;
       provider.mockClear();
       vi.stubEnv("MAILCHIMP_API_KEY", "testkey-us17");
       vi.stubGlobal("fetch", provider);
@@ -522,14 +530,20 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       expect((await sync.syncMailchimpAudience()).archived).toBe(count);
     });
 
-    it("archives the confirmed contacts only, and stops again when there are more", async () => {
-      const refusers = (from: number, n: number) => Array.from({ length: n }, (_, i) => `refuser-${from + i}@example.com`);
-      const join = (emails: string[]) => db.insert(schema.members).values(emails.map((email) => ({ email, firstName: "Said", lastName: "No", marketingOptIn: false, unsubscribedAt: new Date() })));
-      const count = sync.MAX_UNCONFIRMED_ARCHIVES + 1;
-      held = refusers(0, count);
+    const refusers = (from: number, n: number) => Array.from({ length: n }, (_, i) => `refuser-${from + i}@example.com`);
+    const join = (emails: string[]) => db.insert(schema.members).values(emails.map((email) => ({ email, firstName: "Said", lastName: "No", marketingOptIn: false, unsubscribedAt: new Date() })));
+    const storedList = async () => (await db.select().from(schema.extensionSettings).where(eq(schema.extensionSettings.key, "mailchimp")))[0]!.heldArchive;
+    /** One more than the limit said no, and a run stopped and listed them. */
+    const stopped = async () => {
+      held = refusers(0, sync.MAX_UNCONFIRMED_ARCHIVES + 1);
       await join(held);
       await sync.syncMailchimpAudience();
-      const first = (await sync.heldArchive())!;
+      return (await sync.heldArchive())!;
+    };
+
+    it("archives the confirmed contacts, and stops again for anyone more", async () => {
+      const count = sync.MAX_UNCONFIRMED_ARCHIVES + 1;
+      const first = await stopped();
       expect(first.contacts).toHaveLength(count);
       expect(first.contacts[0]!.name).toBe("Said No");
 
@@ -543,17 +557,120 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
       const late = refusers(count, 1);
       held = [...held, ...late];
       await join(late);
-      expect((await sync.syncMailchimpAudience()).archived).toBe(0);
-      expect(archived()).toBe(0);
+      const { subscriberHash } = await import("../../src/services/mailchimp.js");
+      const sent = (email: string) => provider.mock.calls.some(([url, init]) => init.method === "DELETE" && url.endsWith(subscriberHash(email)));
+      expect((await sync.syncMailchimpAudience()).archived).toBe(count);
+      expect(sent(late[0]!)).toBe(false);
       const second = (await sync.heldArchive())!;
-      expect(second.contacts).toHaveLength(count + 1);
+      expect(second.contacts.map((c) => c.email)).toEqual(late);
+      expect(await sync.heldArchiveCount()).toBe(1);
       await expect(sync.confirmHeldArchive(admin as never, first.at)).rejects.toMatchObject({ code: "invalid" });
 
       await sync.confirmHeldArchive(admin as never, second.at);
-      expect((await sync.syncMailchimpAudience()).archived).toBe(count + 1);
-      expect(await sync.heldArchive()).toBeNull();
+      held = late;
+      expect((await sync.syncMailchimpAudience()).failed).toBe(0);
+      expect(sent(late[0]!)).toBe(true);
+      expect(await storedList()).toBeNull();
       const [entry] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "extension.bulk_archive_confirmed"));
       expect(entry).toBeDefined();
+    });
+
+    it("keeps a yes to the audience it was given for", async () => {
+      await sync.confirmHeldArchive(admin as never, (await stopped()).at);
+      // Changed behind the settings screen, which would have dropped the list.
+      await db.update(schema.extensionSettings).set({ settings: { audienceId: "another-audience" } }).where(eq(schema.extensionSettings.key, "mailchimp"));
+
+      expect((await sync.syncMailchimpAudience()).archived).toBe(0);
+      expect(archived()).toBe(0);
+      expect((await sync.heldArchive())!.contacts).toHaveLength(held.length);
+    });
+
+    it("shows and confirms no list made for another audience", async () => {
+      const { at } = await stopped();
+      await db.update(schema.extensionSettings).set({ settings: { audienceId: "another-audience" } }).where(eq(schema.extensionSettings.key, "mailchimp"));
+      expect(await sync.heldArchive()).toBeNull();
+      expect(await sync.heldArchiveCount()).toBe(0);
+      await expect(sync.confirmHeldArchive(admin as never, at)).rejects.toMatchObject({ code: "invalid" });
+    });
+
+    it("drops the list when the add-on goes off or its audience changes, and not for another setting", async () => {
+      await stopped();
+      await ext.setExtensionSettings(admin as never, "mailchimp", { audienceId: AUDIENCE });
+      expect(await storedList()).not.toBeNull();
+      await ext.setExtensionSettings(admin as never, "mailchimp", { audienceId: "another-audience" });
+      expect(await storedList()).toBeNull();
+
+      await sync.syncMailchimpAudience();
+      expect(await storedList()).not.toBeNull();
+      await ext.setExtensionEnabled(admin as never, "mailchimp", false);
+      expect(await storedList()).toBeNull();
+    });
+
+    it("takes an erased person's address out of the list", async () => {
+      await stopped();
+      const [gone] = await db.select().from(schema.members).where(eq(schema.members.email, held[0]!));
+      const { eraseMember } = await import("../../src/services/member-erase.js");
+      expect(await eraseMember(admin as never, gone!.id, "Said No")).toMatchObject({ ok: true });
+      expect((await storedList())!.emails).toEqual(held.slice(1));
+    });
+
+    it("keeps the yes for contacts Mailchimp failed to archive", async () => {
+      await sync.confirmHeldArchive(admin as never, (await stopped()).at);
+      const queued = vi.spyOn(await import("../../src/services/jobs.js"), "enqueueMailchimpArchiveCheck").mockResolvedValue(undefined);
+      refusing = true;
+      expect(await sync.syncMailchimpAudience()).toMatchObject({ archived: 0, failed: held.length });
+      expect(await storedList()).toMatchObject({ confirmed: true, emails: held });
+
+      refusing = false;
+      expect((await sync.syncMailchimpAudience()).archived).toBe(held.length);
+      expect(await storedList()).toBeNull();
+      queued.mockRestore();
+    });
+
+    it("lists and archives nobody when Mailchimp's own list can't be read", async () => {
+      held = refusers(0, sync.MAX_UNCONFIRMED_ARCHIVES + 1);
+      await join(held);
+      unreadable = true;
+      await sync.syncMailchimpAudience();
+      expect(archived()).toBe(0);
+      expect(await storedList()).toBeNull();
+      expect((await ext.extensionStatus("mailchimp"))?.lastError).toContain("Couldn’t read the Mailchimp list, so nobody was archived.");
+    });
+
+    it("refuses a sync from anyone but a superadmin", async () => {
+      const queued = vi.spyOn(await import("../../src/services/jobs.js"), "enqueueMailchimpSync").mockResolvedValue(undefined as never);
+      const { PATCH } = await import("../../src/pages/api/extensions/[key].js");
+      const as = async (actor: unknown) =>
+        (await PATCH({ params: { key: "mailchimp" }, locals: { actor }, request: new Request("https://h.test/", { method: "PATCH", body: JSON.stringify({ action: "sync" }) }) } as never)).status;
+      expect(await as({ id: admin.id, role: "member" })).toBe(403);
+      expect(await as({ id: admin.id, role: "staff", roles: ["events"] })).toBe(403);
+      expect(queued).not.toHaveBeenCalled();
+      expect(await as(admin)).toBeLessThan(300);
+      expect(queued).toHaveBeenCalledOnce();
+      queued.mockRestore();
+    });
+
+    const NOON = "2026-12-01T12:00:00+00:00";
+    it.each<[string, string | undefined, string | null, boolean]>([
+      ["a yes after the unsubscribe stands", NOON, "2026-12-01T12:00:01Z", true],
+      ["a yes before the unsubscribe does not", NOON, "2026-12-01T11:59:59Z", false],
+      ["a yes with no date, as an imported one, does not", NOON, null, false],
+      ["nor does any yes when Mailchimp gives no date", undefined, "2026-12-01T12:00:01Z", false],
+    ])("unsubscribed in Mailchimp: %s", async (_name, changed, yes, stands) => {
+      const m = await record({ marketingOptIn: true, newsletterOptInAt: yes ? new Date(yes) : null });
+      heldAs = "unsubscribed";
+      lastChanged = changed;
+      await sync.reconcileMailchimpOptOuts(AUDIENCE, { commit: true });
+      expect(await db.select().from(schema.memberEmailPrefs)).toHaveLength(stands ? 0 : 1);
+      if (!stands) return;
+
+      // A write would move the contact's last change past their yes.
+      provider.mockClear();
+      await sync.syncMailchimpAudience();
+      await sync.syncMailchimpMember(m.id);
+      const { subscriberHash } = await import("../../src/services/mailchimp.js");
+      expect(provider.mock.calls.filter(([url, init]) => init.method && url.includes(subscriberHash(EMAIL)))).toEqual([]);
+      expect(await db.select().from(schema.memberEmailPrefs)).toHaveLength(0);
     });
 
     it("leaves the monthly job's archives to the sweep", async () => {
