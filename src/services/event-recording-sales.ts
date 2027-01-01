@@ -1,6 +1,6 @@
-import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, countDistinct, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
-import { db } from "../db/client.js";
+import { db, type DbOrTx } from "../db/client.js";
 import { contributions, eventRecordingTickets, eventRecordings, events, eventTickets } from "../db/schema/index.js";
 import { eventSaleOver } from "../lib/event-attendance.js";
 import { UUID_RE } from "../lib/ids.js";
@@ -8,6 +8,7 @@ import { DEFAULT_RECORDING_MEMBER_PRICE_PENNIES, DEFAULT_RECORDING_PRICE_PENNIES
 import { recordAudit } from "./audit.js";
 import { ServiceError, type Actor } from "./authz.js";
 import { assertEventAccess } from "./event-access.js";
+import { canWatchAny } from "./event-recordings.js";
 import { isCurrentMember } from "./membership-check.js";
 import { closeEarlierCheckout, isStripeConfigured } from "./stripe.js";
 
@@ -44,6 +45,18 @@ export type RecordingSaleState = {
   /** Paid recording tickets so far. */
   sold: number;
 };
+
+/** How many people would be left with nothing to watch: recording tickets paid
+ *  and not refunded, and payments still pending. An erased buyer has no record
+ *  left and isn't counted; one who bought on two records since merged is one. */
+export async function recordingBuyerCount(eventId: string, on: DbOrTx = db): Promise<number> {
+  const [row] = await on
+    .select({ n: countDistinct(eventRecordingTickets.memberId) })
+    .from(eventRecordingTickets)
+    .innerJoin(contributions, eq(contributions.id, eventRecordingTickets.contributionId))
+    .where(and(eq(eventRecordingTickets.eventId, eventId), inArray(contributions.status, ["succeeded", "pending"])));
+  return row?.n ?? 0;
+}
 
 /** What the Recordings section shows. Events (read). */
 export async function recordingSaleState(actor: Actor, eventId: string): Promise<RecordingSaleState> {
@@ -202,6 +215,11 @@ export async function bookRecording(actor: Actor, eventId: string, now: Date = n
       if (earlier === "unknown") return "unavailable" as const;
       reuse ??= p.id;
     }
+    // A delete under way holds the row (`deleteEvent`): wait for it here, so a
+    // purchase that loses finds no event, before anything is written or paid.
+    // Taken after Stripe has answered, so no lock on the event waits on it.
+    const [still] = await tx.select({ id: events.id }).from(events).where(and(eq(events.id, eventId), eq(events.published, true))).for("key share");
+    if (!still) return "not_found" as const;
     // Holds a live place (their own, or one they paid for: the rule
     // `bookedEventIds` opens recordings by) or has bought it already.
     const [place] = await tx
@@ -236,7 +254,7 @@ export async function bookRecording(actor: Actor, eventId: string, now: Date = n
     await tx.insert(eventRecordingTickets).values({ eventId, memberId, contributionId: c!.id, pricePennies: price });
     return c!.id;
   });
-  if (written === "already_has_access" || written === "unavailable") return { ok: false, reason: written };
+  if (written === "not_found" || written === "already_has_access" || written === "unavailable") return { ok: false, reason: written };
   return { ok: true, free: price === 0, chargeablePennies: price, contributionId: written, title: ev.title };
 }
 
@@ -247,17 +265,17 @@ export async function releaseUnpaidRecording(contributionId: string): Promise<vo
   await db.delete(contributions).where(and(eq(contributions.id, contributionId), eq(contributions.status, "pending")));
 }
 
-export type OwnRecording = { eventId: string; slug: string; title: string; boughtOn: Date; pricePennies: number };
+export type OwnRecording = { eventId: string; slug: string; title: string; boughtOn: Date; pricePennies: number; /** On the site, with a recording this person may watch. */ watchable: boolean };
 
 /** The recordings this person has bought, newest first: their /account list. */
 export async function ownRecordingTickets(actor: Actor): Promise<OwnRecording[]> {
   if (!actor?.id) return [];
   const rows = await db
-    .select({ eventId: events.id, slug: events.slug, title: events.title, boughtOn: eventRecordingTickets.createdAt, pricePennies: eventRecordingTickets.pricePennies })
+    .select({ eventId: events.id, slug: events.slug, title: events.title, boughtOn: eventRecordingTickets.createdAt, pricePennies: eventRecordingTickets.pricePennies, onSite: events.published })
     .from(eventRecordingTickets)
     .innerJoin(contributions, eq(contributions.id, eventRecordingTickets.contributionId))
     .innerJoin(events, eq(events.id, eventRecordingTickets.eventId))
     .where(and(eq(eventRecordingTickets.memberId, actor.id), eq(contributions.status, "succeeded")))
     .orderBy(desc(eventRecordingTickets.createdAt));
-  return rows;
+  return Promise.all(rows.map(async ({ onSite, ...r }) => ({ ...r, watchable: onSite && (await canWatchAny(actor, r.eventId)) })));
 }

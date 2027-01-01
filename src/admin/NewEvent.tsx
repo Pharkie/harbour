@@ -87,6 +87,7 @@ function blankEvent(zoomLive: boolean): AdminEventFull {
     zoomLive,
     zoomMeetingId: null,
     zoomLinkHolders: 0,
+    recordingBuyers: 0,
     onlinePlatform: null,
     organisers: [],
     cpdHours: null,
