@@ -245,3 +245,29 @@ describe("cutsANumber", () => {
     expect(cutsANumber(raw, at("title", "8", 17))).toBe(false);
   });
 });
+
+describe("styled capitals", () => {
+  const raw = "Vale, R. (2001) Walking the long river. Marwick: Lamp Press.";
+  const title = { field: "title", spanStart: 16, spanEnd: 38, value: "Walking the long river" };
+
+  it("shows a title's styled capitals, on the page and in the plain form, and nothing else changes", () => {
+    const got = renderReference(raw, { kind: "book", placed: true, fields: [{ ...title, styled: "Walking the Long River" }] });
+    expect(got.html).toContain("<cite>Walking the Long River</cite>");
+    expect(got.plain).toBe("Vale, R. (2001) Walking the Long River. Marwick: Lamp Press.");
+    expect(stripCheck(raw, got)).toBe(true);
+    expect(crossrefParts("book", [{ ...title, styled: "Walking the Long River" }]).volumeTitle).toBe("Walking the Long River");
+  });
+
+  it("ignores, and refuses on write, a styled title that changes more than capitals", () => {
+    const fields = [{ ...title, styled: "Walking the Long Rivet" }];
+    expect(renderReference(raw, { kind: "book", placed: true, fields }).plain).toBe(raw);
+    expect(checkCitationFields(raw, [{ ...fields[0]!, source: "parser" }])).toHaveLength(1);
+  });
+
+  it("applies capitals to a quoted title whose quote marks were typed, where no markup is added", () => {
+    const typed = "Vale, R. (2001) ‘Walking The River’.";
+    const got = renderReference(typed, { kind: "article", placed: true, fields: [{ field: "title", spanStart: 17, spanEnd: 34, value: "Walking The River", styled: "Walking the river" }] });
+    expect(got.html).toBe("Vale, R. (2001) ‘Walking the river’.");
+    expect(got.marked).toBe(true);
+  });
+});

@@ -204,6 +204,13 @@
       "when": 1798809719350,
       "tag": "20270101T132159_extension_held_archive",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798812463162,
+      "tag": "20270101T140743_citation_fields_styled",
+      "breakpoints": true
     }
   ]
 }
