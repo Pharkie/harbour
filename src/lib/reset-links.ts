@@ -15,13 +15,15 @@
  * `welcome` is ninety days because it is the cut-over link, sent once to every
  * member when the move is announced, and someone who does their admin monthly
  * is a normal member rather than an edge case. `set-password` is the
- * guest-purchase link. `reset` is the ordinary forgotten-password hour, and is
+ * guest-purchase link, and `restore` the same for a buyer whose record is
+ * archived: using it also brings the record back. `reset` is the ordinary forgotten-password hour, and is
  * also what staff issue from a member record.
  */
 export const TOKEN_TTL_BY_PURPOSE = {
   reset: 60 * 60 * 1000,
   "set-password": 7 * 24 * 60 * 60 * 1000,
   welcome: 90 * 24 * 60 * 60 * 1000,
+  restore: 7 * 24 * 60 * 60 * 1000,
   /**
    * The free-first-year join's "confirm your email address" link. Seven days,
    * matching `set-password`: long enough that somebody who joined on a Friday
@@ -77,5 +79,6 @@ export const LINK_LIFETIME_SENTENCE: Record<TokenPurpose, string> = {
   "set-password": `This link works for ${linkLifetime("set-password")}.`,
   welcome: `This link works for ${linkLifetime("welcome")}.`,
   verify: `This link works for ${linkLifetime("verify")}.`,
+  restore: `This link works for ${linkLifetime("restore")}.`,
   "confirm-address": `This link works for ${linkLifetime("confirm-address")}.`,
 };

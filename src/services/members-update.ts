@@ -504,7 +504,7 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
     const unproved = addressMoved ? { emailVerifiedAt: null } : {};
     if (changedFields.length > 0) await tx.update(members).set({ ...patch, ...unproved, updatedAt: new Date() }).where(eq(members.id, id));
     // A link sent to the old address must not outlive it.
-    if (addressMoved) await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, id), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify", "confirm-address"])));
+    if (addressMoved) await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, id), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify", "confirm-address", "restore"])));
     if (ms && membershipChanged.length > 0) await tx.update(memberships).set({ ...mp, updatedAt: new Date() }).where(eq(memberships.id, ms.id));
     const { recordAuditIn } = await import("./audit.js");
     // An email change gets its own verb: "who changed this member's sign-in

@@ -1,12 +1,13 @@
-import { and, eq, inArray, notExists, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, notExists, or } from "drizzle-orm";
 
 import { db, type DbOrTx } from "../db/client.js";
-import { memberRoles, members, membershipPeriods, memberships } from "../db/schema/index.js";
+import { contributions, erasureRequests, memberRoles, members, membershipPeriods, memberships } from "../db/schema/index.js";
 import { assertSection, type Actor } from "./authz.js";
 import { recordAudit } from "./audit.js";
 import { liveMembership } from "./membership-check.js";
 import { assertMayEndStaffLogin } from "./staff-logins.js";
 import { nameOf } from "../lib/member-name.js";
+import { LAPSE_ARCHIVE_REASON } from "../lib/lapse-archive.js";
 
 // Archiving and reinstating a member record (design Rev B §29).
 //
@@ -232,7 +233,42 @@ export async function reinstateMemberForRejoin(memberId: string, detail: Record<
   return applyReinstate(memberId, null, "member.rejoined", detail);
 }
 
-/** The write itself. One copy, shared by the staff path and the rejoin. */
+/**
+ * May THIS journal purchase bring this record back (`reinstateMemberForPurchase`)?
+ *
+ * `restore`: the monthly job filed it for a long lapse, and nothing else says
+ * otherwise. `office`: archived, but somebody filed it (by hand, which includes
+ * logging an erasure request and archiving a staff record), a request is open,
+ * or the record holds a role: the office is told and decides. `none`: not
+ * archived, erased or merged, or the purchase is not this person's paid one (a
+ * refunded purchase is not).
+ */
+export async function purchaseRestoreVerdict(memberId: string, contributionId: string): Promise<"restore" | "office" | "none"> {
+  const [m] = await db
+    .select({ filingState: members.filingState, by: members.archivedBy, reason: members.archivedReason })
+    .from(members)
+    .where(and(eq(members.id, memberId), isNull(members.deletedAt)))
+    .limit(1);
+  if (!m || m.filingState !== "archived") return "none";
+  const [bought] = await db
+    .select({ id: contributions.id })
+    .from(contributions)
+    .where(and(eq(contributions.id, contributionId), eq(contributions.memberId, memberId), eq(contributions.status, "succeeded"), inArray(contributions.type, ["article_purchase", "issue_purchase"])))
+    .limit(1);
+  if (!bought) return "none";
+  const [role] = await db.select({ id: memberRoles.memberId }).from(memberRoles).where(eq(memberRoles.memberId, memberId)).limit(1);
+  const [erasure] = await db.select({ id: erasureRequests.id }).from(erasureRequests).where(and(eq(erasureRequests.memberId, memberId), isNull(erasureRequests.dischargedAt))).limit(1);
+  return !m.by && LAPSE_ARCHIVE_REASON.test(m.reason ?? "") && !role && !erasure ? "restore" : "office";
+}
+
+/** Reinstate because the person bought from the journal and then used the link
+ *  emailed to the address on the record (services/password-reset.ts). The one
+ *  caller has already asked `purchaseRestoreVerdict`. */
+export async function reinstateMemberForPurchase(memberId: string): Promise<ArchiveResult> {
+  return applyReinstate(memberId, null, "member.reinstated", { via: "purchase-link" });
+}
+
+/** The write itself. One copy, shared by the staff path, the rejoin and the purchase. */
 async function applyReinstate(
   memberId: string,
   actor: Actor,
