@@ -498,7 +498,9 @@ export async function updateMember(actor: Actor, id: string, input: MemberUpdate
       if (current?.email !== previousEmail) throw new ServiceError("invalid", "The sign-in email changed. Reload this record.");
       if (audience) await mailingList!.rememberFormerAddress(tx, audience, id, previousEmail);
     }
-    if (changedFields.length > 0) await tx.update(members).set({ ...patch, updatedAt: new Date() }).where(eq(members.id, id));
+    // The old address's confirmation says nothing about a new one.
+    const unproved = emailChanged && previousEmail?.toLowerCase() !== patch.email ? { emailVerifiedAt: null } : {};
+    if (changedFields.length > 0) await tx.update(members).set({ ...patch, ...unproved, updatedAt: new Date() }).where(eq(members.id, id));
     // A link sent to the old address must not outlive it.
     if (emailChanged) await tx.delete(passwordResetTokens).where(and(eq(passwordResetTokens.memberId, id), inArray(passwordResetTokens.purpose, ["reset", "set-password", "welcome", "verify", "confirm-address"])));
     if (ms && membershipChanged.length > 0) await tx.update(memberships).set({ ...mp, updatedAt: new Date() }).where(eq(memberships.id, ms.id));
