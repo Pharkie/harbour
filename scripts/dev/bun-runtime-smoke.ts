@@ -172,14 +172,14 @@ const pausedRead = (name: string, meanwhile: () => void): Promise<number> =>
     setTimeout(() => failed(new Error(`only ${got} bytes in 30 s`)), 30_000).unref();
   });
 
-// 🛑 The app must wait for the visitor (`waitForTheReader` in astro.config.mjs).
+// 🛑 The app must wait for the visitor (`waitForTheReader` in scripts/lib/wait-for-the-reader.mjs).
 // Seen from outside: a file replaced while they read nothing. An app that waited has most of it still to read, finds
 // another file there and cuts the answer short; one that did not had read it all.
 try {
   const whole = await pausedRead(pictures[0], () => {});
   if (whole !== BIG) fail(`a picture read after a pause came to ${whole} bytes, not ${BIG}.`);
   const cut = await pausedRead(pictures[1], () => writeFileSync(join(uploads, "campaign-images", pictures[1]), new Uint8Array(BIG).fill(8)));
-  if (cut >= BIG) fail("the app no longer waits for a visitor who has paused (waitForTheReader in astro.config.mjs).");
+  if (cut >= BIG) fail("the app no longer waits for a visitor who has paused (waitForTheReader in scripts/lib/wait-for-the-reader.mjs).");
   console.log(`  a full connection makes it wait: ${whole} bytes after a pause, ${cut} when the file was replaced`);
 } catch (err) {
   fail(`reading a picture with a pause: ${(err as Error).message}`);
