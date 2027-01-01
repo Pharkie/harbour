@@ -12,8 +12,9 @@ export const prerender = false;
 export const GET: APIRoute = async ({ params, url, locals }) => {
   try {
     const f = await proposalFile(locals.actor, params.id ?? "", params.proposalId ?? "", url.searchParams.get("key") ?? "");
-    return new Response(new Blob([new Uint8Array(f.bytes)]), {
+    return new Response(f.body, {
       headers: {
+        "content-length": String(f.size),
         "content-type": f.type || "application/octet-stream",
         "content-disposition": contentDisposition("attachment", f.name),
         "cache-control": "private, no-store",

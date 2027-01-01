@@ -15,6 +15,7 @@ vi.mock("../../src/services/storage.js", async (importActual) => {
   return {
     ...actual,
     getObject: async (key: string) => stored.get(key) ?? null,
+    streamObject: async (key: string) => (stored.has(key) ? { size: stored.get(key)!.byteLength, body: new Blob([stored.get(key)! as Uint8Array<ArrayBuffer>]).stream() } : null),
     readObject: async (key: string) => (stored.has(key) ? { status: "ok" as const, bytes: stored.get(key)! } : { status: "absent" as const }),
     putObject: async (key: string, body: Uint8Array) => {
       stored.set(key, body);

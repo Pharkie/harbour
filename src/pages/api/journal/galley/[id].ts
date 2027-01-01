@@ -5,7 +5,7 @@ import { jsonRoute } from "../../../../services/authz.js";
 import { deleteGalley, getGalleyForDownload } from "../../../../services/galleys.js";
 import { hasReadAccess } from "../../../../services/journal.js";
 import { purchaseGrantsFrom } from "../../../../services/purchase-grant.js";
-import { getObject } from "../../../../services/storage.js";
+import { streamObject } from "../../../../services/storage.js";
 import { contentDisposition, type Disposition } from "../../../../lib/content-disposition.js";
 
 // Download a galley by id (public, gated by the article's access: open → anyone,
@@ -54,14 +54,14 @@ export const GET: APIRoute = async ({ params, locals, cookies, redirect }) => {
     // Never dead-end on raw API text: the article's gate explains the options.
     return redirect(`/journal/${g.slug}`, 303);
   }
-  const body = await getObject(g.fileKey);
-  if (!body) return new Response("File unavailable", { status: 404 });
+  const stored = await streamObject(g.fileKey);
+  if (!stored) return new Response("File unavailable", { status: 404 });
   // Serving the file counts nothing: a download counts from the article page's
   // beacon, so a direct fetch of this address is not one (docs/journal-stats.md).
   const ext = g.format === "jats" ? "xml" : g.format;
-  // Cast: TS 5.7's Uint8Array<ArrayBufferLike> isn't structurally BodyInit, but it is at runtime.
-  return new Response(body as unknown as BodyInit, {
+  return new Response(stored.body, {
     headers: {
+      "content-length": String(stored.size),
       "content-type": withCharset(g.mime, g.format),
       "content-disposition": contentDisposition(DISPOSITION[g.format] ?? "attachment", `${g.slug}.${ext}`),
       "cache-control": g.published ? "private, max-age=300" : UNPUBLISHED_CACHE_CONTROL,

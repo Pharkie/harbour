@@ -284,7 +284,7 @@ describe.skipIf(!hasDb)("reviewing proposals (integration)", () => {
     const other = await propose(a, { name: "Tom Whitfield", email: "tom@example.org" }, "Other");
     const key = (await svc.getProposal(admin, a.eventId, id)).answers[1]!.files[0]!.key;
     const f = await svc.proposalFile(admin, a.eventId, id, key);
-    expect(new TextDecoder().decode(f.bytes)).toContain("%PDF");
+    expect(await new Response(f.body).text()).toContain("%PDF");
     expect(f.name).toBe("paper.pdf");
     await expect(svc.proposalFile(admin, a.eventId, other, key), "another proposal's file").rejects.toMatchObject({ code: "not_found" });
   });

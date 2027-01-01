@@ -1,4 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 const film = vi.hoisted(() => ({
   title: "Tour of the website",
@@ -10,10 +14,13 @@ const film = vi.hoisted(() => ({
 vi.mock("../../src/lib/org.js", () => ({ ONBOARDING_FILM: film }));
 
 // The film is read from the uploads store; here, ten known bytes, and a poster.
-vi.mock("../../src/services/storage.js", () => ({
-  getObject: async (key: string) =>
-    key === "media/tour-r2.mp4" ? new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) : key === "media/tour-r2-poster.jpg" ? new Uint8Array([255, 216]) : null,
-}));
+const uploads = mkdtempSync(join(tmpdir(), "harbour-film-"));
+mkdirSync(join(uploads, "media"));
+writeFileSync(join(uploads, "media/tour-r2.mp4"), new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]));
+writeFileSync(join(uploads, "media/tour-r2-poster.jpg"), new Uint8Array([255, 216]));
+afterAll(() => rmSync(uploads, { recursive: true, force: true }));
+vi.stubEnv("STORAGE_DIR", uploads);
+for (const name of ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"]) vi.stubEnv(name, "");
 const { memberFilmResponse } = await import("../../src/services/member-film.js");
 const { GET } = await import("../../src/pages/media/[file].ts");
 
@@ -39,7 +46,7 @@ describe("the member film's files (services/member-film.ts, pages/media/[file].t
   it("answers a byte range, which Safari needs before it plays a video", async () => {
     const r = await memberFilmResponse(film.file, "bytes=2-4");
     expect(r.status).toBe(206);
-    expect(r.headers.get("content-range")).toBe("bytes 2-4/10");
+    expect([r.headers.get("content-range"), r.headers.get("content-length")]).toEqual(["bytes 2-4/10", "3"]);
     expect(await bytes(r)).toEqual([2, 3, 4]);
   });
 

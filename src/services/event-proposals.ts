@@ -34,7 +34,7 @@ import { ServiceError, type Actor } from "./authz.js";
 import { assertEventAccess, eventRefusal } from "./event-access.js";
 import { eventGuests, eventPeopleForEditor, setEventPeople } from "./event-people.js";
 import { activeQuestions, copyForm, createForm, deleteFormIfUnanswered, readSubmission, readSubmissions, saveSubmission } from "./forms.js";
-import { deleteObject, getObject, putObject } from "./storage.js";
+import { deleteObject, putObject, streamObject, type FileStream } from "./storage.js";
 
 // AN EVENT'S CALL FOR PROPOSALS — the host side of the form builder
 // (docs/conference-proposals.md). The form is a general one (services/forms.ts)
@@ -971,7 +971,7 @@ export async function linkProposalToMember(actor: Actor, eventId: string, propos
 
 /** One file a proposal's answers hold, for a reviewer to download. Only a key
  *  those answers name is served, whatever the request asks for. */
-export async function proposalFile(actor: Actor, eventId: string, proposalId: string, key: string): Promise<{ bytes: Uint8Array; name: string; type: string }> {
+export async function proposalFile(actor: Actor, eventId: string, proposalId: string, key: string): Promise<FileStream & { name: string; type: string }> {
   await reviewedEvent(actor, eventId);
   if (!UUID_RE.test(proposalId)) throw new ServiceError("not_found", "No such file.");
   const [p] = await db
@@ -981,9 +981,9 @@ export async function proposalFile(actor: Actor, eventId: string, proposalId: st
     .limit(1);
   if (!p) throw new ServiceError("not_found", "No such file.");
   const file = (await readSubmission(p.submissionId)).flatMap((a) => ("files" in a.value ? a.value.files : [])).find((f) => f.key === key);
-  const bytes = file ? await getObject(file.key) : null;
-  if (!file || !bytes) throw new ServiceError("not_found", "No such file.");
-  return { bytes, name: file.name, type: file.type };
+  const stored = file ? await streamObject(file.key) : null;
+  if (!file || !stored) throw new ServiceError("not_found", "No such file.");
+  return { ...stored, name: file.name, type: file.type };
 }
 
 /**

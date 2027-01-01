@@ -11,7 +11,7 @@ import { errorStatus, ServiceError } from "./authz.js";
 import { CAMPAIGN_IMAGE_TYPES, MAX_CAMPAIGN_IMAGE_BYTES } from "./campaigns-drafts.js";
 import { EVENT_ATTACHMENT_TYPES, MAX_EVENT_ATTACHMENT_BYTES } from "./events-fields.js";
 import { MAX_PHOTO_BYTES, PHOTO_TYPES } from "./members-photo.js";
-import { deleteObject, getObject, putObject } from "./storage.js";
+import { deleteObject, getObject, putObject, streamObject, type FileStream } from "./storage.js";
 
 // A KEY'S SHORT-LIVED LINKS (agent_links). Three kinds, each bound to the key
 // that asked for it and dead the moment that key is revoked, paused or expires:
@@ -307,7 +307,7 @@ async function previewContent(token: string): Promise<{ content: unknown; slug: 
  * that page shows, and never a members-only one (the document route's to
  * answer, signed in). Null for anything else.
  */
-export async function previewImage(token: string, fileId: string): Promise<{ bytes: Uint8Array; contentType: string; filename: string } | null> {
+export async function previewImage(token: string, fileId: string): Promise<(FileStream & { contentType: string; filename: string }) | null> {
   const found = await previewContent(token);
   if (!found) return null;
   const used = new Set([...JSON.stringify(found.content).matchAll(PAGE_IMAGE)].map((m) => m[1]!.toLowerCase()));
@@ -316,8 +316,8 @@ export async function previewImage(token: string, fileId: string): Promise<{ byt
   const meta = await getFileMetaForServing(fileId);
   const { isPictureType } = await import("../lib/site-files.js");
   if (!meta || meta.membersOnly || !isPictureType(meta.contentType)) return null;
-  const bytes = await getObject(meta.storageKey);
-  return bytes ? { bytes, contentType: meta.contentType, filename: meta.filename } : null;
+  const stored = await streamObject(meta.storageKey);
+  return stored && { ...stored, contentType: meta.contentType, filename: meta.filename };
 }
 
 /** The covers a page's Document lists draw beside their files: pictures the

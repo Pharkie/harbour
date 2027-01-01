@@ -10,6 +10,7 @@ import tailwindcss from "@tailwindcss/vite";
 
 import { describeHolder, portHolders, unaskedLine } from "./scripts/lib/port-holder.mjs";
 import { composeSite } from "./scripts/lib/compose-site.mjs";
+import { waitForTheReader } from "./scripts/lib/wait-for-the-reader.mjs";
 import sitePublic from "./src/integrations/site-public.mjs";
 import { ORG_ADMIN_HOST, ORG_PUBLIC_HOSTS, UMAMI } from "./src/lib/org.ts";
 import { allowedDomains } from "./src/lib/allowed-domains.ts";
@@ -187,7 +188,7 @@ export default defineConfig({
     // unused directive is itself ts(2578), which fails the build like a real
     // error. A duplicate vite is not on its own enough to need it: the trigger is
     // ts(2345) on this line; put it back then.
-    plugins: [tailwindcss(), nameThePortHolder],
+    plugins: [tailwindcss(), nameThePortHolder, waitForTheReader],
     // ── THE STALE-DEP TRAP, AND WHY THIS LIST IS THE FIX ────────────────────
     //
     // Vite pre-bundles dependencies and stamps every module URL it serves with a

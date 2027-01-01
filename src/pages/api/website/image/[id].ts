@@ -2,10 +2,9 @@ import type { APIRoute } from "astro";
 
 import { isUuid } from "../../../../lib/site-blocks.js";
 import { getFileMetaForServing } from "../../../../services/site-media.js";
-import { getObject } from "../../../../services/storage.js";
+import { streamObject } from "../../../../services/storage.js";
 import { GET as serveDocument } from "../document/[id].js";
 import { contentDisposition } from "../../../../lib/content-disposition.js";
-import { PICTURE_MAX_BYTES } from "../../../../lib/large-pictures.js";
 import { fileCacheControl, isPictureType } from "../../../../lib/site-files.js";
 
 // Serve an image. PUBLIC: it appears on public pages, and an image that needed
@@ -24,19 +23,19 @@ export const GET: APIRoute = async (context) => {
   if (!isUuid(params.id)) return new Response("Not found", { status: 404 });
   const meta = await getFileMetaForServing(params.id);
   if (!meta) return new Response("Not found", { status: 404 });
-  // A document, or a big picture, is sent from the document's address, whoever asked for
-  // it here: limits set by address (a proxy's, a log's) then see it for what it is, and
-  // members only is decided in one place.
-  if (!isPictureType(meta.contentType) || meta.sizeBytes > PICTURE_MAX_BYTES) return context.redirect(`/api/website/document/${params.id}`, 302);
+  // A document is sent from its own address, whoever asked for it here: limits set
+  // by address (a proxy's, a log's) then see it for what it is, and members only is
+  // decided in one place.
+  if (!isPictureType(meta.contentType)) return context.redirect(`/api/website/document/${params.id}`, 302);
   // 🛑 A MEMBERS-ONLY PICTURE IS THE DOCUMENT ROUTE'S TO ANSWER. Handing the request
   // over, rather than repeating the check, means the two addresses cannot give
   // different answers: the same refusal, the same `private` cache header.
   if (meta.membersOnly) return serveDocument(context);
-  const bytes = await getObject(meta.storageKey);
-  if (!bytes) return new Response("Not found", { status: 404 });
-  // Cast: TS 5.7's Uint8Array<ArrayBufferLike> isn't structurally BodyInit, but it is at runtime.
-  return new Response(bytes as unknown as BodyInit, {
+  const stored = await streamObject(meta.storageKey);
+  if (!stored) return new Response("Not found", { status: 404 });
+  return new Response(stored.body, {
     headers: {
+      "content-length": String(stored.size),
       "content-type": meta.contentType,
       // nosniff, same as the document route: the declared type is the type.
       "x-content-type-options": "nosniff",

@@ -135,4 +135,8 @@ EXPOSE 4321
 
 # Astro's standalone Node server. Honours HOST/PORT and X-Forwarded-* (we trust
 # the proxy via security.allowedDomains in astro.config.mjs).
-CMD ["bun", "./dist/server/entry.mjs"]
+# The setting tells Bun's engine it has 700 MB, so it collects garbage sooner than
+# on a big machine: a smaller, steadier process, and pages as quick. Bun does not
+# promise to keep it, and will not start with one it does not know, so
+# scripts/dev/bun-runtime-smoke.ts starts the built app with this very line.
+CMD ["env", "BUN_JSC_forceRAMSize=734003200", "bun", "./dist/server/entry.mjs"]

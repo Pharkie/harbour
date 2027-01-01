@@ -1,10 +1,9 @@
 import type { APIRoute } from "astro";
 
-import { largeAddress, PHOTO_MAX_BYTES } from "../../../../lib/large-pictures.js";
 import { safeNextPath } from "../../../../lib/safe-redirect.js";
 import { assertSignedIn, errorStatus, isStaff, ServiceError } from "../../../../services/authz.js";
 import { getMemberPhoto, photoRefusal, removeMemberPhoto, uploadMemberPhoto } from "../../../../services/members.js";
-import { getObject } from "../../../../services/storage.js";
+import { streamObject } from "../../../../services/storage.js";
 import { allowDirectoryHit, isVerifiedCrawler } from "../../../../services/directory-rate.js";
 import { clientIp } from "../../../../services/rate-limit.js";
 
@@ -13,20 +12,18 @@ import { clientIp } from "../../../../services/rate-limit.js";
 // staff/self only). POST uploads/replaces (multipart, staff); DELETE removes.
 export const prerender = false;
 
-export const GET: APIRoute = async ({ params, locals, request, clientAddress, url, redirect }) => {
+export const GET: APIRoute = async ({ params, locals, request, clientAddress }) => {
   // Per-visitor limit (services/directory-rate.ts), sized so browsing never meets it.
   if (!(await allowDirectoryHit("photo", clientIp(request, clientAddress), isStaff(locals.actor) || isVerifiedCrawler(request, clientAddress)))) {
     return new Response("Too many requests", { status: 429 });
   }
   const photo = await getMemberPhoto(locals.actor, params.id ?? "");
   if (!photo) return new Response("Not found", { status: 404 });
-  const body = await getObject(photo.key);
-  if (!body) return new Response("File unavailable", { status: 404 });
-  const large = largeAddress(url, `/api/members/${params.id}/photo`, body.byteLength, PHOTO_MAX_BYTES);
-  if (large) return redirect(large, 302);
-  // Cast: TS 5.7's Uint8Array<ArrayBufferLike> isn't structurally BodyInit, but it is at runtime.
-  return new Response(body as unknown as BodyInit, {
+  const stored = await streamObject(photo.key);
+  if (!stored) return new Response("File unavailable", { status: 404 });
+  return new Response(stored.body, {
     headers: {
+      "content-length": String(stored.size),
       "content-type": photo.mime,
       // A public-facing photo (directory opt-in / committee) is the same bytes for
       // everyone, so it can be shared-cached for an hour (directory pages request

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { withSecurityHeaders } from "./middleware-responses.js";
+import { streamBytes } from "./stream-bytes.js";
 
 // How much work may be under way at once, counted where the work is done. A
 // proxy can hold requests back, but it frees a visitor's place when they leave,
@@ -70,7 +71,7 @@ function givePlace(group: string): void {
  * page's queries run while its body is read, so a page is read to its end here,
  * not handed on part made: then every way out (an answer, an error, a visitor
  * who left) is this one `finally`. Any other answer is complete, or a file on
- * its way, by the time it is returned.
+ * its way (an HTML one too: it says its length), by the time it is returned.
  */
 export async function inItsPlace(request: Request, answer: () => Promise<Response>): Promise<Response> {
   const [, group, most] = /^([a-z-]+) (\d+)$/.exec(request.headers.get(PLACES_HEADER) ?? "") ?? [];
@@ -79,8 +80,8 @@ export async function inItsPlace(request: Request, answer: () => Promise<Respons
   try {
     return await counted.run(true, async () => {
       const res = await answer();
-      if (!res.body || !res.headers.get("content-type")?.startsWith("text/html")) return res;
-      return new Response(await res.arrayBuffer(), { status: res.status, statusText: res.statusText, headers: res.headers });
+      if (!res.body || res.headers.has("content-length") || !res.headers.get("content-type")?.startsWith("text/html")) return res;
+      return new Response(streamBytes(new Uint8Array(await res.arrayBuffer())), { status: res.status, statusText: res.statusText, headers: res.headers });
     });
   } finally {
     givePlace(group);
