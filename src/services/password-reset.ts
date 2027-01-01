@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
-import { and, eq, gt, inArray, isNull, ne, not, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, ne, not, notInArray, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { auditLog, authCredentials, members, passwordResetTokens, sessions } from "../db/schema/index.js";
@@ -8,6 +8,7 @@ import { nameOf } from "../lib/member-name.js";
 import { passwordProblem } from "../lib/password-rules.js";
 import { isBreachedPassword } from "./breached-passwords.js";
 import { TOKEN_TTL_BY_PURPOSE, type TokenPurpose } from "../lib/reset-links.js";
+import { UUID_RE } from "../lib/ids.js";
 import { recordAudit } from "./audit.js";
 import { hashPassword } from "./auth.js";
 import { assertSuperadmin, ServiceError, type Actor } from "./authz.js";
@@ -63,8 +64,12 @@ export const PASSWORD_PURPOSES = ["reset", "set-password", "welcome", "restore"]
 
 /** What a newer password link replaces: every link the person holds, `verify`
  *  included because it signs its opener in, but the one that only confirms an
- *  address. */
-const linksReplacedFor = (memberId: string) => and(eq(passwordResetTokens.memberId, memberId), ne(passwordResetTokens.purpose, "confirm-address"));
+ *  address, and `restore`.
+ *
+ *  🛑 A `restore` link is an archived record's only way in: no other link brings
+ *  the record back. It works on nothing else (`resetPassword`), so leaving it
+ *  once the record is back opens nothing. */
+const linksReplacedFor = (memberId: string) => and(eq(passwordResetTokens.memberId, memberId), notInArray(passwordResetTokens.purpose, ["confirm-address", "restore"]));
 
 const isPurpose = (value: string, among: readonly TokenPurpose[]): value is TokenPurpose => (among as readonly string[]).includes(value);
 
@@ -93,12 +98,15 @@ export type ResetOutcome = { result: ResetResult; memberId?: string; purpose?: T
  * and "Forgot your password?" is the only way in the sign-in page offers them.
  * The link goes only to the address on file, so it proves the address as
  * every other reset does.
+ *
+ * 🛑 AN ARCHIVED RECORD IS SENT NOTHING: sign-in would refuse what the link
+ * set. The page answers the same for every address.
  */
 export async function requestPasswordReset(email: string, opts: { baseUrl: string }): Promise<void> {
   const normalised = email.trim().toLowerCase();
   if (!normalised) return;
-  const [m] = await db.select({ id: members.id, firstName: members.firstName }).from(members).where(and(eq(members.email, normalised), isNull(members.deletedAt))).limit(1);
-  if (!m) return;
+  const [m] = await db.select({ id: members.id, firstName: members.firstName, filingState: members.filingState }).from(members).where(and(eq(members.email, normalised), isNull(members.deletedAt))).limit(1);
+  if (!m || !canSignIn(m)) return;
   // Per person as well as per IP (the route's limit), so a stranger rotating
   // IPs cannot fill one inbox with reset emails. Silent, like the route's.
   if (!(await consume(`reset-to:${m.id}`, LINKS_PER_DAY, DAY_SECONDS))) return;
@@ -245,12 +253,20 @@ async function addPublicLinkToken(memberId: string, purpose: "reset" | "welcome"
 /**
  * The link a journal buyer whose record is archived is emailed: setting a
  * password with it brings the record back (`resetPassword`). It is for the
- * address it was sent to only.
+ * address it was sent to only, and for the purchase it was sent for: the token
+ * opens with that contribution's id, which the stored hash of the whole token
+ * vouches for.
  */
-export async function issueRestoreToken(memberId: string, sentTo: string): Promise<string> {
-  const token = randomBytes(32).toString("base64url");
+export async function issueRestoreToken(memberId: string, sentTo: string, contributionId: string): Promise<string> {
+  const token = contributionId.replaceAll("-", "") + randomBytes(32).toString("base64url");
   await db.insert(passwordResetTokens).values({ id: tokenId(token), memberId, sentTo, expiresAt: new Date(Date.now() + TOKEN_TTL_BY_PURPOSE.restore), purpose: "restore" });
   return `/reset-password/${token}`;
+}
+
+/** The purchase a `restore` token was issued for, or null. */
+function purchaseOf(token: string): string | null {
+  const id = token.slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+  return UUID_RE.test(id) ? id : null;
 }
 
 /** End the one link at `path` (`/reset-password/<token>`, `/welcome/<token>`): its email did not leave. */
@@ -511,11 +527,12 @@ export async function requestWelcomeLink(email: string, opts: { baseUrl: string 
  */
 export async function resendWelcome(memberId: string, opts: { baseUrl: string }): Promise<boolean> {
   const [m] = await db
-    .select({ id: members.id, email: members.email, firstName: members.firstName })
+    .select({ id: members.id, email: members.email, firstName: members.firstName, filingState: members.filingState })
     .from(members)
     .where(and(eq(members.id, memberId), isNull(members.deletedAt)))
     .limit(1);
-  if (!m) return false;
+  // An archived record cannot sign in, so a welcome would open nothing.
+  if (!m || !canSignIn(m)) return false;
   // 🛑 Only a member who has not yet set a password is sent a welcome; anyone
   // else uses /forgot-password. Both public doors end here (`requestWelcomeLink`
   // and the expired page).
@@ -550,15 +567,17 @@ export async function resetPassword(token: string, newPassword: string): Promise
   const purpose = row.purpose;
 
   // Asked again at use: since the email went, the record may have been erased,
-  // merged, asked to be erased, given another address or archived by hand.
+  // merged, asked to be erased, given another address, archived by hand or
+  // already brought back, and the purchase may have been refunded.
   if (purpose === "restore") {
     const [m] = await db.select({ email: members.email }).from(members).where(and(eq(members.id, row.memberId), isNull(members.deletedAt))).limit(1);
     if (!m || !(await linkStillForAddress({ ...row, email: m.email }))) return { result: "invalid" };
-    const verdict = await purchaseRestoreVerdict(row.memberId);
-    if (verdict === "office") return { result: "invalid" };
+    const purchase = purchaseOf(token);
+    if (!purchase || (await purchaseRestoreVerdict(row.memberId, purchase)) !== "restore") return { result: "invalid" };
     // Before the token is spent: a failure after it would leave a password on a
-    // record that sign-in refuses, and no link.
-    if (verdict === "restore") await reinstateMemberForPurchase(row.memberId);
+    // record that sign-in refuses. Should the write below then fail, the record
+    // is back and "Forgot your password?" sets one.
+    await reinstateMemberForPurchase(row.memberId);
   }
 
   // One transaction: claim the token (conditional on it being unused, so of two
@@ -594,9 +613,10 @@ export async function resetPassword(token: string, newPassword: string): Promise
       .onConflictDoUpdate({ target: authCredentials.memberId, targetWhere: sql`type = 'password'`, set: { hashedPassword } });
     // A reset can sit beside a live welcome link (`requestPasswordReset`); once
     // either has set the password, the other must not open the account again.
+    // A `restore` link stays, as in `linksReplacedFor`.
     await tx
       .delete(passwordResetTokens)
-      .where(and(eq(passwordResetTokens.memberId, row.memberId), ne(passwordResetTokens.id, row.id), isNull(passwordResetTokens.usedAt), inArray(passwordResetTokens.purpose, [...PASSWORD_PURPOSES])));
+      .where(and(eq(passwordResetTokens.memberId, row.memberId), ne(passwordResetTokens.id, row.id), isNull(passwordResetTokens.usedAt), inArray(passwordResetTokens.purpose, [...PASSWORD_PURPOSES]), ne(passwordResetTokens.purpose, "restore")));
     await tx.delete(sessions).where(eq(sessions.memberId, row.memberId));
     return found ?? null;
   });

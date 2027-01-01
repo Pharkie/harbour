@@ -21,7 +21,7 @@ import { bookingTerms, editableEmailDef, type SystemEmailKey } from "../lib/syst
 import { loadEventForEmail } from "./event-reminders.js";
 import { canSignIn, purchaseRestoreVerdict } from "./member-archive.js";
 import { discardPasswordLink, issueRestoreToken } from "./password-reset.js";
-import { consume } from "./rate-limit.js";
+import { clearLimit, consume } from "./rate-limit.js";
 import { resolveSystemEmail, sendSystemEmail } from "./system-emails.js";
 import { type SendResult, surelyNotSent } from "./email.js";
 import { claimEmail, releaseUnconfirmed, settleClaim } from "./email-claim.js";
@@ -189,7 +189,7 @@ async function resend(retry: PaymentEmailRetry): Promise<Outcome> {
  *
  * `retry` is what a failure is re-tried with (see `afterFailedSend`).
  */
-async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKey; kind: string; vars: Record<string, string>; ctaUrl?: string | null; retry?: PaymentEmailRetry; kept?: (text: string) => string }): Promise<Outcome> {
+async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKey; kind: string; vars: Record<string, string>; ctaUrl?: string | null; retry?: PaymentEmailRetry; kept?: (text: string) => string; /** Called when the person may hold this message: it went, or SES did not answer. */ mayHaveLeft?: () => void }): Promise<Outcome> {
   const unsent = (e: unknown): Extract<SendResult, { ok: false }> => ({ ok: false, reason: "error", cause: "throttled", detail: e instanceof Error ? e.message : String(e) });
   // Until the subject is known, a notice names the email as System emails does.
   let subject = editableEmailDef(args.key)!.name;
@@ -213,6 +213,7 @@ async function sendOnce(args: { memberId: string; to: string; key: SystemEmailKe
     return "not_sent";
   }
   const { result, text } = answer;
+  if (result.ok ? result.withheld !== true : !surelyNotSent(result)) args.mayHaveLeft?.();
   // One SES did not answer for keeps its claim until the job runs it again.
   if (!result.ok && !surelyNotSent(result)) {
     await afterFailedSend(args, subject, result);
@@ -470,40 +471,60 @@ export async function sendRestoreLink(contributionId: string): Promise<Outcome> 
     .limit(1);
   if (!c?.memberId || (c.type !== "article_purchase" && c.type !== "issue_purchase")) return "not_sent";
   if (c.status !== "succeeded") return noLongerTrue(c.memberId, restoreKind(c.id));
-  const verdict = await purchaseRestoreVerdict(c.memberId);
+  const verdict = await purchaseRestoreVerdict(c.memberId, c.id);
   if (verdict === "office") await tellStaffArchivedBuyer(c.memberId, c.id, await describeContribution(c));
   const to = verdict === "restore" ? await recipient(c.memberId) : null;
   if (!to) return noLongerTrue(c.memberId, restoreKind(c.id));
-  const path = await issueRestoreToken(c.memberId, to.email);
+  const path = await issueRestoreToken(c.memberId, to.email, c.id);
   const url = `${baseUrl()}${path}`;
-  const outcome = await sendOnce({
-    memberId: c.memberId,
-    to: to.email,
-    key: "purchase-access",
-    kind: restoreKind(c.id),
-    vars: {},
-    ctaUrl: url,
-    // Staff read the copy kept on the record, and the link opens the account.
-    kept: (text) => text.replaceAll(url, ""),
-    retry: { fn: "restore-link", contributionId: c.id },
-  });
-  if (outcome === "already_sent") await discardPasswordLink(path);
-  return outcome;
+  // A link nobody holds is ended, whatever stopped it: the retry makes its own.
+  let held = false;
+  try {
+    return await sendOnce({
+      memberId: c.memberId,
+      to: to.email,
+      key: "purchase-access",
+      kind: restoreKind(c.id),
+      vars: {},
+      ctaUrl: url,
+      // Staff read the copy kept on the record, and the link opens the account.
+      kept: (text) => text.replaceAll(url, ""),
+      retry: { fn: "restore-link", contributionId: c.id },
+      mayHaveLeft: () => (held = true),
+    });
+  } finally {
+    if (!held) await discardPasswordLink(path);
+  }
 }
 
-/** Once per purchase: the success page and Stripe's redelivery both ask. */
+/** Once per purchase: the success page and Stripe's redelivery both ask. A
+ *  notice that did not leave gives its turn back and is tried again by the job,
+ *  as the payment emails are. */
 async function tellStaffArchivedBuyer(memberId: string, contributionId: string, item: string): Promise<void> {
+  const key = `archived-buyer:${contributionId}`;
+  let told = false;
   try {
-    if (!(await consume(`archived-buyer:${contributionId}`, 1, 30 * 24 * 60 * 60))) return;
+    if (!(await consume(key, 1, 30 * 24 * 60 * 60))) return;
     const [m] = await db.select({ fullName: members.fullName, firstName: members.firstName, lastName: members.lastName }).from(members).where(eq(members.id, memberId)).limit(1);
     const { noticeText, sendStaffNotice } = await import("./staff-change-notice.js");
-    await sendStaffNotice({
+    told = await sendStaffNotice({
       headline: "An archived record bought from the journal",
       what: `${noticeText(m ? nameOf(m) : "")} paid for “${noticeText(item)}”. Their record is archived and has not been restored, so they can’t sign in to read it. Reinstate the record if they should.`,
       at: new Date(),
     });
+    if (!told) await clearLimit(key);
   } catch (e) {
     console.error(`[payment-emails] staff not told of an archived buyer (${e instanceof Error ? e.message : String(e)})`);
+  }
+  if (told) return;
+  const job = inRetryJob.getStore();
+  // The last attempt fails too, so monitoring counts it.
+  if (job) throw new Error(`archived buyer notice for ${contributionId} not sent`);
+  try {
+    const { enqueuePaymentEmailRetry } = await import("./jobs.js");
+    await enqueuePaymentEmailRetry({ fn: "restore-link", contributionId });
+  } catch {
+    // The queue being unreachable must not fail a settlement.
   }
 }
 

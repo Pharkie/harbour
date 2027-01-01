@@ -1,11 +1,12 @@
-import { and, eq, exists, gte, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, exists, gte, isNull, or, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { appSettings, contributions, erasureRequests, members, membershipTiers, memberships } from "../db/schema/index.js";
-import { archiveMemberSystem, LAPSED_ARCHIVE_REASON, type ArchiveResult } from "./member-archive.js";
+import { appSettings, auditLog, erasureRequests, members, membershipTiers, memberships } from "../db/schema/index.js";
+import { archiveMemberSystem, type ArchiveResult } from "./member-archive.js";
 import { currentMembershipFirst } from "./membership-check.js";
 import { tierNeverExpires } from "../lib/membership-tiers.js";
 import { isStaffRole } from "../lib/capabilities.js";
+import { lapseArchiveReason } from "../lib/lapse-archive.js";
 import { recordAudit } from "./audit.js";
 import { heldRoles, rolesFrom } from "./staff-roles.js";
 import { nameOf } from "../lib/member-name.js";
@@ -41,6 +42,9 @@ export type AutoArchiveReport = {
     /** An old membership ended, but a later one is still live: the archive
      *  refused it (`still_a_member`), so it is not counted as archived. */
     stillMember: number;
+    /** Brought back within the period by the link emailed after a journal
+     *  purchase: filing them again would undo it at the next run. */
+    boughtBack: number;
   };
   /** The configured period this run used. */
   afterMonths: number;
@@ -50,8 +54,8 @@ export type AutoArchiveReport = {
 
 /** `pricePennies` is the TIER's price: nil means the membership was granted,
  *  not sold, so it never expires — see lib/membership-tiers.ts. */
-type Candidate = { id: string; fullName: string | null; firstName: string; lastName: string; role: string; pricePennies: number | null; endsAt: Date | null; openErasure: boolean; boughtSince: boolean };
-type Verdict = "archive" | "erasure" | "noEndDate" | "notDueYet" | "exempt" | "staff";
+type Candidate = { id: string; fullName: string | null; firstName: string; lastName: string; role: string; pricePennies: number | null; endsAt: Date | null; openErasure: boolean; boughtBack: boolean };
+type Verdict = "archive" | "erasure" | "noEndDate" | "notDueYet" | "exempt" | "staff" | "boughtBack";
 
 const SAMPLE_CAP = 10;
 
@@ -76,9 +80,9 @@ const SAMPLE_CAP = 10;
  * superadmin would leave Harbour with none. Whatever their own membership did,
  * a record holding a staff role stays.
  *
- * SOMEBODY WHO BOUGHT FROM THE JOURNAL within the period stays (counted as not
- * due yet): what they paid for is read by signing in, and a purchase that
- * brought an archived record back would otherwise be undone at the next run.
+ * A RECORD THE PURCHASE LINK BROUGHT BACK (`reinstateMemberForPurchase`) stays
+ * for the period from then: their membership still ended long ago, so the next
+ * run would otherwise file them again. A purchase alone does not keep anybody.
  *
  * AN OPEN ERASURE REQUEST does not wait for the period. Logging one archives
  * the record at once (services/erasure-requests.ts) unless the membership is
@@ -93,7 +97,8 @@ function verdictFor(c: Candidate, cutoff: Date): Verdict {
   if (c.openErasure) return "erasure";
   if (tierNeverExpires(c.pricePennies)) return "exempt";
   if (!c.endsAt) return "noEndDate";
-  if (c.endsAt >= cutoff || c.boughtSince) return "notDueYet";
+  if (c.endsAt >= cutoff) return "notDueYet";
+  if (c.boughtBack) return "boughtBack";
   return "archive";
 }
 
@@ -121,11 +126,11 @@ async function candidates(now: Date): Promise<{ rows: Candidate[]; afterMonths: 
           .from(erasureRequests)
           .where(and(eq(erasureRequests.memberId, members.id), isNull(erasureRequests.dischargedAt))),
       ).mapWith(Boolean),
-      boughtSince: exists(
+      boughtBack: exists(
         db
-          .select({ id: contributions.id })
-          .from(contributions)
-          .where(and(eq(contributions.memberId, members.id), eq(contributions.status, "succeeded"), inArray(contributions.type, ["article_purchase", "issue_purchase"]), gte(contributions.createdAt, cutoff))),
+          .select({ id: auditLog.id })
+          .from(auditLog)
+          .where(and(eq(auditLog.subjectId, members.id), eq(auditLog.action, "member.reinstated"), sql`${auditLog.detail}->>'via' = 'purchase-link'`, gte(auditLog.createdAt, cutoff))),
       ).mapWith(Boolean),
     })
     .from(members)
@@ -150,7 +155,7 @@ async function candidates(now: Date): Promise<{ rows: Candidate[]; afterMonths: 
 async function walk(now: Date, onArchive: (c: Candidate, reason: string) => Promise<ArchiveResult>): Promise<AutoArchiveReport> {
   const { rows, afterMonths, cutoff } = await candidates(now);
 
-  const report: AutoArchiveReport = { archived: 0, forErasure: 0, skipped: { noEndDate: 0, notDueYet: 0, exempt: 0, staff: 0, stillMember: 0 }, afterMonths, sample: [] };
+  const report: AutoArchiveReport = { archived: 0, forErasure: 0, skipped: { noEndDate: 0, notDueYet: 0, exempt: 0, staff: 0, stillMember: 0, boughtBack: 0 }, afterMonths, sample: [] };
   const seen = new Set<string>();
 
   for (const r of rows) {
@@ -165,7 +170,7 @@ async function walk(now: Date, onArchive: (c: Candidate, reason: string) => Prom
     }
     // The erasure reason is the one logging the request writes, so the record
     // reads the same whether it was archived then or once the membership ended.
-    const result = await onArchive(r, verdict === "erasure" ? "Erasure request logged" : `${LAPSED_ARCHIVE_REASON} ${afterMonths} months`);
+    const result = await onArchive(r, verdict === "erasure" ? "Erasure request logged" : lapseArchiveReason(afterMonths));
     if (!result.ok) {
       // `not_found` cannot happen to a row this walk just read; `still_a_member`
       // is somebody whose old membership ended beside a live one.

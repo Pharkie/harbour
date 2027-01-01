@@ -82,13 +82,21 @@ describe.skipIf(!hasDb)("auto-archive (integration)", () => {
     expect(m.by).toBeNull();
   });
 
-  it("keeps somebody who bought from the journal within the period, and counts them not due", async () => {
+  it("keeps a record the purchase link brought back within the period, counted on its own", async () => {
     const id = await person("reader@example.org", { endsAt: LONG_AGO });
-    await db.insert(schema.contributions).values({ memberId: id, type: "article_purchase", amountPennies: 800, status: "succeeded", createdAt: RECENTLY });
+    await db.insert(schema.auditLog).values({ action: "member.reinstated", actorLabel: "Reader", subjectId: id, subjectLabel: "Reader", detail: { via: "purchase-link" }, createdAt: RECENTLY });
     const report = await svc.runAutoArchive(NOW);
     expect(report.archived).toBe(0);
-    expect(report.skipped.notDueYet).toBe(1);
+    expect(report.skipped).toMatchObject({ boughtBack: 1, notDueYet: 0 });
     expect((await filingOf(id)).fs).toBe("member");
+  });
+
+  it("does not keep somebody for a purchase alone, or a link used before the period", async () => {
+    const buyer = await person("buyer@example.org", { endsAt: LONG_AGO });
+    await db.insert(schema.contributions).values({ memberId: buyer, type: "article_purchase", amountPennies: 800, status: "succeeded", createdAt: RECENTLY });
+    const longBack = await person("long-back@example.org", { endsAt: LONG_AGO });
+    await db.insert(schema.auditLog).values({ action: "member.reinstated", actorLabel: "Reader", subjectId: longBack, subjectLabel: "Reader", detail: { via: "purchase-link" }, createdAt: LONG_AGO });
+    expect((await svc.runAutoArchive(NOW)).archived).toBe(2);
   });
 
   it("REFUSES a null end date, and counts it", async () => {
@@ -139,7 +147,7 @@ describe.skipIf(!hasDb)("auto-archive (integration)", () => {
     const report = await svc.runAutoArchive(NOW);
     expect(report.archived).toBe(0);
     // Not even counted as a skip: an active membership is not a candidate.
-    expect(report.skipped).toEqual({ noEndDate: 0, notDueYet: 0, exempt: 0, staff: 0, stillMember: 0 });
+    expect(report.skipped).toEqual({ noEndDate: 0, notDueYet: 0, exempt: 0, staff: 0, stillMember: 0, boughtBack: 0 });
     expect((await filingOf(id)).fs).toBe("member");
   });
 
@@ -160,7 +168,7 @@ describe.skipIf(!hasDb)("auto-archive (integration)", () => {
     await person("exempt@example.org", { endsAt: LONG_AGO, honorary: true });
     const report = await svc.runAutoArchive(NOW);
     expect(report.archived).toBe(1);
-    expect(report.skipped).toEqual({ noEndDate: 1, notDueYet: 0, exempt: 1, staff: 0, stillMember: 0 });
+    expect(report.skipped).toEqual({ noEndDate: 1, notDueYet: 0, exempt: 1, staff: 0, stillMember: 0, boughtBack: 0 });
   });
 
   it("does not count an archive the record refused: an old lapse beside a live membership", async () => {

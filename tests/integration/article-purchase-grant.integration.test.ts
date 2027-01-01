@@ -57,6 +57,13 @@ vi.mock("../../src/services/email.js", async (importActual) => {
   };
 });
 
+/** The payment-email retries the queue was given (a no-op under vitest). */
+const queued: unknown[] = [];
+vi.mock("../../src/services/jobs.js", async (importActual) => {
+  const actual = await importActual<typeof import("../../src/services/jobs.js")>();
+  return { ...actual, enqueuePaymentEmailRetry: async (retry: unknown) => void queued.push(retry) };
+});
+
 const hasDb = await testDbAvailable();
 
 /** A browser's cookie jar, as the route handlers see it. */
@@ -122,6 +129,7 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
     sessionsById.clear();
     sent.length = 0;
     refusal = null;
+    queued.length = 0;
     const published = new Date(Date.now() - 86_400_000);
     const [issue] = await db.insert(schema.journalIssues).values({ volume: 37, number: 2, title: "Existential Analysis", slug: "ea-37-2", publishedAt: published }).returning();
     const [other] = await db.insert(schema.journalIssues).values({ volume: 36, number: 1, title: "Existential Analysis", slug: "ea-36-1", publishedAt: published }).returning();
@@ -693,8 +701,93 @@ describe.skipIf(!hasDb)("a guest's journal purchase grants the purchase, never a
       const where = await submit(token);
 
       expect((await record(owner)).filingState).toBe("archived");
-      // A refund leaves nothing to restore for: the link still sets a password.
-      if (what !== "refunded") expect(where).toContain("error=invalid");
+      expect(where).toContain("error=invalid");
+    });
+
+    it("a forgotten-password request is sent nothing, and the link still restores", async () => {
+      const owner = await archived();
+      await settle(await paidGuest(EMAIL));
+      const token = tokenIn(accessEmails()[0]!);
+      const before = sent.length;
+      const pwd = await import("../../src/services/password-reset.js");
+      await pwd.requestPasswordReset(EMAIL, { baseUrl: "http://localhost" });
+      expect(await pwd.resendWelcome(owner, { baseUrl: "http://localhost" })).toBe(false);
+      expect(sent).toHaveLength(before);
+      expect(await submit(token)).toBe("/sign-in?reset=set");
+    });
+
+    it.each(["send", "copy"] as const)("a staff link (%s), used or not, leaves the link alone", async (route) => {
+      const chair = await existing("chair@example.org", "superadmin");
+      const owner = await archived();
+      await settle(await paidGuest(EMAIL));
+      const restore = tokenIn(accessEmails()[0]!);
+      const pwd = await import("../../src/services/password-reset.js");
+      const issued = await pwd.issueAdminResetLink({ id: chair, role: "superadmin" }, owner, { baseUrl: "http://localhost", route });
+      const staffToken = route === "copy" ? issued.link!.split("/").pop()! : tokenIn(to(EMAIL).at(-1)!);
+      expect((await pwd.resetPassword(staffToken, PASSWORD)).result).toBe("ok");
+      expect((await record(owner)).filingState).toBe("archived");
+
+      expect(await submit(restore)).toBe("/sign-in?reset=set");
+      expect((await record(owner)).filingState).not.toBe("archived");
+    });
+
+    it("a link is for its own purchase: another paid one does not stand in for a refunded one", async () => {
+      const owner = await archived();
+      const paid = await paidGuest(EMAIL);
+      await settle(paid);
+      const token = tokenIn(accessEmails()[0]!);
+      await settle(await paidGuest(EMAIL, "issue"));
+      await db.update(schema.contributions).set({ status: "refunded" }).where(eq(schema.contributions.id, paid.contributionId));
+      expect(await submit(token)).toContain("error=invalid");
+      expect((await record(owner)).filingState).toBe("archived");
+    });
+
+    it("a link used after the record came back another way sets nothing", async () => {
+      const owner = await archived();
+      await settle(await paidGuest(EMAIL));
+      await db.update(schema.members).set({ filingState: "member", archivedAt: null, archivedReason: null }).where(eq(schema.members.id, owner));
+      expect(await submit(tokenIn(accessEmails()[0]!))).toContain("error=invalid");
+    });
+
+    it("the wording backfilled at migration is a lapse too", async () => {
+      await archived({ archivedReason: "Lapsed 24 months (backfilled at migration)" });
+      await settle(await paidGuest(EMAIL));
+      expect(accessEmails()).toHaveLength(1);
+    });
+
+    it("a link whose email did not leave is not left live", async () => {
+      await archived();
+      refusal = { ok: false, reason: "error", cause: "rejected" };
+      await settle(await paidGuest(EMAIL));
+      expect(await db.select().from(schema.passwordResetTokens)).toHaveLength(0);
+    });
+
+    it("the office's notice that did not leave is retried, and arrives once", async () => {
+      const chair = await existing("chair@example.org", "superadmin");
+      await archived({ archivedBy: chair, archivedReason: "Asked to leave" });
+      const paid = await paidGuest(EMAIL);
+      refusal = { ok: false, reason: "error", cause: "rejected" };
+      await settle(paid);
+      expect(notices()).toHaveLength(0);
+      const retry = { fn: "restore-link" as const, contributionId: paid.contributionId };
+      expect(queued).toContainEqual(retry);
+
+      refusal = null;
+      const emails = await import("../../src/services/payment-emails.js");
+      await emails.runPaymentEmailRetry(retry);
+      await emails.runPaymentEmailRetry(retry);
+      expect(notices().filter((m) => /journal/.test(body(m)))).toHaveLength(1);
+    });
+
+    it("buying again what they already hold still sends the link, for the purchase they hold", async () => {
+      const owner = await archived();
+      const first = await paidGuest(EMAIL);
+      await db.update(schema.contributions).set({ status: "succeeded", memberId: owner, stripePaymentIntentId: "pi_first" }).where(eq(schema.contributions.id, first.contributionId));
+
+      await settle(await paidGuest(EMAIL));
+
+      expect(accessEmails()).toHaveLength(1);
+      expect(await submit(tokenIn(accessEmails()[0]!))).toBe("/sign-in?reset=set");
     });
 
     it("the success page says the same for an archived address as for one nobody holds", async () => {
