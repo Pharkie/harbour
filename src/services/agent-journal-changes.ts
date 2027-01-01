@@ -408,7 +408,7 @@ export async function articleChangeHeld(body: Record<string, unknown>): Promise<
 /** Make the change, as the owner allowed: the article screen's own services,
  *  then its DOI queued for deposit as the screen's save queues it. Filed "via
  *  key". */
-export async function changeArticleForKey(actor: Actor, body: Record<string, unknown>, held = true): Promise<{ id: string; title: string; created: boolean; changed: string[]; deposited: boolean }> {
+export async function changeArticleForKey(actor: Actor, body: Record<string, unknown>, held = true): Promise<{ id: string; title: string; created: boolean; changed: string[]; deposited: boolean; note?: string }> {
   const plan = await assertArticleChange(actor, body);
   // Run unheld, it must still be off the site: dated in between, it waits.
   if (!held && (plan.deposits || (await articleChangeHeld(body)))) throw new ServiceError("invalid", "The article is on the site now, or would be. Send the call again.");
