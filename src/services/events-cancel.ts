@@ -198,6 +198,8 @@ async function seatShare(contributionId: string, ticketId: string): Promise<{ re
 }
 
 
+type DeleteRefused = { ok: false; reason: "not_found" | "published" | "has_bookings" | "has_proposals" } | { ok: false; reason: "has_buyers"; buyers: number };
+
 /**
  * Delete an event that was never published.
  *
@@ -215,22 +217,22 @@ async function seatShare(contributionId: string, ticketId: string): Promise<{ re
 export async function deleteEvent(
   actor: Actor,
   eventId: string,
-): Promise<{ ok: true } | { ok: false; reason: "not_found" | "published" | "has_bookings" | "has_proposals" } | { ok: false; reason: "has_buyers"; buyers: number }> {
+): Promise<{ ok: true } | DeleteRefused> {
   if (!UUID_RE.test(eventId)) return { ok: false, reason: "not_found" };
   await assertEventAccess(actor, eventId, "write");
 
   // 🛑 CHECKS AND DELETE UNDER ONE LOCK ON THE EVENT'S ROW. A booking or a
   // recording purchase takes a key share on it (its foreign key), so one in
   // flight is counted here, and a later one waits and finds no event.
-  const done = await db.transaction(async (tx) => {
+  const done = await db.transaction(async (tx): Promise<DeleteRefused | { ok: true; proposalsFormId: string | null }> => {
     const [row] = await tx
       .select({ id: events.id, published: events.published, proposalsFormId: events.proposalsFormId })
       .from(events)
       .where(eq(events.id, eventId))
       .limit(1)
       .for("update");
-    if (!row) return { ok: false as const, reason: "not_found" };
-    if (row.published) return { ok: false as const, reason: "published" };
+    if (!row) return { ok: false, reason: "not_found" };
+    if (row.published) return { ok: false, reason: "published" };
 
     // Belt and braces: a draft shouldn't have bookings, but if one somehow does,
     // deleting it would drop a record of money or an attendance without saying so.
@@ -238,12 +240,12 @@ export async function deleteEvent(
       .select({ n: sql<number>`count(*)::int` })
       .from(eventTickets)
       .where(eq(eventTickets.eventId, eventId));
-    if (Number(booked?.n ?? 0) > 0) return { ok: false as const, reason: "has_bookings" };
+    if (Number(booked?.n ?? 0) > 0) return { ok: false, reason: "has_bookings" };
 
     // A bought recording would go with it (its ticket rows cascade away).
     const { recordingBuyerCount } = await import("./event-recording-sales.js");
     const buyers = await recordingBuyerCount(eventId, tx);
-    if (buyers > 0) return { ok: false as const, reason: "has_buyers", buyers };
+    if (buyers > 0) return { ok: false, reason: "has_buyers", buyers };
 
     // Nor one somebody has proposed a session for (an event unpublished after
     // its call opened): the proposals are somebody's work, and the foreign key
@@ -252,7 +254,7 @@ export async function deleteEvent(
       .select({ n: sql<number>`count(*)::int` })
       .from(eventProposals)
       .where(eq(eventProposals.eventId, eventId));
-    if (Number(proposed?.n ?? 0) > 0) return { ok: false as const, reason: "has_proposals" };
+    if (Number(proposed?.n ?? 0) > 0) return { ok: false, reason: "has_proposals" };
 
     // Each unsent call email is withdrawn as the Emails tab's remove does it:
     // its campaign off the schedule and filed as a withdrawn call, so the draft
@@ -267,7 +269,7 @@ export async function deleteEvent(
     }
 
     await tx.delete(events).where(eq(events.id, eventId));
-    return { ok: true as const, proposalsFormId: row.proposalsFormId };
+    return { ok: true, proposalsFormId: row.proposalsFormId };
   });
   if (!done.ok) return done;
   // Its call for proposals goes with it, unless somebody has answered it.
