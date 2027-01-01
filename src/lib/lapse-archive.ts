@@ -1,6 +1,6 @@
 /**
  * "Filed away BECAUSE it lapsed", in one place: nobody decided it, so what the
- * person does next (paying for membership, or for an article) may bring the
+ * person does next (paying for membership, an article or a recording) may bring the
  * record back. Any other reason was somebody's decision, and a person looks.
  *
  * Two wordings: the monthly job's (services/auto-archive.ts) and the one
