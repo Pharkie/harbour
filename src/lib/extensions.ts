@@ -186,6 +186,6 @@ export function extensionStateLabel(s: ExtensionStatus): string {
     const which = missingCredentialNames(s.key, s.missingEnv, s.canStoreSecrets);
     return `On, but ${which} ${s.missingEnv.length > 1 ? "aren't" : "isn't"} set${s.canStoreSecrets ? "" : " on the server"}`;
   }
-  if (s.lastError) return "On — last sync failed";
-  return s.lastSyncAt ? "On" : "On — not yet synced";
+  if (s.lastError) return "On, last sync failed";
+  return s.lastSyncAt ? "On" : "On, not yet synced";
 }

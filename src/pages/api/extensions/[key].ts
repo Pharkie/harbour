@@ -1,11 +1,11 @@
 import type { APIRoute } from "astro";
 
-import { jsonRoute } from "../../../services/authz.js";
+import { assertSuperadmin, jsonRoute } from "../../../services/authz.js";
 import { setExtensionEnabled, setExtensionSecrets, setExtensionSettings } from "../../../services/extensions.js";
 import { enqueueMailchimpSync } from "../../../services/jobs.js";
 
 // Turn one add-on on/off, save its settings or its credentials, or trigger a sync.
-// Superadmin, enforced in the service.
+// Superadmin, for every action.
 //
 // CREDENTIALS ARE ACCEPTED HERE: an add-on whose credentials could only be set
 // over SSH is one the office cannot actually add. They are stored encrypted
@@ -14,6 +14,7 @@ import { enqueueMailchimpSync } from "../../../services/jobs.js";
 export const prerender = false;
 
 export const PATCH: APIRoute = jsonRoute(async ({ params, request, locals }) => {
+  assertSuperadmin(locals.actor);
   const key = params.key ?? "";
   let body: { enabled?: boolean; settings?: Record<string, unknown>; secrets?: Record<string, unknown>; action?: string; at?: string } = {};
   try {

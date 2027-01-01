@@ -207,6 +207,25 @@ same scoping as the webhook (a dry run by default; `--commit` applies), and
 only then read the preview: its archive figure counts what Harbour records, so
 before the import it leaves out everyone whose unsubscribe is still to come in.
 
+### A new yes after a Mailchimp unsubscribe
+
+The nightly pull keeps a Newsletter yes that the person gave after unsubscribing:
+the newsletter box on a join that has since been paid or confirmed (dated when it
+was ticked), a box they turned on, or the confirmed public form. It compares the
+date of that act with the contact's last change in Mailchimp, which is never
+earlier than the unsubscribe. The no wins when the yes has no date of its own
+(the WordPress import), the contact has no date or changed after the yes, the
+yes was given before the record's address last changed, or a merge carried it
+from the other record, whose address differed.
+
+Harbour writes nothing to a contact that is unsubscribed, or whose status it
+cannot read, so Mailchimp campaigns do not reach them and Harbour's own
+newsletters do. The one write that could resubscribe such a person is bringing
+back an archived contact (below), which sends `status: "subscribed"`: whether
+Mailchimp then resubscribes one who had unsubscribed before being archived has
+not been tried on the demo audience. Otherwise only they can resubscribe, through
+a Mailchimp signup form.
+
 ## ⚠️ The trap: `status_if_new`
 
 Mailchimp's member upsert takes a `status`. Sending `status: "subscribed"` on every
@@ -232,7 +251,8 @@ for somebody who may be sent the newsletter now, and either:
   than Harbour's own last archive of it, and the address is proved theirs or was
   on their record when they said it. A form saved with its boxes as drawn is no
   yes. The box on a signed-out join counts only once the address is proved theirs
-  (the emailed link): a payment proves a card, not the address.
+  (the emailed link): a payment proves a card, not the address. A yes a merge
+  carried from the other record never counts.
 
 Never while a spam complaint stands; after one, only the second way. Otherwise, and where Mailchimp refuses to take the
 contact back, it stays archived and the office gets one note on the person's
@@ -290,10 +310,15 @@ office.
 - A run that would archive more than 50 contacts archives nobody, emails staff,
   and does so every night until a superadmin confirms it: Settings, then
   Add-ons, lists the contacts under Mailchimp with an Archive button. The yes
-  covers the contacts shown and no others; if more are due by the time the sync
-  runs, it stops and asks again. An agent can read the count (`email_settings`)
-  and cannot confirm. A run by hand with `confirmedBulkArchive: true` archives
-  whatever is due, whatever the count.
+  covers the contacts shown, in that audience, and no others. If more are due by
+  the time the sync runs, the ones shown are archived and the rest are listed
+  for a new yes (50 or fewer of them go with the next night's run, as any
+  night's do). Anyone shown who could not be archived keeps the yes. Turning the
+  add-on off or changing the audience drops the list, and erasing somebody takes
+  their address out of it. If Mailchimp's contact list cannot be read, no list
+  is shown or stored. An agent can read the count (`email_settings`) and cannot
+  confirm. A run by hand with `confirmedBulkArchive: true` archives whatever is
+  due, whatever the count.
   Opt-outs the nightly import brings in are archived by that same run, so they
   count, and so are the monthly auto-archive's; somebody's own opt-out, or staff
   archiving one person, goes through at once and does not.

@@ -753,7 +753,7 @@ describe.skipIf(!hasDb)("Mailchimp retirement after an address change (integrati
     await db.delete(schema.auditLog);
     await db.update(schema.members).set({ marketingOptInSource: "join:unproven" }).where(eq(schema.members.id, memberId));
     archivedThere(yesterday().toISOString());
-    await (await prefsService()).setJoinMarketing(memberId, true, new Date());
+    await (await prefsService()).setJoinMarketing(memberId, true, new Date(), new Date());
   };
 
   it("keeps a paid signed-out join off until the emailed link is used", async () => {

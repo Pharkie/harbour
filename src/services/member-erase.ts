@@ -449,7 +449,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
   // sync can find them to archive, and archiving would keep name and email
   // anyway. A failure does not stop the erase (no retry queue): it is recorded
   // below and told to the office, who remove the contact by hand.
-  const { deleteFromMailchimpForErasure, formerAddressesOf } = await import("./mailchimp-sync.js");
+  const { deleteFromMailchimpForErasure, forgetHeldAddresses, formerAddressesOf } = await import("./mailchimp-sync.js");
   // Their recorded former addresses too: not what campaigns were sent to, which
   // can hold an address once mistyped onto the record, and never one somebody
   // else now holds, because the delete is permanent.
@@ -459,6 +459,7 @@ export async function eraseMember(actor: Actor, memberId: string, typedName: str
     records.map((r) => r.email).filter((e) => !e.endsWith("@deleted.invalid")),
     former.filter((f) => free.has(f.email)),
   );
+  await forgetHeldAddresses([...records.map((r) => r.email), ...free]);
 
   // Rows with nobody attached are found by address, so the addresses are read
   // now, while the rows that hold the earlier ones are still there.
