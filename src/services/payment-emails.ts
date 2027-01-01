@@ -74,7 +74,7 @@ export type PaymentEmailRetry =
   | { fn: "booking"; ticketContributionId: string; donationContributionId: string | null }
   | { fn: "donation"; contributionId: string }
   | { fn: "purchase"; contributionId: string }
-  | { fn: "restore-link"; contributionId: string }
+  | { fn: "restore-link"; contributionId: string; paidById?: string }
   | { fn: "refund"; memberId: string; refundedPennies: number; contributionIds: string[]; ref: string; on?: string }
   | { fn: "welcome"; memberId: string }
   | { fn: "renewal-receipt"; subscriptionId: string; invoiceId: string | null; periodEnd: string | null; amountPaidPennies: number | null }
@@ -160,7 +160,7 @@ async function resend(retry: PaymentEmailRetry): Promise<Outcome> {
     case "purchase":
       return sendPurchaseReceipt(retry.contributionId);
     case "restore-link":
-      return sendRestoreLink(retry.contributionId);
+      return sendRestoreLink(retry.contributionId, retry.paidById);
     case "welcome":
     case "renewal-receipt":
     case "confirm-renewal": {
@@ -460,21 +460,25 @@ const SET_WITH_OUR_LINK = "Set a password with the link we emailed you, then sig
 /**
  * A journal buyer whose record is archived cannot sign in. Where the monthly
  * job filed it, the address on the record is emailed a link that brings it back
- * when used; otherwise the office is told. Once per purchase, and only for a
- * paid one. Nothing here shows on the page the buyer sees.
+ * when used; otherwise the office is told. Once per payment, and only for a
+ * paid purchase. Nothing here shows on the page the buyer sees.
+ *
+ * `paidById` is the payment asking, where it is not the purchase itself: buying
+ * again what they already hold is given back, and the link is for the purchase
+ * they hold.
  */
-export async function sendRestoreLink(contributionId: string): Promise<Outcome> {
+export async function sendRestoreLink(contributionId: string, paidById: string = contributionId): Promise<Outcome> {
   const [c] = await db
     .select({ id: contributions.id, memberId: contributions.memberId, status: contributions.status, type: contributions.type, metadata: contributions.metadata })
     .from(contributions)
     .where(eq(contributions.id, contributionId))
     .limit(1);
   if (!c?.memberId || (c.type !== "article_purchase" && c.type !== "issue_purchase")) return "not_sent";
-  if (c.status !== "succeeded") return noLongerTrue(c.memberId, restoreKind(c.id));
+  if (c.status !== "succeeded") return noLongerTrue(c.memberId, restoreKind(paidById));
   const verdict = await purchaseRestoreVerdict(c.memberId, c.id);
   if (verdict === "office") await tellStaffArchivedBuyer(c.memberId, c.id, await describeContribution(c));
   const to = verdict === "restore" ? await recipient(c.memberId) : null;
-  if (!to) return noLongerTrue(c.memberId, restoreKind(c.id));
+  if (!to) return noLongerTrue(c.memberId, restoreKind(paidById));
   const path = await issueRestoreToken(c.memberId, to.email, c.id);
   const url = `${baseUrl()}${path}`;
   // A link nobody holds is ended, whatever stopped it: the retry makes its own.
@@ -484,12 +488,12 @@ export async function sendRestoreLink(contributionId: string): Promise<Outcome> 
       memberId: c.memberId,
       to: to.email,
       key: "purchase-access",
-      kind: restoreKind(c.id),
+      kind: restoreKind(paidById),
       vars: {},
       ctaUrl: url,
       // Staff read the copy kept on the record, and the link opens the account.
       kept: (text) => text.replaceAll(url, ""),
-      retry: { fn: "restore-link", contributionId: c.id },
+      retry: { fn: "restore-link", contributionId: c.id, paidById },
       mayHaveLeft: () => (held = true),
     });
   } finally {
