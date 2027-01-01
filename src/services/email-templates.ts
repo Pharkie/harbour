@@ -457,8 +457,11 @@ function renderText(input: BaseInput): string {
   return parts.join("\n");
 }
 
-export type RenderedEmail = { html: string; text: string };
-const render = (input: BaseInput): RenderedEmail => ({ html: renderBrandedEmail(input), text: renderText(input) });
+/** `unsubscribeUrl`: the footer's unsubscribe link, when it has one, for the
+ *  sender to repeat in the headers (services/ses.ts `listUnsubscribe`). */
+export type RenderedEmail = { html: string; text: string; unsubscribeUrl?: string };
+const unsubscribeUrlOf = (links: FooterLinks | undefined): { unsubscribeUrl?: string } => (links?.unsubscribe ? { unsubscribeUrl: links.unsubscribe.url } : {});
+const render = (input: BaseInput): RenderedEmail => ({ html: renderBrandedEmail(input), text: renderText(input), ...unsubscribeUrlOf(input.footerLinks) });
 
 /** A branded announcement / message — the plainest template ("just add a message"). */
 export function noticeEmail(input: { heading: string; message: string; answers?: DetailRow[]; footerNote?: string; signOff?: SignOff; status?: StatusRow ; callout?: Callout; preview?: Callout; bodyNote?: string; highlights?: Highlights }): RenderedEmail {
@@ -690,5 +693,5 @@ export function renderCampaign(input: CampaignRenderInput): RenderedEmail {
   // column edge as the design requires. Transactional mail keeps the padded cell.
   const html = chromeFrame({ title: input.subject, bodyHtml: body, footerLinks: input.footerLinks, viewUrl: input.viewUrl, bleed: true });
   const textParts = [input.subject, "", textBody, "", `The ${ORG_NAME}`, ...footerLinksText(input.footerLinks)];
-  return { html, text: textParts.join("\n") };
+  return { html, text: textParts.join("\n"), ...unsubscribeUrlOf(input.footerLinks) };
 }

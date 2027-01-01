@@ -10,7 +10,7 @@ import { eventReminders, eventTickets, events, memberCommunications, members, sa
 import { assertCan, ServiceError, type Actor } from "./authz.js";
 import { assertEventAccess, assertReminderAccess } from "./event-access.js";
 import { audienceRecipientsFor, listReminderAudiences } from "./campaigns.js";
-import { detailsEmail, type FooterLinks } from "./email-templates.js";
+import { detailsEmail, type FooterLinks, type RenderedEmail } from "./email-templates.js";
 import { bulkSend, UNANSWERED_STOP } from "./bulk-send.js";
 import { isEmailConfigured, sendEmail } from "./email.js";
 import { recordSystemEmailSend, sendWasHeld } from "./system-emails.js";
@@ -513,7 +513,7 @@ export function eventNotices(subject: string, once: string, refusedHeadline: Hea
 export async function deliverEventEmail<R extends { id: string | null; email: string }>(opts: {
   recipients: R[];
   subject: string;
-  render: (m: R) => { html: string; text: string };
+  render: (m: R) => RenderedEmail;
   /** member_communications.kind — 'event-reminder' | 'event-attend-reminder' |
    *  'event-message' | 'event-speaker-note'. */
   kind: string;
@@ -576,7 +576,7 @@ export async function deliverEventEmail<R extends { id: string | null; email: st
     },
     send: async (m) => {
       const rendered = opts.render(m);
-      const res = await sendEmail({ to: m.email, subject: opts.subject, html: rendered.html, text: rendered.text, ...(opts.attachments ? { attachments: opts.attachments } : {}) });
+      const res = await sendEmail({ to: m.email, subject: opts.subject, html: rendered.html, text: rendered.text, ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(rendered.unsubscribeUrl ? { listUnsubscribe: rendered.unsubscribeUrl } : {}) });
       if (res.ok) {
         // The claim read "Not confirmed as sent." until now.
         const id = rows.get(m);

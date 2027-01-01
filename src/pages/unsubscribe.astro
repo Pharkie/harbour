@@ -1,39 +1,24 @@
 ---
 import SiteLayout from "../layouts/SiteLayout.astro";
-import { unsubscribeToken, verifyUnsubscribe } from "../services/unsubscribe.js";
-import { recordUnsubscribe } from "../services/campaigns.js";
-import { optOutCategory } from "../services/email-prefs.js";
-import { emailCategoryLabel, isEmailCategory } from "../lib/email-prefs.js";
+import { unsubscribeToken } from "../services/unsubscribe.js";
+import { answerOneClick, pressUnsubscribeLink } from "../services/unsubscribe-press.js";
+import { emailCategoryLabel } from "../lib/email-prefs.js";
 import { TITLE_SUFFIX } from "../lib/site-blocks.js";
 
 // One-click unsubscribe. The link carries the member id + an HMAC token, and
 // optionally a category (`c`): with one, we opt them out of just that category;
 // without, we flip the marketing master switch off. Idempotent. When a category
 // link succeeds we also offer an "all marketing" link (its own master token).
+// A POST is the mail app's own button (the List-Unsubscribe header) and gets a
+// bare answer, no page.
 export const prerender = false;
 
+if (Astro.request.method === "POST") return answerOneClick(Astro.url.searchParams);
+
 const m = Astro.url.searchParams.get("m") ?? "";
-const t = Astro.url.searchParams.get("t") ?? "";
-const c = Astro.url.searchParams.get("c") ?? "";
-
-let ok = false;
-let name: string | undefined;
-let category: string | null = null; // the category we unsubscribed from, if any
-let allUrl: string | undefined; // "unsubscribe from all marketing" (from a category page)
-
-if (m && t) {
-  if (c && isEmailCategory(c) && verifyUnsubscribe(m, t, c)) {
-    const r = await optOutCategory(m, c, { pressed: true });
-    ok = r.ok;
-    name = r.name;
-    category = ok ? c : null;
-    if (ok) allUrl = `/unsubscribe?m=${m}&t=${unsubscribeToken(m)}`;
-  } else if (!c && verifyUnsubscribe(m, t)) {
-    const r = await recordUnsubscribe(m);
-    ok = r.ok;
-    name = r.name;
-  }
-}
+const { ok, name, category } = await pressUnsubscribeLink(Astro.url.searchParams);
+// "Unsubscribe from all marketing", offered from a category page.
+const allUrl = category ? `/unsubscribe?m=${m}&t=${unsubscribeToken(m)}` : undefined;
 ---
 
 <SiteLayout noindex title={`Unsubscribe${TITLE_SUFFIX}`}>

@@ -53,6 +53,10 @@ export const apiKeyBearer = (request: Request, pathname: string): string | null 
  */
 export function blocksOnOrigin(request: Request, originUrl: URL): boolean {
   if (SAFE_METHODS.has(request.method)) return false;
+  // The mail app's Unsubscribe button (RFC 8058): a form POST from the mail
+  // provider to the footer link's own address, its token its only authority.
+  // This path and method alone.
+  if (request.method === "POST" && originUrl.pathname === "/unsubscribe") return false;
   if (apiKeyBearer(request, originUrl.pathname)) return false;
   if (ORIGIN_EXEMPT.has(originUrl.pathname) || EXT_WEBHOOK.test(originUrl.pathname)) return false;
   const ct = (request.headers.get("content-type") ?? "").toLowerCase();

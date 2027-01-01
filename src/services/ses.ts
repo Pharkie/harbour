@@ -67,7 +67,11 @@ export type EmailAttachment = { filename: string; contentType: string; content: 
 
 export type SesMessage = { to: string | string[]; subject: string; text: string; html?: string; replyTo?: string; from?: string; attachments?: EmailAttachment[];
   /** A campaign: it skips every listed address, a Mailchimp-only one included. */
-  bulk?: boolean };
+  bulk?: boolean;
+  /** The footer's own unsubscribe address (`RenderedEmail.unsubscribeUrl`): it
+   *  goes out as the RFC 2369 and RFC 8058 headers a mail app's Unsubscribe
+   *  button reads. Marketing only. */
+  listUnsubscribe?: string };
 
 /**
  * Why a send did not happen and, for a bulk send, whether trying again can help.
@@ -219,6 +223,16 @@ export async function sendSes(msg: SesMessage): Promise<SesResult> {
       Content: {
         Simple: {
           Subject: { Data: headerText(out.subject) },
+          // 🛑 Not SES's ListManagementOptions, which would replace these with
+          // its own list and its own page.
+          ...(out.listUnsubscribe
+            ? {
+                Headers: [
+                  { Name: "List-Unsubscribe", Value: `<${headerText(out.listUnsubscribe)}>` },
+                  { Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click" },
+                ],
+              }
+            : {}),
           Body: { Text: { Data: out.text }, ...(out.html ? { Html: { Data: markCredentialLinksUntracked(out.html) } } : {}) },
           ...(out.attachments?.length
             ? {
