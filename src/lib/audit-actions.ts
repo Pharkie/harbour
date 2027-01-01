@@ -37,6 +37,13 @@ export const AUDIT_ACTIONS = [
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
+/** What one entry reads as: its verb's label, except where the detail says the
+ *  verb happened another way. */
+export function auditLabel(action: string, detail?: Record<string, unknown> | null): string {
+  if (action === "member.rejoined" && detail?.via === "wp-import") return "Renewed in WordPress — record reinstated";
+  return AUDIT_LABELS[action as AuditAction] ?? action;
+}
+
 export const AUDIT_LABELS: Record<AuditAction, string> = {
   ...PEOPLE_AUDIT_LABELS,
   ...MEMBERSHIP_AUDIT_LABELS,

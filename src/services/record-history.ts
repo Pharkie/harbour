@@ -2,7 +2,7 @@ import { and, desc, eq, gte, isNull } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { auditLog, members } from "../db/schema/index.js";
-import { AUDIT_LABELS, type AuditAction } from "../lib/audit-actions.js";
+import { auditLabel, type AuditAction } from "../lib/audit-actions.js";
 import { can, opensRecord } from "../lib/capabilities.js";
 import { UUID_RE } from "../lib/ids.js";
 import { ServiceError, type Actor } from "./authz.js";
@@ -59,7 +59,7 @@ export async function recordChangeHistory(actor: Actor, memberId: string, opts: 
   return rows.map((r) => ({
     when: r.createdAt.toISOString(),
     action: r.action as AuditAction,
-    what: AUDIT_LABELS[r.action as AuditAction] ?? r.action,
+    what: auditLabel(r.action, r.detail),
     fields: fieldsOf(r.detail),
     by: byOf(r, memberId),
     byLabel: r.actorLabel,
