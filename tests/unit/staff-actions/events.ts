@@ -31,7 +31,7 @@ export const EVENTS_ACTIONS: Record<string, Record<string, Entry>> = {
     deleteSpamProposal: "event edit", memberProposalHistory: "none" },
   "event-recording-sales": { recordingSaleState: "event read", sellRecording: "event edit", setRecordingPrices: "event edit", stopSellingRecording: "event edit",
     recordingOfferFor: "self", bookRecording: "self", ownRecordingTickets: "self" },
-  "event-recordings": { recordingRightsFor: "self", listRecordingsForViewer: "self", recordingArchive: "self", visibleRecordingCount: "self", listRecordingsForAdmin: "event read",
+  "event-recordings": { recordingRightsFor: "self", listRecordingsForViewer: "self", canWatchAny: "self", recordingArchive: "self", visibleRecordingCount: "self", listRecordingsForAdmin: "event read",
     addRecording: "event edit", updateRecording: "event edit", removeRecording: "event edit" },
   "event-reminders": { listEventReminders: "event read", getEventReminderState: "event read", setAttendReminder: "event edit", addEventReminder: "event edit + emails edit",
     removeEventReminder: "event edit" },
