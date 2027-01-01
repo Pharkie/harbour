@@ -81,9 +81,16 @@ async function withAdditionLock<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Their yes is another record's, carried here by a merge (member-merge.ts): it
- *  was given at that record's address. */
-const carriedYesSql = () => sql<boolean>`exists (select 1 from members g where g.merged_into_id = ${members.id} and g.newsletter_opt_in_at = ${members.newsletterOptInAt})`;
+/**
+ * Whether their yes was given at the address the record holds now: no earlier
+ * than its last change (a paid or confirmed join tick has none to precede), and
+ * not another record's, carried here by a merge (member-merge.ts).
+ *
+ * 🛑 Names `members.` in full: in a selected field Drizzle drops the table from
+ * a column, and a subquery then reads its own.
+ */
+export const yesForThisAddressSql = () => sql<boolean>`(members.newsletter_opt_in_at >= coalesce((select max(a.created_at) from audit_log a where a.subject_id = members.id and a.action = 'member.email_changed'), '-infinity')
+  and not exists (select 1 from members g where g.merged_into_id = members.id and g.newsletter_opt_in_at = members.newsletter_opt_in_at))`;
 
 /** Whether their own yes is dated after the contact's last change in Mailchimp.
  *  Mailchimp dates no unsubscribe, and that change is never earlier than it, so
@@ -97,11 +104,7 @@ async function yesAfterUnsubscribe(contacts: { email: string; status: string; la
   const dated = await db
     .select({ id: members.id, yes: members.newsletterOptInAt })
     .from(members)
-    .where(and(
-      inArray(members.id, candidates.map((p) => p.id)),
-      sql`${members.newsletterOptInAt} >= coalesce((select max(a.created_at) from audit_log a where a.subject_id = ${members.id} and a.action = 'member.email_changed'), '-infinity')`,
-      sql`not ${carriedYesSql()}`,
-    ));
+    .where(and(inArray(members.id, candidates.map((p) => p.id)), yesForThisAddressSql()));
   const yesAt = new Map(dated.map((d) => [d.id, d.yes?.getTime()]));
   return new Set(candidates.filter((p) => (yesAt.get(p.id) ?? 0) > unsubscribed.get(normalEmail(p.email))!).map((p) => normalEmail(p.email)));
 }
@@ -250,9 +253,10 @@ async function complainedOfSpam(email: string): Promise<Date | null> {
  * sent the newsletter now (the callers have just asked). Never while a spam
  * complaint stands. Either Harbour archived it while it was subscribed, with no
  * complaint, and nobody but them has opted them in since; or their own yes is later than the contact's
- * last change in Mailchimp and than Harbour's last archive of it, and the
- * address is shown to be theirs or was on their record when they said it. A
- * join's yes needs the address shown to be theirs: anybody can type one and pay.
+ * last change in Mailchimp and than Harbour's last archive of it, was given at
+ * the address they hold now (`yesForThisAddressSql`), and that address is shown
+ * to be theirs or was on their record when they said it. A join's yes needs the
+ * address shown to be theirs: anybody can type one and pay.
  * Once Mailchimp has refused, only a yes later than that tries again.
  */
 async function mayReviveArchivedContact(audienceId: string, memberId: string, email: string, lastChanged: string | undefined): Promise<boolean> {
@@ -270,16 +274,15 @@ async function mayReviveArchivedContact(audienceId: string, memberId: string, em
       yes: members.newsletterOptInAt,
       source: members.marketingOptInSource,
       proved: provedSql(memberId),
-      carried: carriedYesSql(),
-      // Whole milliseconds, as `yes` is read.
-      addressSetAt: sql<number>`floor(extract(epoch from coalesce((select max(a.created_at) from audit_log a where a.subject_id = ${memberId} and a.action = 'member.email_changed'), ${members.createdAt})) * 1000)::float8`,
+      here: yesForThisAddressSql(),
+      createdAt: members.createdAt,
     })
     .from(members)
     .where(eq(members.id, memberId));
   const yes = m?.yes?.getTime();
   if (!m || yes === undefined || Number.isNaN(changed)) return false;
   if (yes <= changed || (row?.harbourArchivedAt && yes <= row.harbourArchivedAt.getTime())) return false;
-  return !m.carried && (m.proved || (m.source !== SOURCE_JOIN && yes >= m.addressSetAt));
+  return m.here && (m.proved || (m.source !== SOURCE_JOIN && yes >= m.createdAt.getTime()));
 }
 
 /** Harbour has just archived this current address. `before` is what it was then;
@@ -587,9 +590,9 @@ export async function syncMailchimpAudience(opts: SyncOptions = {}): Promise<Syn
 // and a Mailchimp signup is not copied into Harbour.
 
 /** A record that says no. `newsletterSql`, read beside it, wins. */
-const saidNoSql = () => sql<boolean>`(${members.unsubscribedAt} is not null
+export const saidNoSql = () => sql<boolean>`(${members.unsubscribedAt} is not null
   or ${members.filingState} = 'archived'
-  or exists (select 1 from member_email_prefs p where p.member_id = ${members.id} and p.category = 'newsletter'))`;
+  or exists (select 1 from member_email_prefs p where p.member_id = members.id and p.category = 'newsletter'))`;
 
 /** Must this address leave the audience? An address nobody holds any more
  *  (changed, or erased) goes too: only Harbour's own writes ask about one. */
@@ -816,7 +819,7 @@ const waitingNote = (email: string): string => `The newsletter still goes to ${e
 /** A link emailed to the address the record holds now was used, since staff last
  *  changed it. A password set within an hour of staff copying a reset link (and
  *  no link emailed since the copy) proves nothing: the link never went there. */
-const provedSql = (memberId: string) => sql<boolean>`exists (
+export const provedSql = (memberId: string) => sql<boolean>`exists (
   select 1 from audit_log a where a.subject_id = ${memberId}
     and (a.action = 'member.email_verified'
       or (a.action = 'auth.password_set' and a.detail->>'via' = 'reset-link'

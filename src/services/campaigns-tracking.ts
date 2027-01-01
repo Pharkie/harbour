@@ -2,6 +2,7 @@ import { eq, sql, isNull, and } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { UUID_RE } from "../lib/ids.js";
 import { emailCampaigns, emailRecipients, members } from "../db/schema/index.js";
+import { keptRecordId } from "./member-kept.js";
 
 // Recording what a campaign led to: conversions and unsubscribes.
 
@@ -27,7 +28,8 @@ export async function recordConversion(campaignId: string, memberId: string): Pr
 }
 
 /** One-click unsubscribe: flip the member's marketing consent off. Idempotent. */
-export async function recordUnsubscribe(memberId: string): Promise<{ ok: boolean; name?: string }> {
+export async function recordUnsubscribe(linkId: string): Promise<{ ok: boolean; name?: string }> {
+  const memberId = await keptRecordId(linkId);
   const [m] = await db
     .update(members)
     .set({ marketingOptIn: false, unsubscribedAt: new Date() })

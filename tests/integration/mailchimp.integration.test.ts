@@ -36,6 +36,22 @@ describe.skipIf(!hasDb)("mailchimp extension (integration)", () => {
     return m!;
   };
 
+  // In a selected field Drizzle drops the table from a column, so a subquery
+  // naming an outer one that way reads its own table's instead.
+  it("names every outer column in full inside a selected subquery", async () => {
+    const { newsletterSql } = await import("../../src/services/people-facets.js");
+    for (const field of [sync.saidNoSql(), sync.yesForThisAddressSql(), sync.provedSql(admin.id), newsletterSql()]) {
+      const query = db.select({ field }).from(schema.members).toSQL().sql;
+      for (let from = query.indexOf("(select"); from !== -1; from = query.indexOf("(select", from + 1)) {
+        let depth = 0;
+        let to = from;
+        do depth += query[to] === "(" ? 1 : query[to] === ")" ? -1 : 0;
+        while (depth && ++to < query.length);
+        expect(query.slice(from, to + 1)).not.toMatch(/(?<![.\w"])"\w+"(?!\.)/);
+      }
+    }
+  });
+
   it("an unsubscribe in Mailchimp opts them out of the NEWSLETTER, not everything", async () => {
     const m = await aMember("unsub@example.com");
     const res = await sync.applyMailchimpEvent({ type: "unsubscribe", data: { email: "unsub@example.com" } });
