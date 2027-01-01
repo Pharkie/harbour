@@ -390,7 +390,7 @@ export function ArticleRebuild({
             : done === "overridden"
               ? "Full text replaced. It is marked as uploaded until the article is rebuilt."
               : done === "pdf"
-                ? "PDF replaced. The previous version is kept."
+                ? "PDF replaced. The previous version is kept. The public journal site and the whole-issue PDF still have the old file."
               : "Replaced. The previous version is kept."}{" "}
           <a href={`/journal/${slug}`} target="_blank" rel="noreferrer">
             View it ↗

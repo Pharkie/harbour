@@ -307,7 +307,7 @@ export async function uploadJournalPdf(actor: Actor, keyId: string, a: PdfArgs):
     return got.spend(async () => {
       const { replaceArticlePdf } = await import("./article-corrections.js");
       const done = await replaceArticlePdf(actor, a.article_id!, got.bytes, { reason: a.reason!, provenance: "uploaded" });
-      return { replaced: true, id: a.article_id, previous_version_id: done.revisionId, pdf_sha256: done.now, pages: done.pageCount, to_check: done.checks.map((c) => c.message), harbour_link: `${baseUrl()}/admin/journal/${a.article_id}` };
+      return { replaced: true, id: a.article_id, previous_version_id: done.revisionId, pdf_sha256: done.now, note: "The public journal site and the whole-issue PDF still have the old file.", pages: done.pageCount, to_check: done.checks.map((c) => c.message), harbour_link: `${baseUrl()}/admin/journal/${a.article_id}` };
     });
   }
   const file = { name: a.file_name, bytes: got.bytes };

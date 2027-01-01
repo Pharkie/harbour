@@ -20,6 +20,7 @@ export function ArticlePages({ articleId, firstPage, lastPage, onSaved }: { arti
   const [draft, setDraft] = useState<{ first: string; last: string; shown: { firstPage: number | null; lastPage: number | null } } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [changed, setChanged] = useState(false);
   const firstRef = useRef<HTMLInputElement>(null);
   const editing = draft !== null;
   useEffect(() => {
@@ -39,6 +40,7 @@ export function ArticlePages({ articleId, firstPage, lastPage, onSaved }: { arti
       const body = (await res.json().catch(() => ({}))) as Saved & { error?: string };
       if (!res.ok) throw new Error(body.error ?? "Couldn’t save the page numbers.");
       onSaved({ firstPage: body.firstPage, lastPage: body.lastPage, doiStatus: body.doiStatus });
+      setChanged(body.firstPage !== draft.shown.firstPage || body.lastPage !== draft.shown.lastPage);
       setDraft(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn’t save the page numbers.");
@@ -85,12 +87,16 @@ export function ArticlePages({ articleId, firstPage, lastPage, onSaved }: { arti
             type="button"
             aria-label="Change the printed pages"
             className="inline-flex min-h-11 items-center text-ui-xs text-primary underline-offset-2 hover:underline pointer-fine:min-h-0"
-            onClick={() => setDraft({ first: firstPage?.toString() ?? "", last: lastPage?.toString() ?? "", shown: { firstPage, lastPage } })}
+            onClick={() => {
+              setChanged(false);
+              setDraft({ first: firstPage?.toString() ?? "", last: lastPage?.toString() ?? "", shown: { firstPage, lastPage } });
+            }}
           >
             Change
           </button>
         </div>
       )}
+      {changed && <p role="status" className="text-ui-xs text-foreground-muted">The public journal site still has the old page numbers.</p>}
       {error && <p role="alert" className="text-ui-xs text-danger">{error}</p>}
     </div>
   );

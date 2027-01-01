@@ -107,6 +107,8 @@ export type ArticlePlan = {
   deposits: boolean;
 };
 
+const PAGES_NOTE = "The public journal site still has the old page numbers.";
+
 /** Nothing asked but the article's printed pages (with what every write takes). */
 const PAGE_ARGS = new Set(["article_id", "first_page", "last_page", "request", "dry_run"]);
 export const onlyPages = (body: Record<string, unknown>): boolean => {
@@ -439,7 +441,7 @@ export async function changeArticleForKey(actor: Actor, body: Record<string, unk
   if (plan.pages) {
     const { setArticlePages } = await import("./article-corrections.js");
     await setArticlePages(actor, id, plan.pages.after, { expected: plan.pages.before });
-    if (onlyPages(body)) return { id, title: plan.row!.title, created: false, changed: ["pages"], deposited: false };
+    if (onlyPages(body)) return { id, title: plan.row!.title, created: false, changed: ["pages"], deposited: false, note: PAGES_NOTE };
   }
   const saved = await journal.updateArticle(actor, id, input);
   if (!saved) throw new ServiceError("not_found", NO_ARTICLE);
@@ -455,5 +457,5 @@ export async function changeArticleForKey(actor: Actor, body: Record<string, unk
     subjectLabel: saved.title,
     detail: { articleId: id, fields: changed, doiDeposited: plan.deposits },
   });
-  return { id, title: saved.title, created: !plan.row, changed, deposited: plan.deposits };
+  return { id, title: saved.title, created: !plan.row, changed, deposited: plan.deposits, ...(plan.pages ? { note: PAGES_NOTE } : {}) };
 }
