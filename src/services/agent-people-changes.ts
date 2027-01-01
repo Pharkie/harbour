@@ -179,9 +179,10 @@ export const movedRefs = (links: Record<string, MemberLink>): string[] => Object
  *
  * `except` is for a speaker's address corrected from the event's editor
  * (services/event-speaker-email.ts): their entry on that event is not use, nor
- * is an address that correction itself left for the mailing list.
+ * is an address that correction itself left for the mailing list (recorded in
+ * the same transaction as its audit entry, so at the same instant).
  */
-export async function recordUse(memberId: string, ex: Executor = db, except?: { eventId: string }): Promise<string | null> {
+export async function recordUse(memberId: string, ex: Executor = db, except?: { eventId: string; actorId: string }): Promise<string | null> {
   if (await hasSignedIn(memberId, ex)) return "has signed in";
   // A customer at Stripe: the merge carries no card or subscription across.
   const [customer] = await ex.select({ id: members.id }).from(members).where(and(eq(members.id, memberId), isNotNull(members.stripeCustomerId))).limit(1);
@@ -190,11 +191,14 @@ export async function recordUse(memberId: string, ex: Executor = db, except?: { 
   const found = await Promise.all(
     movedRefs(MEMBER_LINKS).map(async (ref) => {
       const rule = MERGE_AWAY[ref] ?? { label: `is in use: ${splitRef(ref)[0].replace(/_/g, " ")}` };
-      if (rule === "counted" || (except && ref === "mailchimp_former_addresses.member_id")) return null;
+      if (rule === "counted") return null;
       const [table, column] = splitRef(ref);
       const unless = rule.unless === "pending" ? sql` and status <> 'pending'` : rule.unless === "unpaid" ? sql` and amount_pennies > 0 and status <> 'refunded'`
         : rule.unless === "current" ? sql` and email not in (select lower(trim(h.email)) from members h where h.id = ${memberId})` : sql``;
-      const here = except && ref === "event_people.member_id" ? sql` and event_id <> ${except.eventId}` : sql``;
+      const here = !except ? sql``
+        : ref === "event_people.member_id" ? sql` and event_id <> ${except.eventId}`
+        : ref === "mailchimp_former_addresses.member_id" ? sql` and created_at not in (select a.created_at from audit_log a where a.subject_id = ${memberId} and a.actor_id = ${except.actorId} and a.action = 'member.email_changed' and a.detail->>'eventId' = ${except.eventId})`
+        : sql``;
       const rows = await ex.execute(sql`select 1 from ${sql.raw(`"${table}"`)} where ${sql.raw(`"${column}"`)} = ${memberId}${unless}${here} limit 1`);
       return rows.length > 0 ? rule.label : null;
     }),

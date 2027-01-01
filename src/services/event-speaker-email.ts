@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
-import { auditLog, emailChangeRequests, erasedPeople, eventSpeakerEmails, events, memberRoles, members, memberships, passwordResetTokens } from "../db/schema/index.js";
+import { auditLog, emailChangeRequests, erasedPeople, eventPeople, eventSpeakerEmails, events, memberRoles, members, memberships, passwordResetTokens } from "../db/schema/index.js";
 import { isEmailAddress } from "../lib/email-address.js";
 import { UUID_RE } from "../lib/ids.js";
 import { recordUse } from "./agent-people-changes.js";
@@ -15,9 +15,11 @@ import { countLookup } from "./people-lookup.js";
 // person who added it (1 Jan 2027). The address only: no removal and no
 // other field. Never a key's: a sign-in email changes on screen.
 //
-// 🛑 ONLY THEIR OWN, ONLY FROM THAT EVENT, ONLY WHILE NOTHING ELSE USES THE
-// RECORD. All of it is asked inside the change's transaction, with the record
-// locked: a row that starts using it waits for the commit (its foreign key).
+// 🛑 ONLY THEIR OWN, ONLY FROM THAT EVENT, ONLY WHILE THEY ARE ON IT AND
+// NOTHING ELSE USES THE RECORD. All of it is asked inside the change's
+// transaction, with the record's row locked. The lock holds off a change to
+// that row and a new row pointing at it by foreign key until the commit; it
+// does not hold off a change to a row that already points at it.
 
 type Executor = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -45,8 +47,11 @@ async function correctable(actor: Actor, eventId: string, memberId: string, ex: 
   const query = ex.select({ email: members.email, name: members.fullName, deletedAt: members.deletedAt, filingState: members.filingState }).from(members).where(eq(members.id, memberId));
   const [person] = await (lock ? query.for("update") : query);
   if (!person || person.deletedAt || person.filingState !== "contact") return null;
-  // A staff role or a join not yet paid is no use to a merge, and is here. So
-  // is an address somebody else has since set.
+  const [onEvent] = await ex.select({ id: eventPeople.id }).from(eventPeople).where(and(eq(eventPeople.eventId, eventId), eq(eventPeople.memberId, memberId))).limit(1);
+  if (!onEvent) return null;
+  // A staff role, a join not yet paid or a record merged into this one is no
+  // use to a merge, and is here. So is an address somebody else has since set.
+  const [mergedIn] = await ex.select({ id: members.id }).from(members).where(eq(members.mergedIntoId, memberId)).limit(1);
   const [role] = await ex.select({ id: memberRoles.memberId }).from(memberRoles).where(eq(memberRoles.memberId, memberId)).limit(1);
   const [joining] = await ex.select({ id: memberships.id }).from(memberships).where(eq(memberships.memberId, memberId)).limit(1);
   const [changed] = await ex
@@ -54,7 +59,7 @@ async function correctable(actor: Actor, eventId: string, memberId: string, ex: 
     .from(auditLog)
     .where(and(eq(auditLog.action, "member.email_changed"), eq(auditLog.subjectId, memberId), sql`(${auditLog.actorId} is distinct from ${actor.id} or ${auditLog.detail}->>'eventId' is distinct from ${eventId})`))
     .limit(1);
-  if (role || joining || changed || (await recordUse(memberId, ex, { eventId }))) return null;
+  if (mergedIn || role || joining || changed || (await recordUse(memberId, ex, { eventId, actorId: actor.id }))) return null;
   return { email: person.email, name: person.name };
 }
 
@@ -66,8 +71,8 @@ export async function correctableSpeakerEmail(actor: Actor, eventId: string, mem
 
 /**
  * Correct it. What was on its way to the old address: any password or sign-in
- * link stops working; a briefing already sent cannot be recalled, so its Zoom
- * place is cancelled and the briefing goes to the new address.
+ * link stops working, and the old address's Zoom place is cancelled. A
+ * briefing already sent cannot be recalled; it goes to the new address.
  */
 export async function correctSpeakerEmail(actor: Actor, input: { eventId?: unknown; memberId?: unknown; email?: unknown }): Promise<{ email: string }> {
   const eventId = typeof input.eventId === "string" ? input.eventId : "";
@@ -79,7 +84,7 @@ export async function correctSpeakerEmail(actor: Actor, input: { eventId?: unkno
   await countLookup(actor?.id);
 
   const mailingList = await import("./mailchimp-sync.js");
-  let done: { previous: string; audience: string | null; briefed: boolean; auditId: string | undefined } | null;
+  let done: { previous: string; audience: string | null; auditId: string | undefined } | null;
   try {
     done = await db.transaction(async (tx) => {
       const person = await correctable(actor, eventId, memberId, tx, true);
@@ -92,14 +97,18 @@ export async function correctSpeakerEmail(actor: Actor, input: { eventId?: unkno
 
       const audience = await mailingList.formerAddressAudience(person.email, email);
       if (audience) await mailingList.rememberFormerAddress(tx, audience, memberId, person.email);
-      await tx.update(members).set({ email, updatedAt: new Date() }).where(eq(members.id, memberId));
+      // The old address's confirmation says nothing about a new one; a change
+      // of case alone is the same inbox.
+      const unproved = person.email.trim().toLowerCase() === email ? {} : { emailVerifiedAt: null };
+      await tx.update(members).set({ email, ...unproved, updatedAt: new Date() }).where(eq(members.id, memberId));
       // Nothing sent to the old address may open this record.
       await tx.delete(passwordResetTokens).where(eq(passwordResetTokens.memberId, memberId));
       await tx.delete(emailChangeRequests).where(eq(emailChangeRequests.memberId, memberId));
-      const sent = await tx.delete(eventSpeakerEmails).where(and(eq(eventSpeakerEmails.eventId, eventId), eq(eventSpeakerEmails.recipientKey, memberId))).returning({ id: eventSpeakerEmails.id });
+      // Only the briefing is sent again; the day-before email's job sends once.
+      await tx.delete(eventSpeakerEmails).where(and(eq(eventSpeakerEmails.eventId, eventId), eq(eventSpeakerEmails.kind, "briefing"), eq(eventSpeakerEmails.recipientKey, memberId)));
       const { recordAuditIn } = await import("./audit.js");
       const auditId = await recordAuditIn(tx, { actor, action: "member.email_changed", subjectId: memberId, subjectLabel: person.name ?? person.email, detail: { eventId } });
-      return { previous: person.email, audience, briefed: sent.length > 0, auditId };
+      return { previous: person.email, audience, auditId };
     });
   } catch (err) {
     // Somebody else took the address since it was looked up.
@@ -112,17 +121,25 @@ export async function correctSpeakerEmail(actor: Actor, input: { eventId?: unkno
   // when it is a staff sign-in, as for any email change (never one here).
   const { announceAudit } = await import("./audit.js");
   void announceAudit(done.auditId, "member.email_changed");
+  if (done.audience) await mailingList.archiveFormerAddresses(memberId);
+  // Asked whether or not the briefing went: a send that failed or was not
+  // confirmed may still have registered the old address. On its own: Zoom
+  // failing must not hold back the briefing.
   try {
-    if (done.audience) await mailingList.archiveFormerAddresses(memberId);
-    if (done.briefed) {
-      const [ev] = await db.select({ meetingId: events.zoomMeetingId }).from(events).where(eq(events.id, eventId)).limit(1);
-      const { cancelRegistrant, isZoomConfigured } = await import("./zoom.js");
-      if (ev?.meetingId && (await isZoomConfigured())) await cancelRegistrant(ev.meetingId, done.previous);
+    const [ev] = await db.select({ meetingId: events.zoomMeetingId }).from(events).where(eq(events.id, eventId)).limit(1);
+    const { cancelRegistrant, isZoomConfigured } = await import("./zoom.js");
+    if (ev?.meetingId && (await isZoomConfigured())) {
+      const cancelled = await cancelRegistrant(ev.meetingId, done.previous);
+      if (!cancelled.ok) console.warn(`event ${eventId}: the old address keeps its Zoom place (${cancelled.reason})`);
     }
+  } catch (err) {
+    console.warn(`event ${eventId}: cancelling the old address's Zoom place`, err);
+  }
+  try {
     const { sendSpeakerBriefings } = await import("./event-speaker-emails.js");
     await sendSpeakerBriefings(eventId);
   } catch (err) {
-    console.warn(`event ${eventId}: after correcting a speaker's address`, err);
+    console.warn(`event ${eventId}: sending the briefing to a corrected address`, err);
   }
   return { email };
 }

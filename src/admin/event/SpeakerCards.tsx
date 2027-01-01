@@ -333,12 +333,14 @@ export function GuestPhotoChoice({
 /** One linked member's card. `alsoSpeaks`: a host who is in Speakers too, edited there. */
 export function PersonCard({
   eventId,
+  onRecord,
   card,
   onChange,
   removeLabel,
   onRemove,
 }: {
   eventId: string;
+  onRecord: boolean;
   card: EventPersonCard;
   onChange: (c: EventPersonCard) => void;
   removeLabel: string;
@@ -351,7 +353,7 @@ export function PersonCard({
         <span className="pt-1 text-ui font-medium text-foreground">{card.recordName}</span>
         <RemoveButton label={removeLabel} onClick={onRemove} className="-mr-2 -mt-2 pointer-fine:-mr-1 pointer-fine:-mt-1" />
       </div>
-      <SpeakerEmail eventId={eventId} memberId={card.memberId} />
+      <SpeakerEmail eventId={eventId} memberId={card.memberId} onRecord={onRecord} />
       <div className="grid gap-4 md:grid-cols-[1fr_1fr]">
         <div className="flex min-w-0 flex-col gap-3">
           <label className="flex flex-col gap-1">
