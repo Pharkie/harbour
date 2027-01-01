@@ -40,6 +40,10 @@ vi.mock("../../src/services/storage.js", async (importActual) => {
       stored.set(key, body);
       return true;
     },
+    putObjectOnce: async (key: string, body: Uint8Array) => {
+      stored.set(key, body);
+      return "stored" as const;
+    },
     // As storage answers: true for a key never there, false when it refuses.
     deleteObject: async (key: string) => (refusing.has(key) ? false : (stored.delete(key), true)),
   };
