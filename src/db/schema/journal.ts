@@ -471,6 +471,8 @@ export const citationFields = pgTable(
     ordinal: smallint("ordinal").notNull().default(0),
     spanStart: integer("span_start").notNull(),
     spanEnd: integer("span_end").notNull(),
+    /** `value` as the reference list shows it: only capitals may differ. Null shows `value`. */
+    styled: text("styled"),
     value: text("value").notNull(),
     source: text("source").notNull(),
     confidence: real("confidence"),

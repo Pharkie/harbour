@@ -75,9 +75,20 @@ export type CitationFieldInput = {
   value: string;
   source: string;
   confidence?: number | null;
+  styled?: string | null;
 };
 
 const isIn = (list: readonly string[], v: string | null | undefined) => v != null && list.includes(v);
+
+/**
+ * True when `styled` is `value` with only capitals changed: as many characters,
+ * each the same letter. It is what a title is shown as (docs/journal-references.md §9).
+ */
+export function onlyCapitalsDiffer(value: string, styled: string): boolean {
+  const a = Array.from(value);
+  const b = Array.from(styled);
+  return a.length === b.length && a.every((c, i) => c === b[i] || c.toLowerCase() === b[i]!.toLowerCase());
+}
 
 /** Every problem with a reference's fields against its raw text and the vocabularies; empty means fine. */
 export function checkCitationFields(rawText: string, fields: readonly CitationFieldInput[], meta?: { kind?: string | null; source?: string | null; confidence?: number | null }): string[] {
@@ -102,6 +113,7 @@ export function checkCitationFields(rawText: string, fields: readonly CitationFi
     } else if (points.slice(f.spanStart, f.spanEnd).join("") !== f.value) {
       problems.push(`${label}: value "${f.value}" is not the text at its span`);
     }
+    if (f.styled != null && !onlyCapitalsDiffer(f.value, f.styled)) problems.push(`${label}: the styled text changes more than capitals`);
   }
   return problems;
 }
@@ -111,16 +123,16 @@ export function checkCitationFields(rawText: string, fields: readonly CitationFi
 // A reference that is not placed, or whose spans do not hold, is its raw text
 // escaped, as before.
 
-export type RenderFieldSpan = { field: string; ordinal?: number; spanStart: number; spanEnd: number; value: string };
+export type RenderFieldSpan = { field: string; ordinal?: number; spanStart: number; spanEnd: number; value: string; styled?: string | null };
 
 export type RenderedReference = {
   /** The HTML to show. Everything from the author is escaped; only `<cite>` is added. */
   html: string;
-  /** The plain form: the raw text plus the quote marks the renderer added. */
+  /** The plain form: the raw text, titles in their styled capitals, plus the quote marks the renderer added. */
   plain: string;
   /** Positions (Unicode code points) in `plain` of the quote marks the renderer added. */
   addedQuotes: number[];
-  /** True when markup was added; false when this is the raw text, escaped. */
+  /** True when markup or capitals were applied; false when this is the raw text, escaped. */
   marked: boolean;
 };
 
@@ -169,7 +181,7 @@ export function renderReference(rawText: string, ref: { kind?: string | null; pl
   if (!ref.placed || !ref.fields?.length) return unmarked(rawText);
   const { italic, quoted } = markupFor(ref.kind);
   const points = Array.from(rawText);
-  const spansOf = (field: string | null) => ref.fields!.filter((f) => field && f.field === field).map((f) => ({ start: f.spanStart, end: f.spanEnd, ordinal: f.ordinal ?? 0, value: f.value }));
+  const spansOf = (field: string | null) => ref.fields!.filter((f) => field && f.field === field).map((f) => ({ start: f.spanStart, end: f.spanEnd, ordinal: f.ordinal ?? 0, value: f.value, styled: f.styled }));
   // A conference's own name (container 0) is plain; a book named in the paper's title is not.
   const cites = ref.kind === "conference_paper" ? spansOf("container").filter((c) => c.ordinal > 0) : spansOf(italic);
   const quotes = spansOf(quoted);
@@ -200,7 +212,14 @@ export function renderReference(rawText: string, ref: { kind?: string | null; pl
     if (!opening) ins.push({ at: q.start, rank: 2, html: open, plain: open, quote: true });
     if (!closing) ins.push({ at: q.end, rank: 1, html: close, plain: close, quote: true });
   }
-  if (!ins.length) return unmarked(rawText);
+  // Titles take their styled capitals; one that differs in anything else is ignored.
+  // A book named in a quoted title comes after the title, so its own capitals stand.
+  const shown = [...points];
+  for (const s of [...quotes, ...cites]) {
+    if (s.styled == null || !onlyCapitalsDiffer(s.value, s.styled)) continue;
+    Array.from(s.styled).forEach((c, i) => (shown[s.start + i] = c));
+  }
+  if (!ins.length && shown.every((c, i) => c === points[i])) return unmarked(rawText);
   ins.sort((a, b) => a.at - b.at || a.rank - b.rank);
 
   let html = "";
@@ -217,8 +236,8 @@ export function renderReference(rawText: string, ref: { kind?: string | null; pl
       plainLen += Array.from(x.plain).length;
     }
     if (p < points.length) {
-      html += escapeHtml(points[p]!);
-      plain += points[p]!;
+      html += escapeHtml(shown[p]!);
+      plain += shown[p]!;
       plainLen += 1;
     }
   }
@@ -229,7 +248,7 @@ export function renderReference(rawText: string, ref: { kind?: string | null; pl
 /**
  * The check that proves no word changed: strip the tags, decode the entities,
  * remove only the quote marks the renderer added (at the positions it
- * recorded); the result must equal the raw text exactly.
+ * recorded); the result must be the raw text with at most capitals changed.
  */
 export function stripCheck(rawText: string, rendered: RenderedReference): boolean {
   const text = Array.from(decodeHtml(rendered.html.replace(/<\/?cite>/g, "")));
@@ -237,7 +256,7 @@ export function stripCheck(rawText: string, rendered: RenderedReference): boolea
     if (!QUOTE_MARKS.has(text[pos] ?? "")) return false;
     text.splice(pos, 1);
   }
-  return text.join("") === rawText && decodeHtml(rendered.html.replace(/<[^>]*>/g, "")) === rendered.plain;
+  return onlyCapitalsDiffer(rawText, text.join("")) && decodeHtml(rendered.html.replace(/<[^>]*>/g, "")) === rendered.plain;
 }
 
 const NUMBER_FIELDS: ReadonlySet<string> = new Set(["year", "original_year", "volume", "issue", "pages", "edition"]);
@@ -301,7 +320,11 @@ export const doiUrl = (doi: string): string => `https://doi.org/${doi}`;
  * (docs/journal-references.md §5). Only what Crossref names; empty values left out.
  */
 export function crossrefParts(kind: string | null | undefined, fields: readonly RenderFieldSpan[]): { journalTitle?: string; volumeTitle?: string; articleTitle?: string; author?: string; year?: string; volume?: string; issue?: string; firstPage?: string } {
-  const get = (f: string) => fields.find((x) => x.field === f && (x.ordinal ?? 0) === 0)?.value.trim() || undefined;
+  // The titles as shown, so a deposit and the page agree.
+  const get = (f: string) => {
+    const x = fields.find((y) => y.field === f && (y.ordinal ?? 0) === 0);
+    return (x && x.styled != null && onlyCapitalsDiffer(x.value, x.styled) ? x.styled : x?.value)?.trim() || undefined;
+  };
   const out: ReturnType<typeof crossrefParts> = {};
   const title = get("title");
   const container = get("container");

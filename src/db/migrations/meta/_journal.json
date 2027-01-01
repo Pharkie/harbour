@@ -197,6 +197,13 @@
       "when": 1798741163028,
       "tag": "20261231T181923_token_sent_to",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1798812463162,
+      "tag": "20270101T140743_citation_fields_styled",
+      "breakpoints": true
     }
   ]
 }

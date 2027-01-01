@@ -147,6 +147,7 @@ class Decisions:
     proper: frozenset[str] = frozenset()  # always keeps its capital
     phrases: tuple[str, ...] = ()  # names of several words, written as they must stand
     titles: dict = field(default_factory=dict)  # title as typed -> title as styled ("" = as typed)
+    english: tuple[str, ...] = ()  # beginnings of titles that are English although they look foreign
 
 
 def language(title: str, lex: Lexicon) -> str | None:
@@ -164,6 +165,9 @@ def language(title: str, lex: Lexicon) -> str | None:
     if any(w[:2] in ("l'", "l’", "d'", "d’") and len(w) > 4 and not lex.english(w[2:]) for w in words):
         return "French"
     if unknown and any(w in MARKS for w in words):
+        return "not English"
+    english_glue = any(w in ("the", "of", "and", "to", "for", "with", "on", "its", "their") for w in words)
+    if len(unknown) >= 2 and not english_glue:
         return "not English"
     if len(words) >= 2 and len(unknown) * 2 >= len(words):
         return "not English"
@@ -249,7 +253,7 @@ def headline(title: str, lex: Lexicon, decisions: Decisions) -> Result:
     for i, m, first, opens, hyphened, last in _tokens(title):
         w = m.group()
         low = fold(w)
-        if hyphened or _odd(w) or title[m.start() - 1 : m.start()] in (".", "@", "/") or title[m.end() : m.end() + 1] == "@":
+        if hyphened or _odd(w) or re.fullmatch(r"[ivxlc]{2,}", w) or title[m.start() - 1 : m.start()] in (".", "@", "/") or title[m.end() : m.end() + 1] == "@":
             continue
         starts = first or opens in ("colon", "stop", "dash")
         if starts:
@@ -334,15 +338,19 @@ def style_title(title: str, case: str, lex: Lexicon, decisions: Decisions, keep=
         if not only_case_changed(title, out):
             raise ValueError(f"a settled title changes more than capitals: {title!r} -> {out!r}")
         return Result(out)
-    lang = language(title, lex)
-    if lang:
-        return Result(title, None if lang in FOREIGN else "not English, or a name: left as typed")
+    lang = None if title.startswith(decisions.english) else language(title, lex)
+    if lang in FOREIGN:
+        return Result(title)
     letters = [c for c in title if c.isalpha()]
     if letters and all(c.isupper() for c in letters) and len(WORD.findall(title)) > 1:
         return Result(title, "typed in capitals")
     result = headline(title, lex, decisions) if case == "headline" else sentence(title, lex, decisions, tuple(keep))
+    if lang:
+        differs = result.text != title or result.reason
+        return Result(title, "may not be English" if differs else None)
     for at, p in _phrase_spans(result.text, decisions.phrases):
-        if case == "sentence":
+        # A name is put back as written only where its first capital was typed ("Being and Nothingness").
+        if case == "sentence" and (at == 0 or title[at].isupper()):
             result.text = result.text[:at] + p + result.text[at + len(p) :]
     assert only_case_changed(title, result.text), (title, result.text)
     return result
