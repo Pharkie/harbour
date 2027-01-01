@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { baseUrl, env } from "../lib/env.js";
@@ -404,11 +404,14 @@ export async function checkDoiStatus(actor: Actor, articleId: string): Promise<C
   assertSection(actor, "journal", "write");
   const [art] = await db.select().from(journalArticles).where(eq(journalArticles.id, articleId)).limit(1);
   if (!art || !art.doiBatchId) return { status: "unknown", detail: "nothing submitted" };
+  // The article changed after this deposit was sent: what Crossref registered
+  // is the older record, so the DOI still needs depositing again.
+  const notStale = or(isNull(journalArticles.doiStatus), ne(journalArticles.doiStatus, "stale"));
   if (!isCrossrefConfigured()) return { status: "submitted", detail: "Crossref not configured" };
   try {
     const out = await crossrefPoll(art.doiBatchId);
     if (out.status === "registered") {
-      await db.update(journalArticles).set({ doiStatus: "registered", doiRegisteredAt: new Date(), doiError: null }).where(eq(journalArticles.id, articleId));
+      await db.update(journalArticles).set({ doiStatus: "registered", doiRegisteredAt: new Date(), doiError: null }).where(and(eq(journalArticles.id, articleId), notStale));
       return { status: "registered" };
     }
     if (out.status === "error") {
