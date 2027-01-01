@@ -252,7 +252,7 @@ describe.skipIf(!hasDb)("correcting a new speaker's address (integration)", () =
     await publishedOnline();
     await correct();
     expect(sentTo).toEqual([]);
-    await events.updateEvent({ id: adminId, role: "superadmin" }, eventId, { people: [{ memberId: personId, role: "speaker", name: "Ada Nkemelu" }] });
+    await events.updateEvent({ id: adminId, role: "superadmin" }, eventId, { people: [{ memberId: personId, role: "speaker" }] });
     expect(sentTo).toEqual([right]);
   });
 
