@@ -851,6 +851,8 @@ export interface AdminArticleFull {
   reviewedWorkPublisher: string | null;
   reviewedWorkYear: number | null;
   reviewedWorkIsbn: string | null;
+  firstPage: number | null;
+  lastPage: number | null;
   hasPdf: boolean;
   galleys: {
     id: string;

@@ -146,6 +146,31 @@ describe.skipIf(!hasDb)("MCP Journal holds (integration)", () => {
     expect(await journal.purchaseArticle(null, draft!.id, { successUrl: "http://localhost/s", cancelUrl: "http://localhost/c" })).toMatchObject({ ok: false, reason: "not_found" });
   });
 
+  it("🛑 corrects a published article's pages at once, depositing nothing, and Undo puts them back", async () => {
+    await db.update(schema.journalArticles).set({ firstPage: 5, lastPage: 20 }).where(eq(schema.journalArticles.id, articleId));
+    const { secret } = await keyFor(jed);
+    const dry = await call(secret, "change_article", { article_id: articleId, last_page: 21, dry_run: true });
+    expect(dry.json()).toMatchObject({ dry_run: true, written: false, changes: [{ field: "last_page", from: 20, to: 21 }] });
+    expect(await article()).toMatchObject({ lastPage: 20, doiStatus: "registered" });
+
+    const done = await call(secret, "change_article", { article_id: articleId, last_page: 21, request: "It ends on 21" });
+    expect(done.isError, done.text).toBe(false);
+    expect(done.json()).toMatchObject({ updated: true, fields: ["pages"], doi_deposit_queued: false });
+    expect(await article()).toMatchObject({ firstPage: 5, lastPage: 21, doiStatus: "stale" });
+    expect(deposits).toEqual([]);
+
+    await refused(secret, { article_id: articleId, first_page: 30 }, "before the first");
+    // With anything else, it is the article's save, which deposits: Harbour's alone.
+    await refused(secret, { article_id: articleId, last_page: 22, title: "Being" }, "Harbour");
+    expect(await article()).toMatchObject({ lastPage: 21, title: "Being towards" });
+
+    const { undoAgentChange } = await import("../../src/services/agent-record.js");
+    const [change] = await db.select().from(schema.agentChanges).where(eq(schema.agentChanges.kind, "change"));
+    await undoAgentChange(jed, change!.id);
+    expect(await article()).toMatchObject({ firstPage: 5, lastPage: 20 });
+    expect(deposits).toEqual([]);
+  });
+
   it("never sends Crossref an article with no published date, from the screen's save or an issue's publish", async () => {
     const doi = await import("../../src/services/doi.js");
     await db.update(schema.journalArticles).set({ publishedAt: null, doiStatus: "assigned" }).where(eq(schema.journalArticles.id, articleId));

@@ -27,7 +27,8 @@ import { sendSystemEmail } from "./system-emails.js";
 // Staff, or an API key, changing a member's email on the record
 // (services/members-update.ts) is not this path: it is immediate and audited
 // there, and the new address is then asked to confirm it
-// (`sendAddressConfirm`), which gates nothing. Both paths tell the old address
+// (`sendAddressConfirm`). Confirming records `emailVerifiedAt`, which free-year
+// approval, `addressProved` and an API key's `assertMailable` read. Both paths tell the old address
 // (`noticeOldAddress`).
 
 const tokenId = (token: string): string => createHash("sha256").update(token).digest("hex");
