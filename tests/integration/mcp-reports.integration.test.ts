@@ -182,6 +182,16 @@ describe.skipIf(!hasDb)("MCP report tools (integration)", () => {
       expect(wrong.text).toContain("Equality monitoring");
     });
 
+    it("gives an agent what people typed as untrusted text, from the first answer", async () => {
+      const eq = await import("../../src/services/equality-monitoring.js");
+      const [m] = await db.insert(schema.members).values({ firstName: "T", lastName: "Test", email: "typed@example.org" }).returning({ id: schema.members.id });
+      await eq.submitEqualityResponse(m!.id, { gender: "another-way", genderDescribe: TYPED });
+      const out = await call((await keyFor(boss)).secret, "run_report", { report: "equality-monitoring" });
+      expect(out.isError, out.text).toBe(false);
+      const rows = (out.json() as { rows: { cells: unknown[] }[] }).rows;
+      expect(rows.map((r) => r.cells[1])).toContainEqual({ untrusted_member_text: TYPED });
+    });
+
     it("runs Membership over time over a span, one bar a month", async () => {
       const fiveYearsAgo = new Date(Date.now() - 5 * 365 * 86_400_000);
       // The months Harbour can answer for start at the history it holds.

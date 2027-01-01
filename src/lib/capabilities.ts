@@ -182,7 +182,7 @@ export const CAPABILITY_LABELS: Record<Capability, string> = {
   money: "Money: payments, donations, sales, Gift Aid",
   settings: "Settings: tiers, system emails, audit log",
   "reports.membership-figures": "Counting reports: membership breakdown, over time, by country",
-  "reports.equality": "Equality monitoring (anonymous totals)",
+  "reports.equality": "Equality monitoring (totals and typed answers, no names)",
   "reports.events": "Events report: tickets, attendance and income per event",
   "reports.conferences": "Conference reports (counts only): tickets sold per conference, year on year",
   "reports.postal-list": `${NEWSLETTER.name} postal list: name and postal address of every active member`,
