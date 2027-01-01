@@ -215,7 +215,7 @@ async function seatShare(contributionId: string, ticketId: string): Promise<{ re
 export async function deleteEvent(
   actor: Actor,
   eventId: string,
-): Promise<{ ok: true } | { ok: false; reason: "not_found" | "published" | "has_bookings" | "has_proposals" }> {
+): Promise<{ ok: true } | { ok: false; reason: "not_found" | "published" | "has_bookings" | "has_proposals" } | { ok: false; reason: "has_buyers"; buyers: number }> {
   if (!UUID_RE.test(eventId)) return { ok: false, reason: "not_found" };
   await assertEventAccess(actor, eventId, "write");
 
@@ -234,6 +234,11 @@ export async function deleteEvent(
     .from(eventTickets)
     .where(eq(eventTickets.eventId, eventId));
   if (Number(booked?.n ?? 0) > 0) return { ok: false, reason: "has_bookings" };
+
+  // A bought recording would go with it (its ticket rows cascade away).
+  const { recordingBuyerCount } = await import("./event-recording-sales.js");
+  const buyers = await recordingBuyerCount(eventId);
+  if (buyers > 0) return { ok: false, reason: "has_buyers", buyers };
 
   // Nor one somebody has proposed a session for (an event unpublished after
   // its call opened): the proposals are somebody's work, and the foreign key

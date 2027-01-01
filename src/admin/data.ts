@@ -502,6 +502,8 @@ export interface AdminEventFull {
   /** Live places holding their own Zoom link, while a platform change would
    *  still delete the meeting; 0 otherwise (services/events.ts). */
   zoomLinkHolders: number;
+  /** Who has bought its recording; Unpublish says so. */
+  recordingBuyers: number;
   /** Which platform an online event runs on (lib/event-platforms). */
   onlinePlatform: string | null;
   /** Everyone who organises it, in order: name, email and member or not

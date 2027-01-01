@@ -18,6 +18,14 @@ export const MIN_RECORDING_CHARGE_PENNIES = 30;
 
 export type RecordingOffer = { pricePennies: number; memberPricePennies: number };
 
+const buyersHave = (n: number): string => (n === 1 ? "1 person has" : `${n} people have`);
+
+// What staff and an agent are told before a sold recording is taken from its
+// buyers (`recordingBuyerCount`).
+export const lockOutWarning = (n: number): string => `${buyersHave(n)} bought this recording. Changing who can watch it, or removing it, can lock them out.`;
+export const unpublishBuyersLine = (n: number): string => `${buyersHave(n)} bought the recording and won’t be able to watch it while the event is off the site.`;
+export const deleteBuyersLine = (n: number): string => `${buyersHave(n)} bought the recording, so this event can’t be deleted.`;
+
 /** What this buyer pays: the member price for a current member, else the
  *  standard one. A member price above the standard one is never charged. */
 export const recordingPriceFor = (offer: RecordingOffer, isMember: boolean): number =>

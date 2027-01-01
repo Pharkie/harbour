@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { type AdminEventFull, type EventAttachment, type EventSpeaker, type Me } from "./data";
+import { unpublishBuyersLine } from "../lib/recording-sale";
 import { conferencesOnly, holdsRole } from "../lib/capabilities";
 import { StateBand } from "../components/ActionRequired";
 import type { EventMoney } from "../lib/event-money";
@@ -992,7 +993,7 @@ export function EventDetail({ basemap, me }: { basemap?: BasemapStyles; me: Me }
           open
           onClose={() => setStatusOpen(null)}
           title="Delete this draft"
-          consequence="It was never published, so nobody has seen it and there is nobody to tell."
+          consequence="This can’t be undone."
           returnFocusRef={statusBtnRef}
           actions={
             <>
@@ -1004,9 +1005,7 @@ export function EventDetail({ basemap, me }: { basemap?: BasemapStyles; me: Me }
               </button>
             </>
           }
-        >
-          <p className="text-ui-xs text-foreground-subtle">This can’t be undone.</p>
-        </Dialog>
+        />
       )}
 
       {/* 🛑 THE CONFIRM THAT STOPS THE SILENT LOSS. One line, said once: the
@@ -1091,6 +1090,7 @@ export function EventDetail({ basemap, me }: { basemap?: BasemapStyles; me: Me }
           }
         >
           <p className="text-ui-xs text-foreground-subtle">{e.title}</p>
+          {statusOpen === "unpublish" && e.recordingBuyers > 0 && <p className="mt-1 text-ui-xs text-foreground-subtle">{unpublishBuyersLine(e.recordingBuyers)}</p>}
         </Dialog>
       )}
     </div>

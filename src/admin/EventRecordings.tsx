@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { RECORDING_VISIBILITIES, RECORDING_VISIBILITY_LABELS, recordingHost, type RecordingVisibility } from "../lib/recordings";
-import type { RecordingOffer } from "../lib/recording-sale";
+import { lockOutWarning, type RecordingOffer } from "../lib/recording-sale";
 import { LoadError, loadJson, loadMessage } from "./useLoad";
 
 // Recordings of an event: a link, a label, who may watch it, and any passcode.
@@ -40,8 +40,6 @@ const toPennies = (v: string): number | null => {
   if (t === "" || !/^\d+(\.\d{1,2})?$/.test(t)) return null;
   return Math.round(Number(t) * 100);
 };
-
-const lockOutWarning = (n: number) => `${n === 1 ? "1 person has" : `${n} people have`} bought this recording. Changing who can watch it, or removing it, can lock them out. Continue?`;
 
 /** The recording as something to sell: the one click, then its two prices,
  *  saved together by one Save (or on leaving the form), never one field at a time. */
@@ -209,7 +207,7 @@ export function EventRecordings({ eventId, adding: addingAtFirst = false }: { ev
   const patch = async (id: string, body: Partial<Recording>) => {
     setError(null);
     const current = recordings?.find((r) => r.id === id);
-    if (sold > 0 && body.visibility && current?.visibility === "booked" && body.visibility !== "booked" && !window.confirm(lockOutWarning(sold))) {
+    if (sold > 0 && body.visibility && current?.visibility === "booked" && body.visibility !== "booked" && !window.confirm(`${lockOutWarning(sold)} Continue?`)) {
       await load();
       return;
     }
@@ -230,7 +228,7 @@ export function EventRecordings({ eventId, adding: addingAtFirst = false }: { ev
 
   const remove = async (id: string) => {
     const current = recordings?.find((r) => r.id === id);
-    if (sold > 0 && current?.visibility === "booked" && !window.confirm(lockOutWarning(sold))) return;
+    if (sold > 0 && current?.visibility === "booked" && !window.confirm(`${lockOutWarning(sold)} Continue?`)) return;
     setBusy(true);
     setError(null);
     try {

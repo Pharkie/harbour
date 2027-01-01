@@ -171,4 +171,54 @@ describe.skipIf(!hasDb)("selling an event's recording (integration)", () => {
     await db.update(schema.contributions).set({ status: "refunded" }).where(eq(schema.contributions.id, bought.contributionId));
     expect(await watchable(other)).toEqual([]);
   });
+
+  describe("taking a sold recording down", () => {
+    const ended = new Date("2026-02-01T00:00:00Z");
+    const buy = async (a: Actor) => {
+      const r = await sales.bookRecording(a, eventId, ended);
+      if (!r.ok) throw new Error(r.reason);
+      return r.contributionId;
+    };
+    const unpublish = () => db.update(schema.events).set({ published: false }).where(eq(schema.events.id, eventId));
+    beforeEach(() => sales.sellRecording(staff, eventId));
+
+    it("counts buyers paid or still paying, not refunded ones", async () => {
+      await settle(await buy(member));
+      await buy(other);
+      expect(await sales.recordingBuyerCount(eventId)).toBe(2);
+      await db.update(schema.contributions).set({ status: "refunded" });
+      expect(await sales.recordingBuyerCount(eventId)).toBe(0);
+    });
+
+    it("refuses Delete, on the screen and to an agent, while anyone has bought it", async () => {
+      await buy(other);
+      await unpublish();
+      const { deleteEvent } = await import("../../src/services/events-cancel.js");
+      expect(await deleteEvent(staff, eventId)).toEqual({ ok: false, reason: "has_buyers", buyers: 1 });
+      const agent = await import("../../src/services/agent-events-records.js");
+      await expect(agent.assertDraftDelete(staff, eventId)).rejects.toThrow("1 person has bought the recording, so this event can’t be deleted.");
+      await db.update(schema.contributions).set({ status: "refunded" });
+      expect(await deleteEvent(staff, eventId)).toEqual({ ok: true });
+    });
+
+    it("refuses an agent taking the event off the site, or the recording to members only", async () => {
+      await settle(await buy(other));
+      const changes = await import("../../src/services/agent-events-changes.js");
+      await expect(changes.assertLiveEventChange(staff, eventId, { on_site: false })).rejects.toThrow(/1 person has bought the recording and won’t be able to watch it/);
+      const records = await import("../../src/services/agent-events-records.js");
+      const [rec] = await db.select({ id: schema.eventRecordings.id }).from(schema.eventRecordings);
+      await expect(records.assertRecordingChange(staff, eventId, { action: "change", recording_id: rec!.id, visibility: "members" })).rejects.toThrow(/can lock them out/);
+      await db.update(schema.contributions).set({ status: "refunded" });
+      await expect(changes.assertLiveEventChange(staff, eventId, { on_site: false })).resolves.toMatchObject({ off: true });
+      await expect(records.assertRecordingChange(staff, eventId, { action: "change", recording_id: rec!.id, visibility: "members" })).resolves.toMatchObject({ action: "change" });
+    });
+
+    it("says on /account's list whether the event is on the site", async () => {
+      await settle(await buy(other));
+      expect(await sales.ownRecordingTickets(other)).toMatchObject([{ onSite: true }]);
+      await unpublish();
+      expect(await sales.ownRecordingTickets(other)).toMatchObject([{ onSite: false }]);
+    });
+  });
+
 });

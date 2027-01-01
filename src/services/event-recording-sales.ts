@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
 import { db } from "../db/client.js";
 import { contributions, eventRecordingTickets, eventRecordings, events, eventTickets } from "../db/schema/index.js";
@@ -44,6 +44,17 @@ export type RecordingSaleState = {
   /** Paid recording tickets so far. */
   sold: number;
 };
+
+/** Who would be left with nothing to watch: recording tickets paid and not
+ *  refunded, and payments still pending. */
+export async function recordingBuyerCount(eventId: string): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(eventRecordingTickets)
+    .innerJoin(contributions, eq(contributions.id, eventRecordingTickets.contributionId))
+    .where(and(eq(eventRecordingTickets.eventId, eventId), inArray(contributions.status, ["succeeded", "pending"])));
+  return row?.n ?? 0;
+}
 
 /** What the Recordings section shows. Events (read). */
 export async function recordingSaleState(actor: Actor, eventId: string): Promise<RecordingSaleState> {
@@ -247,13 +258,13 @@ export async function releaseUnpaidRecording(contributionId: string): Promise<vo
   await db.delete(contributions).where(and(eq(contributions.id, contributionId), eq(contributions.status, "pending")));
 }
 
-export type OwnRecording = { eventId: string; slug: string; title: string; boughtOn: Date; pricePennies: number };
+export type OwnRecording = { eventId: string; slug: string; title: string; boughtOn: Date; pricePennies: number; onSite: boolean };
 
 /** The recordings this person has bought, newest first: their /account list. */
 export async function ownRecordingTickets(actor: Actor): Promise<OwnRecording[]> {
   if (!actor?.id) return [];
   const rows = await db
-    .select({ eventId: events.id, slug: events.slug, title: events.title, boughtOn: eventRecordingTickets.createdAt, pricePennies: eventRecordingTickets.pricePennies })
+    .select({ eventId: events.id, slug: events.slug, title: events.title, boughtOn: eventRecordingTickets.createdAt, pricePennies: eventRecordingTickets.pricePennies, onSite: events.published })
     .from(eventRecordingTickets)
     .innerJoin(contributions, eq(contributions.id, eventRecordingTickets.contributionId))
     .innerJoin(events, eq(events.id, eventRecordingTickets.eventId))

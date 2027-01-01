@@ -5,6 +5,7 @@ import { and, asc, count, eq, inArray, isNotNull, isNull, or } from "drizzle-orm
 import { db } from "../db/client.js";
 import { auditLog, eventPeople, events, eventTickets, eventTicketTypes, members, venues } from "../db/schema/index.js";
 import { isEventHost } from "./event-organisers.js";
+import { unpublishBuyersLine } from "../lib/recording-sale.js";
 import { limitAboveTotal } from "../lib/event-capacity.js";
 import { CONFERENCE_CATEGORY } from "../lib/event-comp.js";
 import { type EventPersonRole } from "../lib/event-people.js";
@@ -448,6 +449,13 @@ export async function assertLiveEventChange(actor: Actor, id: string, body: Reco
   }
 
   const off = takesOff(body);
+  // The event page's Unpublish says how many bought the recording; a key can't
+  // answer it, so that is done there.
+  if (off) {
+    const { recordingBuyerCount } = await import("./event-recording-sales.js");
+    const buyers = await recordingBuyerCount(id);
+    if (buyers > 0) throw new ServiceError("invalid", `${unpublishBuyersLine(buyers)} Unpublish it on the event's page in Harbour: ${eventInHarbour(id)}`);
+  }
   if (changes.length === 0 && !organisers && !speakers && !off) throw new ServiceError("invalid", "Name at least one thing to change, different from what the event has now.");
   return { row, changes, organisers, speakers, off };
 }
