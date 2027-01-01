@@ -127,6 +127,97 @@ describe.skipIf(!hasDb)("signing in after a signed-out join (integration)", () =
     expect([m.marketingOptIn, m.unsubscribedAt]).toEqual([false, null]);
   });
 
+  const ticked = (marketingOptIn: boolean) =>
+    membership.startJoin(null, { tierSlug: "uk-member", firstName: "Imogen", lastName: "Ashworth", email: ADDRESS, marketingOptIn }, { baseUrl: BASE });
+
+  /** The Checkout the join opened, completed, carrying what it was opened with. */
+  const completed = (payment_status = "paid") =>
+    stripe.applySettlement(stripe.planSettlement({ type: "checkout.session.completed", data: { object: { id: "cs_1", mode: "subscription", payment_status, subscription: "sub_join", customer: "cus_join", amount_total: 5000, currency: "gbp", created: Math.floor(Date.now() / 1000), metadata: created.at(-1)!.metadata } } } as never));
+
+  const yes = async (id: string) => (await db.select().from(schema.members).where(eq(schema.members.id, id)))[0]!.marketingOptIn;
+
+  // Anybody can type an address: its owner, paying from the account later, is
+  // not the person who ticked.
+  it("a tick on a join left unpaid is not a yes on a later payment made signed in", async () => {
+    await ticked(true);
+    const m = await memberOf();
+
+    await pay(m.id);
+
+    expect(await yes(m.id)).toBe(false);
+  });
+
+  it("a tick is not a yes while the payment is unpaid", async () => {
+    await ticked(true);
+
+    await completed("unpaid");
+
+    expect(await yes((await memberOf()).id)).toBe(false);
+  });
+
+  it("a tick is not a yes when the payment is refused (the record merged away)", async () => {
+    await ticked(true);
+    const joiner = await memberOf();
+    const [kept] = await db.insert(schema.members).values({ email: "kept@example.org", firstName: "Imogen", lastName: "Ashworth", marketingOptIn: false }).returning();
+    const { mergeMembers } = await import("../../src/services/member-merge.js");
+    await mergeMembers({ id: kept!.id, role: "superadmin" }, kept!.id, joiner.id);
+
+    await completed();
+
+    expect([await yes(joiner.id), await yes(kept!.id)]).toEqual([false, false]);
+  });
+
+  it("a tick is not a yes for an address the record was changed to afterwards", async () => {
+    await ticked(true);
+    const joiner = await memberOf();
+    const { updateMember } = await import("../../src/services/members-update.js");
+    const [staff] = await db.insert(schema.members).values({ email: "office@example.org", firstName: "O", lastName: "Office" }).returning();
+    await updateMember({ id: staff!.id, role: "superadmin" }, joiner.id, { email: "someone.else@example.org" });
+
+    await completed();
+
+    expect(await yes(joiner.id)).toBe(false);
+  });
+
+  // A contact who unsubscribed long ago ticks, then says no again before paying.
+  it.each([
+    ["saving the preferences page with its empty box", async (id: string) => (await import("../../src/services/email-prefs.js")).setOwnMarketing({ id, role: "member" }, false, {})],
+    ["a second Newsletter unsubscribe link", async (id: string) => (await import("../../src/services/email-prefs.js")).optOutCategory(id, "newsletter", { pressed: true })],
+  ])("a no given after the tick stands: %s", async (how, no) => {
+    const old = new Date("2026-01-01T00:00:00Z");
+    const newsletterOnly = how.includes("Newsletter");
+    const [m] = await db.insert(schema.members).values({ email: ADDRESS, firstName: "Imogen", lastName: "Ashworth", filingState: "contact", marketingOptIn: newsletterOnly, unsubscribedAt: newsletterOnly ? null : old }).returning();
+    await db.insert(schema.memberEmailPrefs).values({ memberId: m!.id, category: "newsletter", createdAt: old });
+    await ticked(true);
+
+    await no(m!.id);
+    await completed();
+
+    expect(await db.select().from(schema.memberEmailPrefs).where(eq(schema.memberEmailPrefs.memberId, m!.id))).not.toHaveLength(0);
+    expect(await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.marketing_resubscribed"))).toHaveLength(0);
+  });
+
+  // The newer answer wins, once paid; a no given after the tick still stands.
+  it.each([
+    ["before", "2026-01-01T00:00:00Z", true],
+    ["after", "2999-01-01T00:00:00Z", false],
+  ])("a proved tick against an unsubscribe given %s it", async (_when, unsubscribed, wins) => {
+    const no = new Date(unsubscribed);
+    // A contact who once unsubscribed, from the footer and from the Newsletter.
+    const [m] = await db.insert(schema.members).values({ email: ADDRESS, firstName: "Imogen", lastName: "Ashworth", filingState: "contact", marketingOptIn: false, marketingOptInSource: "account:email-preferences", unsubscribedAt: no }).returning();
+    await db.insert(schema.memberEmailPrefs).values({ memberId: m!.id, category: "newsletter", createdAt: no });
+    await ticked(true);
+
+    await completed();
+
+    const after = await memberOf();
+    expect([after.marketingOptIn, after.unsubscribedAt === null]).toEqual([wins, wins]);
+    expect(await db.select().from(schema.memberEmailPrefs).where(eq(schema.memberEmailPrefs.memberId, m!.id))).toHaveLength(wins ? 0 : 1);
+    const kept = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "member.marketing_resubscribed"));
+    expect(kept.map((k) => (k.detail as { unsubscribedOn?: string }).unsubscribedOn)).toEqual(wins ? [no.toISOString()] : []);
+    expect(kept.map((k) => (k.detail as { optInSource?: string }).optInSource)).toEqual(wins ? ["account:email-preferences"] : []);
+  });
+
   it("🛑 a join nobody pays for leaves no way to sign in", async () => {
     const res = await join(FIRST_PASSWORD);
     expect(res).toMatchObject({ ok: true, isNew: true });

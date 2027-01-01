@@ -54,6 +54,22 @@ describe.skipIf(!hasDb)("email preferences (integration)", () => {
     expect((await prefs.setOwnMarketing({ id: a.id, role: "member" }, true, {}))?.optIn).toBe(true);
   });
 
+  const all = { newsletter: true, announcements: true, journal: true, "event-reminders": true, noticeboard: true };
+  it.each([
+    ["the account page", (id: string) => prefs.setOwnMarketing({ id, role: "member" }, false, all)],
+    ["the emailed preferences page", (id: string) => prefs.setMarketingByMember(id, false, all)],
+    ["the welcome step", (id: string) => prefs.setOnboardingMarketing({ id, role: "member" }, false, {})],
+  ])("records no refusal when %s is saved with its empty box left empty while a join's tick awaits proof", async (_name, save) => {
+    const { a } = await seed();
+    await db.update(schema.members).set({ marketingOptIn: false, marketingOptInSource: null }).where(eq(schema.members.id, a.id));
+    const tickedAt = new Date();
+    await save(a.id);
+    const [m] = await db.select().from(schema.members).where(eq(schema.members.id, a.id));
+    expect(m!.unsubscribedAt).toBeNull();
+    await prefs.setJoinMarketing(a.id, true, new Date(), tickedAt);
+    expect((await prefs.getOwnMarketing({ id: a.id, role: "member" }))?.optIn).toBe(true);
+  });
+
   it("defaults to subscribed on every category (no rows)", async () => {
     const { a } = await seed();
     const p = (await prefs.getMemberMarketing(admin, a.id))?.categories;

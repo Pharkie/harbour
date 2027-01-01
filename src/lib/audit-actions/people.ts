@@ -80,6 +80,9 @@ export const PEOPLE_AUDIT_ACTIONS = [
   // front of whoever is looking. The TOKEN is never in the detail (see
   // password-reset.ts) — the entry records the act, never the credential.
   "member.password_reset_link",
+  /** A newsletter tick on the join form, proved, replaced an earlier
+   *  unsubscribe (`setJoinMarketing`). The detail keeps the date of the old no. */
+  "member.marketing_resubscribed",
 ] as const;
 type PeopleAuditAction = (typeof PEOPLE_AUDIT_ACTIONS)[number];
 
@@ -127,6 +130,7 @@ export const PEOPLE_AUDIT_LABELS: Record<PeopleAuditAction, string> = {
   "member.placement_retry_queued": "Queued a retry of every address not placed on the map",
   "member.email_verified": "Email address confirmed",
   "member.password_reset_link": "Password reset link",
+  "member.marketing_resubscribed": "Newsletter tick replaced an unsubscribe",
 };
 
 export const PEOPLE_AUDIT_KIND: Record<PeopleAuditAction, AuditKind> = {
@@ -176,4 +180,5 @@ export const PEOPLE_AUDIT_KIND: Record<PeopleAuditAction, AuditKind> = {
   "member.placement_retry_queued": "member_records",
   "member.email_opted_out": "member_records",
   "member.message_sent": "member_records",
+  "member.marketing_resubscribed": "member_records",
 };
