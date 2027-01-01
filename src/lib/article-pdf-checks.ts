@@ -174,6 +174,26 @@ export function checkArticlePdf(facts: ArticlePdfFacts, expected: ExpectedArticl
   return checks;
 }
 
+/** The title, however the PDF breaks it across lines. A review's "Book
+ *  Review:" is Harbour's filing, not always print's. */
+const joined = (s: string): string => normaliseTitle(s).replace(/ /g, "");
+const titleOnPages = (title: string, pages: readonly string[]): boolean => pages.some((p) => joined(p).includes(joined(title.replace(/^book review:\s*/i, ""))));
+
+/**
+ * The same checks on a PDF that replaces the article's PDF alone, from its text
+ * page by page: no title is classified by its font here, so the title is looked
+ * for on the first two pages, and not finding it warns rather than refuses.
+ * The references are not read, so they are not counted.
+ */
+export function checkReplacementPdf(pages: readonly string[], expected: { title: string; expectedPages: number | null }): PdfCheck[] {
+  const checks = checkArticlePdf(
+    { extractedTitle: null, text: pages.join("\n"), referenceCount: 0, pageCount: pages.length },
+    { title: expected.title, titleIsProvisional: true, expectedPages: expected.expectedPages, currentReferenceCount: 0 },
+  );
+  if (titleOnPages(expected.title, pages.slice(0, 2))) return checks;
+  return [{ level: "warn", message: `The title "${expected.title}" is not on this PDF's first two pages, so it may be another article's.` }, ...checks];
+}
+
 /** A refusal stops the rebuild; a warning is for the person to weigh. */
 export function refusals(checks: PdfCheck[]): PdfCheck[] {
   return checks.filter((c) => c.level === "refuse");
