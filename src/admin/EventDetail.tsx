@@ -606,7 +606,9 @@ export function EventDetail({ basemap, me }: { basemap?: BasemapStyles; me: Me }
       if (!r.ok) throw new Error(((await r.json()) as { error?: string }).error ?? "Couldn't delete the draft.");
       navigate("/events");
     } catch (err) {
+      // The dialog shuts, or the refusal would sit behind it.
       setNotice(err instanceof Error ? err.message : "Couldn't delete the draft.");
+      setStatusOpen(null);
       setBusy(false);
     }
   };
