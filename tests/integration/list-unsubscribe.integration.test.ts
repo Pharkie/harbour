@@ -76,7 +76,7 @@ describe.skipIf(!hasDb)("one-click unsubscribe (integration)", () => {
     await db.insert(schema.eventTickets).values({ eventId: ev.id, memberId: booked });
     const reminders = await import("../../src/services/event-reminders.js");
     const book = await reminders.addEventReminder(admin, ev.id, `view:${await view()}`, 7);
-    await reminders.setAttendReminder(admin, ev.id, true, 1);
+    await reminders.setAttendReminder(admin, ev.id, true);
     const rows = await db.select().from(schema.eventReminders).where(eq(schema.eventReminders.eventId, ev.id));
     for (const r of rows) await reminders.runEventReminder(r.id, r.sendAt.getTime());
     expect(rows.map((r) => r.id)).toContain(book.id);
