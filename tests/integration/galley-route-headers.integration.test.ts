@@ -35,23 +35,24 @@ describe.skipIf(!hasDb)("the galley route's response headers", () => {
   beforeEach(async () => resetDb());
   afterAll(async () => resetDb());
 
-  async function galley(format: "html" | "pdf", bytes: string, mime: string) {
+  async function galley(format: "html" | "pdf", text: string | Uint8Array, mime: string, access: "open" | "paywall" = "open") {
+    const bytes = typeof text === "string" ? new TextEncoder().encode(text) : text;
     const [issue] = await db.insert(schema.journalIssues).values({ volume: 37, number: 2, title: "Existential Analysis", slug: `ea-37-2-${format}`, publishedAt: new Date("2026-07-01") }).returning();
     const [article] = await db
       .insert(schema.journalArticles)
-      .values({ title: "Psychophobia in practice", slug: `psychophobia-${format}`, access: "open", issueId: issue!.id, publishedAt: new Date("2026-07-01") })
+      .values({ title: "Psychophobia in practice", slug: `psychophobia-${format}`, access, issueId: issue!.id, publishedAt: new Date("2026-07-01") })
       .returning();
     const key = `journal/${article!.id}/${format}.${format}`;
-    await storage.putObject(key, new TextEncoder().encode(bytes), mime);
+    await storage.putObject(key, bytes, mime);
     const [row] = await db.insert(schema.articleGalleys).values({ articleId: article!.id, format, fileKey: key, mime, sizeBytes: bytes.length }).returning();
     return row!.id;
   }
 
-  const get = (id: string) =>
+  const get = (id: string, who: unknown = actor, headers: Record<string, string> = {}) =>
     route.GET({
       params: { id },
-      request: new Request(`http://localhost/api/journal/galley/${id}`),
-      locals: { actor },
+      request: new Request(`http://localhost/api/journal/galley/${id}`, { headers }),
+      locals: { actor: who },
       cookies: { get: () => undefined },
       redirect: (to: string, status: number) => new Response(null, { status, headers: { location: to } }),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test double for APIContext
@@ -77,5 +78,24 @@ describe.skipIf(!hasDb)("the galley route's response headers", () => {
 
     const pdf = await get(await galley("pdf", "%PDF-1.4\n%%EOF\n", "application/pdf"));
     expect(pdf.headers.get("content-security-policy")).toBeNull();
+  });
+
+  it("sends a member every byte of a members' PDF, with its length, and nobody else any", async () => {
+    const file = Uint8Array.from({ length: 2_000_003 }, (_, i) => (i * 7 + (i >> 8)) & 255);
+    const id = await galley("pdf", file, "application/pdf", "paywall");
+    const [tier] = await db.insert(schema.membershipTiers).values({ slug: "uk-member", name: "UK member", pricePennies: 9500, billingInterval: "year" }).returning();
+    const [member, other] = await db.insert(schema.members).values(["m", "o"].map((n) => ({ email: `${n}@example.org`, firstName: n, lastName: "Person" }))).returning();
+    await db.insert(schema.memberships).values({ memberId: member!.id, tierId: tier!.id, status: "active", currentPeriodEnd: new Date("2099-01-01") });
+
+    // A Range gets the whole file, as it always has.
+    for (const headers of [{}, { range: "bytes=10-20" }] as Record<string, string>[]) {
+      const res = await get(id, { id: member!.id, role: "member" }, headers);
+      expect([res.status, res.headers.get("content-type"), res.headers.get("content-length"), res.headers.get("cache-control"), res.headers.get("content-disposition")]).toEqual([200, "application/pdf", String(file.byteLength), "private, max-age=300", 'inline; filename="psychophobia-pdf.pdf"']);
+      expect(Buffer.compare(await res.bytes(), file)).toBe(0);
+    }
+    for (const who of [null, { id: other!.id, role: "member" }]) {
+      const res = await get(id, who);
+      expect([res.status, res.headers.get("location"), res.body]).toEqual([303, "/journal/psychophobia-pdf", null]);
+    }
   });
 });

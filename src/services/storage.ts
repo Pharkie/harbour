@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, normalize, relative, sep } from "node:path";
 
 import { AwsClient } from "aws4fetch";
@@ -153,6 +153,124 @@ export async function readObject(key: string): Promise<ObjectRead> {
 export async function getObject(key: string): Promise<Uint8Array | null> {
   const r = await readObject(key);
   return r.status === "ok" ? r.bytes : null;
+}
+
+/** How much of a file is read at a time. */
+export const PIECE_BYTES = 128 * 1024;
+/** A reader quicker than R2 gets up to this many ahead, while fewer than `ALL_AHEAD` wait to be sent in the whole app. */
+const MOST_AHEAD = 16;
+const ALL_AHEAD = 128;
+let allAhead = 0;
+const PIECE_TIMEOUT_MS = 30_000;
+
+type Piece = { bytes: Uint8Array<ArrayBuffer>; size: number; version: string };
+
+/** The piece that starts at `from`, whole, or null; of the file's `version` only, when one is given. */
+async function readPiece(key: string, from: number, version: string | null, gone?: AbortSignal): Promise<Piece | null> {
+  const whole = (piece: Piece) => (piece.bytes.byteLength === Math.max(0, Math.min(PIECE_BYTES, piece.size - from)) ? piece : null);
+  if (!isR2Configured()) {
+    const file = await open(localPath(key)).catch(() => null);
+    if (!file) return null;
+    try {
+      const { size, mtimeMs } = await file.stat();
+      const bytes = new Uint8Array(Math.max(0, Math.min(PIECE_BYTES, size - from)));
+      const { bytesRead } = await file.read(bytes, 0, bytes.byteLength, from);
+      const now = `${size}-${mtimeMs}`;
+      return version && version !== now ? null : whole({ bytes: bytes.subarray(0, bytesRead), size, version: now });
+    } catch {
+      return null;
+    } finally {
+      await file.close();
+    }
+  }
+  const deadline = AbortSignal.timeout(PIECE_TIMEOUT_MS);
+  const res = await r2()
+    .fetch(r2url(key), {
+      headers: { range: `bytes=${from}-${from + PIECE_BYTES - 1}`, ...(version ? { "if-match": version } : {}) },
+      signal: gone ? AbortSignal.any([deadline, gone]) : deadline,
+    })
+    .catch(() => null);
+  if (!res) return null;
+  const range = /^bytes (\d+)-\d+\/(\d+)$/.exec(res.headers.get("content-range") ?? "");
+  if (res.status === 206 && Number(range?.[1]) === from) {
+    // The deadline covers the body too.
+    const body = await res.arrayBuffer().catch(() => null);
+    return body && whole({ bytes: new Uint8Array(body), size: Number(range![2]), version: res.headers.get("etag") ?? "" });
+  }
+  await res.body?.cancel().catch(() => {});
+  // An empty file has no first byte to ask for.
+  return res.status === 416 && from === 0 ? { bytes: new Uint8Array(0), size: 0, version: "" } : null;
+}
+
+export type FileStream = { size: number; body: ReadableStream<Uint8Array<ArrayBuffer>> };
+
+/**
+ * A file to send to a browser, a piece at a time as the reader takes it (the wait
+ * is in astro.config.mjs), so a slow one keeps no connection
+ * to R2 open, and a quick one never waits long. Everything that needs the
+ * whole file uses `getObject`. `part` names the bytes to send, [from, to), once
+ * the size is known; `size` is always the whole file's.
+ *
+ * The first piece is read here, so null, a file that is missing or cannot be
+ * read, is known before any answer starts. Later trouble, or a file replaced
+ * part way, is an error in the body. 🛑 Send `size` as the Content-Length: it is
+ * how the browser knows that answer from a whole one (for a part, its own length).
+ */
+export async function streamObject(key: string, part = (size: number): [number, number] => [0, size]): Promise<FileStream | null> {
+  const first = await readPiece(key, 0, null);
+  if (!first) return null;
+  const { size, version } = first;
+  const [from, to] = part(size);
+  const gone = new AbortController();
+  const piece = async (at: number) => {
+    // Once more for a dropped connection; aws4fetch itself tries a 5xx again until the deadline.
+    for (let tries = 0; tries < 2 && !gone.signal.aborted; tries++) {
+      const read = await readPiece(key, at, version, gone.signal);
+      if (read) return read.bytes;
+    }
+    return null;
+  };
+  const coming: { bytes: Promise<Uint8Array<ArrayBuffer> | null>; here: boolean }[] = [];
+  const ask = () => {
+    const next = { bytes: piece(asked), here: false };
+    asked += PIECE_BYTES;
+    void next.bytes.then(() => (next.here = true));
+    coming.push(next);
+    allAhead++;
+  };
+  const stop = () => {
+    allAhead -= coming.splice(0).length;
+    gone.abort();
+  };
+  let opening: Uint8Array<ArrayBuffer> | null = from === 0 ? first.bytes : null;
+  let asked = from + (opening?.byteLength ?? 0);
+  let sent = from;
+  let most = 1;
+  const body = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    async pull(controller) {
+      if (!opening && !coming.length) ask();
+      let bytes = opening;
+      opening = null; // not kept while the rest is read
+      const next = coming.shift();
+      if (next) {
+        allAhead--;
+        if (!next.here) most = Math.min(most * 2, MOST_AHEAD);
+        bytes = await next.bytes;
+        if (gone.signal.aborted) return;
+      }
+      if (!bytes) {
+        stop();
+        return controller.error(new Error(`[storage] ${key} could not be read past ${sent} of ${size} bytes`));
+      }
+      if (sent + bytes.byteLength > to) bytes = bytes.slice(0, to - sent);
+      if (bytes.byteLength) controller.enqueue(bytes);
+      sent += bytes.byteLength;
+      if (sent >= to) return controller.close();
+      while (asked < to && (coming.length === 0 || (coming.length < most && allAhead < ALL_AHEAD))) ask();
+    },
+    cancel: stop,
+  }, { highWaterMark: 0 });
+  return { size, body };
 }
 
 /** One object as R2 lists it. `size` is the billed byte count. */

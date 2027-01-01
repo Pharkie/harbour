@@ -5,7 +5,7 @@ import { NEWSLETTER } from "../../../../lib/modules.js";
 import { isUuid } from "../../../../lib/site-blocks.js";
 import { canReadMembersOnly, getFileMetaForServing } from "../../../../services/site-media.js";
 import { fileCacheControl } from "../../../../lib/site-files.js";
-import { getObject } from "../../../../services/storage.js";
+import { streamObject } from "../../../../services/storage.js";
 import { contentDisposition } from "../../../../lib/content-disposition.js";
 
 // Serve a published document. PUBLIC by default: a policy the Society
@@ -67,12 +67,13 @@ export const GET: APIRoute = async ({ params, request, url, locals, redirect }) 
     return redirect(memberGateHref(Boolean(locals.actor?.id), returnTo(request.headers.get("referer"), url.origin)), 303);
   }
 
-  const bytes = await getObject(meta.storageKey);
-  if (!bytes) return new Response("Not found", { status: 404 });
+  const stored = await streamObject(meta.storageKey);
+  if (!stored) return new Response("Not found", { status: 404 });
   // `inline` so a PDF opens in the browser's viewer rather than landing in
   // Downloads — the filename still applies if the reader saves it.
-  return new Response(bytes as unknown as BodyInit, {
+  return new Response(stored.body, {
     headers: {
+      "content-length": String(stored.size),
       "content-type": meta.contentType,
       // nosniff: what we say the file is, is what the browser treats it as —
       // never sniffed into something executable. Matters most for text types

@@ -8,7 +8,7 @@
  * `node` (scripts/dev/e2e-preview.ts calls the same `preview()` as `astro
  * preview`, which does `await import(serverEntrypoint)` in-process), so the
  * port's owner is `node`, not `bun`. `Dockerfile:139` is
- * `CMD ["bun", "./dist/server/entry.mjs"]`.
+ * `CMD [… "bun", "./dist/server/entry.mjs"]`, and this runs that line as it is.
  *
  * That gap is not theoretical. Node inherits an assigned `process.env` and Bun
  * does not, and that class of runtime disagreement passes every test that does
@@ -31,12 +31,17 @@
  * its own. It also refuses if the listener is not the process it started.
  */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { freePort } from "../lib/free-port.js";
 import { portOwner } from "../lib/port-owner.js";
 
 const ENTRY = "./dist/server/entry.mjs";
+/** The image's own start line. */
+const [start, ...args] = JSON.parse(readFileSync("Dockerfile", "utf8").match(/^CMD (\[.*\])$/m)![1]!) as [string, ...string[]];
 const PATHS = ["/", "/sign-in"];
 const BOOT_TIMEOUT_MS = 20_000;
 
@@ -47,10 +52,18 @@ if (!existsSync(ENTRY)) {
 
 const port = await freePort();
 
+// Two pictures, for the check that a full connection makes the app wait.
+const uploads = mkdtempSync(join(tmpdir(), "harbour-smoke-"));
+const BIG = 40_000_000;
+const pictures = ["00000000-0000-4000-8000-000000000001.png", "00000000-0000-4000-8000-000000000002.png"] as const;
+mkdirSync(join(uploads, "campaign-images"));
+for (const name of pictures) writeFileSync(join(uploads, "campaign-images", name), new Uint8Array(BIG).fill(7));
+process.on("exit", () => rmSync(uploads, { recursive: true, force: true }));
+
 // 🛑 THE RUNTIME IS THE POINT, so name it rather than inferring it. `bun` here,
 // with the entrypoint as a plain argument, is byte-for-byte the Dockerfile's CMD.
-const server = spawn("bun", [ENTRY], {
-  env: { ...process.env, HOST: "127.0.0.1", PORT: String(port) },
+const server = spawn(start, args, {
+  env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), STORAGE_DIR: uploads, R2_ACCOUNT_ID: "", R2_ACCESS_KEY_ID: "", R2_SECRET_ACCESS_KEY: "" },
   stdio: ["ignore", "pipe", "pipe"],
 });
 
@@ -82,11 +95,11 @@ const fail = (why: string): never => {
   console.error(`  The production build does not run under Bun.`);
   console.error(`${"═".repeat(62)}\n`);
   console.error(`  ${why}\n`);
-  console.error(`This is the runtime the Docker image uses (\`Dockerfile\` CMD: bun ./dist/server/entry.mjs)`);
+  console.error(`This is the runtime the Docker image uses (\`Dockerfile\` CMD: ${start} ${args.join(" ")})`);
   console.error(`and the ONLY step in the gate that exercises it — the e2e phase serves the same dist/`);
   console.error(`through \`astro preview\`, which hosts it inside the astro CLI's NODE process.\n`);
   console.error(`Reproduce it by hand:\n`);
-  console.error(`  HOST=127.0.0.1 PORT=${port} bun ${ENTRY}\n`);
+  console.error(`  HOST=127.0.0.1 PORT=${port} ${start} ${args.join(" ")}\n`);
   if (log.trim()) console.error(`The server said:\n${log.trim().split("\n").slice(-30).join("\n")}\n`);
   process.exit(1);
 };
@@ -135,6 +148,41 @@ for (const path of PATHS) {
   // read the body rather than only the status.
   if (/Internal server error|500: Internal/i.test(body)) fail(`GET ${path} answered ${response!.status} with an error page.`);
   console.log(`  bun ${ENTRY}  GET ${path} → ${response!.status}`);
+}
+
+/** How much of a picture arrives for a visitor who stops reading for two seconds, and what happens then. */
+const pausedRead = (name: string, meanwhile: () => void): Promise<number> =>
+  new Promise((done, failed) => {
+    let got = 0;
+    let head = "";
+    const socket = connect(port, "127.0.0.1", () => socket.write(`GET /campaign-images/${name} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`));
+    socket.once("data", () => {
+      socket.pause();
+      setTimeout(() => (meanwhile(), socket.resume()), 2000);
+    });
+    socket.on("data", (chunk: Buffer) => {
+      if (head.includes("\r\n\r\n")) got += chunk.length;
+      else {
+        head += chunk.toString("latin1");
+        got = Math.max(0, head.length - head.indexOf("\r\n\r\n") - 4);
+      }
+    });
+    socket.on("error", () => {}); // cut short is an answer here
+    socket.on("close", () => (head.includes(" 200 ") && head.toLowerCase().includes(`content-length: ${BIG}`) ? done(got) : failed(new Error(head.slice(0, 300)))));
+    setTimeout(() => failed(new Error(`only ${got} bytes in 30 s`)), 30_000).unref();
+  });
+
+// 🛑 The app must wait for the visitor (`waitForTheReader` in astro.config.mjs).
+// Seen from outside: a file replaced while they read nothing. An app that waited has most of it still to read, finds
+// another file there and cuts the answer short; one that did not had read it all.
+try {
+  const whole = await pausedRead(pictures[0], () => {});
+  if (whole !== BIG) fail(`a picture read after a pause came to ${whole} bytes, not ${BIG}.`);
+  const cut = await pausedRead(pictures[1], () => writeFileSync(join(uploads, "campaign-images", pictures[1]), new Uint8Array(BIG).fill(8)));
+  if (cut >= BIG) fail("the app no longer waits for a visitor who has paused (waitForTheReader in astro.config.mjs).");
+  console.log(`  a full connection makes it wait: ${whole} bytes after a pause, ${cut} when the file was replaced`);
+} catch (err) {
+  fail(`reading a picture with a pause: ${(err as Error).message}`);
 }
 
 stop();
